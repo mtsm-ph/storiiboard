@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHANGED_ON_DISK } from './driver';
@@ -310,6 +310,172 @@ describe('the file’s identity after every write', () => {
     expect(JSON.parse(readFileSync(lockFile('Bey County.sbd'), 'utf8'))).toMatchObject({ machine: 'laptop' });
     await second.close();
     expect(existsSync(lockFile('Bey County.sbd'))).toBe(false);
+  });
+
+  it('refuses everything after a refused check, even once the file reads as it did again', async () => {
+    const path = folder.path('Bey County.sbd');
+    const made = await studio.create(path);
+    await migrate(made, { isNew: true });
+    await made.close();
+    // A whole second for the file's time, so it can be put back exactly; the handle opened after takes it as it is.
+    const at = Math.floor(Date.now() / 1000) - 60;
+    utimesSync(path, at, at);
+    const file = await studio.open(path);
+
+    // A one-off misreading of the file, then the file as it was.
+    utimesSync(path, at + 5, at + 5);
+    await expect(file.backup('scheduled', 'Bey County 2026-11-03 09-00.sbd')).rejects.toThrow(CHANGED_ON_DISK);
+    utimesSync(path, at, at);
+    await expect(file.tx([insert('k1')])).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.compact()).rejects.toThrow(CHANGED_ON_DISK);
+    // Nor does it refresh its lock any more: the handle the page reopens with keeps that.
+    const held = readFileSync(lockFile('Bey County.sbd'), 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await file.refreshLock();
+    expect(readFileSync(lockFile('Bey County.sbd'), 'utf8')).toBe(held);
+    await file.close();
+    expect(existsSync(folder.path('Backups', 'Bey County 2026-11-03 09-00.sbd'))).toBe(false);
+    expect(await keysAt(path)).toEqual([]);
+  });
+
+  it('opens again when a sync replaces the file between its identity and its fingerprint', async () => {
+    const path = folder.path('Bey County.sbd');
+    const made = await laptop.create(path);
+    await migrate(made, { isNew: true });
+    await made.close();
+    const incoming = await laptop.create(folder.path('incoming.sbd'));
+    await migrate(incoming, { isNew: true });
+    await incoming.close();
+    let calls = 0;
+    let renameError: NodeJS.ErrnoException | null = null;
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      betweenOpenReads: (at) => {
+        calls += 1;
+        if (!existsSync(folder.path('incoming.sbd'))) return false;
+        try {
+          renameSync(folder.path('incoming.sbd'), at);
+        } catch (error) {
+          renameError = error as NodeJS.ErrnoException;
+          rmSync(folder.path('incoming.sbd'));
+        }
+        return false;
+      },
+    });
+    const file = await driver.open(path);
+    await file.tx([insert('k1')]);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1']);
+    if (process.platform === 'win32') {
+      // Windows can't rename over the file SQLite has open, so the one file there is opens at the first try.
+      expect((renameError as NodeJS.ErrnoException | null)?.code).toMatch(/^(EPERM|EBUSY|EACCES)$/);
+      expect(calls).toBe(1);
+      return;
+    }
+    // The first try saw two files and went round again.
+    expect(renameError).toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it('opens again when the fingerprint can’t be read once at open, and refuses when it never can', async () => {
+    const path = folder.path('Pilot.sbd');
+    const made = await laptop.create(path);
+    await migrate(made, { isNew: true });
+    await made.close();
+    let calls = 0;
+    const once = nodeDriverFor({ id: 'studio', name: 'Studio iMac', betweenOpenReads: () => (calls += 1) === 1 });
+    const file = await once.open(path);
+    expect(calls).toBe(2);
+    await file.tx([insert('k1')]);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1']);
+
+    const never = nodeDriverFor({ id: 'studio', name: 'Studio iMac', betweenOpenReads: () => true });
+    await expect(never.open(path)).rejects.toThrow(CHANGED_ON_DISK);
+  });
+
+  it('never refuses its own edits, however many in a row, compactions among them', async () => {
+    const path = folder.path('Pilot.sbd');
+    const file = await studio.create(path);
+    await migrate(file, { isNew: true });
+    // Sixty: each commit syncs to disk in full, and the suite runs beside others.
+    for (let n = 0; n < 60; n += 1) {
+      const key = `k${String(n).padStart(3, '0')}`;
+      await file.tx([insert(key), { sql: "UPDATE meta SET value = 'w' WHERE key = ?", params: [key] }]);
+      if (n % 25 === 12) {
+        await file.compact();
+        await expect(file.tx([{ sql: 'INSERT INTO nowhere VALUES (1)' }])).rejects.toThrow();
+      }
+    }
+    await file.close();
+    expect(await keysAt(path)).toHaveLength(60);
+  });
+
+  it('takes data_version again when it can’t be read after a compaction, rather than refusing', async () => {
+    const path = folder.path('Pilot.sbd');
+    let failing = 0;
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      failVersionRead: () => {
+        if (failing === 0) return false;
+        failing -= 1;
+        return true;
+      },
+    });
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    // The first re-read fails, the second is kept.
+    failing = 1;
+    await file.compact();
+    expect(failing).toBe(0);
+    await file.tx([insert('k2')]);
+    // Both fail: left unknown and taken at the next write, whose fingerprint matches.
+    failing = 2;
+    await file.compact();
+    expect(failing).toBe(0);
+    await file.tx([insert('k3')]);
+    await file.compact();
+    await file.tx([insert('k4')]);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1', 'k2', 'k3', 'k4']);
+  });
+
+  // SQLite checks that its file hasn't moved only on macOS and Linux, as sbd.rs's twin
+  // (tells_sqlites_own_refusal_of_a_file_that_moved_in_the_apps_words) is unix-only for: Windows also refuses the rename.
+  it.skipIf(process.platform === 'win32')('tells SQLite’s own refusal of a file that moved in the app’s words, by itself', async () => {
+    const path = folder.path('Bey County.sbd');
+    // No check after the write, so only node:sqlite's errcode 1032 mapped to the app's words can refuse it.
+    const { arrive } = renamingOver();
+    const seen = { renamed: false };
+    const skipping = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      skipSettle: true,
+      midWrite: (at) => {
+        if (!existsSync(folder.path('incoming.sbd'))) return;
+        renameSync(folder.path('incoming.sbd'), at);
+        seen.renamed = true;
+      },
+    });
+    const file = await skipping.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    await arrive();
+
+    const refused = await file.tx([insert('k2')]).then(
+      () => null,
+      (error: unknown) => error as Error,
+    );
+    expect(seen.renamed).toBe(true);
+    expect(refused?.message).toBe(CHANGED_ON_DISK);
+    expect((refused?.cause as { errcode?: unknown } | undefined)?.errcode).toBe(1032);
+    // Poisoned: every write after refuses too, and the newer file at the path is untouched.
+    await expect(file.tx([insert('k3')])).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    expect(await keysAt(path)).toEqual([]);
   });
 });
 

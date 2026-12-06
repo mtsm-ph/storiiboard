@@ -13,7 +13,7 @@ import { appData, appDriver, isTauriApp } from '../fileAccess';
 import { fileStem } from '../../core/storage/paths';
 import { clearNoticeFrom, noticeCount, showInfo, showNotice } from '../notice';
 import { createProjectFile, openProjectFile, reopenProjectFile, type OpenFileOptions } from '../openFiles';
-import { openVersionCopy } from '../openVersion';
+import { openVersionCopy, originalChanged } from '../openVersion';
 import { whileOpeningProject } from '../openingProject';
 import { whileOpening } from '../openingVersion';
 import { projectStore } from '../projectStore';
@@ -236,7 +236,8 @@ export async function openVersion(version: NamedVersion): Promise<void> {
         made.copy = await openVersionCopy(version, files);
       } catch (error) {
         // A sync replaced the open file: nothing was copied, and the newer version is reopened as after a refused edit.
-        if (error instanceof Error && error.message === CHANGED_ON_DISK) projectStore.setState({ changedOnDisk: true });
+        // Only the open project's own refusal: one from the copy's open or its writes is the copy's, and is said.
+        if (originalChanged(error)) projectStore.setState({ changedOnDisk: true });
         else throw error;
       }
     });
