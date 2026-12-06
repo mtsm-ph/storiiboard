@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { callSheet, dayCallsheet, dayDateFull, defaultSheetDay, isCastOnly } from './callsheet';
 import { personFields } from './person';
 import type { Props, SbdRecord } from './record';
@@ -220,8 +220,8 @@ describe('the day the tile starts on', () => {
     // No place on the map: no sun, nothing guessed from the address.
     expect(barn?.place).toBeNull();
     expect(barn?.sun).toBeNull();
-    // The day's clock is the first location's zone.
-    expect(sheet?.timesIn).toEqual(sheet?.locations[0]?.zone);
+    // No zone typed: the day's clock is the first zone looked up from a pin (Kevin, Dec 6), not this computer's.
+    expect(sheet?.timesIn).toEqual({ zone: 'America/New_York', source: 'map' });
     // A zone chosen on the location wins over the map's, and moves the clock the times are written in.
     const moved = { ...sunny, ny: record('ny', 'location', 'p', { ...sunny.ny?.props, time_zone: 'Europe/Madrid' }) };
     const there = callSheet(moved, 'p', 'd', undefined, new Map([['ny', 'America/New_York']]))?.locations.find((l) => l.record.id === 'ny');
@@ -247,5 +247,82 @@ describe('the day the tile starts on', () => {
     expect(sheet?.locations[0]?.sun).toBeNull();
     // Nothing known of the place's zone yet: this computer's, said as such.
     expect(sheet?.timesIn?.source).toBe('computer');
+  });
+});
+
+describe('the zone a sheet’s times are in (Kevin, Dec 6)', () => {
+  // Two locations on one day, in this order: 'one' (scene 1) then 'two' (scene 2), each with a pin.
+  const twoPlaces = (one: Props = {}, two: Props = {}) =>
+    recordsOf(
+      record('p', 'project', null, {}),
+      record('d', 'shoot_day', 'p', { date: '2026-06-21', call_time: '06:00' }),
+      record('one', 'location', 'p', { name: 'Diner', latitude: 41.88, longitude: -87.63, map_name: 'Chicago', ...one }),
+      record('two', 'location', 'p', { name: 'Ranch', latitude: 39.74, longitude: -104.99, map_name: 'Denver', ...two }),
+      record('s1', 'scene', 'p', { number: '1', location_id: 'one' }, 'a'),
+      record('s2', 'scene', 'p', { number: '2', location_id: 'two' }, 'b'),
+      record('a', 'shot', 's1', { number: '1A', shoot_day_id: 'd' }, 'a'),
+      record('b', 'shot', 's2', { number: '2A', shoot_day_id: 'd' }, 'b'),
+    );
+  const looked = new Map([
+    ['one', 'America/Chicago'],
+    ['two', 'America/Denver'],
+  ]);
+  const saved = process.env.TZ;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  });
+
+  it('takes the second location’s typed zone over the first’s looked up from its pin; each location keeps its own', () => {
+    const sheet = callSheet(twoPlaces({}, { time_zone: 'America/Denver' }), 'p', 'd', undefined, new Map([['one', 'America/Chicago']]));
+    expect(sheet?.locations.map((l) => l.record.id)).toEqual(['one', 'two']);
+    expect(sheet?.timesIn).toEqual({ zone: 'America/Denver', source: 'location' });
+    expect(sheet?.locations[0]?.zone).toEqual({ zone: 'America/Chicago', source: 'map' });
+    expect(sheet?.locations[1]?.zone).toEqual({ zone: 'America/Denver', source: 'location' });
+    // Each location's sun stays in its own zone: Chicago's sunrise on June 21 is about 05:15, Denver's about 05:32.
+    expect(sheet?.locations[0]?.sun?.sunrise).toMatch(/^05:1[3-7]$/);
+    expect(sheet?.locations[1]?.sun?.sunrise).toMatch(/^05:3[0-4]$/);
+  });
+
+  it('takes the first location’s typed zone when both are typed', () => {
+    const sheet = callSheet(twoPlaces({ time_zone: 'America/Chicago' }, { time_zone: 'America/Denver' }), 'p', 'd', undefined, looked);
+    expect(sheet?.timesIn).toEqual({ zone: 'America/Chicago', source: 'location' });
+  });
+
+  it('with looked-up zones only, takes the first location’s', () => {
+    expect(callSheet(twoPlaces(), 'p', 'd', undefined, looked)?.timesIn).toEqual({ zone: 'America/Chicago', source: 'map' });
+    // The first place can't be placed: the second's looked-up zone, never this computer's.
+    const second = callSheet(twoPlaces(), 'p', 'd', undefined, new Map([['one', null], ['two', 'America/Denver']]));
+    expect(second?.timesIn).toEqual({ zone: 'America/Denver', source: 'map' });
+  });
+
+  it('with no zone of either kind, is this computer’s, said as such', () => {
+    process.env.TZ = 'Asia/Tokyo';
+    const sheet = callSheet(twoPlaces(), 'p', 'd', undefined, new Map([['one', null], ['two', null]]));
+    expect(sheet?.timesIn).toEqual({ zone: 'Asia/Tokyo', source: 'computer' });
+    // A location with no pin has no lookup to wait for: this computer's too.
+    const unpinned = { ...twoPlaces(), one: record('one', 'location', 'p', { name: 'Diner' }), two: record('two', 'location', 'p', { name: 'Ranch' }) };
+    expect(callSheet(unpinned, 'p', 'd')?.timesIn).toEqual({ zone: 'Asia/Tokyo', source: 'computer' });
+  });
+
+  it('waits while a location before the first looked-up zone is still being looked up, unless a zone is typed', () => {
+    process.env.TZ = 'Asia/Tokyo';
+    // The first place's answer is on its way: the second's zone could be the wrong clock, so nothing yet.
+    expect(callSheet(twoPlaces(), 'p', 'd', undefined, new Map([['two', 'America/Denver']]))?.timesIn).toBeNull();
+    // Nothing back yet for either: still waiting, never this computer's.
+    expect(callSheet(twoPlaces(), 'p', 'd')?.timesIn).toBeNull();
+    // The first is known and the second still on its way: the first's.
+    expect(callSheet(twoPlaces(), 'p', 'd', undefined, new Map([['one', 'America/Chicago']]))?.timesIn).toEqual({ zone: 'America/Chicago', source: 'map' });
+    // Placed nowhere, the first, and the second waiting: waiting, since the second may still give a zone.
+    expect(callSheet(twoPlaces(), 'p', 'd', undefined, new Map([['one', null]]))?.timesIn).toBeNull();
+    // A typed zone doesn't wait for anyone's lookup.
+    expect(callSheet(twoPlaces({}, { time_zone: 'America/Denver' }), 'p', 'd')?.timesIn).toEqual({ zone: 'America/Denver', source: 'location' });
+  });
+
+  it('skips a typed zone this computer doesn’t know', () => {
+    const sheet = callSheet(twoPlaces({ time_zone: 'Not/AZone' }, { time_zone: 'America/Denver' }), 'p', 'd', undefined, looked);
+    expect(sheet?.timesIn).toEqual({ zone: 'America/Denver', source: 'location' });
+    const neither = callSheet(twoPlaces({ time_zone: 'Mars/Olympus' }, { time_zone: 'Nowhere' }), 'p', 'd', undefined, looked);
+    expect(neither?.timesIn).toEqual({ zone: 'America/Chicago', source: 'map' });
   });
 });
