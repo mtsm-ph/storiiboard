@@ -1642,6 +1642,7 @@ export const es: Messages = {
   'error.backupNamed': 'Ya existe un respaldo llamado "{name}".',
   'error.backupCopyFailed': 'Falló la copia de respaldo: {reason}.',
   'error.notBackupName': '"{name}" no es un nombre de respaldo de este proyecto.',
+  'error.lockingMode': 'No se pudo cambiar el modo de bloqueo del proyecto (dio {mode}).',
   'error.notMigrationBackupName': '"{name}" no es un nombre de respaldo de migración de este proyecto.',
   'error.tooManyBackups': 'Este proyecto ya tiene {count} respaldos de este minuto. Vuelve a intentarlo en un minuto.',
   'error.changedOnDisk': 'El archivo del proyecto cambió en el disco desde la última vez que Storiiboard lo guardó.',
