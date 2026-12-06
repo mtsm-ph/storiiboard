@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHANGED_ON_DISK } from './driver';
 import { migrate } from './migrate';
@@ -83,6 +83,121 @@ describe('the check before every write', () => {
     await expect(file.tx([{ sql: 'INSERT INTO nowhere VALUES (1)' }])).rejects.toThrow();
     await file.tx([{ sql: "DELETE FROM meta WHERE key = 'a'" }]);
     await file.close();
+  });
+});
+
+describe('the file’s identity after every write', () => {
+  const insert = (key: string) => ({
+    sql: 'INSERT INTO meta (id, key, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    params: [key, key, 'v', 't', 't'],
+  });
+
+  /**
+   * A computer whose next write, once its check has passed, finds `incoming.sbd` renamed over the project, as a sync
+   * delivers a newer version. Windows refuses a rename over a file SQLite holds open: there the rename's error is kept,
+   * so the test can say it failed rather than skip.
+   */
+  const renamingOver = () => {
+    const incoming = folder.path('incoming.sbd');
+    const seen: { renamed: boolean; error: NodeJS.ErrnoException | null } = { renamed: false, error: null };
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      midWrite: (path) => {
+        if (!existsSync(incoming)) return;
+        try {
+          renameSync(incoming, path);
+          seen.renamed = true;
+        } catch (error) {
+          seen.error = error as NodeJS.ErrnoException;
+          rmSync(incoming);
+        }
+      },
+    });
+    const arrive = async () => {
+      const file = await laptop.create(incoming);
+      await migrate(file, { isNew: true });
+      await file.close();
+    };
+    return { driver, seen, arrive };
+  };
+
+  /** The keys in the file now at the path, read by another computer. */
+  const keysAt = async (path: string) => {
+    const reader = await laptop.open(path);
+    const rows = await reader.query("SELECT key FROM meta WHERE key LIKE 'k%' ORDER BY key");
+    await reader.close();
+    return rows.map((row) => row.key);
+  };
+
+  it('refuses a write that landed in a file a sync replaced meanwhile, and every write after it', async () => {
+    const path = folder.path('Bey County.sbd');
+    const { driver, seen, arrive } = renamingOver();
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    await arrive();
+
+    const write = file.tx([insert('k2')]);
+    if (process.platform === 'win32') {
+      // Windows can't rename over the open project, so the write lands in the one file there is.
+      await write;
+      expect(seen.renamed).toBe(false);
+      expect(seen.error?.code).toMatch(/^(EPERM|EBUSY|EACCES)$/);
+      await file.tx([insert('k3')]);
+      await file.close();
+      expect(await keysAt(path)).toEqual(['k1', 'k2', 'k3']);
+      return;
+    }
+    await expect(write).rejects.toThrow(CHANGED_ON_DISK);
+    expect(seen.renamed).toBe(true);
+    await expect(file.tx([insert('k3')])).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.compact()).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    // The newer file is untouched: neither edit went into it.
+    expect(await keysAt(path)).toEqual([]);
+  });
+
+  it('refuses a compaction of a file a sync replaced meanwhile, and every write after it', async () => {
+    const path = folder.path('Pilot.sbd');
+    const { driver, seen, arrive } = renamingOver();
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    await arrive();
+
+    const compacted = file.compact();
+    if (process.platform === 'win32') {
+      await compacted;
+      expect(seen.renamed).toBe(false);
+      expect(seen.error?.code).toMatch(/^(EPERM|EBUSY|EACCES)$/);
+      await file.tx([insert('k2')]);
+      await file.close();
+      expect(await keysAt(path)).toEqual(['k1', 'k2']);
+      return;
+    }
+    await expect(compacted).rejects.toThrow(CHANGED_ON_DISK);
+    expect(seen.renamed).toBe(true);
+    await expect(file.tx([insert('k2')])).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.compact()).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    expect(await keysAt(path)).toEqual([]);
+  });
+
+  it('keeps writing and compacting its own file', async () => {
+    const path = folder.path('Pilot.sbd');
+    const { driver, seen } = renamingOver();
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    await file.compact();
+    await file.tx([insert('k2')]);
+    await expect(file.tx([{ sql: 'INSERT INTO nowhere VALUES (1)' }])).rejects.toThrow();
+    await file.compact();
+    await file.tx([insert('k3')]);
+    await file.close();
+    expect(seen.renamed).toBe(false);
+    expect(await keysAt(path)).toEqual(['k1', 'k2', 'k3']);
   });
 });
 

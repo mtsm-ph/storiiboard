@@ -89,6 +89,11 @@ export interface NodeMachine {
    */
   synced?: (path: string) => boolean;
   localBackups?: string;
+  /**
+   * Tests only: runs between a write's check and the write itself (a transaction, a compaction), so a test can rename
+   * another file over the project at exactly the moment a sync would, as sbd.rs's `mid_write` does.
+   */
+  midWrite?: (path: string) => void;
 }
 
 /** FNV-1a, as sbd.rs names local backup folders. */
@@ -128,6 +133,20 @@ function fingerprint(path: string): string {
   return `${String(stat.size)}|${String(stat.mtimeNs)}|${id}`;
 }
 
+/**
+ * The device and file id of whatever is at the path, null when nothing is. node:sqlite exposes no descriptor to fstat,
+ * so the identity taken when the project opens stands for the connection's own file: a connection never changes
+ * files. Unlike sbd.rs, every system has it: Node's `ino` on Windows is the file index, which is stable.
+ */
+function identity(path: string): string | null {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${String(stat.dev)}:${String(stat.ino)}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Copies saveCopy made and keepCopy hasn't named yet, as sbd.rs keeps them: only these can be renamed or deleted. */
 type Drafts = Set<string>;
 
@@ -149,8 +168,20 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
   };
 
   let lastWrite = fingerprint(path);
+  const ownIdentity = identity(path);
   const checkUnchanged = () => {
     if (fingerprint(path) !== lastWrite) throw new Error(CHANGED_ON_DISK);
+  };
+  // After every write, as sbd.rs's settle_after_write: the file as the write left it is recorded only when the file now
+  // at the path is the one this connection writes to. A newer file renamed over the project meanwhile means the write
+  // went into the old, unlinked one; its fingerprint must never be taken, or every later edit would pass the check and
+  // vanish into that orphan. So the fingerprint is poisoned (every later write refuses too) and this one says so.
+  const settleAfterWrite = () => {
+    if (ownIdentity === null || identity(path) !== ownIdentity) {
+      lastWrite = 'replaced';
+      throw new Error(CHANGED_ON_DISK);
+    }
+    lastWrite = fingerprint(path);
   };
 
   // The lock file, written as lock.rs writes it; a folder that can't be written to gets none.
@@ -177,6 +208,7 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
     tx: (statements) =>
       settle(() => {
         checkUnchanged();
+        machine.midWrite?.(path);
         try {
           // IMMEDIATE takes the write lock up front, as rusqlite's Immediate behaviour does.
           db.exec('BEGIN IMMEDIATE');
@@ -193,7 +225,8 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
             throw error;
           }
         } finally {
-          lastWrite = fingerprint(path);
+          // Committed or not: a replaced file's refusal comes first, as in sbd.rs.
+          settleAfterWrite();
         }
       }),
     query: (sql, params) => settle(() => queryRows(db, sql, params ?? [])),
@@ -208,9 +241,9 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
     compact: () =>
       settle(() => {
         checkUnchanged();
-        // As sbd.rs does (1.27's low): a file renamed over the project while it was rewritten has another inode, and
-        // is never taken for the one this driver wrote; every write after refuses. Windows has no inode to compare.
-        const before = lastWrite.split('|')[2] ?? '';
+        machine.midWrite?.(path);
+        // As sbd.rs does (1.27's low): a file renamed over the project while it was rewritten has another identity, and
+        // is never taken for the one this driver wrote; every write after refuses.
         let failed: Error | null = null;
         try {
           db.exec('VACUUM');
@@ -219,12 +252,8 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
           if (!(error instanceof Error)) throw error;
           failed = error;
         }
-        lastWrite = fingerprint(path);
         // A replaced file comes first, failed VACUUM or not, as in sbd.rs.
-        if (before !== '' && lastWrite.split('|')[2] !== before) {
-          lastWrite = 'replaced';
-          throw new Error(CHANGED_ON_DISK);
-        }
+        settleAfterWrite();
         if (failed !== null) throw failed;
       }),
     saveCopy: (dest) =>
