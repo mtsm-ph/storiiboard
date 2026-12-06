@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -94,6 +94,13 @@ export interface NodeMachine {
    * another file over the project at exactly the moment a sync would, as sbd.rs's `mid_write` does.
    */
   midWrite?: (path: string) => void;
+  /** Tests only: runs inside a transaction after its first statement, once SQLite's journal is open (sbd.rs's `mid_tx`). */
+  midTx?: (path: string) => void;
+  /**
+   * Tests only: runs when a project is opened, after SQLite opened the file and before its identity is taken, as
+   * sbd.rs's `MID_OPEN` does.
+   */
+  midOpen?: (path: string) => void;
 }
 
 /** FNV-1a, as sbd.rs names local backup folders. */
@@ -125,32 +132,50 @@ function readLock(path: string): LockInfo | null {
   }
 }
 
-/** Size, modified time and (on Mac and Linux) device and inode, as sbd.rs compares them. */
-function fingerprint(path: string): string {
-  if (!existsSync(path)) throw new Error(CHANGED_ON_DISK);
-  const stat = statSync(path, { bigint: true });
-  const id = process.platform === 'win32' ? '' : `${String(stat.dev)}:${String(stat.ino)}`;
-  return `${String(stat.size)}|${String(stat.mtimeNs)}|${id}`;
+/** The device and file id in a stat (Node's `ino` on Windows is the file index), null for a zero id, which names no file. */
+function idOf(stat: BigIntStats): string | null {
+  return stat.ino === 0n ? null : `${String(stat.dev)}:${String(stat.ino)}`;
 }
 
 /**
- * The device and file id of whatever is at the path, null when nothing is. node:sqlite exposes no descriptor to fstat,
- * so the identity taken when the project opens stands for the connection's own file: a connection never changes
- * files. Unlike sbd.rs, every system has it: Node's `ino` on Windows is the file index, which is stable.
+ * The device and file id of the file at the path, as sbd.rs's `stable_identity` takes it: stat'd twice and kept only
+ * when both agree and aren't zero. node:sqlite exposes no descriptor to fstat, so the identity taken when the project
+ * opens stands for the connection's own file: a connection never changes files. Null (nothing there, or an id a network
+ * drive makes up afresh) means no identity to compare, never a refusal on it.
  */
-function identity(path: string): string | null {
+function stableIdentity(path: string): string | null {
   try {
-    const stat = statSync(path, { bigint: true });
-    return `${String(stat.dev)}:${String(stat.ino)}`;
+    const first = idOf(statSync(path, { bigint: true }));
+    const second = idOf(statSync(path, { bigint: true }));
+    return first !== null && first === second ? first : null;
   } catch {
     return null;
   }
 }
 
+/** SQLITE_READONLY_DBMOVED: SQLite's own refusal to write into a file renamed over since it opened (macOS and Linux). */
+const SQLITE_READONLY_DBMOVED = 1032;
+
+/** node:sqlite's errors carry SQLite's extended result code as `errcode`. */
+function movedError(error: unknown): boolean {
+  return error instanceof Error && (error as Error & { errcode?: unknown }).errcode === SQLITE_READONLY_DBMOVED;
+}
+
+function dataVersion(db: DatabaseSync): number {
+  return Number((db.prepare('PRAGMA data_version').get() as { data_version: number | bigint }).data_version);
+}
+
 /** Copies saveCopy made and keepCopy hasn't named yet, as sbd.rs keeps them: only these can be renamed or deleted. */
 type Drafts = Set<string>;
 
-function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: Drafts, open: Map<string, number>): ProjectFile {
+function nodeFile(
+  db: DatabaseSync,
+  path: string,
+  ownIdentity: string | null,
+  machine: NodeMachine,
+  drafts: Drafts,
+  open: Map<string, number>,
+): ProjectFile {
   const dir = dirname(path);
   let backupsDir = join(dir, 'Backups');
   const stem = fileStem(path);
@@ -167,21 +192,63 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
     return join(backupsDir, name);
   };
 
-  let lastWrite = fingerprint(path);
-  const ownIdentity = identity(path);
+  /** Size, modified time and the file's identity (left out when it has none), as sbd.rs compares them. */
+  const fingerprintOf = (stat: BigIntStats): string =>
+    `${String(stat.size)}|${String(stat.mtimeNs)}|${ownIdentity === null ? '' : (idOf(stat) ?? '')}`;
+  /** The file at the path now; null when nothing is there. */
+  const fingerprintNow = (): string | null => {
+    try {
+      return fingerprintOf(statSync(path, { bigint: true }));
+    } catch {
+      return null;
+    }
+  };
+
+  const first = fingerprintNow();
+  if (first === null) throw new Error(CHANGED_ON_DISK);
+  let lastWrite = first;
+  let lastVersion = dataVersion(db);
+  // Set once this handle has refused a write because the file changed, as in sbd.rs: from then on it writes nothing,
+  // its lock included, so it can't overwrite the lock of the handle the page reopens with and then delete it on close.
+  let replaced = false;
+  const poison = () => {
+    lastWrite = 'replaced';
+    replaced = true;
+  };
   const checkUnchanged = () => {
-    if (fingerprint(path) !== lastWrite) throw new Error(CHANGED_ON_DISK);
+    if (fingerprintNow() !== lastWrite) {
+      replaced = true;
+      throw new Error(CHANGED_ON_DISK);
+    }
+  };
+  // As sbd.rs's check_unwritten_elsewhere: another connection or program committed to the file since this driver's
+  // last write, which a rewrite in place can do without changing its size or time.
+  const checkUnwrittenElsewhere = () => {
+    if (dataVersion(db) !== lastVersion) {
+      poison();
+      throw new Error(CHANGED_ON_DISK);
+    }
   };
   // After every write, as sbd.rs's settle_after_write: the file as the write left it is recorded only when the file now
   // at the path is the one this connection writes to. A newer file renamed over the project meanwhile means the write
   // went into the old, unlinked one; its fingerprint must never be taken, or every later edit would pass the check and
-  // vanish into that orphan. So the fingerprint is poisoned (every later write refuses too) and this one says so.
+  // vanish into that orphan. So the fingerprint is poisoned (every later write refuses too) and this one says so. One
+  // stat gives both the identity and the fingerprint, so the two can't describe different files.
   const settleAfterWrite = () => {
-    if (ownIdentity === null || identity(path) !== ownIdentity) {
-      lastWrite = 'replaced';
-      throw new Error(CHANGED_ON_DISK);
+    try {
+      const stat = statSync(path, { bigint: true });
+      if (ownIdentity !== null && idOf(stat) !== ownIdentity) throw new Error(CHANGED_ON_DISK);
+      lastWrite = fingerprintOf(stat);
+    } catch (error) {
+      poison();
+      throw new Error(CHANGED_ON_DISK, { cause: error });
     }
-    lastWrite = fingerprint(path);
+    // Our own writes can move it too (a VACUUM resets the page cache), so it's read again after each.
+    try {
+      lastVersion = dataVersion(db);
+    } catch {
+      // Kept as it was: the next write's check reads it again.
+    }
   };
 
   // The lock file, written as lock.rs writes it; a folder that can't be written to gets none.
@@ -209,11 +276,16 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
       settle(() => {
         checkUnchanged();
         machine.midWrite?.(path);
+        checkUnwrittenElsewhere();
+        let moved = false;
         try {
           // IMMEDIATE takes the write lock up front, as rusqlite's Immediate behaviour does.
           db.exec('BEGIN IMMEDIATE');
           try {
-            for (const { sql, params } of statements) db.prepare(sql).run(...(params ?? []));
+            statements.forEach(({ sql, params }, i) => {
+              db.prepare(sql).run(...(params ?? []));
+              if (i === 0) machine.midTx?.(path);
+            });
             db.exec('COMMIT');
           } catch (error) {
             // SQLite may have rolled back itself (a full disk, out of memory): the error that did it is the one said.
@@ -224,9 +296,15 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
             }
             throw error;
           }
+        } catch (error) {
+          // SQLite's own refusal of a file renamed over, in the words the page reopens on, as sbd.rs's sql_error.
+          if (!movedError(error)) throw error;
+          moved = true;
+          throw new Error(CHANGED_ON_DISK, { cause: error });
         } finally {
           // Committed or not: a replaced file's refusal comes first, as in sbd.rs.
           settleAfterWrite();
+          if (moved) poison();
         }
       }),
     query: (sql, params) => settle(() => queryRows(db, sql, params ?? [])),
@@ -241,6 +319,7 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
     compact: () =>
       settle(() => {
         checkUnchanged();
+        checkUnwrittenElsewhere();
         machine.midWrite?.(path);
         // As sbd.rs does (1.27's low): a file renamed over the project while it was rewritten has another identity, and
         // is never taken for the one this driver wrote; every write after refuses.
@@ -254,6 +333,10 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
         }
         // A replaced file comes first, failed VACUUM or not, as in sbd.rs.
         settleAfterWrite();
+        if (failed !== null && movedError(failed)) {
+          poison();
+          throw new Error(CHANGED_ON_DISK, { cause: failed });
+        }
         if (failed !== null) throw failed;
       }),
     saveCopy: (dest) =>
@@ -312,6 +395,8 @@ function nodeFile(db: DatabaseSync, path: string, machine: NodeMachine, drafts: 
     showBackups: () => settle(() => undefined),
     refreshLock: () =>
       settle(() => {
+        // A handle that has seen the file replaced leaves the lock to the one the page reopens with.
+        if (replaced) return;
         lock.refreshed_at = Date.now();
         writeLock();
       }),
@@ -330,10 +415,29 @@ function openFile(path: string, isNew: boolean, machine: NodeMachine, drafts: Dr
     checkExtension(path);
     if (isNew && existsSync(path)) throw new Error('A file already exists at that path.');
     if (!isNew && !existsSync(path)) throw new Error("There's no project file at that path.");
-    const db = new DatabaseSync(path);
-    configure(db);
-    open.set(path, (open.get(path) ?? 0) + 1);
-    return nodeFile(db, path, machine, drafts, open);
+    if (isNew) {
+      const db = new DatabaseSync(path);
+      configure(db);
+      open.set(path, (open.get(path) ?? 0) + 1);
+      return nodeFile(db, path, stableIdentity(path), machine, drafts, open);
+    }
+    // As sbd.rs's open: the identity taken after SQLite opened the file must be the file it opened. A sync that renamed
+    // a newer version over the project in between would otherwise have every edit of the session go into the old one.
+    // So the path's identity is taken before the open too; when they differ, the file is opened once more, and replaced
+    // twice running, the open is refused in the words the page reopens on.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = stableIdentity(path);
+      const db = new DatabaseSync(path);
+      machine.midOpen?.(path);
+      configure(db);
+      const after = stableIdentity(path);
+      if (after === before) {
+        open.set(path, (open.get(path) ?? 0) + 1);
+        return nodeFile(db, path, after, machine, drafts, open);
+      }
+      db.close();
+    }
+    throw new Error(CHANGED_ON_DISK);
   });
 }
 

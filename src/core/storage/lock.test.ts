@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHANGED_ON_DISK } from './driver';
 import { migrate } from './migrate';
@@ -97,13 +98,13 @@ describe('the file’s identity after every write', () => {
    * delivers a newer version. Windows refuses a rename over a file SQLite holds open: there the rename's error is kept,
    * so the test can say it failed rather than skip.
    */
-  const renamingOver = () => {
+  const renamingOver = (at: 'midWrite' | 'midTx' | 'midOpen' = 'midWrite') => {
     const incoming = folder.path('incoming.sbd');
     const seen: { renamed: boolean; error: NodeJS.ErrnoException | null } = { renamed: false, error: null };
     const driver = nodeDriverFor({
       id: 'studio',
       name: 'Studio iMac',
-      midWrite: (path) => {
+      [at]: (path: string) => {
         if (!existsSync(incoming)) return;
         try {
           renameSync(incoming, path);
@@ -198,6 +199,117 @@ describe('the file’s identity after every write', () => {
     await file.close();
     expect(seen.renamed).toBe(false);
     expect(await keysAt(path)).toEqual(['k1', 'k2', 'k3']);
+  });
+
+  it('opens the file that is at the path when a sync replaces it while opening', async () => {
+    const path = folder.path('Bey County.sbd');
+    const made = await laptop.create(path);
+    await migrate(made, { isNew: true });
+    await made.close();
+    const { driver, seen, arrive } = renamingOver('midOpen');
+    await arrive();
+
+    // Between SQLite's open and the identity: the open notices, and opens the newer file instead.
+    const file = await driver.open(path);
+    await file.tx([insert('k1')]);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1']);
+    if (process.platform === 'win32') {
+      // Windows can't rename over the file SQLite has just opened, so the one file there is opens.
+      expect(seen.renamed).toBe(false);
+      expect(seen.error?.code).toMatch(/^(EPERM|EBUSY|EACCES)$/);
+      return;
+    }
+    expect(seen.renamed).toBe(true);
+
+    // Replaced again at every try: the open is refused rather than hand out a connection to an orphan.
+    const template = folder.path('template.sbd');
+    copyFileSync(path, template);
+    let renames = 0;
+    const replacing = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      midOpen: (at) => {
+        copyFileSync(template, folder.path('incoming.sbd'));
+        renameSync(folder.path('incoming.sbd'), at);
+        renames += 1;
+      },
+    });
+    await expect(replacing.open(path)).rejects.toThrow(CHANGED_ON_DISK);
+    expect(renames).toBe(2);
+  });
+
+  it('refuses a write whose file a sync replaced after its journal opened, and every write after it', async () => {
+    const path = folder.path('Bey County.sbd');
+    const { driver, seen, arrive } = renamingOver('midTx');
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    await arrive();
+
+    // Between two statements, so SQLite's own check before the journal is behind the write.
+    const write = file.tx([insert('k2'), insert('k3')]);
+    if (process.platform === 'win32') {
+      await write;
+      expect(seen.renamed).toBe(false);
+      expect(seen.error?.code).toMatch(/^(EPERM|EBUSY|EACCES)$/);
+      await file.close();
+      expect(await keysAt(path)).toEqual(['k1', 'k2', 'k3']);
+      return;
+    }
+    await expect(write).rejects.toThrow(CHANGED_ON_DISK);
+    expect(seen.renamed).toBe(true);
+    // The newer file at the path is untouched, and nothing more goes into the old one.
+    expect(await keysAt(path)).toEqual([]);
+    await expect(file.tx([insert('k4')])).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    expect(await keysAt(path)).toEqual([]);
+  });
+
+  it('refuses a write once another program has written the file in place, and every write after it', async () => {
+    const path = folder.path('Pilot.sbd');
+    let another = false;
+    // After the check of size, time and identity, so only SQLite's data_version can tell.
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      midWrite: (at) => {
+        if (!another) return;
+        another = false;
+        const other = new DatabaseSync(at);
+        other.prepare("UPDATE meta SET value = 'w' WHERE key = 'k1'").run();
+        other.close();
+      },
+    });
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    await file.compact();
+    await file.tx([insert('k2')]);
+
+    another = true;
+    await expect(file.tx([insert('k3')])).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.tx([insert('k4')])).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.compact()).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1', 'k2']);
+  });
+
+  it('leaves the lock of the handle the page reopens with alone, once its own file was replaced', async () => {
+    const path = folder.path('Bey County.sbd');
+    const first = await studio.create(path);
+    await migrate(first, { isNew: true });
+    // Something else rewrites the file (on every system; a sync's rename over it does the same on a Mac).
+    appendFileSync(path, Buffer.alloc(4096));
+    await expect(first.tx([insert('k1')])).rejects.toThrow(CHANGED_ON_DISK);
+
+    // The page reopens the file with a new handle, which takes the lock, while the old one is still open.
+    const second = await laptop.open(path);
+    await first.refreshLock();
+    await first.close();
+    expect(JSON.parse(readFileSync(lockFile('Bey County.sbd'), 'utf8'))).toMatchObject({ machine: 'laptop' });
+    await second.close();
+    expect(existsSync(lockFile('Bey County.sbd'))).toBe(false);
   });
 });
 
