@@ -380,11 +380,22 @@ windowSun's place, OSV-Scanner); (6) the web page export. Checkpoints the sessio
   Linux 704 passed and Mac WebKit 701, nothing failed or flaky; the Mac installer red only at the launch check's
   `accents` (GitHub's canvas-less Mac, the known cause, in code #271 doesn't touch), merged past it by the rule. `v2`
   equals dec06-a's tree plus #278's docs.
-- **Built:** the tile accent (`feat/tile-accent`, 1bb6451, three rounds, reviewed with nothing high or medium; round 4
-  for the lows and the pictures, `private/briefs/tile-accent-4.md`); 12 `visual.spec.ts` screenshots change for its one reason; it waits for Kevin's pictures.
-- **Building:** #279 file identity after a write (`fix/file-identity`): round 1 had both break-it reviews (nothing
-  high; four mediums); round 2 building (`private/briefs/file-identity-2.md`). Next: its words and a rescue copy in a
-  PR of their own (`file-swapped-words.md`), then the lock per file (`file-locks.md`, with the reviews' notes).
+- **Merged on `checkpoint/launch-dec06-1`** (run 47652250998, both installers green): #284, the launch check's canvas
+  verdict. Steps now window, loaded, page, policy-watch, pdf-text, worker-policy, no-violation, accents,
+  no-violation-after (codes 11–19, 31–39; passed-but-not-quit 40). GitHub's Mac printed `launch check: canvas: can't be
+  checked on this machine` (Mac runs that couldn't read a canvas so far: 1, this one).
+- **Open, waiting for Kevin:** #281 the tile accent (all four rounds, all 60 screenshots for its one reason, the 20
+  Settings ones also with 7.6's AI assistant tab; checks green; his pictures). #279 file identity (rounds 1 to 5 at
+  9e9b1c9, four break-it reviews, nothing above low open; merges cleanly with v2; checks green): he reads it on GitHub.
+- **Open, merge on the next checkpoint:** #282 (windowSun's tests in Chicago), #283 (the call sheet's "Times in" zone:
+  first typed zone, else first from a pin, else this computer's; fingerprint recipe 1 reads the first zone itself so
+  its output is unchanged).
+- **Building:** `fix/file-swapped-words` from #279 at 9e9b1c9 (`private/briefs/file-swapped-words.md`). Then the lock
+  per file (`file-locks.md`), then Phase 7 from 7.7; small ones left: the stall-timer tests on a test clock,
+  OSV-Scanner, the three approved props (SBD_FORMAT.md first).
+- **For Kevin's report:** Fort Tryon Park's coordinates are also the app's own coordinate-paste example (en, es), the
+  mcp fixtures, about 13 other tests and docs; only windowSun's were in his ask. Probe for the alpha: Google Drive for
+  desktop's streaming drive (`fsutil fsinfo volumeinfo G:`, and whether a file's id survives an upload).
 - **Follow-up:** `src/core/model/settingsPreset.test.ts` walks `mcp/`, git-ignored `mcp/dist/server.js` included, so a
   local MCP build fails it on this PC (never in CI); the walk should skip build output.
 
