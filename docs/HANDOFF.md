@@ -10,11 +10,9 @@ What only Kevin can do or answer, one line each, with what it unblocks. Nothing 
 Kevin's Nov 21 morning note (`private/NOV21_NOTE.md`, complete) answered the morning report and set the day's work:
 the small ones, then Phase 7 from 7.0. Still his:
 
-- **#271 round 6, medium 1** (a full non-Latin frame edit with gear is refused past 256 KB): (a) refuse in the server's
-  words and document it (recommended), (b) raise the reader's per-suggestion 256 KB (format change), or (c) lower gear
-  lists' 2,000. Unblocks: round 7.
-- **#271 round 6, medium 2**: accept the changed assertion (a stored gear list's non-id entry left out of `before` and
-  written, no longer refused)? Recommended: yes. Unblocks: round 7.
+- **Confirm or overturn #271's two answers, taken overnight Dec 5 on his recommendations** ("continue the build"):
+  medium 1 as (a), a full frame edit with gear past 256 KB refused in the server's own words, no format change; medium 2
+  accepted (round 6's changed gear-list assertion stands). Unblocks: merging #271.
 - **The tile accent: option 1 (by kind) or option 2 (by section)**, in `private/pictures/TILE_ACCENT_OPTIONS.md`.
   Unblocks: the tile accent.
 - **The Rust file-locks brief** (`private/briefs/rust-file-locks.md`): he is reading it, no build. Unblocks: the build.
@@ -26,8 +24,8 @@ the small ones, then Phase 7 from 7.0. Still his:
   installer job only (the one given `--accents-by-page-ok`), a run where both reads fail at the canvas is "can't be
   checked on this machine", said in the log and not red; Windows and a real Mac stay strict. Until he answers, PRs that
   touch nothing the step runs merge past it (nov21-g did). Unblocks: green Mac installer jobs.
-- **A full checkpoint by name** (Nov 21's `nov21-e` to `-j` are used). Unblocks: #271 (7.6, rounds 5 and 6 untested by
-  a checkpoint; best after round 7).
+- **A full checkpoint by name** (Nov 21's `nov21-e` to `-j` are used; for example `dec06-a`). Unblocks: #271 (7.6,
+  rounds 5 to 10 untested by a checkpoint; reviewed clean after round 9).
 - **The assistant reading contact details**: decision 14's switch needs a project prop he hasn't approved (recommended:
   `assistant_contact_details: true` on the project, absent = off). Unblocks: the switch in Settings → AI assistant.
 - **His rule on departments' files**: storing a department's "the assistant may not read" needs a format addition
@@ -384,7 +382,33 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 6: back on the PC; #271's round 6 reviewed, two mediums wait for Kevin)
+### Next session: start here (Dec 6, night: #271 rounds 7 to 10 built and reviewed; it waits for a checkpoint)
+
+**Kevin said "continue the build" and went to bed (Dec 5, night)**, so the session took his two recommendations for
+round 6's mediums (in "Only Kevin" to confirm). #275 (the Dec 6 note below) merged into `v2` on a read.
+
+**#271 (7.6, branch `feat/7.6-mcp-propose`, at 0f2cb73, pushed):** four more rounds, briefs
+`private/briefs/7.6-mcp-propose-7.md` to `-10.md`; the first builder run recorded claude-opus-5-5.
+- Round 7 (71b5f72): medium 1 as (a), the probe as a test; lows 3 to 5 and the test gaps. Its review found a medium:
+  `checkRoom`'s shared read budget, charged with server files' real sizes, still let a stored value decide whether a later
+  file was read (an oracle needing brought-in files in the folder), and called ten small files "50 MB".
+- Round 8 (b9e3f07): two budgets; a server-named file is always read and counted at its reserve. Its review found a
+  medium the builder made: the name filter lost its backslash (`/.sbdchanges$/i`) through a scripted edit.
+- Round 9 (a6cdb86): the backslash back; reserve sizes cached per bound; a file of more than 2,000 entries counts at
+  5 MB unwalked. **Reviewed: nothing high or medium.**
+- Round 10 (0f2cb73): its three lows (`/^.+\.sbdchanges$/i` as Rust's `Path::extension()`, a walked file capped at 5 MB,
+  a docs word); read by the session, not reviewed again.
+- Changed assertions, each covered by a brief or following from it: round 5's straddle test now expects the gear words;
+  round 7's `TOO_LARGE` quote; round 7's 5 MB test renamed with its dead setup dropped (assertions unchanged).
+- Checks: mcp 110 of 110 in the local zone and in UTC (round 10); root tsc, eslint, build, Vitest 1,933 passed and 4
+  skipped, the six end-to-end specs 19 of 19 (round 9). No test failed or was flaky in any run.
+- Lesson: builders' scripted edits (sed, node scripts) silently drop a regex's backslash; briefs touching a regex say
+  "Edit tool only, quote the line".
+
+**Next:** Kevin's full checkpoint by name, then merge #271 on it and its own checks (read them: checkpoints run no unit
+tests). Then 7.7 (the script kept and the breakdown).
+
+### Earlier: start here (Dec 6: back on the PC; #271's round 6 reviewed, two mediums wait for Kevin)
 
 **Nothing new is merged since Nov 23.** `v2` is at #274 plus this note. Open: only #271 (7.6, branch
 `feat/7.6-mcp-propose` at 3f0be5f, v2 merged in). Its own checks are green (Checks (Linux), Advisories); locally under
