@@ -5,7 +5,7 @@ import { keepBrowserMenuOut } from './menuKey';
 
 // A button that opens a panel of commands: the Layout menu, the project menu and the project switcher. It's a
 // disclosure (aria-expanded on the button), not an ARIA menu, so Tab moves through the commands as through any
-// buttons. Escape or a press outside closes it, and focus goes back to the button.
+// buttons. Escape or a press outside closes it, and focus goes back to the button; a press outside does nothing else.
 
 interface MenuProps {
   /** The button's content. Its text is the button's name. */
@@ -19,8 +19,9 @@ interface MenuProps {
   className?: string;
   panelClassName?: string;
   /**
-   * Placed in window coordinates under the button, for a menu inside a box that clips (a tile's title bar): anything
-   * that moves the button (a scroll, a resize) closes it, as a colour panel's does.
+   * For a menu inside a box that scrolls or resizes with the window (a tile's title bar): every panel is placed in
+   * window coordinates under its button, and anything that moves this one's button (a scroll, a resize) closes it, as a
+   * colour panel's does.
    */
   floating?: boolean;
   /** The commands. `close` shuts the panel and returns focus to the button; call it from event handlers. */
@@ -29,7 +30,7 @@ interface MenuProps {
 
 export function Menu({ label, align = 'left', buttonClassName, buttonTitle, className, panelClassName, floating = false, children }: MenuProps) {
   const [open, setOpen] = useState(false);
-  // Where a floating panel sits, worked out from the button as it opens.
+  // Where the panel sits, worked out from the button as it opens.
   const [place, setPlace] = useState<CSSProperties | undefined>(undefined);
   const panelId = useId();
   const triggerId = useId();
@@ -50,9 +51,6 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
       panel?.querySelector<HTMLElement>('button:not(:disabled)') ??
       panel
     )?.focus();
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
     const onKeyDown = (event: KeyboardEvent) => {
       // Escape in a window of the app's (Export, opened from the menu with ⌘E) is that window's.
       if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('dialog[open]'))) return;
@@ -68,7 +66,6 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
     const onMoved = () => {
       setOpen(false);
     };
-    window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focusin', onFocusIn);
     if (floating) {
@@ -76,7 +73,6 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
       window.addEventListener('resize', onMoved);
     }
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('scroll', onMoved, true);
@@ -100,20 +96,38 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
         aria-expanded={open}
         aria-controls={panelId}
         onClick={(event) => {
-          if (floating) {
-            const box = event.currentTarget.getBoundingClientRect();
-            setPlace(
-              align === 'right'
-                ? { position: 'fixed', top: box.bottom, right: Math.max(0, window.innerWidth - box.right) }
-                : { position: 'fixed', top: box.bottom, left: Math.max(0, box.left) },
-            );
-          }
+          const box = event.currentTarget.getBoundingClientRect();
+          setPlace(
+            align === 'right'
+              ? { position: 'fixed', top: box.bottom, right: Math.max(0, window.innerWidth - box.right) }
+              : { position: 'fixed', top: box.bottom, left: Math.max(0, box.left) },
+          );
           setOpen((value) => !value);
         }}
-        className={buttonClassName}
+        // Above the layer while open, so a press on it closes the menu as a menu bar's title does.
+        className={cx(buttonClassName, open && 'relative z-50')}
       >
         {label}
       </button>
+      {open && (
+        // As a desktop app's menus do: while the panel is open, a clear layer lies over the whole window under it, so
+        // a press outside the panel only closes the menu and never also acts on what is beneath, and nothing beneath
+        // is a target (axe's target-size once caught a tile's button half under a panel). Hidden from assistive tech
+        // and never focused: the keyboard closes the menu with Escape or by leaving it.
+        <div
+          aria-hidden="true"
+          data-menu-layer=""
+          className="fixed inset-0 z-[49]"
+          onPointerDown={(event) => {
+            // No focus moves to the window on the way (it goes back to the button), and nothing the menu sits in (a
+            // tile's title bar that drags, a canvas) takes the press as its own.
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }}
+          onContextMenu={keepBrowserMenuOut}
+        />
+      )}
       {open && (
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- only keeps the browser's menu out; the commands are the controls
         <div
@@ -122,7 +136,9 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
           tabIndex={-1}
           // The menu key on a focused command opens no browser menu over the app's.
           onContextMenu={keepBrowserMenuOut}
-          style={floating ? place : undefined}
+          // In window coordinates, as the layer is: it lies over the layer, which takes every press around it (and
+          // axe weighs a target against what overlaps it only within one kind, fixed or not).
+          style={place}
           className={cx(
             // Never past the status bar: a long list (Open tile) scrolls rather than covering its controls.
             'absolute top-full z-50 max-h-[calc(100dvh_-_var(--sb-topbar)_-_var(--sb-statusbar)_-_8px)] w-64 overflow-y-auto',
