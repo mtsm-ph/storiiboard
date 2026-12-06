@@ -376,12 +376,15 @@ windowSun's place, OSV-Scanner); (6) the web page export. Checkpoints the sessio
 - **Merged:** #277 (cross-spawn's three Windows advisories let through until Dec 15, Kevin's word;
   `mcp/test/noProcess.test.ts` fails if the server ever reaches `node:child_process`, cross-spawn or the SDK's
   `client/`). On or after Dec 13: cross-spawn 7.1.2 in both lockfiles, the entries removed.
-- **Running:** `checkpoint/dec06-a` = `v2` + #271 (db36fe4, v2 merged into #271). Merge #271 on it, with its own
-  checks read (checkpoints run no unit tests).
-- **Built:** the tile accent (`feat/tile-accent`, 4ae20c7, two rounds; briefs `private/briefs/tile-accent*.md`), in
-  review; 12 `visual.spec.ts` screenshots change for its one reason; it waits for Kevin's pictures.
-- **Building:** file identity after a write (`fix/file-identity`, `private/briefs/file-identity.md`); then the lock per
-  file (`private/briefs/file-locks.md`). Each gets two break-it reviews.
+- **Merged on `checkpoint/dec06-a`** (run 47637776480): #271 (7.6) and its own checks (Checks (Linux), Advisories).
+  Linux 704 passed and Mac WebKit 701, nothing failed or flaky; the Mac installer red only at the launch check's
+  `accents` (GitHub's canvas-less Mac, the known cause, in code #271 doesn't touch), merged past it by the rule. `v2`
+  equals dec06-a's tree plus #278's docs.
+- **Built:** the tile accent (`feat/tile-accent`, 1bb6451, three rounds, reviewed with nothing high or medium; round 4
+  for the lows and the pictures, `private/briefs/tile-accent-4.md`); 12 `visual.spec.ts` screenshots change for its one reason; it waits for Kevin's pictures.
+- **Building:** #279 file identity after a write (`fix/file-identity`): round 1 had both break-it reviews (nothing
+  high; four mediums); round 2 building (`private/briefs/file-identity-2.md`). Next: its words and a rescue copy in a
+  PR of their own (`file-swapped-words.md`), then the lock per file (`file-locks.md`, with the reviews' notes).
 - **Follow-up:** `src/core/model/settingsPreset.test.ts` walks `mcp/`, git-ignored `mcp/dist/server.js` included, so a
   local MCP build fails it on this PC (never in CI); the walk should skip build output.
 
