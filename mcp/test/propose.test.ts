@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ASSISTANT_TOOLS } from '../../src/core/model/assistantTools';
 import type { SbdRecord } from '../../src/core/model/record';
 import { readSuggestion, reviewSuggestion } from '../../src/core/model/suggestion';
@@ -27,6 +27,7 @@ import {
   suggestShotChanges,
   suggestTrash,
   SUGGESTION_TOO_LARGE,
+  SUGGESTION_TOO_LARGE_GEAR,
   TOO_LARGE,
   waitingAtReserve,
   type Proposal,
@@ -39,6 +40,20 @@ import { CONTACTS, IDS, writeHarborLights } from './fixture';
 // each call one new change file in the project's own Suggestions folder, which 7.1's reader accepts byte for byte and
 // whose suggestions 7.0's reader reads unflagged; a refused value writing nothing at all; the folder made with its
 // marker and nothing else; another project's folder refused; and nothing else beside the project ever changed.
+
+// Round 8: a file can be made one the room check can't read (its name in UNREADABLE), as a volume or a permission might;
+// every other open is the real one.
+const { UNREADABLE } = vi.hoisted(() => ({ UNREADABLE: new Set<string>() }));
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    openSync: (...args: Parameters<typeof fs.openSync>) => {
+      if (UNREADABLE.has(basename(String(args[0])))) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return fs.openSync(...args);
+    },
+  };
+});
 
 const mcp = join(import.meta.dirname, '..');
 const out = join(mcp, '..', 'test-results', '7.6', 'dist-test');
@@ -1036,7 +1051,7 @@ describe('the propose tools, round 5', () => {
     expect(realSize(second, action)).toBe(MAX_SUGGESTION_BYTES + 1);
     // Counted at the reserves, both are past it, in the same words.
     const one = answerOf(first, proposalOf(first, action));
-    expect(one).toBe(`Nothing was written. SC 12 · 12B: ${SUGGESTION_TOO_LARGE}`);
+    expect(one).toBe(`Nothing was written. SC 12 · 12B: ${SUGGESTION_TOO_LARGE_GEAR}`);
     expect(answerOf(second, proposalOf(second, action))).toBe(one);
   });
 
@@ -1058,9 +1073,9 @@ describe('the propose tools, round 5', () => {
     const data = await readProject(original);
     const context = { data, client: CLIENT };
     const text = { title: '漢'.repeat(200), action: '漢'.repeat(10_000), dialogue: '漢'.repeat(10_000) };
-    const words = `Nothing was written. SC 12 · 12B: ${SUGGESTION_TOO_LARGE}`;
-    expect(SUGGESTION_TOO_LARGE).toBe(
-      'counted with room for what the item already holds, this change is more than one suggestion carries (256 KB): send a gear list in a change of its own, and split long fields over two changes.',
+    const words = `Nothing was written. SC 12 · 12B: ${SUGGESTION_TOO_LARGE_GEAR}`;
+    expect(SUGGESTION_TOO_LARGE_GEAR).toBe(
+      'counted with room for any value it replaces, this change is more than one suggestion carries (256 KB): send a gear list in a change of its own, and split long fields over two changes.',
     );
     // With gear: the gear list's reserve (2,000 ids) and the texts' take it past 256 KB, so refused, the frame named.
     expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { ...text, gear: [IDS.body] } }] }))).toBe(words);
@@ -1074,6 +1089,22 @@ describe('the propose tools, round 5', () => {
     // Split: the texts in one change and the gear in another, in one call or in two, each written.
     expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: text }, { frame: '12B', fields: { gear: [IDS.body] } }] }))).toBe('written');
     expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { gear: [IDS.body] } }] }))).toBe('written');
+  });
+
+  it('names a change past 256 KB at its reserve that carries no gear list without the gear advice (round 8)', async () => {
+    const data = await readProject(original);
+    const person = data.records[IDS.robin] as SbdRecord;
+    // 200 people on day 1, each given all three times: with both notes at their full length, past 256 KB at the reserve.
+    const people = Array.from({ length: 200 }, (_, i) => `70000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const records: Record<string, SbdRecord> = Object.fromEntries(
+      people.map((id, i): [string, SbdRecord] => [id, { ...person, id, sortKey: `p${String(i).padStart(3, '0')}`, props: { name: `Extra ${String(i)}` } }]),
+    );
+    const context = withRecords(data, { ...records, ...changedProps(data, IDS.day1, { people_ids: [IDS.robin, IDS.sam, ...people] }) });
+    const times = Object.fromEntries(people.map((id) => [id, { call: '06:00', hmu_ready: '06:30', on_set: '07:00' }]));
+    const proposal = suggestCallSheetNotes(context, { day: '1', notes: WORST.repeat(10_000), safety_notes: WORST.repeat(10_000), person_times: times });
+    expect(proposal.suggestions[0]?.data.props).not.toHaveProperty('gear_ids');
+    expect(SUGGESTION_TOO_LARGE).toBe('counted with room for any value it replaces, this change is more than one suggestion carries (256 KB): split long fields over two changes.');
+    expect(answerOf(context, proposal)).toBe(`Nothing was written. Call sheet, Day 1 · Wed, Nov 18: ${SUGGESTION_TOO_LARGE}`);
   });
 
   it('refuses a stored value past its own bound in fixed words, whatever was sent', async () => {
@@ -1306,17 +1337,23 @@ describe('the propose tools, round 7', () => {
     const sizes = [
       { name: 'H', time: '2026-11-21' },
       { name: 'Harbor Lights at the long pier, night unit', time: '2026-11-21T10:00:00.000Z' },
-    ].map(({ name, time }) => {
+      // Round 8: a time of 25 to 40 characters, as an edited file holds (put in the written file: 7.0's reader reads no
+      // such time as the record's), counted the same.
+      { name: 'Harbor Lights', time: '2026-11-21T10:00:00.000Z', edited: '2026-11-21T10:00:00.000+00:00 (edited)' },
+    ].map(({ name, time, edited }: { name: string; time: string; edited?: string }) => {
       const context: Context = { data: { ...data, name, records: { ...data.records, [IDS.shotB]: { ...shot, updatedAt: time } } }, client: CLIENT };
       const change = suggestShotChanges(context, { changes: [{ frame: '12B', fields: { action: 'Closer.' } }] });
       const trash = suggestTrash(context, { items: [{ frame: '12B' }] });
       const checked = checkedChangeFile(context, { suggestions: [...change.suggestions, ...trash.suggestions], lines: [...change.lines, ...trash.lines] });
-      return { real: checked.bytes.byteLength, counted: waitingAtReserve(checked.bytes), reserve: checked.reserveBytes };
+      const bytes = edited === undefined ? checked.bytes : new TextEncoder().encode(new TextDecoder().decode(checked.bytes).replaceAll(JSON.stringify(time), JSON.stringify(edited)));
+      return { real: bytes.byteLength, counted: waitingAtReserve(bytes), reserve: checked.reserveBytes };
     });
-    const [short, long] = sizes;
-    if (!short || !long) throw new Error('no sizes');
+    const [short, long, edited] = sizes;
+    if (!short || !long || !edited) throw new Error('no sizes');
     expect(long.real).toBeGreaterThan(short.real);
     expect(long.counted).toBe(short.counted);
+    expect(edited.real).toBeGreaterThan(short.real);
+    expect(edited.counted).toBe(short.counted);
     expect(short.counted).toBeLessThanOrEqual(short.reserve);
   });
 
@@ -1327,6 +1364,7 @@ describe('the propose tools, round 7', () => {
     mkdirSync(suggestionsDir);
     writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
     // Ten files of other names, 5 MB each and already brought in: read, so the 50 MB read budget is spent, and not counted.
+    // Round 8: a server-named file is read whatever that budget holds, so the case this proves is one that can't be read.
     const broughtIn = new Set<string>();
     for (let i = 0; i < 10; i += 1) {
       const id = crypto.randomUUID();
@@ -1346,6 +1384,7 @@ describe('the propose tools, round 7', () => {
     const folder = suggestionsFolder(path, data.projectId, data.name);
     const answers = files.map((file) => {
       writeFileSync(join(suggestionsDir, file.name), file.bytes);
+      UNREADABLE.add(file.name);
       const at = (adding: number) => {
         try {
           checkRoom(folder, broughtIn, adding, waitingAtReserve);
@@ -1355,12 +1394,89 @@ describe('the propose tools, round 7', () => {
         }
       };
       const answer = [at(MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES), at(MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES + 1)];
+      UNREADABLE.delete(file.name);
       unlinkSync(join(suggestionsDir, file.name));
       return answer;
     });
     // Counted at 5 MB in both: room for the new file up to the last byte, none past it.
     expect(answers[0]).toEqual(['room', `50 MB of change files are waiting in ${SUGGESTIONS}: bring them in (Bring in, in the status line) or move some out of the folder.`]);
     expect(answers[1]).toEqual(answers[0]);
+  });
+
+  it('reads a waiting file the server wrote whatever other files the read budget took, so stored values decide nothing (round 8)', async () => {
+    const { dir, path } = freshProject();
+    const data = await readProject(path);
+    const suggestionsDir = join(dir, SUGGESTIONS);
+    mkdirSync(suggestionsDir);
+    writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
+    // Files of other names, already brought in and sorting first, 50 MiB less 200 KiB in all: read, and not counted.
+    const broughtIn = new Set<string>();
+    const each = (MAX_FOLDER_BYTES - 200 * 1024) / 10;
+    expect(each).toBeLessThanOrEqual(MAX_CHANGE_FILE_BYTES);
+    for (let i = 0; i < 10; i += 1) {
+      const id = crypto.randomUUID();
+      broughtIn.add(id);
+      const bytes = Buffer.alloc(each, ' ');
+      bytes.write(JSON.stringify({ id }));
+      writeFileSync(join(suggestionsDir, `0 elsewhere ${String(i).padStart(2, '0')}.sbdchanges`), bytes);
+    }
+    /** A server file under a name of the server's shape, at a time that sets its place in name order. */
+    const named = (file: { id: string; name: string }, time: string) => `${time} ${CLIENT} ${file.id.slice(0, 8)}.sbdchanges`;
+    const folder = suggestionsFolder(path, data.projectId, data.name);
+    const answers = ['x', 'x'.repeat(10_000)].map((stored) => {
+      // A: 20 changes to 12B's action, its stored action in every before; B: a small proposal, a later name.
+      const context = withRecords(data, changedProps(data, IDS.shotB, { action: stored }));
+      const a = checkedChangeFile(context, suggestShotChanges(context, { changes: Array.from({ length: 20 }, (_, i) => ({ frame: '12B', fields: { action: `Closer ${String(i)}.` } })) }));
+      const b = checkedChangeFile(context, suggestTrash(context, { items: [{ frame: '12A' }] }));
+      const names = [named(a, '2026-01-01 00-00-00Z'), named(b, '2026-01-02 00-00-00Z')];
+      writeFileSync(join(suggestionsDir, names[0] ?? ''), a.bytes);
+      writeFileSync(join(suggestionsDir, names[1] ?? ''), b.bytes);
+      const adding = MAX_FOLDER_BYTES - waitingAtReserve(a.bytes) - waitingAtReserve(b.bytes);
+      const at = (bytes: number) => {
+        try {
+          checkRoom(folder, broughtIn, bytes, waitingAtReserve);
+          return 'room';
+        } catch (error) {
+          return (error as Error).message;
+        }
+      };
+      const answer = { real: a.bytes.byteLength, adding, said: [at(adding), at(adding + 1)] };
+      for (const name of names) unlinkSync(join(suggestionsDir, name));
+      return answer;
+    });
+    const [few, many] = answers;
+    if (!few || !many) throw new Error('no answers');
+    // The stored action takes A past the 200 KiB the other files left; counted alike all the same.
+    expect(few.real).toBeLessThan(200 * 1024);
+    expect(many.real).toBeGreaterThan(200 * 1024);
+    expect(many.adding).toBe(few.adding);
+    expect(few.said).toEqual(['room', `50 MB of change files are waiting in ${SUGGESTIONS}: bring them in (Bring in, in the status line) or move some out of the folder.`]);
+    expect(many.said).toEqual(few.said);
+  });
+
+  it('finds room beside ten small waiting files the server wrote after 50 MB of other files (round 8)', async () => {
+    const { dir, path } = freshProject();
+    const data = await readProject(path);
+    const context = { data, client: CLIENT };
+    const suggestionsDir = join(dir, SUGGESTIONS);
+    mkdirSync(suggestionsDir);
+    writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
+    const broughtIn = new Set<string>();
+    for (let i = 0; i < 10; i += 1) {
+      const id = crypto.randomUUID();
+      broughtIn.add(id);
+      const bytes = Buffer.alloc(MAX_CHANGE_FILE_BYTES, ' ');
+      bytes.write(JSON.stringify({ id }));
+      writeFileSync(join(suggestionsDir, `0 elsewhere ${String(i).padStart(2, '0')}.sbdchanges`), bytes);
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const file = checkedChangeFile(context, suggestTrash(context, { items: [{ frame: '12B' }] }));
+      writeFileSync(join(suggestionsDir, file.name), file.bytes);
+    }
+    const folder = suggestionsFolder(path, data.projectId, data.name);
+    expect(() => {
+      checkRoom(folder, broughtIn, 1024 * 1024, waitingAtReserve);
+    }).not.toThrow();
   });
 
   it('still skips a file the server wrote that is already brought in', async () => {

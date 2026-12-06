@@ -376,36 +376,45 @@ export interface RoomFolder extends CheckedFolder {
  * for one file, and at most the folder's byte budget read in all), against the ids the project's log names
  * (`broughtIn`). A file that can't be read counts as waiting.
  *
- * Round 6: a waiting file of a name the server wrote is read too (within the same budget) and counted by `atReserve`
- * (propose.ts' waitingAtReserve: each `before` value at its reserve), so its count holds what was sent then, never the
- * stored values; any other file counts at its real size. Round 7: a file of a name the server wrote that isn't read
- * (past the budget, or unreadable) counts at MAX_CHANGE_FILE_BYTES, the most one change file can be, whatever it holds.
+ * Round 6: a waiting file of a name the server wrote is read too and counted by `atReserve` (propose.ts'
+ * waitingAtReserve: each `before` value at its reserve), so its count holds what was sent then, never the stored values;
+ * any other file counts at its real size.
+ *
+ * Round 8: two kinds, kept apart so no stored value can decide what else is read. Other-named files share the read
+ * budget (MAX_FOLDER_BYTES), charged only with their own real sizes. A server-named file not brought in is always read,
+ * with no budget check, and counts at the larger of its real size and `atReserve`; only one that can't be read counts
+ * at MAX_CHANGE_FILE_BYTES, the most one change file can be (round 7). Reading stays bounded all the same: each one read
+ * adds at least its real size to `bytes`, and the loop stops once `full()`.
  */
 export function checkRoom(folder: RoomFolder, broughtIn: ReadonlySet<string>, adding: number, atReserve: (bytes: Uint8Array) => number = (b) => b.byteLength): void {
   const prefixes = new Set([...broughtIn].map((id) => id.slice(0, 8).toLowerCase()));
   let files = 1;
   let bytes = adding;
-  let readBytes = 0;
+  // Spent only by other-named files' real sizes (round 8).
+  let otherReadBytes = 0;
   const full = () => files > MAX_FOLDER_FILES || bytes > MAX_FOLDER_BYTES;
   // In name order on every system (round 7), so which files the read budget reaches never turns on the file system's.
   for (const name of readdirSync(folder.path).sort()) {
-    if (!/\.sbdchanges$/i.test(name)) continue;
+    if (!/.sbdchanges$/i.test(name)) continue;
     const path = join(folder.path, name);
     try {
       const stat = lstatSync(path);
       if (!stat.isFile()) continue;
       const hex = SERVER_NAME.exec(name)?.[1];
       if (hex !== undefined && prefixes.has(hex)) continue;
-      // Round 7: a file of a name the server wrote that isn't read (the budget spent, or it can't be) counts at the most
-      // one change file can be, never at its real size, which holds the stored `before` values.
-      let counted = hex === undefined ? stat.size : Math.max(stat.size, MAX_CHANGE_FILE_BYTES);
-      if (readBytes + stat.size <= MAX_FOLDER_BYTES) {
-        readBytes += stat.size;
-        const content = fileBytes(path, stat.size);
-        if (hex === undefined) {
+      let counted: number;
+      if (hex === undefined) {
+        counted = stat.size;
+        if (otherReadBytes + stat.size <= MAX_FOLDER_BYTES) {
+          otherReadBytes += stat.size;
+          const content = fileBytes(path, stat.size);
           const id = content === null ? null : fileId(content);
           if (id !== null && broughtIn.has(id)) continue;
-        } else if (content !== null) counted = Math.max(stat.size, atReserve(content));
+        }
+      } else {
+        // Round 8: read whatever else was read; unreadable, it counts at the most one change file can be.
+        const content = fileBytes(path, stat.size);
+        counted = content === null ? Math.max(stat.size, MAX_CHANGE_FILE_BYTES) : Math.max(stat.size, atReserve(content));
       }
       files += 1;
       bytes += counted;

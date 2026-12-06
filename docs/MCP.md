@@ -160,7 +160,9 @@ existing file.
   frame's text fields at their full length (title, action and dialogue) can't carry a gear list in the same change
   (round 7): room is kept for what the frame already holds (a gear list at 2,000 ids, each text at its stored bound), and
   that passes one suggestion's 256 KB; the call is refused naming the frame, saying to send the gear list in a change of
-  its own. Then every suggestion is read by the
+  its own (round 8: only when the change carries a gear list; otherwise only to split long fields over two changes).
+  A change split in two as the words advise shows the second as *changed since* once the first is applied (its record's
+  time has moved on); Apply stays open. Then every suggestion is read by the
   app's own reader (`reviewSuggestion`, 7.0) under the assistant's scope row, beside the others of its file, against
   the project as it is, for its flags alone (round 5: no edit worked out, so the work never depends on whether a value
   equals the stored one): one with a flag (a value its field doesn't take, a focal length outside the lens picked, a frame that can't

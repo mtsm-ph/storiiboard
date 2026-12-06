@@ -60,6 +60,9 @@ import { boardScenes, dayOf, read, sceneByNumber, ToolError, type Read, type Too
 // Round 7: a suggestion past 256 KB at its reserve is refused in the server's own words, named by its label, with what
 // to do (a gear list in a change of its own); waitingAtReserve counts a waiting file's project name and target times at
 // their reserves too, so the room's count depends only on what was sent.
+//
+// Round 8: the 256 KB words give the gear advice only when the change carries a gear list (suggestionTooLarge), and the
+// room check reads every waiting server-named file, keeping the read budget for other-named files alone.
 
 type Obj = { [key: string]: JsonValue };
 
@@ -693,10 +696,20 @@ export const TOO_LARGE =
 /**
  * The 256 KB-a-suggestion refusal in the server's own words (round 7), after the suggestion's label: counted at its
  * reserves (a gear list at 2,000 ids, a text at its stored bound), so a frame's text fields at their full length leave no
- * room for a gear list in the same change. Decided from what was sent and the reserves alone, as before.
+ * room for a gear list in the same change. Decided from what was sent and the reserves alone, as before. Round 8: the
+ * gear advice only when the change sent carries a gear list (SUGGESTION_TOO_LARGE_GEAR), and "any value it replaces",
+ * which reads right for a create (nothing replaced) as for an update.
  */
 export const SUGGESTION_TOO_LARGE =
-  'counted with room for what the item already holds, this change is more than one suggestion carries (256 KB): send a gear list in a change of its own, and split long fields over two changes.';
+  'counted with room for any value it replaces, this change is more than one suggestion carries (256 KB): split long fields over two changes.';
+export const SUGGESTION_TOO_LARGE_GEAR =
+  'counted with room for any value it replaces, this change is more than one suggestion carries (256 KB): send a gear list in a change of its own, and split long fields over two changes.';
+
+/** The 256 KB words for one suggestion (round 8): the gear advice only when what was sent carries `gear_ids`. */
+export const suggestionTooLarge = (suggestion: FileSuggestion | undefined): string => {
+  const props = suggestion?.data.props;
+  return typeof props === 'object' && props !== null && !Array.isArray(props) && Object.hasOwn(props, 'gear_ids') ? SUGGESTION_TOO_LARGE_GEAR : SUGGESTION_TOO_LARGE;
+};
 
 /** How deep a `before` field's value sits in the file as buildChangeFile writes it: file, suggestions, a suggestion, data, before. */
 const BEFORE_DEPTH = 5;
@@ -767,8 +780,9 @@ function reviewed(context: ToolContext, suggestions: readonly FileSuggestion[], 
     const { refusal } = atMost;
     // Round 7: a suggestion past 256 KB at its reserve is named by its label, with what to do, in the server's words.
     if (refusal.kind === 'suggestion_too_large') {
-      const label = suggestions[refusal.position - 1]?.target.label ?? `Suggestion ${String(refusal.position)}`;
-      return { built: counted, problems: [`${label}: ${SUGGESTION_TOO_LARGE}`] };
+      const suggestion = suggestions[refusal.position - 1];
+      const label = suggestion?.target.label ?? `Suggestion ${String(refusal.position)}`;
+      return { built: counted, problems: [`${label}: ${suggestionTooLarge(suggestion)}`] };
     }
     return { built: counted, problems: [refusalWords(refusal)] };
   }
