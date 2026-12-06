@@ -15,10 +15,13 @@
 # --accents-by-page-ok is given, and only GitHub's Mac job gives it: its GPU is virtual, and a worker's canvas there
 # may get no backing. Windows and a real Mac stay strict, so a worker that fails on a real machine is still caught.
 #
-# The same flag lets one more pass through (Kevin, Nov 20 night): "accents ok (this machine can't read a canvas
-# back …)", when the worker and the page both failed at canvas, draw or read, so no canvas there can be read back at
-# all. Without the flag it fails. With it, either pass says a "launch check: warning:" line in the log and, when
-# GITHUB_STEP_SUMMARY is set, in the job's summary too.
+# The same flag lets one more pass through (Kevin, Dec 6): "accents ok (can't be checked on this machine …)", when the
+# page's own reading of the picture failed at canvas, draw or read, whatever the worker's failure was, so no canvas
+# there can be read back at all. Every step that needs no canvas has passed before it (the policy of both worker
+# scripts and a first reading of the violations), and a last reading comes after it. Without the flag it fails. With
+# it, either pass says a "launch check: warning:" line in the log and, when GITHUB_STEP_SUMMARY is set, in the job's
+# summary too; the canvas one also says the fixed line "launch check: canvas: can't be checked on this machine" in
+# both, so each report can count the Mac runs that couldn't read a canvas by searching the job logs for it.
 #
 # The app's step lines, its failure line and its time-limit line end with the time since the check started (Nov 21),
 # for example "launch check: pdf-text ok (at 12.4 s)"; "launch check: passed" has none.
@@ -52,8 +55,11 @@ if [ -z "$app" ]; then
   exit 1
 fi
 # The steps in order, as launch_check.rs's STEPS (a Rust test fails when the two differ): step n failed is 10 + n,
-# the time limit while waiting for step n is 30 + n.
-steps="window loaded page policy-watch pdf-text accents worker-policy no-violation"
+# the time limit while waiting for step n is 30 + n, and every step passed without the app quitting is the code after
+# the last of those (40).
+steps="window loaded page policy-watch pdf-text worker-policy no-violation accents no-violation-after"
+# The line a run that couldn't read a canvas says, always the same, so the job logs can be counted.
+count_line="launch check: canvas: can't be checked on this machine"
 # Longer than the app's own 90 s, so the app's own time limit speaks first.
 wait_limit=150
 
@@ -83,7 +89,7 @@ meaning() {
     printf 'step %s (%s) failed' "$((code - 10))" "$(step_name $((code - 10)))"
   elif [ "$code" -ge 31 ] && [ "$code" -le $((30 + count)) ]; then
     printf 'the time limit ended while waiting for step %s (%s)' "$((code - 30))" "$(step_name $((code - 30)))"
-  elif [ "$code" -eq 39 ]; then
+  elif [ "$code" -eq $((31 + count)) ]; then
     printf 'every step passed but the app had not quit when the time limit ended'
   elif [ "$code" -eq 101 ]; then
     printf 'the app panicked'
@@ -170,15 +176,17 @@ say "exit code $code: $(meaning "$code")"
 if [ "$code" = 0 ] && tr -d '\r' <"$log" | grep -qx 'launch check: passed'; then
   # A pass by the page: its line begins with these words (launchCheck.ts's BY_THE_PAGE; a test checks they match).
   by_page=$(tr -d '\r' <"$log" | grep -a '^launch check: accents ok (by the page' | head -n 1)
-  # Neither the worker nor the page could read a canvas back (launchCheck.ts's NO_CANVAS_READ; a test checks they
-  # match): GitHub's Mac, whose virtual GPU gives no canvas a backing.
-  no_read=$(tr -d '\r' <"$log" | grep -a "^launch check: accents ok (this machine can't read a canvas back" | head -n 1)
+  # The page could read no canvas back, so the accents can't be checked here (launchCheck.ts's CANT_BE_CHECKED; a test
+  # checks they match): GitHub's Mac, whose virtual GPU gives no canvas a backing.
+  no_read=$(tr -d '\r' <"$log" | grep -a "^launch check: accents ok (can't be checked on this machine" | head -n 1)
+  counted=false
   if [ -n "$by_page" ]; then
     found=$by_page
     what='the accents came from the page, not the worker'
   elif [ -n "$no_read" ]; then
     found=$no_read
-    what="neither the worker nor the page could read a canvas back"
+    what="the accents can't be checked on this machine: the page could read no canvas back"
+    counted=true
   else
     exit 0
   fi
@@ -190,9 +198,15 @@ if [ "$code" = 0 ] && tr -d '\r' <"$log" | grep -qx 'launch check: passed'; then
   if [ "$accents_by_page_ok" = true ]; then
     warning="warning: $what, as --accents-by-page-ok allows: $note"
     say "$warning"
+    if [ "$counted" = true ]; then
+      printf '%s\n' "$count_line"
+    fi
     # The job's summary too, so the warning is seen without opening the log.
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       printf 'launch check: %s\n' "$warning" >>"$GITHUB_STEP_SUMMARY"
+      if [ "$counted" = true ]; then
+        printf '%s\n' "$count_line" >>"$GITHUB_STEP_SUMMARY"
+      fi
     fi
     exit 0
   fi

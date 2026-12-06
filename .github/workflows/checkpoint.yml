@@ -296,8 +296,8 @@ jobs:
             app: src-tauri/target/release/bundle/macos/Storiiboard.app/Contents/MacOS/storiiboard
             # GitHub's Mac has a virtual GPU, so a canvas may get no backing there: two passes are allowed on it alone,
             # each with a warning in the log and the job's summary (scripts/launchCheck.sh): the accents read by the
-            # page when the worker's canvas failed, and "this machine can't read a canvas back" when the worker's and
-            # the page's both failed. Windows stays strict.
+            # page when the worker's canvas failed, and "can't be checked on this machine" when the page itself could
+            # read no canvas back (Kevin, Dec 6: the verdict is the page's own read). Windows stays strict.
             launch_flags: --accents-by-page-ok
           - name: Windows
             os: windows-latest

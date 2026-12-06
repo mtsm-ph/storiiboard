@@ -16,6 +16,10 @@ A self-check mode of the real app, switched on only by an environment variable, 
 5. a small built-in PDF's text comes back through the PDF worker;
 6. the accent reader runs.
 
+Since Dec 6 (Kevin) everything that needs no canvas is proven first, on every machine: both worker scripts' policy
+and a first reading of the violations come before the accents, the one step that draws on a canvas, and a last
+reading of the violations comes after it. See "The canvas verdict" below.
+
 Then the app quits by itself with exit code 0. A time limit. On failure it says which step. The mode does nothing
 else and reaches no network.
 
@@ -43,7 +47,8 @@ end-to-end-only ones, which skip that job):
 - Where the time went (Nov 21): each step's line, a failure's and the time limit's end with the time since `run()`
   began, measured in Rust on a clock that never goes backwards (`launch check: pdf-text ok (at 12.4 s)`). A worker
   script's fetch in `worker-policy` that hangs fails that step at 10 s by its file's name (`<file>: no answer in 10 s`),
-  well before the 90 s; the page's limits add up to 77.4 s at worst. A step with no limit of its own (the `page`
+  well before the 90 s; the page's limits add up to 78.7 s at worst (since Dec 6: policy-watch 2.1, pdf-text 25,
+  worker-policy 1 + 10, no-violation 0.3, accents 20 + 10 + 10, no-violation-after 0.3). A step with no limit of its own (the `page`
   step's draw, Rust's `window` and `loaded`) still ends only at the 90 s, though the times now say how long it took.
 
 **It can't prove:**
@@ -76,8 +81,8 @@ end-to-end-only ones, which skip that job):
   read this computer's settings from the webview's storage and ask Rust once for the region (`region_week`, which
   needs no state). Nothing is written. That is the whole of "does nothing else".
 - **The steps, with these names.** The order below is the order of the table and of the codes, not of arrival:
-  reports may come in any order (`loaded` usually arrives after `page`), and the page runs its own six one after
-  another.
+  reports may come in any order (`loaded` usually arrives after `page`), and the page runs its own seven one after
+  another. The order since Dec 6:
 
   | # | Name | Who reports it | It is ok when |
   |---|---|---|---|
@@ -86,13 +91,14 @@ end-to-end-only ones, which skip that job):
   | 3 | `page` | the page | the app's bundle ran, theme-boot.js had set the theme, a stylesheet is loaded and React drew the check's screen into `#root` |
   | 4 | `policy-watch` | the page | an inline script added on purpose did not run and was reported as a violation |
   | 5 | `pdf-text` | the page | `readPdfText` returned the built-in PDF's line |
-  | 6 | `accents` | the page | the accent reader's worker, asked alone, returned at least one accent for the built-in picture |
-  | 7 | `worker-policy` | the page | exactly two worker scripts were started in steps 5 and 6, and each, fetched by the page, answers within 10 s (both are asked at once, Nov 21), is JavaScript and carries exactly the worker policy |
-  | 8 | `no-violation` | the page | nothing but step 4's own violation was reported from the document's start to now |
+  | 6 | `worker-policy` | the page | exactly two worker scripts: the one step 5 started, and the one the accent reader's own code starts (learned with nothing drawn, below); each, fetched by the page, answers within 10 s (both are asked at once, Nov 21), is JavaScript and carries exactly the worker policy |
+  | 7 | `no-violation` | the page | nothing but step 4's own violation was reported from the document's start to now |
+  | 8 | `accents` | the page | the accent reader's worker, asked alone, returned at least one accent for the built-in picture, and started from no script step 6 didn't read; or the canvas verdict below |
+  | 9 | `no-violation-after` | the page | as step 7, again after step 8, so a violation the accent worker's run caused is still caught |
 
 - **Exit codes:** 0 passed. 3: the app was asked to quit before the check ended (its window was closed).
-  `10 + n`: step n failed. `30 + n`: the time limit ended while waiting for step n. 39: every step passed but the app
-  had not quit when the time limit ended.
+  `10 + n`: step n failed (11 to 19). `30 + n`: the time limit ended while waiting for step n (31 to 39). 40: every
+  step passed but the app had not quit when the time limit ended (39 until Dec 6, when the ninth step took 39).
 - **The time limit:** 90 s from the start of `run()`, kept by a thread in Rust, never by the page.
 - **What it says:** one line per step on stdout as it happens, then the verdict:
   - `launch check: window ok`
@@ -114,6 +120,32 @@ end-to-end-only ones, which skip that job):
   is tested in Vitest with fakes; the real thing runs in a debug build here and in both real webviews at every
   checkpoint.
 
+## The canvas verdict (Kevin, Dec 6)
+
+Kevin's words: "Everything needing no canvas proven first on every machine (worker-policy and a no-violation reading
+ahead of the canvas part); the machine's verdict from the page's own read, not the worker's failure; page's bare words
+= can't read a canvas: with the Mac job's flag 'can't be checked on this machine' in the log and the run's summary, not
+red; without the flag red; when the page reads, strict as now; each report counts Mac runs that couldn't read a
+canvas."
+
+- **The accent worker's address with nothing drawn.** `worker-policy` calls the accent reader's own start
+  (`askWorkerAlone`) once while `window.Worker` records the address it is given and throws, so no worker starts and no
+  picture is decoded or drawn; the reader answers null at once (it is given 1 s). The address is the one the app's own
+  code starts, never a list kept here. During `accents`, any worker started from another address fails that step.
+- **After the accent worker fails in any way** (null, an empty list, no answer in 20 s, an error at any stage), the
+  page reads the same picture:
+  - the page reads it: strict as before. The worker's error at `canvas`, `draw` or `read` with the page finding
+    accents passes with a note beginning `by the page` (only the Mac job's flag lets it through); anything else fails;
+  - the page fails at `canvas`, `draw` or `read`, whatever the worker's failure: the step passes with a note beginning
+    `can't be checked on this machine`, then the worker's and the page's bare messages
+    (`(worker: <stage>: <words>; page: <stage> failed: <words>)`, or the check's own words for a worker with no error);
+  - the page fails any other way (decode, no stage, no answer in 10 s): fails.
+- **scripts/launchCheck.sh** judges the note. Without `--accents-by-page-ok`: red. With it: a `launch check: warning:`
+  line saying the accents can't be checked on this machine, and the fixed line
+  `launch check: canvas: can't be checked on this machine`, both in the log and in `$GITHUB_STEP_SUMMARY`, and exit 0.
+  The fixed line never changes, so each report counts the Mac runs that couldn't read a canvas by searching the job
+  logs for it.
+
 ## Rust
 
 New file `src-tauri/src/launch_check.rs`; changes in `src-tauri/src/lib.rs` and `src-tauri/src/net.rs`.
@@ -122,7 +154,7 @@ New file `src-tauri/src/launch_check.rs`; changes in `src-tauri/src/lib.rs` and 
   - whether a value switches the mode on (only `1`);
   - the step list, each step's failure code and time-limit code;
   - recording a report: an unknown name is refused; `window` and `loaded` are refused from the page; a second report
-    of a step is ignored; a failed step is the verdict at once; all eight ok is a pass;
+    of a step is ignored; a failed step is the verdict at once; all nine ok (eight before Dec 6) is a pass;
   - which step the time limit was waiting for: the first not yet ok, in order;
   - the cleaning of `<why>`.
 - **The command** `launch_check_step(step: String, ok: bool, detail: String) -> Result<(), String>`, in the
@@ -134,7 +166,7 @@ New file `src-tauri/src/launch_check.rs`; changes in `src-tauri/src/lib.rs` and 
   `std::process::exit`. The time limit and the early quit end the same way. The line is printed and flushed first, so
   it stands whatever the code.
 - **A pass:** print `launch check: passed`, then `app.exit(0)`, the app's own way out. The time limit stays armed
-  until the process is gone (code 39).
+  until the process is gone (code 40; 39 before Dec 6).
 - **A quit nobody asked the check for** (`RunEvent::ExitRequested` while there is no verdict): print
   `launch check: FAILED: the app was asked to quit before the check ended` and exit with 3. Without this, closing the
   window would end the app with code 0.
