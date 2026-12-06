@@ -355,7 +355,7 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
   lands in the copy. (7.2)
 - [ ] Open the notification of an import with nothing left to review: the log shows only that import's rows, with Show
   every import beside them. Opening an import with Review or in the tile reads its notification too. (7.2)
-- [ ] [Mac] [Windows] The probe (docs/MCP.md, "The probe"): pack it as a bundle, install it in Claude Desktop and ask
+- [ ] [Mac] [Windows] [Kevin] The probe (docs/MCP.md, "The probe"; it waits for this alpha test, Kevin, Dec 6): pack it as a bundle, install it in Claude Desktop and ask
   it to run `node_check`. Note the `node` and `electron` it gives, whether `sqlite` says "opened read-only", and what
   `set_return_arrays`, `columns` and `read_only_option` say ("function", "function", "honoured…"). It says whether
   Phase 8's bundle can use Claude Desktop's own Node. Do it on both computers. (7.5)

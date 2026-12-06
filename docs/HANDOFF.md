@@ -7,34 +7,16 @@ It replaces nothing in either; it says where the work stands and what comes next
 ## Only Kevin (keep current; the same list ends every report)
 
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
-Kevin's Nov 21 morning note (`private/NOV21_NOTE.md`, complete) answered the morning report and set the day's work:
-the small ones, then Phase 7 from 7.0. Still his:
+Kevin's Dec 6 note (`private/DEC06_NOTE.md`, complete) answered the list and set the day's work: cross-spawn, #271 on
+dec06-a, the tile accent, data safety, then Phase 7 from 7.7. Still his:
 
-- **Confirm or overturn #271's two answers, taken overnight Dec 5 on his recommendations** ("continue the build"):
-  medium 1 as (a), a full frame edit with gear past 256 KB refused in the server's own words, no format change; medium 2
-  accepted (round 6's changed gear-list assertion stands). Unblocks: merging #271.
-- **The tile accent: option 1 (by kind) or option 2 (by section)**, in `private/pictures/TILE_ACCENT_OPTIONS.md`.
-  Unblocks: the tile accent.
-- **The Rust file-locks brief** (`private/briefs/rust-file-locks.md`): he is reading it, no build. Unblocks: the build.
-- **His Mac, the HDR HEIF, the two folders** he will delete himself (the Nov 19 scratch folder, `private/samples/.probe`).
-- **The Mac installer's launch check on GitHub's canvas-less Macs, red for the same cause on nov21-d, nov21-f and
-  nov21-g (both attempts)**: `accents` fails when neither the worker (no answer in 15 s) nor the page (`The object is in
-  an invalid state.`) can read a canvas back; #255's times show it spends ~30 s there (pdf-text ok at 4.1 s, accents
-  failed at 34 to 36 s). The canvas rule passes only when the page reads. The session's recommendation: on the Mac
-  installer job only (the one given `--accents-by-page-ok`), a run where both reads fail at the canvas is "can't be
-  checked on this machine", said in the log and not red; Windows and a real Mac stay strict. Until he answers, PRs that
-  touch nothing the step runs merge past it (nov21-g did). Unblocks: green Mac installer jobs.
-- **A full checkpoint by name** (Nov 21's `nov21-e` to `-j` are used; for example `dec06-a`). Unblocks: #271 (7.6,
-  rounds 5 to 10 untested by a checkpoint; reviewed clean after round 9).
-- **The assistant reading contact details**: decision 14's switch needs a project prop he hasn't approved (recommended:
-  `assistant_contact_details: true` on the project, absent = off). Unblocks: the switch in Settings → AI assistant.
-- **His rule on departments' files**: storing a department's "the assistant may not read" needs a format addition
-  (recommended: a prop on the `department` record, absent = may read, and a person's switch beside Full view), and which
-  material counts (recommended: files and folders only). The server has the hook, empty until he answers.
-- **The probe** (`mcp/probe/`) in Claude Desktop on his Mac and on Windows. Unblocks: the Phase 8 bundle.
-- **A call sheet's times follow this computer's zone when its first location has none** (4.3's choice; found by #272).
-  Keep, or follow the first location that has a zone?
-- **An empty folder `mcp/.away`** a builder left (untracked); his to delete.
+- **The tile accent's pictures** (`private/pictures/tile-accent-v2-*.png`): it doesn't merge until he has seen them.
+  Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
+  cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
+- **The two data-safety PRs** (file identity after a write; a lock per file): neither merges until he has read it on
+  GitHub.
+- **His Mac, the HDR HEIF, the two folders** he will delete himself (the Nov 19 scratch folder, `private/samples/.probe`),
+  and `mcp/.away` (the session's delete was refused).
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -382,7 +364,28 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 6, night: #271 rounds 7 to 10 built and reviewed; it waits for a checkpoint)
+### Next session: start here (Dec 6, day: Kevin's Dec 6 note under way)
+
+**Kevin's Dec 6 note** (`private/DEC06_NOTE.md`) confirmed #271's two answers, answered the rest of the list and set
+the order: (1) cross-spawn, then #271 on dec06-a; (2) the tile accent, people choosing each tile's colour; (3) data
+safety (file identity after a write, a lock per file), before more of Phase 7; (4) Phase 7, 7.7 to 7.11; (5) small
+ones (the launch check's canvas verdict, the call sheet's zone, the video stall-timer tests on a test clock,
+windowSun's place, OSV-Scanner); (6) the web page export. Checkpoints the session may run: `dec06-a` to `-f`,
+`baselines-dec06a` and `-b`, `launch-dec06-1` to `-4`.
+
+- **Merged:** #277 (cross-spawn's three Windows advisories let through until Dec 15, Kevin's word;
+  `mcp/test/noProcess.test.ts` fails if the server ever reaches `node:child_process`, cross-spawn or the SDK's
+  `client/`). On or after Dec 13: cross-spawn 7.1.2 in both lockfiles, the entries removed.
+- **Running:** `checkpoint/dec06-a` = `v2` + #271 (db36fe4, v2 merged into #271). Merge #271 on it, with its own
+  checks read (checkpoints run no unit tests).
+- **Built:** the tile accent (`feat/tile-accent`, 4ae20c7, two rounds; briefs `private/briefs/tile-accent*.md`), in
+  review; 12 `visual.spec.ts` screenshots change for its one reason; it waits for Kevin's pictures.
+- **Building:** file identity after a write (`fix/file-identity`, `private/briefs/file-identity.md`); then the lock per
+  file (`private/briefs/file-locks.md`). Each gets two break-it reviews.
+- **Follow-up:** `src/core/model/settingsPreset.test.ts` walks `mcp/`, git-ignored `mcp/dist/server.js` included, so a
+  local MCP build fails it on this PC (never in CI); the walk should skip build output.
+
+### Earlier: start here (Dec 6, night: #271 rounds 7 to 10 built and reviewed; it waits for a checkpoint)
 
 **Kevin said "continue the build" and went to bed (Dec 5, night)**, so the session took his two recommendations for
 round 6's mediums (in "Only Kevin" to confirm). #275 (the Dec 6 note below) merged into `v2` on a read.

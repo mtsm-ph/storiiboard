@@ -64,7 +64,8 @@
   report, and one that has been flaky in two checkpoints is fixed before the next. One stack's red doesn't hold
   another: when a checkpoint is red in one job and a PR in it can't have caused that (it touches nothing the failing
   tests run; Kevin, Nov 20 night), that PR merges, the report says why, and the session checks that `v2` plus the
-  held PR is the checkpoint's tree.
+  held PR is the checkpoint's tree. A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
+  merge on its own PR checks, as #272 did (Kevin, Dec 6).
 - The end-to-end tests run under the installed app's content security policy (6.13): a violation fails the test.
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
