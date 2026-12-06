@@ -1,4 +1,5 @@
-import { list, tn, t } from '../../core/i18n';
+import { localDateTime } from '../../app/format';
+import { formatNumber, list, pluralKey, tn, t } from '../../core/i18n';
 import { dayCallsheet } from '../../core/model/callsheet';
 import { DEPARTMENT_LABELS, isDepartment } from '../../core/model/department';
 import type { JsonValue, SbdRecord } from '../../core/model/record';
@@ -6,7 +7,8 @@ import { keptFor, recordsOfType } from '../../core/model/recordIndex';
 import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
-import { cleanText, keptSuggestion, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { breakdownListOf, sameLine } from '../../core/model/breakdown';
+import { APP_SOURCE, cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { ASSISTANT_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
@@ -65,7 +67,8 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
       }
       group.ids.push(record.id);
       if (suggestion.status === 'pending') group.pending.push(record.id);
-      if (suggestion.author.name !== '' && !group.authors.includes(suggestion.author.name)) group.authors.push(suggestion.author.name);
+      const name = shownAuthor(suggestion);
+      if (name !== '' && !group.authors.includes(name)) group.authors.push(name);
       if (record.createdAt !== '' && (group.broughtInAt === '' || record.createdAt < group.broughtInAt)) group.broughtInAt = record.createdAt;
       if (record.sortKey > (last.get(id) ?? '')) last.set(id, record.sortKey);
     }
@@ -119,8 +122,9 @@ export function groupReviews(records: Records, projectId: string, group: Suggest
 
 /**
  * What "Apply the rest" takes (decision 5): the group's pending creates, in the file's order, that carry no flag at all,
- * but for waiting on another create the rest takes before it (a new scene's frames follow it). Never a deletion, a move
- * or an update, and never anything else flagged: changed since, can't be applied, gone, and every other flag.
+ * but for waiting on another create the rest takes before it (a new scene's frames follow it); and (7.7) updates that
+ * only add lines to a scene's breakdown lists, with no flag at all. Never a deletion, a move or any other update, and
+ * never anything else flagged: changed since, can't be applied, gone, and every other flag.
  */
 export function restToApply(group: SuggestionGroup, reviews: ReadonlyMap<string, SuggestionReview>): string[] {
   const taken: string[] = [];
@@ -128,7 +132,12 @@ export function restToApply(group: SuggestionGroup, reviews: ReadonlyMap<string,
   const has = new Set<string>();
   for (const id of group.pending) {
     const review = reviews.get(id);
-    if (review?.suggestion.kind !== 'create' || review.suggestion.status !== 'pending') continue;
+    if (review?.suggestion.status !== 'pending') continue;
+    if (onlyAddsLines(review.suggestion)) {
+      if (review.flags.length === 0 && review.canApply) taken.push(id);
+      continue;
+    }
+    if (review.suggestion.kind !== 'create') continue;
     const clean = review.flags.length === 0 ? review.canApply : review.flags.every((flag) => (flag.kind === 'waiting' || flag.kind === 'waiting_after') && has.has(flag.on));
     if (clean) {
       taken.push(id);
@@ -346,6 +355,24 @@ export interface FieldRow {
   suggested: Part;
   /** Set when the field changed since it was suggested: what the suggester saw. */
   then: Part | null;
+  /**
+   * A scene's breakdown list (7.7): the lines it adds, and those it takes off (null for none), against what the suggester
+   * saw. Only on those rows: the list is shown by what changes in it.
+   */
+  lines?: { added: Part; removed: Part | null };
+}
+
+/** A breakdown list's lines, the text ones. */
+const textLines = (value: JsonValue | undefined): string[] => (Array.isArray(value) ? value.filter((line): line is string => typeof line === 'string') : []);
+
+/** The lines a breakdown list's update adds and takes off, against what the suggester saw, each as the review shows them. */
+function lineChanges(suggested: JsonValue, saw: JsonValue | undefined): { added: Part; removed: Part | null } {
+  const after = textLines(suggested);
+  const before = textLines(saw);
+  const added = after.filter((line) => !before.some((was) => sameLine(was, line)));
+  const removed = before.filter((line) => !after.some((kept) => sameLine(kept, line)));
+  const said = (lines: string[]) => cut(lines.map((line) => cleanText(line, 200)).join(', '));
+  return { added: added.length === 0 ? '—' : said(added), removed: removed.length === 0 ? null : said(removed) };
 }
 
 /** An update's fields, each with now and suggested, and with then where it changed since (the flag's three values). */
@@ -362,7 +389,9 @@ export function updateRows(records: Records, review: SuggestionReview): FieldRow
     const stored = record?.props[field];
     // A call sheet's calls and times are edited key by key: only the keys named are shown.
     const now = was ? was.now : isObject(value) && isObject(stored) ? Object.fromEntries(Object.keys(value).map((key) => [key, Object.hasOwn(stored, key) ? (stored[key] ?? null) : null])) : (stored ?? null);
-    return { field, label: fieldLabel(suggestion.targetType, field), now: fieldValue(records, field, now), suggested: fieldValue(records, field, value), then: was ? fieldValue(records, field, was.then) : null };
+    const row: FieldRow = { field, label: fieldLabel(suggestion.targetType, field), now: fieldValue(records, field, now), suggested: fieldValue(records, field, value), then: was ? fieldValue(records, field, was.then) : null };
+    if (suggestion.targetType === 'scene' && breakdownListOf(field) !== null) row.lines = lineChanges(value, suggestion.data?.kind === 'update' ? suggestion.data.before.get(field) : undefined);
+    return row;
   });
 }
 
@@ -394,13 +423,22 @@ export function reorderPlaces(records: Records, suggestion: Suggestion): { from:
   return { from: whereNow(records, target), to: wherePlace(records, suggestion, suggestion.data.parentId, suggestion.data.afterId) };
 }
 
-/** Who suggested it, as text: the author's name, else the source's word. */
-export function authorName(suggestion: Suggestion): string {
-  return suggestion.author.name || sourceWord(suggestion.source);
+/**
+ * The author's name as shown: one made in this app (7.8) with no one picked as This is me has no name (''), so it reads
+ * as this app; `local`, the op log's word for no name, which the first builds of 7.8 stored there, reads as none too.
+ */
+function shownAuthor(suggestion: Suggestion): string {
+  return suggestion.source === APP_SOURCE && suggestion.author.name === 'local' ? '' : suggestion.author.name;
 }
 
-/** The source's word: the assistant's, or a change file's. */
-export const sourceWord = (source: string): string => t(source === 'mcp' ? 'review.source.assistant' : 'review.source.changeFile');
+/** Who suggested it, as text: the author's name, else the source's word. */
+export function authorName(suggestion: Suggestion): string {
+  return shownAuthor(suggestion) || sourceWord(suggestion.source);
+}
+
+/** The source's word: the assistant's, this app's (Suggest coverage, 7.8), or a change file's. */
+export const sourceWord = (source: string): string =>
+  t(source === 'mcp' ? 'review.source.assistant' : source === APP_SOURCE ? 'review.source.app' : 'review.source.changeFile');
 
 /** Who an import is from, as text, made when shown (so a language switch rewords it): its authors' names, else its source. */
 export const fromWords = (authors: readonly string[], source: string): string => (authors.length > 0 ? list(authors) : sourceWord(source));
@@ -412,6 +450,33 @@ export const fromWords = (authors: readonly string[], source: string): string =>
  */
 export const fromWithSource = (authors: readonly string[], source: string): string =>
   authors.length > 0 ? t('review.fromVia', { from: list(authors), source: sourceWord(source) }) : sourceWord(source);
+
+// A group's own words. One made in this app (7.8, Suggest coverage) was suggested here, never brought in from a file.
+
+const isApp = (group: SuggestionGroup): boolean => group.source === APP_SOURCE;
+
+/** "Brought in 21 Nov, 10:02 · 6 of 6 to review" ("Suggested …" for this app's): the time and numbers in mono. */
+export function groupLine(group: SuggestionGroup): Line {
+  const when = localDateTime(new Date(group.broughtInAt));
+  const count = line(pluralKey('review.groupCount', group.pending.length), {
+    count: { mono: formatNumber(group.pending.length, 0) },
+    total: { mono: formatNumber(group.ids.length, 0) },
+  });
+  return when === '' ? count : [...line(isApp(group) ? 'review.suggestedAt' : 'review.broughtIn', { when: { mono: when } }), ' · ', ...count];
+}
+
+/**
+ * A closed group's Review, named by who it's from and when it came in, so two imports from one person read apart; one
+ * of this app's by when it was suggested.
+ */
+export function openGroupName(group: SuggestionGroup, from: string): string {
+  const when = localDateTime(new Date(group.broughtInAt));
+  if (when === '') return t('review.openGroup', { from });
+  return isApp(group) ? t('review.openSuggestedAt', { when }) : t('review.openGroupAt', { from, when });
+}
+
+/** The pending list's name: in the file's order, or for this app's, in the order suggested. */
+export const groupListName = (group: SuggestionGroup, from: string): string => t(isApp(group) ? 'review.listOfSuggested' : 'review.listOf', { from });
 
 /** Where the item lives, to show it: a frame, a scene (for a note, or a create's scene), or a day; null for none. */
 export type ShowTarget = { kind: 'shot'; shotId: string; sceneId: string; label: Line } | { kind: 'scene'; sceneId: string; label: Line } | { kind: 'day'; dayId: string; label: Line };

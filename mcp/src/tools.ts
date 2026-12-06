@@ -1,4 +1,5 @@
 import { assistantView, knownProp, suggestionFieldsLeftOut, suggestionType, NO_DEPARTMENT_FLAGS, viewText, withoutContacts, type DepartmentAccess } from '../../src/core/model/assistantView';
+import { BREAKDOWN_LISTS, breakdownLines } from '../../src/core/model/breakdown';
 import { callSheet, callSheetIssues } from '../../src/core/model/callsheet';
 import { bodyFields, frameLens, gearKind, lensFields } from '../../src/core/model/cameraGear';
 import { departmentStates, departmentStatuses } from '../../src/core/model/departmentStatus';
@@ -34,7 +35,8 @@ import { sunReadingOf, type SunReadingOf } from '../../src/core/model/sunSources
 import { windowSunsOf } from '../../src/core/model/windowSun';
 import type { ProjectData, Records } from './project';
 
-// The ten read tools of 7.5 (Phase 7 decision 16, Kevin's Nov 16 additions; docs/MCP.md has each one's shape). Each
+// The ten read tools of 7.5 (Phase 7 decision 16, Kevin's Nov 16 additions; docs/MCP.md has each one's shape; 7.7's
+// read_script is in script.ts). Each
 // reads the project through the assistant view (src/core/model/assistantView.ts), with the app's own readers: no
 // numbering, sun, field of view or total is worked out a second way here. A tool returns fields picked one by one from
 // what the view gives; values the readers work out from props the view leaves out (the sun from a location's place)
@@ -224,7 +226,8 @@ export const LEFT_OUT_WORDS =
   "and coordinates, a scout photo's place and time, the client's and the company's contact. Text people type (notes, " +
   'action, dialogue) is given as typed, with phone numbers, emails, coordinates and map links taken out where they can ' +
   'be recognised. Trashed items only when asked ' +
-  '(include_trashed). No stored file (picture, PDF, script) is returned.';
+  '(include_trashed). No stored file (picture, PDF) is returned; the imported script only as text, through read_script, ' +
+  'with contacts taken out as in other text.';
 
 // -- list_scenes -------------------------------------------------------------------------------------------------------
 
@@ -248,6 +251,8 @@ export function listScenes(context: ToolContext, args: { include_trashed?: boole
         characters: sceneCharacters(r.scoped, scene).map((c) => ({ id: c.id, name: text(givenOf(r, c.id), 'name').trim() })),
         frames: frames.length,
         setups: sceneSetups(r.scoped, scene.id).map((s) => ({ id: s.record.id, number: s.number, name: text(givenOf(r, s.record.id), 'name').trim() })),
+        // 7.7: the five breakdown lists, as given (free text), each line as typed.
+        breakdown: Object.fromEntries(BREAKDOWN_LISTS.map((list) => [list, breakdownLines(given, list).lines])),
         ...trashed(scene),
       };
     }),

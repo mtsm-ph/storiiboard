@@ -13,6 +13,10 @@ import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, openProject, type Project } from '../storage/project';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { deleteVersion, listVersions, nameVersion } from '../storage/versions';
+import { newPdf, pdfFileStatement } from '../../features/assets/attachmentEdits';
+import { writeImport } from '../../features/script/keepScript';
+import { projectScript } from '../model/keptScript';
+import { parseFountain } from '../script/fountain';
 import { cleanUpPictures, historyOnlyPictures, log, opsOfRecords, restoreTo, trashedRoots } from './ops';
 
 function picture(seed: number): FramePicture {
@@ -552,6 +556,93 @@ describe('Clean up old pictures', () => {
     await reopen();
     expect(await readOriginal(project.file, sha)).not.toBeNull();
     expect(await readThumbnail(project.file, sha)).not.toBeNull();
+  });
+});
+
+describe('Clean up old pictures and the kept script (7.7)', () => {
+  const DRAFT = 'INT. TICKET OFFICE - DAWN\n\nMara counts the till.\n';
+  const REVISED = `${DRAFT}\nEXT. DECK - NIGHT\n\nWind.\n`;
+  const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const importScript = (text: string) => writeImport(store, project.projectId, { fileName: 'Harbor Lights.fountain', script: parseFountain(text), text, format: 'fountain' });
+  const keptFile = () => projectScript(records(), project.projectId)?.props.file;
+  const loose = async () => (await historyOnlyPictures(project.file, { fresh: true })).map((p) => p.sha256);
+  /** A PDF attached to the project, its bytes stored with it, as the Assets tile adds one. */
+  const attachPdf = async (seed: number) => {
+    const bytes = new TextEncoder().encode(`%PDF-1.4\n% Harbor Lights call sheet ${String(seed)}\n`);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await store.getState().applyWith((now) => ({ changes: newPdf(now, project.projectId, `Sheet ${String(seed)}.pdf`, hash, bytes.length), alsoWrite: [pdfFileStatement(hash, bytes, new Date().toISOString())] }));
+    return hash;
+  };
+  /** Empty Trash of a frame, which ends the undo and redo stacks. */
+  const emptyTheTrash = async () => {
+    const gone = await frame();
+    await trash(gone);
+    expect(await store.getState().emptyTrash()).not.toBeNull();
+  };
+
+  it('keeps an undone revision’s text through Clean up, so redo finds it', async () => {
+    await importScript(DRAFT);
+    await importScript(REVISED);
+    await store.getState().undo();
+    expect(keptFile()).toBe(sha(DRAFT));
+    // Settings → Storage never counts it, and Clean up never takes it.
+    expect(await loose()).toEqual([]);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, sha(REVISED))).not.toBeNull();
+    await store.getState().redo();
+    expect(keptFile()).toBe(sha(REVISED));
+    expect(new TextDecoder().decode((await readOriginal(project.file, sha(REVISED)))?.bytes)).toBe(REVISED);
+  });
+
+  it('keeps the text a revision replaced through Clean up after Empty Trash ended the stacks', async () => {
+    await importScript(DRAFT);
+    await importScript(REVISED);
+    await emptyTheTrash();
+    expect(store.getState().canUndo).toBe(false);
+    expect(await loose()).not.toContain(sha(DRAFT));
+    await store.getState().cleanUpPictures();
+    expect(new TextDecoder().decode((await readOriginal(project.file, sha(DRAFT)))?.bytes)).toBe(DRAFT);
+  });
+
+  it('keeps an undone import’s text through Clean up once a new edit has cleared redo', async () => {
+    await importScript(DRAFT);
+    await store.getState().undo();
+    expect(keptFile()).toBeUndefined();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    expect(store.getState().canRedo).toBe(false);
+    expect(await loose()).toEqual([]);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, sha(DRAFT))).not.toBeNull();
+  });
+
+  it('still cleans up a PDF in the same cases, as before', async () => {
+    // Undone, then a new edit clears redo.
+    const undone = await attachPdf(1);
+    await store.getState().undo();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    expect(await loose()).toEqual([undone]);
+    // Undone, on the redo stack.
+    const redoable = await attachPdf(2);
+    await store.getState().undo();
+    expect((await loose()).sort()).toEqual([undone, redoable].sort());
+    // Undone, then Empty Trash ends the stacks.
+    await emptyTheTrash();
+    expect((await loose()).sort()).toEqual([undone, redoable].sort());
+    expect((await store.getState().cleanUpPictures())?.removed).toBe(2);
+    expect(await readOriginal(project.file, undone)).toBeNull();
+    expect(await readOriginal(project.file, redoable)).toBeNull();
+  });
+
+  it('lets Empty Trash delete the text once the script record itself is deleted for good', async () => {
+    await importScript(DRAFT);
+    await importScript(REVISED);
+    const id = projectScript(records(), project.projectId)?.id ?? '';
+    await store.getState().apply([{ kind: 'trash', id }]);
+    const done = await store.getState().emptyTrash();
+    expect(done).not.toBeNull();
+    expect(records()[id]).toBeUndefined();
+    expect(await readOriginal(project.file, sha(DRAFT))).toBeNull();
+    expect(await readOriginal(project.file, sha(REVISED))).toBeNull();
   });
 });
 

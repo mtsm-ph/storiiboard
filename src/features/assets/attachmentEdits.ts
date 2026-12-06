@@ -4,6 +4,7 @@ import { isTauriApp } from '../../app/fileAccess';
 import type { PictureFile } from '../../app/pictures';
 import { t } from '../../core/i18n';
 import { attachmentFields, MAX_PDF_BYTES, sizeLabel, type AttachmentFields } from '../../core/model/attachment';
+import { scriptCopyName, type ScriptFormat } from '../../core/model/keptScript';
 import type { SbdRecord } from '../../core/model/record';
 import { readOriginal } from '../../core/media/store';
 import { keyAfterKeys } from '../../core/ops/order';
@@ -88,7 +89,8 @@ export function attachmentName(fields: AttachmentFields, typed: string): string 
 export function renameAttachment(records: Records, id: string, name: string): Change[] {
   const record = records[id];
   const fields = record && record.trashedAt === null ? attachmentFields(record.props) : null;
-  const next = fields ? attachmentName(fields, name) : null;
+  // A kept script keeps the name it was imported with (7.7): the next import replaces it.
+  const next = fields && fields.kind !== 'script' ? attachmentName(fields, name) : null;
   if (!fields || next === null || next === fields.name) return [];
   return [{ kind: 'update', id, set: { [fields.kind === 'pdf' ? 'source_name' : 'title']: next } }];
 }
@@ -135,6 +137,33 @@ export async function addPdfs(files: readonly PictureFile[], parentId: string): 
     }
   }
   return added;
+}
+
+/**
+ * A copy of the kept script's text (7.7), saved where the person chooses through src/core/storage: a Fountain file under
+ * its own name, a Final Draft file as its .fdx, a PDF's text as .txt (scriptCopyName).
+ */
+export async function saveScriptCopy(sha256: string, sourceName: string, format: ScriptFormat | null): Promise<void> {
+  const project = projectStore.getState().project;
+  if (!project) return;
+  const name = sourceName || t('assets.unnamedScript');
+  const stored = await readOriginal(project.file, sha256);
+  if (!stored) {
+    showInfo(t('assets.pdfMissing', { name }));
+    return;
+  }
+  const saveAs = scriptCopyName(sourceName, format);
+  let target: ExportTarget | null = null;
+  try {
+    target = await chooseExportFile(saveAs, isTauriApp);
+    if (!target) return;
+    await target.write(saveAs, stored.bytes);
+    showInfo(t('assets.pdfSaved', { name: saveAs }));
+  } catch (error) {
+    showNotice(error);
+  } finally {
+    await target?.end?.().catch(() => undefined);
+  }
 }
 
 /** A copy of a stored PDF, saved where the person chooses: how it's opened outside Storiiboard. */
