@@ -391,11 +391,13 @@ pub fn run() {
                 return;
             }
             if let tauri::RunEvent::Exit = event {
-                app.state::<sbd::OpenFiles>().close_all();
+                // First the clean-ups that stop work, which never wait on a project's lock: closing the projects may
+                // wait up to sbd::QUIT_WAIT, and a playback copy or a clip's ffmpeg must not run on through it.
                 // A playback copy being made stops with the app, rather than going on alone (playback.rs).
                 app.state::<playback::PlaybackCache>().cancel_all();
                 // And a clip being saved (video.rs): its ffmpeg ends, and its unfinished file goes, before the app does.
                 video::stop_clip_for_exit();
+                app.state::<sbd::OpenFiles>().close_all();
             }
             // On a Mac a double-click arrives as an Apple Event, whether or not the app was running.
             #[cfg(target_os = "macos")]

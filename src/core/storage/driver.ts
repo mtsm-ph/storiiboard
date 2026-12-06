@@ -28,6 +28,12 @@ export const CHANGED_ON_DISK = 'The project file changed on disk since Storiiboa
  */
 export const NOT_REPLACED = "The project file wasn't replaced by another, so there's no other version to keep.";
 
+/**
+ * The desktop app's refusal to open a file that is open or still closing here by another spelling of its path (sbd.rs
+ * `ALREADY_OPEN`, the same text): openFiles.ts takes it for the project already open when nothing else is closing.
+ */
+export const ALREADY_OPEN = 'That project is still open here. Try again once it has closed.';
+
 // B3 (docs/DESKTOP_GAPS.md): sbd.rs refuses a query whose rows hold bytes and a blob read of anything but bytes. The
 // test drivers refuse the same inputs in the same words through these two, so code that did either fails in a test
 // and not only on the desktop.

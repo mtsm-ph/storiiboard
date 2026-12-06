@@ -127,21 +127,62 @@ fn trusted_fs(name: &str) -> bool {
         .any(|trusted| trusted.eq_ignore_ascii_case(name))
 }
 
+/// Whether two files on a volume of this file system never share an index, so one identity reached by two different
+/// keys is one file (`OpenFiles::add`): NTFS and the FAT family, on this computer. Not ReFS: its file id is 128 bits,
+/// and the 64-bit index Windows hands back from it isn't guaranteed unique by Microsoft, so two files could read as
+/// one and the second be refused as "already open". Not a network share (`remote`), whatever file system the server
+/// names: the redirector makes the index up. Keeping an index (`trusted_fs`) is enough to tell this file from the one a
+/// sync put at its own path; telling two names apart needs this as well.
+/// Only Windows asks; its unit test runs everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unique_ids(name: &str, remote: bool) -> bool {
+    !remote
+        && ["NTFS", "FAT32", "FAT", "exFAT"]
+            .iter()
+            .any(|unique| unique.eq_ignore_ascii_case(name))
+}
+
 /// The identity of the file at the path, taken twice and kept only when both agree and the file index isn't zero. A
 /// network redirector on Windows may report 0, or a fresh number for every handle, and comparing such a number would
 /// refuse every edit; then this is None, and size and time remain the check, as they always were on Windows.
 /// Whether the file system is one that keeps an identity is decided here, once per handle as it opens (on Windows,
 /// `volume_keeps_ids`), never at a later check, where a failed query could read as another file.
 fn stable_identity(path: &Path) -> Option<(u64, u64)> {
-    let first = fingerprint(path).ok()?.id?;
-    let second = fingerprint(path).ok()?.id?;
-    (first == second && first.1 != 0 && volume_keeps_ids(path)).then_some(first)
+    identity_on_volume(path).map(|(identity, _)| identity)
 }
 
-/// Device and inode stay with a file on macOS and Linux.
+/// `stable_identity`, and whether the volume's file system keeps identities unique across names (`unique_ids`), from
+/// the same one ask of the volume.
+fn identity_on_volume(path: &Path) -> Option<((u64, u64), bool)> {
+    let first = fingerprint(path).ok()?.id?;
+    let second = fingerprint(path).ok()?.id?;
+    if first != second || first.1 == 0 {
+        return None;
+    }
+    let volume = volume_ids(path);
+    volume.kept.then_some((first, volume.unique))
+}
+
+/// What a file's volume promises of its file index: kept for as long as the file exists (`trusted_fs`), and never
+/// shared by two files (`unique_ids`).
+struct VolumeIds {
+    kept: bool,
+    unique: bool,
+}
+
+/// Device and inode stay with a file on macOS and Linux, and no two files on one device share an inode.
 #[cfg(not(windows))]
-fn volume_keeps_ids(_path: &Path) -> bool {
-    true
+fn volume_ids(_path: &Path) -> VolumeIds {
+    VolumeIds {
+        kept: true,
+        unique: true,
+    }
+}
+
+/// Whether the file's volume keeps a file's index (`trusted_fs`), for the test that reads it.
+#[cfg(all(windows, test))]
+fn volume_keeps_ids(path: &Path) -> bool {
+    volume_ids(path).kept
 }
 
 /// A handle that reads only the file's attributes and shares everything, so it never stands in a sync's way.
@@ -162,14 +203,17 @@ thread_local! {
     static FAIL_VOLUME_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the file's volume names a file system that keeps a file's index for as long as it exists (`trusted_fs`).
-/// Asked only as a project opens (`stable_identity`): a failure then means no identity for that handle, size and time
-/// remaining the check; a failure later can never be taken for another file.
+/// Whether the file's volume names a file system that keeps a file's index for as long as it exists (`trusted_fs`),
+/// and one whose indexes are unique across names (`unique_ids`). Asked only as a project opens (`stable_identity`): a
+/// failure then means no identity for that handle, size and time remaining the check; a failure later can never be
+/// taken for another file.
 #[cfg(windows)]
-fn volume_keeps_ids(path: &Path) -> bool {
+fn volume_ids(path: &Path) -> VolumeIds {
     use std::os::windows::io::AsRawHandle;
     /// MAX_PATH + 1, the size the call asks for a file system's name.
     const NAME_SIZE: usize = 261;
+    /// FILE_INFO_BY_HANDLE_CLASS's FileRemoteProtocolInfo: answered only for a file on a network share.
+    const FILE_REMOTE_PROTOCOL_INFO: u32 = 13;
     #[link(name = "kernel32")]
     extern "system" {
         fn GetVolumeInformationByHandleW(
@@ -182,14 +226,36 @@ fn volume_keeps_ids(path: &Path) -> bool {
             fs_name: *mut u16,
             fs_name_size: u32,
         ) -> i32;
+        fn GetFileInformationByHandleEx(
+            file: *mut std::ffi::c_void,
+            class: u32,
+            information: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
     }
+    let none = VolumeIds {
+        kept: false,
+        unique: false,
+    };
     #[cfg(test)]
     if FAIL_VOLUME_QUERY.with(|fail| fail.get()) {
-        return false;
+        return none;
     }
     let Ok(file) = attributes_handle(path) else {
-        return false;
+        return none;
     };
+    // FILE_REMOTE_PROTOCOL_INFO is 116 bytes; room to spare, as u32s for its alignment.
+    let mut protocol = [0u32; 64];
+    // SAFETY: the handle is open for the whole call, and the buffer is as long as the size passed says; the call only
+    // writes it.
+    let remote = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_REMOTE_PROTOCOL_INFO,
+            protocol.as_mut_ptr().cast(),
+            std::mem::size_of_val(&protocol) as u32,
+        )
+    } != 0;
     let mut fs_name = [0u16; NAME_SIZE];
     // SAFETY: the handle is open for the whole call; every output it isn't asked for is null, and the name buffer is
     // NAME_SIZE u16s long, as the size passed says.
@@ -205,8 +271,15 @@ fn volume_keeps_ids(path: &Path) -> bool {
             NAME_SIZE as u32,
         )
     } != 0;
+    if !named {
+        return none;
+    }
     let fs_name_len = fs_name.iter().position(|&c| c == 0).unwrap_or(NAME_SIZE);
-    named && trusted_fs(&String::from_utf16_lossy(&fs_name[..fs_name_len]))
+    let name = String::from_utf16_lossy(&fs_name[..fs_name_len]);
+    VolumeIds {
+        kept: trusted_fs(&name),
+        unique: unique_ids(&name, remote),
+    }
 }
 
 /// The file at the path as Windows describes it through one handle: its size, its last write time and its identity,
@@ -350,6 +423,9 @@ thread_local! {
     static BETWEEN_OPEN_READS: std::cell::RefCell<Option<BetweenReads>> = const { std::cell::RefCell::new(None) };
 }
 
+/// A file's identity (`Fingerprint::id`): device and inode, or volume serial and file index.
+type Identity = (u64, u64);
+
 /// Tests only: what runs between the identity and the fingerprint at open; true fails the fingerprint's read.
 #[cfg(test)]
 type BetweenReads = Box<dyn FnMut(&Path) -> bool + Send>;
@@ -357,8 +433,12 @@ type BetweenReads = Box<dyn FnMut(&Path) -> bool + Send>;
 /// The file's identity and its fingerprint as a project opens, taken one after the other: None when they don't describe
 /// the same file (a sync renamed another over it in between) or the fingerprint couldn't be read, so `open` tries again
 /// rather than record a fingerprint of one file under the identity of another.
-fn open_snapshot(path: &Path) -> Option<(Option<(u64, u64)>, Fingerprint)> {
-    let identity = stable_identity(path);
+/// The middle value says whether the identity may be compared with another file's opened by a different key
+/// (`unique_ids`).
+fn open_snapshot(path: &Path) -> Option<(Option<Identity>, bool, Fingerprint)> {
+    let on_volume = identity_on_volume(path);
+    let identity = on_volume.map(|(identity, _)| identity);
+    let unique = on_volume.is_some_and(|(_, unique)| unique);
     #[cfg(test)]
     let failed =
         BETWEEN_OPEN_READS.with(|hook| hook.borrow_mut().as_mut().is_some_and(|hook| hook(path)));
@@ -370,7 +450,7 @@ fn open_snapshot(path: &Path) -> Option<(Option<(u64, u64)>, Fingerprint)> {
         None => taken.id = None,
         Some(_) => {}
     }
-    Some((identity, taken))
+    Some((identity, unique, taken))
 }
 
 pub struct SbdFile {
@@ -389,6 +469,9 @@ pub struct SbdFile {
     /// path later. rusqlite exposes no descriptor to fstat, so the open-time identity stands in for it, and `open`
     /// makes sure it is the file SQLite opened. None where it can't be trusted (`stable_identity`).
     identity: Option<(u64, u64)>,
+    /// Whether `identity` may be compared with that of a file opened by another key (`unique_ids`): the volume's file
+    /// system, recorded as it opened.
+    unique_identity: bool,
     /// SQLite's `data_version` after this app's last write: it changes when another connection or program commits to
     /// the file, which size and time can miss (a rewrite in place within the clock's step). None when it couldn't be
     /// read again after a compaction, or after a failed transaction that moved it or left it unreadable (`run_tx`):
@@ -445,10 +528,13 @@ impl SbdFile {
             return Err("A file already exists at that path.".into());
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
-        Self::configure(
-            Connection::open_with_flags(path, flags).map_err(text)?,
-            path,
-        )
+        let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+        // Refused once SQLite made the file (its first read, or the snapshot after it), the empty file goes again, so a
+        // failed New leaves nothing behind. Nothing was there before (checked above), so what's there is the file it
+        // made; `configure` has dropped the connection by the time it returns its error, so Windows lets it go.
+        Self::configure(conn, path).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -666,13 +752,15 @@ impl SbdFile {
         let data_version = conn
             .query_row("PRAGMA data_version", [], |row| row.get(0))
             .map_err(text)?;
-        let (identity, fingerprint) = open_snapshot(path).ok_or(CHANGED_ON_DISK)?;
+        let (identity, unique_identity, fingerprint) =
+            open_snapshot(path).ok_or(CHANGED_ON_DISK)?;
         let (key, lock_place) = resolve(path);
         Ok(Self {
             #[cfg(test)]
             on_drop: None,
             copying: None,
             identity,
+            unique_identity,
             fingerprint,
             data_version: Some(data_version),
             replaced: false,
@@ -2190,15 +2278,17 @@ fn written_key(path: &Path) -> PathBuf {
 /// and drop_copy touch only a closed draft), so there is no order between files to keep. The test hooks (`mid_write`,
 /// `mid_tx`, `before_begin`, `mid_step`, `on_drop`) run under their file's lock and never take the outer one.
 /// Who takes which:
-/// - outer only: `add` (insert, with the key and identity check), `entry` (look up and clone the file's `Arc`), `close`
-///   and `close_all` (remove, and note the file as closing; the file is dropped after the outer lock is let go, then
-///   its closing note removed), `same_file` (the keys of open and closing files, read without a file system call),
-///   `save_copy`'s second half, `claim_draft` and `give_back_draft` (for keep_copy and drop_copy, whose rename or delete
-///   runs under neither);
-/// - a file's only: `with` (after `entry`), and through it every command on one project, `admit` (after `add`, to take
-///   the lock file), `back_up` (one step per `with`, letting go between steps), `links_video_inside`, `save_copy`'s
-///   first half, `close` (waiting for a step in flight on that file alone, then dropping it), `close_all`'s threads (one
-///   per file, each taking that file's lock alone), and in open.rs, changes.rs, originals.rs and video.rs, `with`.
+/// - outer only: `add` (insert, with the key and identity check against open and closing files, refused once quitting),
+///   `entry` (look up and clone the file's `Arc`), `close` and `close_all` (remove, and note the file as closing, with
+///   its `Arc`; `close_all` also marks the app quitting and gathers the files already closing; the files are dropped
+///   after the outer lock is let go, then their closing notes removed), `same_file` (the keys of open and closing files,
+///   read without a file system call), `save_copy`'s second half, `claim_draft` and `give_back_draft` (for keep_copy
+///   and drop_copy, whose rename or delete runs under neither);
+/// - a file's only: `with` (after `entry`; refused once the file is stopping), and through it every command on one
+///   project, `admit` (after `add`, to take the lock file), `back_up` (one step per `with`, letting go between steps),
+///   `links_video_inside`, `save_copy`'s first half, `close` (waiting for a step in flight on that file alone, then
+///   dropping it under that lock), `close_all`'s threads (one per file, open or already closing, each taking that file's
+///   lock alone), and in open.rs, changes.rs, originals.rs and video.rs, `with`.
 ///
 /// No command waits on either kind of lock on one of the async runtime's workers: each runs its body on a blocking
 /// thread (`on_files`), so calls parked on one stalled file can't starve another project's.
@@ -2209,6 +2299,7 @@ pub struct OpenFiles(Mutex<Files>);
 /// just before the close finds it closed rather than a file half dropped.
 type Shared = Arc<Mutex<Option<SbdFile>>>;
 
+#[derive(Clone)]
 struct Entry {
     file: Shared,
     /// The path as it was opened, which `draft` compares without taking the file's lock.
@@ -2220,8 +2311,22 @@ struct Entry {
     /// The file's identity as it opened (`SbdFile::identity`): one file reached by two keys (a name whose case changed
     /// while it was open, a hard link) still has one identity.
     identity: Option<(u64, u64)>,
+    /// The file's `unique_identity`: whether `identity` may be compared with a file's of another key.
+    unique_identity: bool,
     /// The file's `stopping`, set at quit.
     stopping: Arc<AtomicBool>,
+}
+
+impl Entry {
+    /// Whether `other` is this same file, so it can't open beside it: the same key, or (only where the volumes' file
+    /// systems keep identities unique across names, `unique_ids`) the same identity. A replaced handle gives way.
+    fn holds(&self, other: &Entry) -> bool {
+        let same = self.key == other.key
+            || (self.unique_identity
+                && other.unique_identity
+                && matches!((self.identity, other.identity), (Some(a), Some(b)) if a == b));
+        same && !self.replaced.load(Ordering::SeqCst)
+    }
 }
 
 /// How long quitting waits for the open files to close (`close_all`): long enough for a write or a compaction in flight
@@ -2235,48 +2340,66 @@ struct Files {
     /// Copies save_copy made that aren't finished yet (Open version restores one before giving it its name). Only
     /// these can be renamed or deleted through keep_copy and drop_copy, so the page can never name another file.
     drafts: HashSet<PathBuf>,
-    /// Files taken out of `open` whose close hasn't dropped them yet, by handle: their path as opened and their key, so
-    /// `same_file` can answer for a closing file without asking the system about its path.
-    closing: HashMap<u32, (PathBuf, PathBuf)>,
+    /// Files taken out of `open` whose close hasn't dropped them yet, by handle, as they were open: their path and key,
+    /// so `same_file` can answer for a closing file without asking the system about its path; their key and identity,
+    /// so `add` refuses to open the same file beside it; and the file itself, which quit waits on.
+    closing: HashMap<u32, Entry>,
+    /// Set once `close_all` has begun: nothing opens after it (`add`), so no file is left open, its lock file with it,
+    /// by an open that slipped in behind the drain.
+    quitting: bool,
     /// Tests only set it: `close_all`'s limit, QUIT_WAIT when None.
     quit_wait: Option<Duration>,
+}
+
+/// Takes the file out of its slot and drops it, which closes the connection and removes its lock file, all under the
+/// file's own lock: whoever takes that lock next and finds it empty knows the close has ended, lock file and all
+/// (`close` and `close_all` both close this way, and quit waits on a file another close is closing).
+fn drop_under_lock(file: &Shared) {
+    let mut slot = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    drop(slot.take());
+    drop(slot);
 }
 
 impl OpenFiles {
     /// Closes every open project, which removes their lock files. Quitting ends the process without running the
     /// page's close, so the app calls this on exit; otherwise another computer would see the project as still open.
-    /// The outer lock is held only to empty the map (and mark each file stopping, so a backup copy takes no further
-    /// step); then one thread per file takes that file's lock alone and drops it, so a write or a compaction in flight
-    /// ends first and leaves no journal, and this waits for all of them up to QUIT_WAIT. A file still held past it (a
-    /// stalled share) is left to its thread, and never holds another file's close.
+    /// The outer lock is held only to empty the map, note the app as quitting (so nothing opens after it, `add`) and mark
+    /// each file stopping (so a backup copy takes no further step, and a call waiting on the file's lock runs nothing,
+    /// `with`); then one thread per file takes that file's lock alone and drops it, so a write or a compaction in flight
+    /// ends first and leaves no journal, and this waits for all of them up to QUIT_WAIT. Files a `close` was already
+    /// closing are waited on too, within the same limit. A file still held past it (a stalled share) is left to its
+    /// thread, and never holds another file's close.
     pub fn close_all(&self) {
-        let (drained, limit) = match self.0.lock() {
+        let (files_to_close, limit) = match self.0.lock() {
             Ok(mut files) => {
+                files.quitting = true;
                 let drained: Vec<(u32, Entry)> = files.open.drain().collect();
                 for (handle, entry) in &drained {
-                    entry.stopping.store(true, Ordering::SeqCst);
-                    files
-                        .closing
-                        .insert(*handle, (entry.path.clone(), entry.key.clone()));
+                    files.closing.insert(*handle, entry.clone());
                 }
-                (drained, files.quit_wait.unwrap_or(QUIT_WAIT))
+                // Every closing file now, those a `close` began before this among them.
+                let closing: Vec<(u32, Entry)> = files
+                    .closing
+                    .iter()
+                    .map(|(handle, entry)| (*handle, entry.clone()))
+                    .collect();
+                for (_, entry) in &closing {
+                    entry.stopping.store(true, Ordering::SeqCst);
+                }
+                (closing, files.quit_wait.unwrap_or(QUIT_WAIT))
             }
             Err(_) => return,
         };
         let deadline = std::time::Instant::now() + limit;
         let (said, closed) = std::sync::mpsc::channel();
         let mut waiting = 0;
-        for (handle, entry) in drained {
+        for (handle, entry) in files_to_close {
             let said = said.clone();
             let spawned = std::thread::Builder::new()
                 .name("sbd-quit".into())
                 .spawn(move || {
-                    let file = match entry.file.lock() {
-                        Ok(mut file) => file.take(),
-                        Err(poisoned) => poisoned.into_inner().take(),
-                    };
-                    // Dropping the connection closes the file and removes its lock file.
-                    drop(file);
+                    // A file another close took first is found empty once that close has dropped it.
+                    drop_under_lock(&entry.file);
                     let _ = said.send(handle);
                 });
             // No thread to close it on: the process's end closes the file, and its lock goes stale on its own.
@@ -2308,14 +2431,18 @@ impl OpenFiles {
 
     /// Puts a file that has just opened among the open ones. Refused when the same file is open here already under a
     /// handle that hasn't seen it replaced: two connections to one file would each write their own lock session. The
-    /// same file is the same key (`file_key`), or the same identity where both have one (a case-only rename while open,
-    /// a hard link). A replaced handle gives way (the page reopens the newer file while the old handle waits to close).
+    /// same file is the same key (`file_key`), or the same identity where both have one and both volumes keep identities
+    /// unique (`Entry::holds`: a case-only rename while open, a hard link). A replaced handle gives way (the page reopens
+    /// the newer file while the old handle waits to close). A file still closing counts as open until its close has
+    /// dropped it, so a new connection never writes its lock file while the old one's is still to be removed. Once the
+    /// app is quitting (`close_all`), nothing opens.
     fn add(&self, file: SbdFile) -> Result<u32, String> {
         let entry = Entry {
             path: file.path.clone(),
             key: file.key.clone(),
             replaced: Arc::clone(&file.gave_way),
             identity: file.identity,
+            unique_identity: file.unique_identity,
             stopping: Arc::clone(&file.stopping),
             file: Arc::new(Mutex::new(Some(file))),
         };
@@ -2324,13 +2451,16 @@ impl OpenFiles {
                 .0
                 .lock()
                 .map_err(|_| "Project storage is unavailable.")?;
-            let taken = files.open.values().any(|open| {
-                let same = open.key == entry.key
-                    || matches!((open.identity, entry.identity), (Some(a), Some(b)) if a == b);
-                same && !open.replaced.load(Ordering::SeqCst)
-            });
-            if taken {
-                Err(entry)
+            // Quitting: the window is going, so nobody reads why; the words are those of storage gone.
+            if files.quitting {
+                Err((entry, "Project storage is unavailable."))
+            } else if files
+                .open
+                .values()
+                .chain(files.closing.values())
+                .any(|other| other.holds(&entry))
+            {
+                Err((entry, ALREADY_OPEN))
             } else {
                 files.next += 1;
                 let handle = files.next;
@@ -2340,9 +2470,9 @@ impl OpenFiles {
         };
         // Refused: the connection closes here, outside the outer lock. It never took a lock file, so the open handle's
         // is untouched.
-        added.map_err(|entry| {
+        added.map_err(|(entry, refusal)| {
             drop(entry);
-            ALREADY_OPEN.to_string()
+            refusal.to_string()
         })
     }
 
@@ -2375,7 +2505,7 @@ impl OpenFiles {
     /// Closes one project: its entry leaves the map under the outer lock, then the file is taken under its own lock,
     /// which waits for a step in flight on this file alone (it finishes or fails on its own file), and dropped, which
     /// closes the connection and removes the lock file before this returns. Until then it's noted as closing, so
-    /// `same_file` still knows its key.
+    /// `same_file` still knows its key, `add` refuses the same file, and quit waits for it.
     pub fn close(&self, handle: u32) -> Result<(), String> {
         let entry = {
             let mut files = self
@@ -2384,19 +2514,13 @@ impl OpenFiles {
                 .map_err(|_| "Project storage is unavailable.")?;
             let entry = files.open.remove(&handle);
             if let Some(entry) = &entry {
-                files
-                    .closing
-                    .insert(handle, (entry.path.clone(), entry.key.clone()));
+                files.closing.insert(handle, entry.clone());
             }
             entry
         };
         if let Some(entry) = entry {
-            let file = match entry.file.lock() {
-                Ok(mut file) => file.take(),
-                Err(poisoned) => poisoned.into_inner().take(),
-            };
-            // Dropping the connection closes the file.
-            drop(file);
+            // Dropped under its own lock, so a quit waiting on the same file finds it closed only once it is.
+            drop_under_lock(&entry.file);
             if let Ok(mut files) = self.0.lock() {
                 files.closing.remove(&handle);
             }
@@ -2418,10 +2542,9 @@ impl OpenFiles {
                 files
                     .open
                     .values()
-                    .map(|entry| (&entry.path, &entry.key))
-                    .chain(files.closing.values().map(|(path, key)| (path, key)))
-                    .find(|(path, _)| path.as_os_str() == wanted.as_os_str())
-                    .map(|(_, key)| key.clone())
+                    .chain(files.closing.values())
+                    .find(|entry| entry.path.as_os_str() == wanted.as_os_str())
+                    .map(|entry| entry.key.clone())
             };
             (known(path), known(other))
         };
@@ -2579,6 +2702,11 @@ impl OpenFiles {
             .map_err(|_| "Project storage is unavailable.")?;
         // Closed between the lookup and here.
         let file = file.as_mut().ok_or("That project isn't open.")?;
+        // The app began quitting while this call waited for the file's lock: only work already inside `run` finishes,
+        // so nothing new reaches a file quit is about to close (a write, a compaction, a backup's next step).
+        if file.stopping.load(Ordering::SeqCst) {
+            return Err("That project isn't open.".into());
+        }
         let result = run(file);
         if matches!(&result, Err(error) if error == CHANGED_ON_DISK) {
             file.poison();
@@ -6420,6 +6548,242 @@ mod tests {
             ALREADY_OPEN
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn nothing_opens_once_quitting_has_begun() {
+        let dir = temp_dir("quit-then-open");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let files = OpenFiles::default();
+        files.close_all();
+        assert!(files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .is_err());
+        // No lock file: the refused open never took one, and no entry is left for quit to miss.
+        assert!(!lock::lock_path(&lock_place(&path)).unwrap().exists());
+        assert!(files.0.lock().unwrap().open.is_empty());
+        // Nor does a new project: refused, the empty file it made is gone again.
+        let new = dir.join("Harbor Lights.sbd");
+        assert!(files.create_admitted(&new, &studio()).is_err());
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn a_call_waiting_on_a_files_lock_when_quitting_begins_runs_nothing() {
+        let dir = temp_dir("quit-parked");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let files = OpenFiles::default();
+        let held = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let lock_file = lock::lock_path(&lock_place(&path)).unwrap();
+        let shared = Arc::clone(&files.0.lock().unwrap().open[&held].file);
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey County 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let parked = scope.spawn(move || edit_and_read(files, held, "4A"));
+            // The edit has looked the file up and waits on its lock: one more holder of the file than the map, this
+            // test and the held step.
+            let deadline = std::time::Instant::now() + WAIT;
+            while Arc::strong_count(&shared) < 4 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the edit never reached the file's lock"
+                );
+                std::thread::yield_now();
+            }
+            let (said, quit) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                files.close_all();
+                let _ = said.send(());
+            });
+            wait_until_unlisted(files, held);
+            drop(open);
+            assert_eq!(
+                parked.join().unwrap().err().unwrap(),
+                "That project isn't open."
+            );
+            quit.recv_timeout(WAIT).expect("quit ended");
+            match backup.join().unwrap() {
+                Ok(cloned) => assert!(!cloned),
+                Err(error) => assert_eq!(error, "That project isn't open."),
+            }
+        });
+        drop(shared);
+        assert!(!lock_file.exists());
+        // The edit that waited never reached the file.
+        assert!(shot_ids_in(&path).is_empty());
+    }
+
+    #[test]
+    fn quitting_waits_for_a_file_already_closing() {
+        let dir = temp_dir("quit-closing");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let files = OpenFiles::default();
+        let held = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let lock_file = lock::lock_path(&lock_place(&path)).unwrap();
+        assert!(lock_file.exists());
+        let (noted, order) = std::sync::mpsc::channel();
+        let note = noted.clone();
+        // Noted as the file drops, whichever close drops it: under the file's lock, so before quit can see it closed.
+        files
+            .with(held, |file| {
+                file.on_drop = Some(OnDrop(
+                    Box::new(move |_: &Path| {
+                        let _ = note.send("close done");
+                    }),
+                    path.clone(),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey County 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let closing = scope.spawn(move || files.close(held));
+            wait_until_unlisted(files, held);
+            let note = noted.clone();
+            scope.spawn(move || {
+                files.close_all();
+                // Read as quit returns: the file it waited on is closed, its lock file gone.
+                let gone = !lock_file.exists();
+                let _ = note.send(if gone { "quit done" } else { "quit done early" });
+            });
+            let deadline = std::time::Instant::now() + WAIT;
+            while !files.0.lock().unwrap().quitting {
+                assert!(std::time::Instant::now() < deadline, "quit never began");
+                std::thread::yield_now();
+            }
+            drop(open);
+            let first = order.recv_timeout(WAIT);
+            let second = order.recv_timeout(WAIT);
+            assert_eq!((first, second), (Ok("close done"), Ok("quit done")));
+            assert_eq!(closing.join().unwrap(), Ok(()));
+            match backup.join().unwrap() {
+                Ok(cloned) => assert!(!cloned),
+                Err(error) => assert_eq!(error, "That project isn't open."),
+            }
+        });
+        assert!(files.0.lock().unwrap().closing.is_empty());
+    }
+
+    #[test]
+    fn a_file_still_closing_cant_be_opened_again_beside_it() {
+        let dir = temp_dir("open-closing");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let files = OpenFiles::default();
+        let held = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let lock_file = lock::lock_path(&lock_place(&path)).unwrap();
+        let session = fs::read_to_string(&lock_file).unwrap();
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey County 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let closing = scope.spawn(move || files.close(held));
+            wait_until_unlisted(files, held);
+            assert_eq!(
+                files
+                    .admit(SbdFile::open(&path).unwrap(), &studio())
+                    .err()
+                    .unwrap(),
+                ALREADY_OPEN
+            );
+            // The refused open wrote no lock of its own over the closing one's.
+            assert_eq!(fs::read_to_string(&lock_file).unwrap(), session);
+            drop(open);
+            assert_eq!(closing.join().unwrap(), Ok(()));
+            let _ = backup.join().unwrap();
+        });
+        // Closed, it opens again.
+        let again = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        files.close(again).unwrap();
+    }
+
+    #[test]
+    fn compares_identities_across_names_only_where_file_systems_keep_them_unique() {
+        for name in ["NTFS", "ntfs", "FAT32", "FAT", "exFAT", "EXFAT"] {
+            assert!(unique_ids(name, false), "{name}");
+            // On a network share the redirector makes the index up, whatever the server's file system.
+            assert!(!unique_ids(name, true), "{name}");
+        }
+        // ReFS keeps a file's id (`trusted_fs`), but its 64-bit index isn't guaranteed unique across files.
+        for name in ["ReFS", "", "CSC-CACHE", "GoogleDriveFS", "NTFS ", "FAT64"] {
+            assert!(!unique_ids(name, false), "{name}");
+        }
+        let entry = |key: &str, unique_identity: bool| Entry {
+            file: Arc::new(Mutex::new(None)),
+            path: PathBuf::from(key),
+            key: PathBuf::from(key),
+            replaced: Arc::new(AtomicBool::new(false)),
+            identity: Some((7, 42)),
+            unique_identity,
+            stopping: Arc::new(AtomicBool::new(false)),
+        };
+        // One identity by two keys is one file only where both volumes keep identities unique.
+        assert!(entry("a", true).holds(&entry("b", true)));
+        assert!(!entry("a", false).holds(&entry("b", true)));
+        assert!(!entry("a", true).holds(&entry("b", false)));
+        // The same key is the same file, whatever the volume.
+        assert!(entry("a", false).holds(&entry("a", false)));
+        // A replaced handle gives way.
+        let replaced = entry("a", true);
+        replaced.replaced.store(true, Ordering::SeqCst);
+        assert!(!replaced.holds(&entry("a", true)));
+    }
+
+    #[test]
+    fn a_failed_create_removes_the_empty_file_it_made() {
+        let dir = temp_dir("create-failed");
+        let path = dir.join("Bey County.sbd");
+        // The snapshot after SQLite made the file fails, as a one-off stat failure would.
+        let hook = between_open_reads(|_: &Path| true);
+        assert_eq!(SbdFile::create(&path).err().unwrap(), CHANGED_ON_DISK);
+        drop(hook);
+        assert!(!path.exists());
+        // And New works there once the snapshot can be read.
+        drop(SbdFile::create(&path).unwrap());
+        assert!(path.exists());
     }
 
     #[test]

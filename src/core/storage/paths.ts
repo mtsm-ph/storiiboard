@@ -22,12 +22,12 @@ export function pathKey(path: string): string {
 export const SAME_FILE_WAIT_MS = 2 * 1000;
 
 /**
- * Whether two paths name one file. The same text always does, and two file names that differ (in any case) never do,
- * without asking: one of the paths may sit on a share that has stopped answering, and asking would wait on it before
- * the open even shows. A link by another name is still one file to Rust, which refuses a second open of it
- * (`OpenFiles::add`). Otherwise the driver asks the system (`same_file` in the desktop app, sbd.rs: links followed, a
- * mapped drive resolved where the system can) for at most `limitMs`, and a driver that can't, an ask that fails or one
- * that runs past it compares `pathKey`s. Which project is open and which is still closing are compared through this.
+ * Whether two paths name one file. The same text always does. Otherwise the driver asks the system (`same_file` in the
+ * desktop app, sbd.rs: links followed, a mapped drive resolved where the system can; a path open or closing there is
+ * answered from its stored key, never asked about again) for at most `limitMs`, and a driver that can't, an ask that
+ * fails or one that runs past it compares `pathKey`s. Which project is open and which is still closing are compared
+ * through this; the closing ones skip a name that differs first (project.ts `closed`), as a file opened by a link of
+ * another name is still refused by Rust (`OpenFiles::add`).
  */
 export async function isSameFile(
   driver: Pick<SqlDriver, 'sameFile'>,
@@ -36,7 +36,6 @@ export async function isSameFile(
   limitMs = SAME_FILE_WAIT_MS,
 ): Promise<boolean> {
   if (path === other) return true;
-  if (fileName(path).toLowerCase() !== fileName(other).toLowerCase()) return false;
   if (driver.sameFile) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

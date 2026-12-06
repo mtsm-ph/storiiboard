@@ -1,10 +1,10 @@
 import type { StoreApi } from 'zustand/vanilla';
 import type { AppDataStore } from '../core/storage/appData';
 import type { BackupOptions } from '../core/storage/backups';
-import type { LockHolder, SqlDriver } from '../core/storage/driver';
+import { ALREADY_OPEN, type LockHolder, type SqlDriver } from '../core/storage/driver';
 import { copyBeside } from '../core/storage/openBackup';
 import { fileName, fileStem, isSameFile } from '../core/storage/paths';
-import { createProject, openProject, type Project } from '../core/storage/project';
+import { anyStillClosing, createProject, openProject, type Project } from '../core/storage/project';
 import { rememberCloseBackupFailure, takeCloseBackupFailure } from '../core/storage/settings';
 import { showInfo, showNotice } from './notice';
 import { whileOpeningProject } from './openingProject';
@@ -34,12 +34,17 @@ export type LockedChoice = 'copy' | 'anyway' | 'cancel';
 
 /** A failure to open, worded for the person: which file, and why. */
 export class OpenFileError extends Error {
+  /** Refused by the desktop app as a file open or still closing here by another path (ALREADY_OPEN). */
+  readonly alreadyOpen: boolean;
+
   constructor(
     readonly path: string,
     cause: unknown,
   ) {
-    super(t('open.failed', { name: fileName(path), reason: localizeError(cause instanceof Error ? cause.message : String(cause)) }));
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(t('open.failed', { name: fileName(path), reason: localizeError(reason) }));
     this.name = 'OpenFileError';
+    this.alreadyOpen = reason === ALREADY_OPEN;
   }
 }
 
@@ -48,12 +53,31 @@ export class OpenFileError extends Error {
  * it can't be opened (missing, not a project, from a newer Storiiboard) the current project stays as it was. Resolves
  * to whether it's open: Cancel at "open on another computer" opens nothing.
  */
-export async function openProjectFile(path: string, options: OpenFileOptions): Promise<boolean> {
-  // The same file by another spelling of its path (`z:/shoots/a.sbd` for `Z:\Shoots\A.sbd`) is the one open: the
-  // system says so (`isSameFile`), never the paths' text alone.
-  const open = options.store.getState().project;
-  if (open && (await isSameFile(options.driver, open.file.path, path))) return true;
-  return openChecked(path, options);
+export function openProjectFile(path: string, options: OpenFileOptions): Promise<boolean> {
+  // Shown as opening before the ask below, which may wait up to SAME_FILE_WAIT_MS.
+  return whileOpeningProject(async () => {
+    // The same file by another spelling of its path (`z:/shoots/a.sbd` for `Z:\Shoots\A.sbd`) is the one open: the
+    // system says so (`isSameFile`; the desktop app answers for the open project's path from its stored key, never
+    // asking its share again), never the paths' text alone.
+    const open = options.store.getState().project;
+    if (open && (await isSameFile(options.driver, open.file.path, path))) return true;
+    try {
+      return await openUnlocked(path, options, {});
+    } catch (error) {
+      // The ask ran out, or couldn't see they're one file (a link of another name), and the desktop app refused it as
+      // open here: with no other file closing, that's the project open now, which is where the person already is.
+      if (
+        error instanceof OpenFileError &&
+        error.alreadyOpen &&
+        open &&
+        options.store.getState().project === open &&
+        !anyStillClosing()
+      ) {
+        return true;
+      }
+      throw error;
+    }
+  });
 }
 
 /** How the project open now closes once the new one is in: `flush: false` makes no queued backup of it. */

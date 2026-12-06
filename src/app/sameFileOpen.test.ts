@@ -1,11 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import type { ProjectFile, SqlDriver } from '../core/storage/driver';
+import { ALREADY_OPEN, type ProjectFile, type SqlDriver } from '../core/storage/driver';
 import { nodeDriver } from '../core/storage/nodeDriver';
-import { isSameFile } from '../core/storage/paths';
+import { isSameFile, SAME_FILE_WAIT_MS } from '../core/storage/paths';
 import { createProject, openProject } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
-import { openProjectFile } from './openFiles';
+import { OpenFileError, openProjectFile } from './openFiles';
+import { isOpeningProject } from './openingProject';
 import { createProjectStore } from './projectStore';
 
 // One file reached by two spellings of its path is one file (Kevin, Dec 6): which project is open, and which is still
@@ -54,16 +55,78 @@ describe('the same file by another spelling', () => {
   });
 
   it('is another file when the driver says so, and that one opens', async () => {
+    mkdirSync(folder.path('Scouting'));
+    const pilot = folder.path('Pilot.sbd');
+    const other = folder.path('Scouting', 'Pilot.sbd');
+    await (await createProject(pilot, { driver: nodeDriver, backups: false })).close();
+    await (await createProject(other, { driver: nodeDriver, backups: false })).close();
+    const { driver, sameFile } = aliasDriver(pilot, folder.path('PILOT.SBD'));
+    await openProjectFile(pilot, { store, driver });
+    await openProjectFile(other, { store, driver });
+    expect(sameFile).toHaveBeenCalledWith(pilot, other);
+    expect(store.getState().project?.file.path).toBe(other);
+  });
+
+  it('is the project already open when the desktop app refuses it as open here: nothing happens', async () => {
+    const pilot = folder.path('Pilot.sbd');
+    const link = folder.path('Pilot linked.sbd');
+    await (await createProject(pilot, { driver: nodeDriver, backups: false })).close();
+    // A link of another name to the open file: the ask says "not the same" (the system can't tell a hard link), and
+    // Rust's open refuses it by the file's identity.
+    const sameFile: SameFile = vi.fn(() => Promise.resolve(false));
+    const driver: SqlDriver = {
+      ...nodeDriver,
+      open: (path) => (path === link ? Promise.reject(new Error(ALREADY_OPEN)) : nodeDriver.open(path)),
+      sameFile,
+    };
+    await openProjectFile(pilot, { store, driver });
+    const project = store.getState().project;
+
+    await expect(openProjectFile(link, { store, driver })).resolves.toBe(true);
+    expect(sameFile).toHaveBeenCalledWith(pilot, link);
+    expect(store.getState().project).toBe(project);
+  });
+
+  it('still says "still open here" for a refusal while another file is closing', async () => {
     const pilot = folder.path('Pilot.sbd');
     const bey = folder.path('Bey County.sbd');
     await (await createProject(pilot, { driver: nodeDriver, backups: false })).close();
-    await (await createProject(bey, { driver: nodeDriver, backups: false })).close();
-    const { driver, sameFile } = aliasDriver(pilot, folder.path('PILOT.SBD'));
-    await openProjectFile(pilot, { store, driver });
-    await openProjectFile(bey, { store, driver });
-    // Round 2 (file-locks-2.md item 1): names that differ are never asked about, so a stalled share is never touched.
-    expect(sameFile).not.toHaveBeenCalled();
-    expect(store.getState().project?.file.path).toBe(bey);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Bey County's close is held, so the refusal may be about it rather than the project open now.
+    const closing = (
+      await createProject(bey, {
+        driver: {
+          ...nodeDriver,
+          create: async (path) => {
+            const file = await nodeDriver.create(path);
+            return {
+              ...file,
+              close: async () => {
+                await held;
+                await file.close();
+              },
+            };
+          },
+        },
+        backups: false,
+      })
+    ).close();
+    const refused = folder.path('Bey link.sbd');
+    const driver: SqlDriver = {
+      ...nodeDriver,
+      open: (path) => (path === refused ? Promise.reject(new Error(ALREADY_OPEN)) : nodeDriver.open(path)),
+      sameFile: () => Promise.resolve(false),
+    };
+    try {
+      await openProjectFile(pilot, { store, driver });
+      await expect(openProjectFile(refused, { store, driver })).rejects.toThrow(OpenFileError);
+    } finally {
+      release();
+      await closing;
+    }
   });
 
   it('waits for its last close: the closing files are asked about through the driver', async () => {
@@ -118,7 +181,9 @@ describe('a project on a share that has stopped answering', () => {
     return { driver: { ...nodeDriver, sameFile }, sameFile };
   }
 
-  it('is never asked about when another file opens: the names differ', async () => {
+  // Round 3 (file-locks-3.md item 6): the open project is asked about whatever the names, since Rust answers for its
+  // path from the key stored at open and never touches its share; an ask that never answers ends at its limit.
+  it('opens another file when the ask about the open project never answers', async () => {
     const pilot = folder.path('Pilot.sbd');
     const bey = folder.path('Bey County.sbd');
     await (await createProject(pilot, { driver: nodeDriver, backups: false })).close();
@@ -126,7 +191,7 @@ describe('a project on a share that has stopped answering', () => {
     const { driver, sameFile } = stalledDriver();
     await openProjectFile(pilot, { store, driver });
     await expect(openProjectFile(bey, { store, driver })).resolves.toBe(true);
-    expect(sameFile).not.toHaveBeenCalled();
+    expect(sameFile).toHaveBeenCalledWith(pilot, bey);
     expect(store.getState().project?.file.path).toBe(bey);
   });
 
@@ -183,7 +248,46 @@ describe('a project on a share that has stopped answering', () => {
   });
 });
 
+describe('an open of a file of the same name in another folder, the ask unanswered', () => {
+  it('opens once the ask runs out, shown as opening while it waits', async () => {
+    mkdirSync(folder.path('Scouting'));
+    const pilot = folder.path('Pilot.sbd');
+    const other = folder.path('Scouting', 'Pilot.sbd');
+    await (await createProject(pilot, { driver: nodeDriver, backups: false })).close();
+    await (await createProject(other, { driver: nodeDriver, backups: false })).close();
+    const sameFile: SameFile = vi.fn(() => new Promise<boolean>(() => undefined));
+    const driver: SqlDriver = { ...nodeDriver, sameFile };
+    await openProjectFile(pilot, { store, driver });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let opened = false;
+      const opening = openProjectFile(other, { store, driver });
+      void opening.then(() => {
+        opened = true;
+      });
+      await vi.advanceTimersByTimeAsync(SAME_FILE_WAIT_MS - 1);
+      expect(opened).toBe(false);
+      expect(sameFile).toHaveBeenCalledWith(pilot, other);
+      // The sidebar already waits for it, before the ask has answered.
+      expect(isOpeningProject()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      await expect(opening).resolves.toBe(true);
+      expect(store.getState().project?.file.path).toBe(other);
+      expect(isOpeningProject()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('isSameFile', () => {
+  it('answers by the paths’ text once the ask runs past its limit', async () => {
+    const stalled = { sameFile: () => new Promise<boolean>(() => undefined) };
+    await expect(isSameFile(stalled, '/Shoots/A.sbd', '/Scouting/A.sbd', 50)).resolves.toBe(false);
+    await expect(isSameFile(stalled, 'Z:\\Shoots\\A.sbd', 'z:/shoots/a.sbd', 50)).resolves.toBe(true);
+  });
+
   it('takes the same text as one file without asking', async () => {
     const sameFile = vi.fn(() => Promise.resolve(false));
     await expect(isSameFile({ sameFile }, '/Shoots/A.sbd', '/Shoots/A.sbd')).resolves.toBe(true);

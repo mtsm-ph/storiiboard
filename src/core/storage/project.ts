@@ -6,7 +6,7 @@ import type { AppDataStore } from './appData';
 import { startBackups, type BackupOptions, type BackupSchedule } from './backups';
 import type { ProjectFile, SqlDriver } from './driver';
 import { migrate, setMeta, type MigrationResult } from './migrate';
-import { fileStem, isSameFile } from './paths';
+import { fileName, fileStem, isSameFile } from './paths';
 import { rememberRecent } from './recent';
 
 export interface Project {
@@ -28,9 +28,17 @@ export interface Project {
 /**
  * Files still closing, by the path each was opened by: a close that makes a queued backup first can run on after a
  * switch (projectStore's `open`), and the same file opened again meanwhile, by that path or any other spelling of it
- * (`isSameFile`, which asks the system), waits for it, up to CLOSE_WAIT_MS.
+ * with the same name (`isSameFile`, which asks the system), waits for it, up to CLOSE_WAIT_MS.
  */
 const closing = new Map<string, Promise<void>>();
+
+/**
+ * Whether any file's close is still running: then the desktop app's "still open here" may be about that file, rather
+ * than the project open now (openFiles.ts).
+ */
+export function anyStillClosing(): boolean {
+  return closing.size > 0;
+}
 
 /**
  * How long opening a file waits for its last close (Kevin, Nov 20: nothing waits without an end). Past it the open
@@ -40,8 +48,9 @@ const closing = new Map<string, Promise<void>>();
  * connection opens beside it as a second one to the same file; and the old one's close removes the lock file only when
  * it's still its own session's (lock.rs, nodeDriver.ts), so it never takes the new one's. The desktop app keeps one
  * connection per file (`OpenFiles`, sbd.rs: one entry per file, each behind a lock of its own, so another project's
- * calls never wait on this one's stalled copy step): there the open goes on to Rust's refusal, "still open here", and
- * the person opens it again once the close has ended.
+ * calls never wait on this one's stalled copy step): there the open goes on to Rust's refusal, "still open here" (a
+ * file is refused for as long as its close runs, `OpenFiles::add`), and the person opens it again once the close has
+ * ended.
  */
 export const CLOSE_WAIT_MS = 10 * 1000;
 
@@ -181,6 +190,9 @@ async function closed(
   const asked = { found: false };
   const last = Promise.all(
     closingNow.map(async ([closingPath, settled]) => {
+      // A closing file of another name is never asked about, so a share that stalls is never waited on for it: a
+      // link of another name to it is still refused by Rust's open (`OpenFiles::add`, "still open here").
+      if (fileName(closingPath).toLowerCase() !== fileName(path).toLowerCase()) return;
       if (!(await isSameFile(driver, closingPath, path))) return;
       asked.found = true;
       await settled;
