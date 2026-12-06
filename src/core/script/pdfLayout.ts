@@ -154,13 +154,15 @@ export function parseScreenplayPdf(items: readonly PdfText[]): Script {
 
 /**
  * The scenes, and where each heading starts in a kept script's text (7.7, read_script): its first run's `at`, null when
- * the runs weren't read from one.
+ * the runs weren't read from one. `coverEnd` (round 3): where the first line after a title page starts, when the
+ * reader took the first page for one (Infinity when nothing follows it; null with no title page), so no cut falls
+ * inside the cover.
  */
-export function screenplayPdfScenes(items: readonly PdfText[]): { script: Script; at: (number | null)[] } {
+export function screenplayPdfScenes(items: readonly PdfText[]): { script: Script; at: (number | null)[]; coverEnd: number | null } {
   return readScreenplay(items);
 }
 
-function readScreenplay(items: readonly PdfText[]): { script: Script; at: (number | null)[] } {
+function readScreenplay(items: readonly PdfText[]): { script: Script; at: (number | null)[]; coverEnd: number | null } {
   const at: (number | null)[] = [];
   const rows = rowsOf(items);
   // One margin for the whole script: a page of dialogue alone has few lines at the action margin.
@@ -175,6 +177,8 @@ function readScreenplay(items: readonly PdfText[]): { script: Script; at: (numbe
   const titlePage =
     firstPage !== undefined && onFirst.length < TITLE_PAGE_LINES && !onFirst.some((l) => l.indent < 0.5 * INCH && looksLikeHeading(l.text));
   const title = titlePage ? (lines[0]?.text ?? null) : null;
+  // A cover with nothing after it (or runs not read from a kept text) ends at the end of everything.
+  const coverEnd = titlePage ? (lines.find((l) => l.page !== firstPage)?.at ?? Number.POSITIVE_INFINITY) : null;
   const close = () => {
     if (!current) return;
     const { lines: count, ...scene } = current;
@@ -205,7 +209,7 @@ function readScreenplay(items: readonly PdfText[]): { script: Script; at: (numbe
     }
   });
   close();
-  return { script: { title, scenes }, at };
+  return { script: { title, scenes }, at, coverEnd };
 }
 
 // ---- The kept text (7.7) ---------------------------------------------------------------------------------------------

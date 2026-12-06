@@ -77,8 +77,10 @@ export async function writeImport(store: StoreApi<ProjectState>, projectId: stri
     if ('tooBig' in prepared) return { changes };
     const script = keptScriptChanges(records, projectId, prepared.kept);
     scriptKept = script.length > 0;
-    // The text is stored only when a change names it: the same text again leaves the file as it is.
-    return scriptKept ? { changes: [...changes, ...script], alsoWrite: [prepared.statement] } : { changes };
+    // The text is stored (INSERT OR IGNORE) whenever the group writes anything and the text fits (round 3): the same
+    // text again with new scenes puts back its bytes if they had gone missing from the file, and changes nothing else.
+    const all = [...changes, ...script];
+    return all.length > 0 ? { changes: all, alsoWrite: [prepared.statement] } : { changes };
   });
   return { written, made, tooBig, scriptKept: written && scriptKept, hadScript };
 }

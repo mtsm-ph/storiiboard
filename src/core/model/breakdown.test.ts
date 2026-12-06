@@ -54,6 +54,23 @@ describe('a line', () => {
     expect(lineWithinRule(4)).toBe(false);
   });
 
+  it('keeps the zero-width non-joiner and joiner, and refuses every other format character (round 3)', () => {
+    const zwnj = String.fromCharCode(0x200c);
+    const zwj = String.fromCharCode(0x200d);
+    const persian = `Sign ${String.fromCharCode(0x645, 0x6cc)}${zwnj}${String.fromCharCode(0x62e, 0x648, 0x627, 0x647)}`;
+    const family = `Pin ${String.fromCodePoint(0x1f469)}${zwj}${String.fromCodePoint(0x1f692)}`;
+    for (const line of [persian, family]) {
+      expect(lineWithinRule(line)).toBe(true);
+      // cleanLine agrees: a line within the rule comes out as it went in.
+      expect(cleanLine(line)).toBe(line);
+    }
+    for (const code of [0x200b, 0x200e, 0x202e, 0x2066, 0xfeff, 0xad]) {
+      const line = `Sky${String.fromCharCode(code)}line`;
+      expect(lineWithinRule(line), code.toString(16)).toBe(false);
+      expect(cleanLine(line), code.toString(16)).toBe('Skyline');
+    }
+  });
+
   it('is the same as another ignoring case and the spaces around it', () => {
     expect(sameLine('Brass Lantern', ' brass lantern ')).toBe(true);
     expect(sameLine('Brass lantern', 'Brass lanterns')).toBe(false);

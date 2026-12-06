@@ -558,10 +558,16 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
 - The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML (`format: "fdx"`), or
   a PDF's text laid out as the page sets it (`format: "pdf"`: each line at its column, a form feed alone on a line
   between pages), from its first scene heading on (round 2, decision 14: no street address in any read tool). The
-  title page is never given: a Fountain file's key/value title block, a Final Draft file's `<TitlePage>` (taken out
-  wherever it sits) and a PDF's text before the first heading; the text starts at the start of the heading's line
-  (a Final Draft heading at its `<Paragraph>` tag). With no heading at all: the text after a Fountain title block,
-  else the whole text. `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8
+  title page is never given: a Fountain file's key/value title block, a Final Draft file's `<TitlePage>` and a PDF's
+  text before the first heading; the text starts at the start of the heading's line (a Final Draft heading at its
+  `<Paragraph>` tag). Round 3: the text never starts before the parser's own body, so a title written like a heading
+  (`INT. KITCHEN - NIGHT` or `.KITCHEN` as a title value) is never taken for the scene: a Fountain title page is found
+  as the parser finds it (notes and the boneyard above it taken out first), and a PDF's text starts after its cover
+  when the layout reader takes the first page for one (short, with no heading at the margin). A Final Draft file gives
+  only its script's paragraphs, from the first heading's `<Paragraph>` to the end of its `<Content>`, read with the
+  import's own tag scanner: no `<HeaderAndFooter>`, `<SmartType>`, revisions or anything after `</Content>`, and a
+  `<TitlePage>` inside that stretch is cut out however its tag or text is written. With no heading at all: the text
+  after a Fountain title block or a PDF's cover, a Final Draft file's whole `<Content>`, else the whole text. `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8
   bytes of the text returned (whole, scrubbed and guarded, not only this part).
 - `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
   keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
@@ -684,11 +690,15 @@ Answers as the other propose tools do; each suggestion `says` "Add 2 lines to SC
 
 Refused in words, nothing written, by what was sent alone, before any scene is looked up: a list that isn't a list of
 text, more than 200 lines in one list, an empty line, a line longer than 200 characters (after trimming), a line with
-a line break or another control character, a line that reads as a contact detail, or no lines at all. Then, by what
-the tools show: a list that would hold more than 200 lines with the new ones ("SC 12’s props would hold more than 200
-lines (it holds 195): suggest fewer."), a count `list_scenes` shows. A stored list past its own bound (a hand-edited
-file: more than 200 lines, a line past 200 characters or holding a control character) is refused in the fixed words of
-round 5, whatever was sent. Every size is decided from what was sent and the reserves (The one write, above): a list's
+a line break, another control character or a format character ("a line can't hold a control or format character (the
+zero-width joiners aside)": U+200C and U+200D are text, which Persian, Devanagari and emoji sequences need; a bidi
+control is refused), a line that reads as a contact detail, or no lines at all. Then, by what the tools show: a list
+that would hold more than 200 lines with the new ones ("SC 12’s props would hold more than 200 lines (it holds 195):
+suggest fewer."), a count `list_scenes` shows. A stored list that isn't a list of text (a newer version's: not a list,
+or an entry that isn't text) is refused in fixed words, whatever was sent ("Nothing was written. SC 12:
+breakdown_props was made by a newer version of Storiiboard and can't be changed here."), as the app never writes over
+it. A stored list past its own bound (a hand-edited file: more than 200 lines, a line past 200 characters or holding a
+control or format character) is refused in the fixed words of round 5, whatever was sent. Every size is decided from what was sent and the reserves (The one write, above): a list's
 `before`, and the stored lines its `props` starts with, count as many lines as the list holds, each at 200 characters
 of 3 bytes, so a stored line's text never decides a size. The free-text rule reads only the new lines, so a contact a
 person typed into a list never stops the assistant adding to it.

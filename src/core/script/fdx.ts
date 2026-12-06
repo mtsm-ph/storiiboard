@@ -38,7 +38,27 @@ function attribute(attributes: string, name: string): string | null {
  * block's paragraphs come out one by one.
  */
 function paragraphs(xml: string, titlePage = false): Paragraph[] {
+  return scan(xml, titlePage).paragraphs;
+}
+
+interface Span {
+  from: number;
+  to: number;
+}
+
+interface Scanned {
+  paragraphs: Paragraph[];
+  /** Each <Content> read (the script's, or the title page's), from after its tag to its closing tag (or the end). */
+  contents: Span[];
+  /** Each <TitlePage> element, from its tag to after its closing tag (or the end). */
+  titlePages: Span[];
+}
+
+/** The file read with the tag scanner: the paragraphs, and where the script's content and the title pages sit (7.7). */
+function scan(xml: string, titlePage: boolean): Scanned {
   const out: Paragraph[] = [];
+  const contents: Span[] = [];
+  const titlePages: Span[] = [];
   const open: Paragraph[] = [];
   let inContent = false;
   // The title page has a <Content> of its own, which isn't the script.
@@ -54,11 +74,23 @@ function paragraphs(xml: string, titlePage = false): Paragraph[] {
       continue;
     }
     if (name === 'TitlePage') {
+      const end = match.index + match[0].length;
+      if (closing === '/') {
+        const last = titlePages.at(-1);
+        if (inTitlePage && last) last.to = end;
+      } else if (selfClosing === '/') titlePages.push({ from: match.index, to: end });
+      else if (!inTitlePage) titlePages.push({ from: match.index, to: xml.length });
       inTitlePage = closing !== '/' && selfClosing !== '/';
       continue;
     }
     if (name === 'Content' && inTitlePage === titlePage) {
-      inContent = closing !== '/' && selfClosing !== '/';
+      const opens = closing !== '/' && selfClosing !== '/';
+      if (opens && !inContent) contents.push({ from: match.index + match[0].length, to: xml.length });
+      else if (!opens && inContent) {
+        const last = contents.at(-1);
+        if (last) last.to = match.index;
+      }
+      inContent = opens;
       continue;
     }
     if (!inContent || name === undefined) continue;
@@ -76,7 +108,7 @@ function paragraphs(xml: string, titlePage = false): Paragraph[] {
     }
   }
   // A paragraph that only holds a dual-dialogue block closes after the ones inside it, with no text of its own.
-  return out.filter((p) => p.type !== '' || p.text.trim() !== '');
+  return { paragraphs: out.filter((p) => p.type !== '' || p.text.trim() !== ''), contents, titlePages };
 }
 
 /** Print widths in characters for Courier 12, as in fountain.ts. */
@@ -90,6 +122,42 @@ export function fdxHeadingOffsets(xml: string): number[] {
   return paragraphs(xml)
     .filter((p) => p.type === 'Scene Heading' && p.text.replace(/\s+/g, ' ').trim() !== '')
     .map((p) => p.at);
+}
+
+/**
+ * What an assistant reads of a Final Draft file (7.7 round 3, read_script): from the first scene heading's <Paragraph>
+ * tag to the end of the script's <Content>, found by the same tag scanner the scenes are, so nothing outside the
+ * script's paragraphs comes through (<HeaderAndFooter>, <SmartType>, revisions, the title page, anything after
+ * </Content>), and a <TitlePage> inside that stretch is cut out as well, however its tag or its text is written. With no
+ * heading, the script's whole <Content>; with none, nothing. `at`: each of parseFdx's scenes' heading in that text, in
+ * order, null when it falls outside it.
+ */
+export function fdxScriptBody(xml: string): { text: string; at: (number | null)[] } {
+  const { paragraphs: read, contents, titlePages } = scan(xml, false);
+  const heads = read.filter((p) => p.type === 'Scene Heading' && p.text.replace(/\s+/g, ' ').trim() !== '').map((p) => p.at);
+  const first = heads[0];
+  const content = first === undefined ? contents[0] : contents.find((c) => c.from <= first && first <= c.to);
+  if (!content) return { text: '', at: heads.map(() => null) };
+  const from = first ?? content.from;
+  const to = content.to;
+  // The kept stretches: [from, to) with every title page taken out.
+  const kept: Span[] = [];
+  let at = from;
+  for (const page of [...titlePages].sort((a, b) => a.from - b.from)) {
+    if (page.to <= at || page.from >= to) continue;
+    if (page.from > at) kept.push({ from: at, to: page.from });
+    at = Math.max(at, page.to);
+  }
+  if (at < to) kept.push({ from: at, to });
+  const placeOf = (offset: number): number | null => {
+    let before = 0;
+    for (const span of kept) {
+      if (offset >= span.from && offset < span.to) return before + offset - span.from;
+      before += span.to - span.from;
+    }
+    return null;
+  };
+  return { text: kept.map((span) => xml.slice(span.from, span.to)).join(''), at: heads.map(placeOf) };
 }
 
 /** A Final Draft script's scenes, in order. */

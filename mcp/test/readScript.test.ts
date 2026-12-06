@@ -120,8 +120,10 @@ describe('read_script', () => {
     expect(whole).toContain(`Call the office on ${TAKEN_OUT} if the fog rolls in.`);
     expect(whole).toContain(`Robin's pager reads ${TAKEN_OUT}.`);
     expect(whole).not.toMatch(/555|0142/);
-    // A part cut anywhere across where the numbers were never holds a piece of one.
-    const around = DRAFT.indexOf('555-0142');
+    // A part cut anywhere across where the numbers were never holds a piece of one. Round 3: where the number was in the
+    // text returned (the title page left out), so the window straddles it.
+    const around = whole.indexOf(`Call the office on ${TAKEN_OUT}`) + 'Call the office on '.length;
+    expect(around).toBeGreaterThanOrEqual(20);
     for (let offset = around - 20; offset < around + 20; offset += 1) {
       for (const limit of [1, 3, 5, 9]) {
         const part = String(answer(data, { offset, limit }).text);

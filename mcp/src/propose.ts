@@ -566,7 +566,8 @@ function sceneOf(r: Read, value: string): SbdRecord {
 
 /**
  * The lines sent for one list, checked by what was sent alone (round 4): a list of at most MAX_LINES lines, each text of
- * 1 to MAX_LINE characters (trimmed) on one line, with no control character and nothing that reads as a contact. The
+ * 1 to MAX_LINE characters (trimmed) on one line, with no control or format character (the joiners U+200C and U+200D
+ * aside, as lineWithinRule says) and nothing that reads as a contact. The
  * words name the entry by its place in the call and the list, never by anything the project holds.
  */
 function sentLines(given: unknown, what: string): string[] {
@@ -578,7 +579,7 @@ function sentLines(given: unknown, what: string): string[] {
     if (line === '') throw new ToolError(`${what}: a line can't be empty.`);
     if (line.length > MAX_LINE) throw new ToolError(`${what}: a line is at most ${String(MAX_LINE)} characters.`);
     if (LINE_BREAK.test(line)) throw new ToolError(`${what}: a line is one line, with no line break.`);
-    if (!lineWithinRule(line)) throw new ToolError(`${what}: a line can't hold a control character.`);
+    if (!lineWithinRule(line)) throw new ToolError(`${what}: a line can't hold a control or format character (the zero-width joiners aside).`);
     if (showsContact(line)) throw new ToolError(`${what}: a line holds ${CONTACT_WORDS}. Contact details are never suggested: leave them out.`);
     return line;
   });
@@ -614,6 +615,11 @@ export function suggestBreakdown(context: ToolContext, args: BreakdownArgs): Pro
     for (const { list, lines: given } of sent[i] ?? []) {
       const prop = BREAKDOWN_PROP[list];
       const stored = scene.props[prop] ?? null;
+      // Something other than a list of text (a newer version's: not a list, or an entry that isn't text) is never written
+      // over, as the app never writes over it (round 3); in fixed words, whatever was sent.
+      if (stored !== null && (!Array.isArray(stored) || stored.some((line) => typeof line !== 'string'))) {
+        throw new ToolError(`Nothing was written. ${label}: ${prop} was made by a newer version of Storiiboard and can't be changed here.`);
+      }
       // A list past its bound (a hand-edited file) is refused in fixed words, as storedProblems says it (round 5).
       if (!withinBound({ kind: 'lines', most: MAX_LINES, max: MAX_LINE }, stored)) {
         throw new ToolError(`Nothing was written. ${label}: what the project holds in ${prop} is more than a suggestion can carry. Change it in Storiiboard.`);

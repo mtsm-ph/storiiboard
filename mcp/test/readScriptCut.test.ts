@@ -7,6 +7,8 @@ import { textFileStatement } from '../../src/core/media/store';
 import { apply, type Change } from '../../src/core/ops/ops';
 import { nodeDriver } from '../../src/core/storage/nodeDriver';
 import { createProject } from '../../src/core/storage/project';
+import { fountainBodyStart } from '../../src/core/script/fountain';
+import { pdfLayoutText, type PdfText } from '../../src/core/script/pdfLayout';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { guardedAnswer } from '../src/guard';
 import { readProject, type ProjectData } from '../src/project';
@@ -163,6 +165,108 @@ describe('read_script, without the title page', () => {
     expect(text).toContain('Mara counts the till.');
     expect(text).not.toMatch(/TitlePage|Quay Lane|Robin Vale/);
     expect(read.scenes).toEqual([{ number: '1', heading: 'INT. TICKET OFFICE - DAWN', at: 0 }]);
+  });
+});
+
+describe('read_script, no title page through a heading-like title (round 3)', () => {
+  it('never takes a Fountain title value written as a heading for the scene', async () => {
+    const slug = 'Title:\n    INT. KITCHEN - NIGHT\nAuthor: Robin Vale\nContact:\n    9 Quay Lane, Port Ellis\n\nINT. KITCHEN - NIGHT\n';
+    const read = answer(await projectWith('Slug Title', slug));
+    const text = String(read.text);
+    expect(text).not.toContain('Quay');
+    expect(text).toBe('INT. KITCHEN - NIGHT\n');
+    expect(read.scenes).toEqual([{ number: null, heading: 'INT. KITCHEN - NIGHT', at: 0 }]);
+  });
+
+  it('never takes a forced .HEADING inside a title value for the scene', async () => {
+    const forced = 'Title:\n    .KITCHEN\nContact:\n    9 Quay Lane, Port Ellis\n\n.KITCHEN\n\nMara waits.\n';
+    const read = answer(await projectWith('Forced Title', forced));
+    const text = String(read.text);
+    expect(text).not.toContain('Quay');
+    expect(text.startsWith('.KITCHEN\n\nMara waits.')).toBe(true);
+    expect((read.scenes as { at: number }[]).map((s) => s.at)).toEqual([0]);
+  });
+
+  it('starts a PDF’s text after its cover, a slug-like cover title included', async () => {
+    const run = (page: number, row: number, x: number, text: string): PdfText => ({ page, x, y: 720 - row * 12, width: text.length * 7.2, text });
+    const laid = pdfLayoutText([
+      run(1, 10, 216, 'INT. KITCHEN - NIGHT'),
+      run(1, 12, 216, 'Written by Robin Vale'),
+      run(1, 40, 108, '9 Quay Lane, Port Ellis'),
+      run(2, 2, 72, '1'),
+      run(2, 2, 108, 'INT. KITCHEN - NIGHT'),
+      run(2, 4, 108, 'Mara waits by the stove.'),
+      run(2, 6, 108, 'The kettle starts to sing.'),
+    ]);
+    const read = answer(await projectWith('Cover', laid, { format: 'pdf' }));
+    const text = String(read.text);
+    expect(text).not.toContain('Quay');
+    expect(text).not.toContain('Written by');
+    // From the heading's own line, its scene number in the margin included.
+    expect(text.trimStart().startsWith('1')).toBe(true);
+    expect(read.scenes).toEqual([{ number: '1', heading: 'INT. KITCHEN - NIGHT', at: text.indexOf('INT. KITCHEN') }]);
+  });
+
+  it('finds a title page under a note above it, as the parser does', async () => {
+    const noted = answer(await projectWith('Noted', '[[draft 3]]\nTitle: A\nContact:\n    9 Quay Lane\n\nMara waits.\n'));
+    expect(noted.text).toBe('Mara waits.\n');
+    const buried = answer(await projectWith('Buried', '/* old draft */Title: A\nContact:\n    9 Quay Lane\n\nMara waits.\n'));
+    expect(buried.text).toBe('Mara waits.\n');
+    // Counted back in the text as written: the byte order mark, the note and the carriage returns included.
+    const bom = String.fromCharCode(0xfeff);
+    expect(fountainBodyStart(`${bom}[[draft 3]]\r\nTitle: A\r\n\r\nMara`)).toBe(`${bom}[[draft 3]]\r\nTitle: A\r\n\r\n`.length);
+  });
+});
+
+describe('read_script, Final Draft’s script body only (round 3)', () => {
+  const head = '<Paragraph Number="1" Type="Scene Heading"><Text>INT. TICKET OFFICE - DAWN</Text></Paragraph>';
+  const fdx = (inside: string, around = '') => `<?xml version="1.0" encoding="UTF-8"?>
+<FinalDraft DocumentType="Script" Template="No" Version="5">
+  <Content>
+    <Paragraph Type="Action"><Text>Before the first heading.</Text></Paragraph>
+    ${head}
+    <Paragraph Type="Action"><Text>Mara counts the till.</Text></Paragraph>${inside}
+  </Content>${around}
+</FinalDraft>
+`;
+  const read = async (name: string, xml: string) => {
+    const got = answer(await projectWith(name, xml, { format: 'fdx' }));
+    const text = String(got.text);
+    expect(text.startsWith(head)).toBe(true);
+    expect(text).toContain('Mara counts the till.');
+    expect(text).not.toContain('Before the first heading');
+    expect(got.scenes).toEqual([{ number: '1', heading: 'INT. TICKET OFFICE - DAWN', at: 0 }]);
+    return text;
+  };
+
+  it('ends at the end of <Content>: no header and footer, SmartType, revisions or anything after it', async () => {
+    const text = await read(
+      'Body Only',
+      fdx(
+        '',
+        `
+  <HeaderAndFooter><Header><Paragraph><Text>Robin Vale draft</Text></Paragraph></Header></HeaderAndFooter>
+  <SmartType><Characters><Character>MARA</Character></Characters><Extensions><Extension>V.O.</Extension></Extensions></SmartType>
+  <Revisions><Revision Name="Blue Rev" FullRevision="No"/></Revisions>
+  <Closing>9 Quay Lane</Closing>`,
+      ),
+    );
+    expect(text.trimEnd().endsWith('</Paragraph>')).toBe(true);
+    expect(text).not.toMatch(/HeaderAndFooter|SmartType|Revision|Robin Vale|Quay|FinalDraft|<\/Content>/);
+  });
+
+  it('never gives a <TitlePage>, with x="/>" in its tag or a </TitlePage> inside CDATA', async () => {
+    const trick = `
+    <TitlePage x="/>">
+      <Content><Paragraph Type="Text"><Text><![CDATA[</TitlePage> 9 Quay Lane]]></Text></Paragraph></Content>
+      <Paragraph Type="Text"><Text>Robin Vale, Port Ellis</Text></Paragraph>
+    </TitlePage>
+    <Paragraph Type="Action"><Text>The ferry horn.</Text></Paragraph>`;
+    const inside = await read('Title Inside', fdx(trick));
+    expect(inside).not.toMatch(/TitlePage|Quay|Robin Vale|Port Ellis|CDATA/);
+    expect(inside).toContain('The ferry horn.');
+    const after = await read('Title After', fdx('', trick.replace('<Paragraph Type="Action"><Text>The ferry horn.</Text></Paragraph>', '')));
+    expect(after).not.toMatch(/TitlePage|Quay|Robin Vale|Port Ellis|CDATA/);
   });
 });
 

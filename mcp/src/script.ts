@@ -1,8 +1,9 @@
-import { contactGuard, withoutContacts, withoutStoredContacts } from '../../src/core/model/assistantView';
+import { withoutContacts } from '../../src/core/model/assistantView';
 import { keptScriptFields, projectScript } from '../../src/core/model/keptScript';
 import type { JsonValue } from '../../src/core/model/record';
 import { keptScriptBody, type KeptFormat } from '../../src/core/script/keptText';
 import { isFdxText } from '../../src/core/script/parse';
+import { guardText } from './guard';
 import { read, type ToolContext } from './tools';
 
 // read_script (7.7, Phase 7 decisions 8 and 16; docs/MCP.md): the script the project keeps (docs/SBD_FORMAT.md "The
@@ -38,7 +39,7 @@ const NO_TEXT = "The project names a script, but its text isn't in the project f
 
 /** The text with every contact the free-text rule finds, and every stored one the guard holds, taken out. */
 function scrubbed(context: ToolContext, text: string): string {
-  return withoutStoredContacts(contactGuard(context.data.records), withoutContacts(text));
+  return guardText(context.data.records, withoutContacts(text));
 }
 
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;

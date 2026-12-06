@@ -224,6 +224,21 @@ describe('an imported script, kept', () => {
     expect(script()?.props.file).toBe(await sha256(DRAFT));
   });
 
+  it('puts back a missing text when the same text comes in again with new scenes', async () => {
+    await writeImport(projectStore, project.projectId, fountain(DRAFT));
+    const sha = await sha256(DRAFT);
+    // The scenes trashed and the text's bytes gone from the file (a damaged or hand-edited file).
+    for (const id of Object.values(records()).filter((r) => r.type === 'scene').map((r) => r.id)) await projectStore.getState().apply([{ kind: 'trash', id }]);
+    await project.file.tx([{ sql: 'DELETE FROM media_files WHERE sha256 = ?', params: [sha] }]);
+    expect(await textOf(sha)).toBeNull();
+    const again = await writeImport(projectStore, project.projectId, fountain(DRAFT));
+    expect(again.made).toHaveLength(2);
+    // The script record names the same text, unchanged; its bytes are back.
+    expect(again.scriptKept).toBe(false);
+    expect(script()?.props.file).toBe(sha);
+    expect(await textOf(sha)).toEqual({ text: DRAFT, mime: 'text/plain' });
+  });
+
   it('shows a revision in History by its file name and when, never its hash or size', async () => {
     await writeImport(projectStore, project.projectId, fountain(DRAFT), new Date('2026-12-06T09:30:00.000Z'));
     const before = script();

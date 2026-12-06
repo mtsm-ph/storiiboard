@@ -1840,7 +1840,7 @@ export const es: Messages = {
   'assistant.tool.list_locations': 'Las locaciones por nombre, con su estado, energía, notas, zona horaria y las escenas que transcurren ahí.',
   'assistant.tool.get_plan': 'La planta de un emplazamiento en metros: muros, cámaras con su campo de visión, luces con sus vatios, el sol y las ventanas.',
   'assistant.tool.list_suggestions': 'Las sugerencias que esperan en el proyecto, con lo que cambiaría cada una y sus avisos.',
-  'assistant.tool.read_script': 'El texto del guion importado, por partes, con dónde empieza cada encabezado de escena.',
+  'assistant.tool.read_script': 'El texto del guion importado desde su primera escena, por partes, con dónde empieza cada encabezado de escena. La portada queda fuera.',
   'assistant.tool.run_checks': 'Cada revisión del proyecto, como las muestra el panel Revisiones del proyecto, y lo que no se pudo revisar y por qué. Nunca descarga un pronóstico.',
   'assistant.tool.suggest_shot_changes': 'Escribe un archivo de cambios que sugiere valores nuevos para campos de cuadros.',
   'assistant.tool.suggest_new_shots': 'Escribe un archivo de cambios que sugiere cuadros nuevos, y una escena nueva para ellos.',

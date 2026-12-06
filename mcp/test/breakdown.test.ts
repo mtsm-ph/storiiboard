@@ -145,7 +145,11 @@ describe('suggest_breakdown (7.7)', () => {
     };
     expect(await refused({ scenes: [{ scene: '12', props: ['x'.repeat(201)] }] })).toBe('Scene 1 of the call, props: a line is at most 200 characters.');
     expect(await refused({ scenes: [{ scene: '12', wardrobe: ['Yellow\noilskin'] }] })).toBe('Scene 1 of the call, wardrobe: a line is one line, with no line break.');
-    expect(await refused({ scenes: [{ scene: '12', vfx: ['Tab\there'] }] })).toBe("Scene 1 of the call, VFX: a line can't hold a control character.");
+    expect(await refused({ scenes: [{ scene: '12', vfx: ['Tab\there'] }] })).toBe("Scene 1 of the call, VFX: a line can't hold a control or format character (the zero-width joiners aside).");
+    // Round 3: a format character too (a bidi override), in the same words; the joiners U+200C and U+200D are text.
+    expect(await refused({ scenes: [{ scene: '12', vfx: [`Sky ${String.fromCharCode(0x202e)}replaced`] }] })).toBe(
+      "Scene 1 of the call, VFX: a line can't hold a control or format character (the zero-width joiners aside).",
+    );
     expect(await refused({ scenes: [{ scene: '12', props: Array.from({ length: 201 }, (_, i) => `Line ${String(i)}`) }] })).toBe('Scene 1 of the call, props: at most 200 lines a list.');
     expect(await refused({ scenes: [{ scene: '12', props: ['  '] }] })).toBe("Scene 1 of the call, props: a line can't be empty.");
     expect(await refused({ scenes: [{ scene: '12', props: [`Call ${CONTACTS.robinPhone}`] }] })).toBe(
@@ -172,6 +176,20 @@ describe('suggest_breakdown (7.7)', () => {
     const words = 'Nothing was written. SC 12: what the project holds in breakdown_props is more than a suggestion can carry. Change it in Storiiboard.';
     expect(await call(path, { scenes: [{ scene: '12', props: ['Rope'] }] })).toEqual({ ok: false, words });
     expect(await call(path, { scenes: [{ scene: '12', props: ['x'.repeat(250).slice(0, 200)] }] })).toEqual({ ok: false, words });
+  });
+
+  it('refuses a stored list with an entry that isn’t text as a newer version’s, whatever was sent (round 3)', async () => {
+    const { dir, path } = await fresh([{ kind: 'update', id: IDS.scene12, set: { breakdown_props: ['Rope', { text: 'Oar', done: true }] } }]);
+    const words = "Nothing was written. SC 12: breakdown_props was made by a newer version of Storiiboard and can't be changed here.";
+    expect(await call(path, { scenes: [{ scene: '12', props: ['Net'] }] })).toEqual({ ok: false, words });
+    expect(await call(path, { scenes: [{ scene: '12', props: ['Rope'] }] })).toEqual({ ok: false, words });
+    expect(changeFiles(dir)).toEqual([]);
+  });
+
+  it('takes a line with a zero-width joiner, as a Persian or Devanagari word or an emoji sequence needs (round 3)', async () => {
+    const { path } = await fresh();
+    const said = await call(path, { scenes: [{ scene: '12', props: [`Pin ${String.fromCodePoint(0x1f469, 0x200d, 0x1f692)}`, `Sign ${String.fromCharCode(0x645, 0x6cc, 0x200c, 0x62e, 0x648, 0x627, 0x647, 0x645)}`] }] });
+    expect(said.ok).toBe(true);
   });
 
   it('adds to a list holding a contact a person typed: the free-text rule reads only the lines sent', async () => {

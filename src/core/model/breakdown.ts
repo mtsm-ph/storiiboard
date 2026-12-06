@@ -44,28 +44,39 @@ export const LINE_BREAK = /[\r\n\u{2028}\u{2029}]+/u;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /**
+ * A control or format character a line never holds: every `\p{Cc}` and `\p{Cf}` (a bidi override, a zero-width space)
+ * except the zero-width non-joiner and joiner (U+200C, U+200D), which Persian, Devanagari and emoji sequences need to
+ * read right (7.7 round 3). The joiners by their codes, so no invisible character sits in the source.
+ */
+const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}]/gu;
+const JOINERS: ReadonlySet<number> = new Set([0x200c, 0x200d]);
+const isJoiner = (char: string): boolean => JOINERS.has(char.charCodeAt(0));
+const holdsNotInALine = (text: string): boolean => [...text.matchAll(CONTROL_OR_FORMAT)].some((match) => !isJoiner(match[0]));
+
+/**
  * Whether a stored or sent line is within the rule as written (docs/SBD_FORMAT.md, Scene breakdown): trimmed text of at
- * most MAX_LINE units, one line, no control or format character (a bidi override, a zero-width space), no lone surrogate.
+ * most MAX_LINE units, one line, no control or format character but the two joiners (holdsNotInALine), no lone surrogate.
  */
 export function lineWithinRule(value: JsonValue | undefined): value is string {
   return (
     typeof value === 'string' &&
     value.length <= MAX_LINE &&
     value === value.trim() &&
-    !/[\p{Cc}\p{Cf}]/u.test(value) &&
+    !holdsNotInALine(value) &&
     !LINE_BREAK.test(value) &&
     !new RegExp(LONE_SURROGATE.source).test(value)
   );
 }
 
 /**
- * A line as kept: line breaks become spaces, other control and format characters and lone surrogates go, trimmed, at
- * most MAX_LINE units (never cutting a surrogate pair in two). '' for nothing left.
+ * A line as kept: line breaks become spaces, other control and format characters (the joiners kept, as the rule keeps
+ * them) and lone surrogates go, trimmed, at most MAX_LINE units (never cutting a surrogate pair in two). '' for nothing
+ * left.
  */
 export function cleanLine(text: string): string {
   const kept = text
     .replace(new RegExp(LINE_BREAK.source, 'gu'), ' ')
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(CONTROL_OR_FORMAT, (char) => (isJoiner(char) ? char : ''))
     .replace(LONE_SURROGATE, '')
     .trim();
   let out = '';

@@ -53,6 +53,7 @@ import { t, tn } from '../../core/i18n';
 import { sceneBreakdown } from '../../core/model/breakdown';
 import { breakdownChange, type BreakdownProblem } from '../../core/ops/breakdownEdits';
 import { BreakdownSection } from './BreakdownSection';
+import { editOutcome } from './breakdownOutcome';
 
 /** Escape from the inspector: focus goes back to the frame (or the scene) it was showing. */
 function focusBoard(shotId: string | null, sceneId: string | null) {
@@ -310,7 +311,7 @@ export function InspectorTile() {
                 });
                 // Something to write that wasn't written (a refusal, which has said why, or the project switched):
                 // failed, so the details put back what was typed.
-                return outcome.writes && !written ? 'failed' : outcome.problem;
+                return editOutcome(outcome.problem, outcome.writes, written);
               }}
             />
           ) : undefined

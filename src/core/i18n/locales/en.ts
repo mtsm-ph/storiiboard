@@ -1839,7 +1839,7 @@ export const en = {
   'assistant.tool.list_locations': 'The locations by name, with their status, power, notes, time zone and the scenes set there.',
   'assistant.tool.get_plan': 'A setup’s bird’s-eye plan in metres: walls, cameras with their field of view, lights with their watts, the sun and the windows.',
   'assistant.tool.list_suggestions': 'The suggestions waiting in the project, with what each would change and its flags.',
-  'assistant.tool.read_script': 'The imported script’s text, a part at a time, with where each scene heading starts.',
+  'assistant.tool.read_script': 'The imported script’s text from its first scene, a part at a time, with where each scene heading starts. The title page is left out.',
   'assistant.tool.run_checks': 'Every check over the project, as the Project checks tile shows them, and what couldn’t be checked and why. It never fetches a forecast.',
   'assistant.tool.suggest_shot_changes': 'Writes a change file suggesting new values for frames’ fields.',
   'assistant.tool.suggest_new_shots': 'Writes a change file suggesting new frames, and a new scene for them.',

@@ -47,3 +47,36 @@ test('two props typed on a scene, one undone, and the other kept after a reload'
   await expect(props(page).locator('[data-breakdown-line]')).toHaveCount(1);
   await expect(inspector(page).locator('[data-breakdown-list="wardrobe"]')).toContainText('None yet');
 });
+
+test('Remove after editing a line removes the stored line, and a changed line keeps the focus in its row (round 3)', async ({ page }) => {
+  await frames(page).nth(0).click();
+  const newLine = props(page).getByRole('textbox', { name: 'New line for Props' });
+  for (const line of ['Brass lantern', 'Ticket stub', 'Rope coil']) {
+    await newLine.fill(line);
+    await newLine.press('Enter');
+  }
+  await expect(props(page).locator('[data-breakdown-line]')).toHaveCount(3);
+
+  // An edit typed into line 1, then its Remove pressed: the edit isn't saved, and the stored line goes.
+  const first = props(page).getByRole('textbox', { name: 'Props, line 1' });
+  await first.fill('Brass lamp');
+  await props(page).getByRole('button', { name: 'Remove “Brass lantern” from Props' }).click();
+  await expect(props(page).locator('[data-breakdown-line]')).toHaveCount(2);
+  await expect(props(page).getByRole('textbox', { name: 'Props, line 1' })).toHaveValue('Ticket stub');
+  await expect(props(page).getByRole('textbox', { name: 'Props, line 2' })).toHaveValue('Rope coil');
+  await expect(props(page).getByRole('alert')).toHaveCount(0);
+
+  // A line changed and left with Tab: once it lands, the focus is on its row's Remove.
+  const second = props(page).getByRole('textbox', { name: 'Props, line 2' });
+  await second.fill('Rope coil, wet');
+  await second.press('Tab');
+  await expect(props(page).getByRole('textbox', { name: 'Props, line 2' })).toHaveValue('Rope coil, wet');
+  await expect(props(page).getByRole('button', { name: 'Remove “Rope coil, wet” from Props' })).toBeFocused();
+
+  // Changed and left with Enter: the focus stays on its field.
+  const again = props(page).getByRole('textbox', { name: 'Props, line 1' });
+  await again.fill('Ticket stubs');
+  await again.press('Enter');
+  await expect(props(page).getByRole('textbox', { name: 'Props, line 1' })).toHaveValue('Ticket stubs');
+  await expect(props(page).getByRole('textbox', { name: 'Props, line 1' })).toBeFocused();
+});

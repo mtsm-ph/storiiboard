@@ -1261,14 +1261,16 @@ a record's type never drops them.
 - Props on the `scene` record, each an array of strings, absent for an empty list: `breakdown_props`,
   `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts` and `breakdown_vfx`. Absent reads as empty.
 - A line is trimmed text of at most 200 characters (UTF-16 units), on one line: no line break (CR, LF, U+2028, U+2029),
-  no other control character, no format character, no lone surrogate. A list holds at most 200 lines, in the order the
+  no other control character, no format character but the zero-width non-joiner and joiner (U+200C, U+200D, which
+  Persian, Devanagari and emoji sequences need; a bidi control is refused), no lone surrogate. A line typed in the app is
+  cleaned to that rule, the joiners kept. A list holds at most 200 lines, in the order the
   person keeps them. A line that reads the same as one already on the list, ignoring case, isn't added twice.
 - Edited in the scene's details: Enter adds a line at the end, a line changes in place (emptied, it goes), and each has
   its own Remove. Each is one update of the scene (src/core/ops/breakdownEdits.ts), so one undo, and History shows the
   list before and after. A list stored as anything but an array of strings (a newer version's: not an array, or an
   array with any entry that isn't text, such as `{ "text": "Oar", "done": true }`) is never written over: it shows its
-  text lines (or none), says it was made by a newer version and can't be edited here, and a suggestion on it is
-  flagged unreadable. A change or a removal names the line it was made on, and writes nothing when that place holds
+  text lines (or none), says it was made by a newer version and can't be edited here, a suggestion on it is
+  flagged unreadable, and `suggest_breakdown` refuses to add to it ("… was made by a newer version of Storiiboard"). A change or a removal names the line it was made on, and writes nothing when that place holds
   another line by the time it lands.
 - JSON export and import carry the props as they are.
 - A suggestion may `update` the five lists (What a suggestion may touch, below).

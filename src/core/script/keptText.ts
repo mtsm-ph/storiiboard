@@ -1,4 +1,4 @@
-import { fdxHeadingOffsets, parseFdx } from './fdx';
+import { fdxHeadingOffsets, fdxScriptBody, parseFdx } from './fdx';
 import { fountainBodyStart, parseFountain } from './fountain';
 import { withoutBom } from './parse';
 import { pdfItemsOfText, screenplayPdfScenes } from './pdfLayout';
@@ -31,9 +31,11 @@ function fountainHeading(line: string): string {
 
 /**
  * A Fountain script's scene headings found in its text, in order: each scene parseFountain finds, at the first line
- * after the one before it that reads as its heading, outside the boneyard (`/* … *\/`, which the parser leaves out).
+ * after the one before it that reads as its heading, outside the boneyard (`/* … *\/`, which the parser leaves out),
+ * and only from where the parser's body starts (round 3: a title value written like a heading, `.HEADING` included, is
+ * never taken for the scene).
  */
-function fountainScenes(text: string): SceneAt[] {
+function fountainScenes(text: string, bodyStart: number): SceneAt[] {
   const { scenes } = parseFountain(text);
   const boneyard = [...text.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => [m.index, m.index + m[0].length] as const);
   const lines: { at: number; heading: string }[] = [];
@@ -41,9 +43,10 @@ function fountainScenes(text: string): SceneAt[] {
   for (const line of text.split('\n')) {
     const at = start;
     start += line.length + 1;
-    if (boneyard.some(([from, to]) => at >= from && at < to)) continue;
+    // A line ending before the body is title page; one the body starts inside (after a note taken out) counts from there.
+    if (at + line.length < bodyStart || boneyard.some(([from, to]) => at >= from && at < to)) continue;
     const heading = fountainHeading(withoutBom(line).replace(/\r$/, ''));
-    if (heading !== '') lines.push({ at: at + (line.length - line.trimStart().length), heading });
+    if (heading !== '') lines.push({ at: Math.max(bodyStart, at + (line.length - line.trimStart().length)), heading });
   }
   let next = 0;
   return scenes.map((scene) => {
@@ -57,32 +60,49 @@ function fountainScenes(text: string): SceneAt[] {
 /**
  * What an assistant is given of a kept script (7.7 round 2, Phase 7 decision 14: no street address in any read tool):
  * the text from the first scene heading the format's parser finds (from its line's start, for a Fountain or a PDF's
- * text), so a title page (Fountain's key/value block, the
- * contact and address a writer puts there, a PDF's cover page) is never given; Final Draft's `<TitlePage>`, which the
- * file writes after the script, taken out wherever it sits. With no heading at all: the text after a Fountain title
- * block, else the whole text. The scenes' offsets count in the text returned.
+ * text), and never from before the parser's body (round 3: a Fountain title page, a PDF's cover), so a title page (the
+ * contact and address a writer puts there) is never given, even with a title written like a heading. Final Draft gives
+ * only its script's paragraphs, from the first heading to the end of <Content> (fdxScriptBody). With no heading at all:
+ * the text after a Fountain title block or a PDF's cover, else the whole text (Final Draft: its whole <Content>). The
+ * scenes' offsets count in the text returned.
  */
 export function keptScriptBody(whole: string, format: KeptFormat): { text: string; scenes: SceneAt[] } {
-  const source = format === 'fdx' ? withoutFdxTitlePage(whole) : whole;
-  const found = keptScriptScenes(source, format);
-  const starts = found.flatMap((scene) => (scene.at === null ? [] : [scene.at]));
-  const first = starts.length > 0 ? Math.min(...starts) : null;
-  // From the start of the heading's line in a text laid out by lines (a PDF prints the scene number left of it); a
-  // Final Draft heading from its <Paragraph> tag, since the XML before it may share its line.
-  const cut =
-    first === null ? (format === 'fountain' ? fountainBodyStart(source) : 0) : format === 'fdx' ? first : source.lastIndexOf('\n', first - 1) + 1;
+  if (format === 'fdx') {
+    // Round 3: only the script's own paragraphs, from the first heading to the end of <Content> (fdxScriptBody).
+    if (!/<FinalDraft\b/.test(whole)) return { text: '', scenes: [] };
+    const { scenes } = parseFdx(whole);
+    const { text, at } = fdxScriptBody(whole);
+    return { text, scenes: scenes.map((scene, i) => ({ number: scene.number, heading: scene.heading, at: at[i] ?? null })) };
+  }
+  // Nothing before the parser's own body is ever given: the text after a Fountain title page, or after a PDF's cover
+  // when the reader took its first page for one (round 3).
+  const { found, bodyStart } = scenesAndBody(whole, format);
+  const first = found.find((scene) => scene.at !== null)?.at ?? null;
+  // From the start of the heading's line, since a PDF prints the scene number left of it; never before the body.
+  const cut = Math.min(whole.length, Math.max(bodyStart, first === null ? 0 : whole.lastIndexOf('\n', first - 1) + 1));
   return {
-    text: source.slice(cut),
+    text: whole.slice(cut),
     scenes: found.map((scene) => ({ ...scene, at: scene.at === null ? null : scene.at - cut })),
   };
 }
 
-/** Final Draft's title page elements taken out, one left open to the end of the file included. */
-const withoutFdxTitlePage = (xml: string): string => xml.replace(/<TitlePage\b(?:[^>]*\/>|[\s\S]*?(?:<\/TitlePage\s*>|$))/g, '');
+/** A Fountain or PDF text's scenes, and where the parser's body starts in it (after a title page or cover; else 0). */
+function scenesAndBody(text: string, format: 'fountain' | 'pdf'): { found: SceneAt[]; bodyStart: number } {
+  if (format === 'fountain') {
+    const bodyStart = fountainBodyStart(text);
+    return { found: fountainScenes(text, bodyStart), bodyStart };
+  }
+  const { script, at, coverEnd } = screenplayPdfScenes(pdfItemsOfText(text));
+  // From the start of the line the cover's end is on (its first run may follow a scene number in the margin).
+  const bodyStart = coverEnd === null ? 0 : coverEnd >= text.length ? text.length : text.lastIndexOf('\n', coverEnd - 1) + 1;
+  return {
+    found: script.scenes.map((scene, i) => ({ number: scene.number, heading: scene.heading, at: at[i] ?? null })),
+    bodyStart,
+  };
+}
 
 /** The scenes of a kept script, by its format's parser, each with where its heading starts in the text. */
 export function keptScriptScenes(text: string, format: KeptFormat): SceneAt[] {
-  if (format === 'fountain') return fountainScenes(text);
   if (format === 'fdx') {
     // A file that isn't Final Draft's XML (hand-edited) has no scenes here, rather than stopping the read.
     if (!/<FinalDraft\b/.test(text)) return [];
@@ -90,6 +110,5 @@ export function keptScriptScenes(text: string, format: KeptFormat): SceneAt[] {
     const at = fdxHeadingOffsets(text);
     return scenes.map((scene, i) => ({ number: scene.number, heading: scene.heading, at: at[i] ?? null }));
   }
-  const { script, at } = screenplayPdfScenes(pdfItemsOfText(text));
-  return script.scenes.map((scene, i) => ({ number: scene.number, heading: scene.heading, at: at[i] ?? null }));
+  return scenesAndBody(text, format).found;
 }
