@@ -57,10 +57,15 @@ const zoneInput = (zone: { zone: string; source: ZoneSource }): Json => (zone.so
 
 const recipe1 = ({ sheet, app, projectName }: Inputs): Json => {
   const { day } = sheet;
+  // Recipe 1 hashed `timesIn` when it was the first location's zone. The sheet's rule changed (Kevin, Dec 6: the first
+  // location with a typed zone), so the recipe reads that first zone itself and its output stays what it always was:
+  // a sheet issued before the change never reads as changed only because of it. Nothing is lost for a new issue, since
+  // the new "Times in" zone follows from the locations' order and zones, all hashed below.
+  const firstZone = sheet.locations[0]?.zone ?? null;
   return {
     title: sheet.title || projectName,
     day: { number: day.number, count: sheet.dayCount, date: day.fields.date, call: day.fields.callTime, wrap: day.fields.wrapTime },
-    timesIn: sheet.timesIn ? zoneInput(sheet.timesIn) : null,
+    timesIn: firstZone ? zoneInput(firstZone) : null,
     locations: sheet.locations.map(({ record, fields, place, zone }) => {
       const kept = keptHospital(record.props);
       return {

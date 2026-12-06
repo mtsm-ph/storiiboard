@@ -4,8 +4,8 @@ import { DAY_MINUTES, minutesOf } from './clock';
 import type { CheckContext } from './context';
 
 // The day's working hours as instants (ms). The crew call and wrap are typed as one wall clock, the sheet's "Times in"
-// zone (the first location's), so they are turned into instants once, there; each location's sun and forecast are
-// then compared as instants, whatever zone that location is in.
+// zone (sheetZone: the first typed one, else the first from a pin), so they are turned into instants once, there;
+// each location's sun and forecast are then compared as instants, whatever zone that location is in.
 
 /** The date `days` after (or before) a YYYY-MM-DD, read at noon UTC so no zone moves it. */
 export function shiftDate(date: string, days: number): string {

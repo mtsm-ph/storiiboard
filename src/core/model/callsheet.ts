@@ -2,7 +2,7 @@ import { formatDate, t } from '../i18n';
 import { castOf, characterName, contactOnSheet, isCastOnly, peopleByDepartment, personFields, projectPeople as allPeople, sceneCharacters, type PersonFields } from './person';
 import { emergencyNumbers, type EmergencyNumber } from './emergencyNumbers';
 import { haversineKm } from '../net/hospitals';
-import { frameLocationId, keptHospital, locationFields, mapPlace, zoneFor, type LocationFields, type ZoneSource } from './location';
+import { computerTimeZone, frameLocationId, keptHospital, locationFields, mapPlace, zoneFor, type LocationFields, type ZoneSource } from './location';
 import type { Place } from '../net/places';
 import { isTimeZone, sunTimes, type SunDay } from './sunTimes';
 import type { Department } from './department';
@@ -144,7 +144,7 @@ export interface CallSheet {
   /** The project's title as the top bar shows it; '' when it has none (the caller names it by the file). */
   title: string;
   locations: SheetLocation[];
-  /** The zone the day's crew call and wrap are in (4.3): its first location's; null with no location. */
+  /** The zone the day's crew call and wrap are in (4.3; Kevin, Dec 6): see `sheetZone`. Null with no location, or waiting. */
   timesIn: SheetZone | null;
   scenes: SheetScene[];
   /** The day has frames, but all are Have or Source (4.11): the Scenes section says there is nothing left to shoot. */
@@ -243,6 +243,28 @@ export function safetyOf(props: SbdRecord['props'], countryCode: string, place: 
  */
 export function sheetFrames(records: Records, projectId: string, dayId: string): { scene: SbdRecord; shot: SbdRecord }[] {
   return dayFrames(records, projectId, dayId).filter(({ shot }) => shotFields(shot.props).status === 'need');
+}
+
+/**
+ * The zone the sheet's own times are in (its "Times in" line; Kevin, Dec 6: "the first of the day's locations with a
+ * zone typed; this computer's zone only when none has one"), in the day's location order:
+ * - the first location whose `time_zone` is typed (locationFields keeps only a zone this computer knows, so an invalid
+ *   one reads as none and is skipped);
+ * - else the first location with a zone looked up from its pin;
+ * - else this computer's zone, only when no location has a zone of either kind.
+ * Null with no location; and null (waiting) when none is typed and a location before the first looked-up one is still
+ * waiting for its lookup, since that one could be the first with a zone and a guess could be the wrong clock.
+ * Each location's own zone and sun are its own, whatever this says.
+ */
+export function sheetZone(locations: readonly Pick<SheetLocation, 'zone'>[]): SheetZone | null {
+  if (locations.length === 0) return null;
+  const typed = locations.find((l) => l.zone?.source === 'location')?.zone;
+  if (typed) return typed;
+  for (const { zone } of locations) {
+    if (zone === null) return null;
+    if (zone.source === 'map') return zone;
+  }
+  return { zone: computerTimeZone(), source: 'computer' };
 }
 
 /**
@@ -354,7 +376,7 @@ export function callSheet(
     dayCount: days.length,
     title: text(project?.props.title) || text(project?.props.name),
     locations,
-    timesIn: locations[0]?.zone ?? null,
+    timesIn: sheetZone(locations),
     scenes,
     nothingLeft: frames.length === 0 && dayFrames(records, projectId, dayId).length > 0,
     cast,
