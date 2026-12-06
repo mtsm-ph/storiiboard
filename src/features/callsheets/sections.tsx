@@ -76,7 +76,7 @@ export function DaySection({ sheet, projectName, company, logoUrl }: { sheet: Ca
           <Time label={t('callSheet.crewCall')} time={day.fields.callTime} />
           <Time label={t('days.wrap')} time={day.fields.wrapTime} />
         </dl>
-        {/* The call and wrap are the clock as typed; this says whose clock (the first location's). */}
+        {/* The call and wrap are the clock as typed; this says whose clock (sheetZone: the first typed zone, else a pin's). */}
         {sheet.timesIn && (
           <p data-times-in="" className="text-[12px] text-text-muted">
             {zoneLine(sheet.timesIn)}

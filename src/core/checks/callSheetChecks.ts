@@ -204,8 +204,8 @@ function dayChecks(
   let kept: CheckContext | null = null;
   if (sheet) {
     const ctx = checkContext(records, projectId, sheet);
-    // The sheet's times are in its first location's zone: while that zone is on its way the hours can't be placed, so
-    // neither light nor rain is checked (rain would otherwise show on the whole day and vanish once the zone arrives).
+    // The sheet's times are in its "Times in" zone (sheetZone): while that zone is on its way the hours can't be placed,
+    // so neither light nor rain is checked (rain would otherwise show on the whole day and vanish once the zone arrives).
     const first = sheet.locations[0];
     const pending = sheet.timesIn === null && first !== undefined;
     const skipped = skippedOf(ctx, forecasts);
