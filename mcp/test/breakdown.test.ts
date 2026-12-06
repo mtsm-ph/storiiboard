@@ -192,6 +192,24 @@ describe('suggest_breakdown (7.7)', () => {
     expect(said.ok).toBe(true);
   });
 
+  it('trims joiners at a line’s ends, refuses joiners alone as empty, and compares lines without them (round 4)', async () => {
+    const zwnj = String.fromCharCode(0x200c);
+    const zwj = String.fromCharCode(0x200d);
+    const { dir, path } = await fresh();
+    expect(await call(path, { scenes: [{ scene: '12', props: [`${zwj}${zwnj} ${zwj}`] }] })).toEqual({ ok: false, words: "Scene 1 of the call, props: a line can't be empty." });
+    // A line already on the list but for a joiner, and the same line twice but for one: nothing new.
+    expect(await call(path, { scenes: [{ scene: '12', props: [`Ticket${zwj} stub`, `Oil ${zwnj}drum`, 'Oil drum'] }] })).toMatchObject({ ok: true });
+    const [name] = changeFiles(dir);
+    const file = JSON.parse(readFileSync(join(dir, SUGGESTIONS, name ?? ''), 'utf8')) as { suggestions: { data: { props: Record<string, unknown> } }[] };
+    expect(file.suggestions.map((s) => s.data.props)).toEqual([{ breakdown_props: ['Brass lantern', 'Ticket stub', `Oil ${zwnj}drum`] }]);
+    // Joiners at the ends are trimmed as spaces are.
+    const ends = await fresh();
+    expect(await call(ends.path, { scenes: [{ scene: '12', props: [`${zwj} Rope coil${zwnj}`] }] })).toMatchObject({ ok: true });
+    const [kept] = changeFiles(ends.dir);
+    const written = JSON.parse(readFileSync(join(ends.dir, SUGGESTIONS, kept ?? ''), 'utf8')) as { suggestions: { data: { props: Record<string, unknown> } }[] };
+    expect(written.suggestions.map((s) => s.data.props)).toEqual([{ breakdown_props: ['Brass lantern', 'Ticket stub', 'Rope coil'] }]);
+  });
+
   it('adds to a list holding a contact a person typed: the free-text rule reads only the lines sent', async () => {
     const { path } = await fresh([{ kind: 'update', id: IDS.scene12, set: { breakdown_wardrobe: [`Cap from Robin, ${CONTACTS.robinPhone}`] } }]);
     const data = await readProject(path);

@@ -185,7 +185,8 @@ and after each edit, never copies a picture.
 - Bytes stay when the record using them is undone, trashed or given another picture, so undo, a History restore or a
   named version can bring an old picture back. They're deleted only by Empty Trash (bytes nothing left in the file
   refers to) and Clean up old pictures (bytes only History refers to, and no named version shows; never a kept
-  script's text, 7.7), both after a confirm (1.21). A frame or step that then names a deleted picture shows "Picture missing".
+  script's text, 7.7), both after a confirm (1.21). A frame or step that then names a deleted picture shows
+  "Picture missing".
 - The original file isn't copied in. The media record keeps its path as a pointer, so a later full-resolution export
   can use it if it's still there.
 
@@ -1262,16 +1263,19 @@ a record's type never drops them.
   `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts` and `breakdown_vfx`. Absent reads as empty.
 - A line is trimmed text of at most 200 characters (UTF-16 units), on one line: no line break (CR, LF, U+2028, U+2029),
   no other control character, no format character but the zero-width non-joiner and joiner (U+200C, U+200D, which
-  Persian, Devanagari and emoji sequences need; a bidi control is refused), no lone surrogate. A line typed in the app is
-  cleaned to that rule, the joiners kept. A list holds at most 200 lines, in the order the
-  person keeps them. A line that reads the same as one already on the list, ignoring case, isn't added twice.
+  Persian, Devanagari and emoji sequences need; a bidi control is refused), no lone surrogate. Round 4: no joiner at
+  either end (trimmed as spaces are), and not empty once the joiners are taken out. A line typed in the app is cleaned
+  to that rule, the joiners kept between other characters. A list holds at most 200 lines, in the order the person
+  keeps them. A line that reads the same as one already on the list, ignoring case and the joiners, isn't added twice.
 - Edited in the scene's details: Enter adds a line at the end, a line changes in place (emptied, it goes), and each has
   its own Remove. Each is one update of the scene (src/core/ops/breakdownEdits.ts), so one undo, and History shows the
   list before and after. A list stored as anything but an array of strings (a newer version's: not an array, or an
   array with any entry that isn't text, such as `{ "text": "Oar", "done": true }`) is never written over: it shows its
-  text lines (or none), says it was made by a newer version and can't be edited here, a suggestion on it is
-  flagged unreadable, and `suggest_breakdown` refuses to add to it ("… was made by a newer version of Storiiboard"). A change or a removal names the line it was made on, and writes nothing when that place holds
-  another line by the time it lands.
+  text lines (or none), says it was made by a newer version and can't be edited here, a suggestion on it is flagged
+  unreadable, and `suggest_breakdown` refuses to add to it ("… was made by a newer version of Storiiboard"). A change
+  or a removal names the line it was made on, and writes nothing when that place holds another line by the time it
+  lands. Round 4: Remove pressed while another line is being edited saves that edit first; pressed on a line whose own
+  change is still landing, it names the line as that change writes it.
 - JSON export and import carry the props as they are.
 - A suggestion may `update` the five lists (What a suggestion may touch, below).
 
@@ -1925,8 +1929,9 @@ calls and times), one after another, folded into that one op.
   applied*. A frame already on a live day moves to another whatever its status, as the Days tile's Move to does, and
   taking a frame off a day always can be.
 - A scene's breakdown list (7.7, Scene breakdown above) is a list of lines: at most 200, each trimmed text of at most
-  200 characters on one line with no control or format character; `null` or `[]` takes it off. A `create` of a scene
-  may carry its lists under the same rule, each kept once ignoring case as the details add them. A suggestion that adds lines has the list as it was
+  200 characters on one line with no control or format character (the joiners aside, never at an end, and never a
+  line of joiners alone); `null` or `[]` takes it off. A `create` of a scene may carry its lists under the same rule,
+  each kept once ignoring case as the details add them. A suggestion that adds lines has the list as it was
   when suggested in `before` and that list plus the new lines in `props` (a line already there not repeated). Applied,
   it is the details' own edit: the lines in `before` and not in `props` come off, then the lines in `props` and not in
   `before` go on at the end, each only if the list doesn't hold it already (ignoring case) and has room; a line a person

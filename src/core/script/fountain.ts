@@ -97,16 +97,25 @@ const cleaned = (source: string): string => cleanedWithPlaces(source).text;
  * Where the text after a title page starts in a Fountain text as written (7.7, read_script): 0 when it has none, the
  * text's length when the title page runs to its end. Decided by splitTitlePage's rule on the text the parser splits
  * (round 3: notes and the boneyard taken out first, so a note above the title page doesn't hide it), then counted
- * back in the text's own code units (a byte order mark and carriage returns included).
+ * back in the text's own code units (a byte order mark and carriage returns included). Round 4: never before where the
+ * same rule ends the title page on the text as written, so a line holding only a note or the boneyard, blank to the
+ * parser, doesn't end it early here: the later of the two. The import's own scenes don't change (parseFountain).
  */
 export function fountainBodyStart(source: string): number {
   const { text, rawAt } = cleanedWithPlaces(source);
+  const parsed = titlePageEnd(text);
+  const read = parsed === null ? 0 : parsed === -1 ? source.length : Math.min(rawAt(parsed), source.length);
+  const written = titlePageEnd(source);
+  return Math.max(read, written === null ? 0 : written === -1 ? source.length : Math.min(written, source.length));
+}
+
+/** Where splitTitlePage's rule ends a title page in `text`: after its first blank line; -1 with none; null with no page. */
+function titlePageEnd(text: string): number | null {
   const lines = text.split('\n');
-  if (!/^\s*[A-Za-z][A-Za-z ]*:/.test(lines[0] ?? '')) return 0;
+  if (!/^\s*[A-Za-z][A-Za-z ]*:/.test(lines[0] ?? '')) return null;
   const end = lines.findIndex((line) => line.trim() === '');
-  if (end === -1) return source.length;
-  const at = lines.slice(0, end + 1).reduce((n, line) => n + line.length + 1, 0);
-  return Math.min(rawAt(at), source.length);
+  if (end === -1) return -1;
+  return lines.slice(0, end + 1).reduce((n, line) => n + line.length + 1, 0);
 }
 
 /** A heading's scene number, written at its end between #s: `INT. HOUSE - DAY #4A#`. */

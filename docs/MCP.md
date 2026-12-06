@@ -564,11 +564,15 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
   (`INT. KITCHEN - NIGHT` or `.KITCHEN` as a title value) is never taken for the scene: a Fountain title page is found
   as the parser finds it (notes and the boneyard above it taken out first), and a PDF's text starts after its cover
   when the layout reader takes the first page for one (short, with no heading at the margin). A Final Draft file gives
-  only its script's paragraphs, from the first heading's `<Paragraph>` to the end of its `<Content>`, read with the
-  import's own tag scanner: no `<HeaderAndFooter>`, `<SmartType>`, revisions or anything after `</Content>`, and a
-  `<TitlePage>` inside that stretch is cut out however its tag or text is written. With no heading at all: the text
-  after a Fountain title block or a PDF's cover, a Final Draft file's whole `<Content>`, else the whole text. `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8
-  bytes of the text returned (whole, scrubbed and guarded, not only this part).
+  its raw XML from the first heading's `<Paragraph>` tag to its script's `</Content>`, found with the import's own tag
+  scanner: no `<HeaderAndFooter>`, `<SmartType>`, revisions or anything after `</Content>`, and a `<TitlePage>` inside
+  that stretch (nested ones too, to the outer one's end; round 4) is cut out however its tag or text is written. With
+  no heading at all: the text after a Fountain title block or a PDF's cover, a Final Draft file's whole `<Content>`,
+  else the whole text. Round 4: where the text starts, and the scenes, are decided on the text as stored, exactly as the
+  import reads it (scrubbing first could make a title page's line blank and end it early); a Fountain title page ends
+  no earlier than its first blank line as written, so a line holding only a note or the boneyard doesn't end it.
+  `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8 bytes of the text
+  returned (whole, scrubbed and guarded, not only this part).
 - `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
   keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
   written, `at` the offset where it starts in the text returned (null when it can't be placed), so a part can start at
@@ -576,10 +580,11 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
 - The whole text goes through the free-text rule and then the server's last guard (the stored contacts) once, before
   any part is cut from it, and the server doesn't guard the part again: the redaction is decided on the whole text, so
   a part is exactly that slice of the whole answer wherever it is cut, and its edge can never split a phone number,
-  or make a stored address match or miss. `total_chars`, the offsets and `at` all count the text returned. Parts are
-  cut on code points: an `offset` inside a character written as two code units (an emoji) moves back to it, an end
-  inside one moves back before it, or past it when that would give nothing, so `next_offset` always moves forward. An
-  offset past the end gives `text: ""`.
+  or make a stored address match or miss. `total_chars`, the offsets and `at` all count the text returned (a heading
+  whose place can't be told once something is taken out has `at: null`); a scene's `number` and `heading` go through
+  the same two rules. Parts are cut on code points: an `offset` inside a character written as two code units (an
+  emoji) moves back to it, an end inside one moves back before it, or past it when that would give nothing, so
+  `next_offset` always moves forward. An offset past the end gives `text: ""`.
 - A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed`, when no live one is
   there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
   names a script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say):
@@ -682,8 +687,8 @@ wardrobe?: [...], vehicles?: [...], stunts?: [...], vfx?: [...] }], note? }`: li
 in the Trash, or not there, is refused as the other tools refuse it ("There's no scene numbered …"), and a scene named
 twice is refused. An `update` for each scene and each list that gains a line, so a person can apply or reject a list
 at a time: its `before` the list as stored, its `props` that list followed by the new lines. A line the list already
-holds as `list_scenes` shows it (contacts taken out, as there), or given twice in the call, ignoring case and the
-spaces around it, isn't added again; a list that gains nothing makes no suggestion, and a call where none does is
+holds as `list_scenes` shows it (contacts taken out, as there), or given twice in the call, ignoring case, the
+spaces around it and the joiners, isn't added again; a list that gains nothing makes no suggestion, and a call where none does is
 refused ("Nothing to suggest."). Applied, it is the details' own edit, adding the lines at the end.
 
 Answers as the other propose tools do; each suggestion `says` "Add 2 lines to SC 12’s props.".
@@ -698,10 +703,14 @@ suggest fewer."), a count `list_scenes` shows. A stored list that isn't a list o
 or an entry that isn't text) is refused in fixed words, whatever was sent ("Nothing was written. SC 12:
 breakdown_props was made by a newer version of Storiiboard and can't be changed here."), as the app never writes over
 it. A stored list past its own bound (a hand-edited file: more than 200 lines, a line past 200 characters or holding a
-control or format character) is refused in the fixed words of round 5, whatever was sent. Every size is decided from what was sent and the reserves (The one write, above): a list's
-`before`, and the stored lines its `props` starts with, count as many lines as the list holds, each at 200 characters
-of 3 bytes, so a stored line's text never decides a size. The free-text rule reads only the new lines, so a contact a
-person typed into a list never stops the assistant adding to it.
+control or format character) is refused in the fixed words of round 5, whatever was sent. Every size is decided from
+what was sent and the reserves (The one write, above): a list's `before`, and the stored lines its `props` starts
+with, count as many lines as the list holds, each at 200 characters of 3 bytes, so a stored line's text never decides
+a size. The free-text rule reads only the new lines, so a contact a person typed into a list never stops the
+assistant adding to it.
+
+Round 4, the joiners: a sent line is trimmed of spaces and of joiners at its ends, as the app keeps it, so a line of
+joiners alone is an empty line; and lines are the same (on the list or twice in the call) ignoring the joiners too.
 
 ## Later
 

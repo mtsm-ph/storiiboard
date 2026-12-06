@@ -1,5 +1,5 @@
 import { contactGuard, withoutContacts, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
-import { BREAKDOWN_LISTS, BREAKDOWN_PROP, LINE_BREAK, lineWithinRule, MAX_LINE, MAX_LINES, sameLine, type BreakdownList } from '../../src/core/model/breakdown';
+import { BREAKDOWN_LISTS, BREAKDOWN_PROP, LINE_BREAK, lineWithinRule, MAX_LINE, MAX_LINES, sameLine, trimmed, type BreakdownList } from '../../src/core/model/breakdown';
 import { dayCallsheet } from '../../src/core/model/callsheet';
 import { gearFields, gearIdsOf, projectGear } from '../../src/core/model/gear';
 import { locationFields, projectLocations } from '../../src/core/model/location';
@@ -566,7 +566,7 @@ function sceneOf(r: Read, value: string): SbdRecord {
 
 /**
  * The lines sent for one list, checked by what was sent alone (round 4): a list of at most MAX_LINES lines, each text of
- * 1 to MAX_LINE characters (trimmed) on one line, with no control or format character (the joiners U+200C and U+200D
+ * 1 to MAX_LINE characters (trimmed, joiners at the ends too) on one line, with no control or format character (the joiners U+200C and U+200D
  * aside, as lineWithinRule says) and nothing that reads as a contact. The
  * words name the entry by its place in the call and the list, never by anything the project holds.
  */
@@ -575,7 +575,8 @@ function sentLines(given: unknown, what: string): string[] {
   if (given.length > MAX_LINES) throw new ToolError(`${what}: at most ${String(MAX_LINES)} lines a list.`);
   return given.map((raw) => {
     if (typeof raw !== 'string') throw new ToolError(`${what}: each line is text.`);
-    const line = raw.trim();
+    // Trimmed of spaces and of joiners at its ends, as the app keeps a line (round 4): joiners alone are an empty line.
+    const line = trimmed(raw);
     if (line === '') throw new ToolError(`${what}: a line can't be empty.`);
     if (line.length > MAX_LINE) throw new ToolError(`${what}: a line is at most ${String(MAX_LINE)} characters.`);
     if (LINE_BREAK.test(line)) throw new ToolError(`${what}: a line is one line, with no line break.`);

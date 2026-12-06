@@ -53,15 +53,24 @@ const JOINERS: ReadonlySet<number> = new Set([0x200c, 0x200d]);
 const isJoiner = (char: string): boolean => JOINERS.has(char.charCodeAt(0));
 const holdsNotInALine = (text: string): boolean => [...text.matchAll(CONTROL_OR_FORMAT)].some((match) => !isJoiner(match[0]));
 
+/** The joiners, anywhere; and spaces or joiners at either end (round 4: a joiner joins only what is between). */
+const ANY_JOINER = /[\u{200C}\u{200D}]/gu;
+const ENDS = /^[\s\u{200C}\u{200D}]+|[\s\u{200C}\u{200D}]+$/gu;
+const withoutJoiners = (text: string): string => text.replace(ANY_JOINER, '');
+/** A line trimmed of spaces and of joiners at its ends: '' for a line of only those. */
+export const trimmed = (text: string): string => text.replace(ENDS, '');
+
 /**
- * Whether a stored or sent line is within the rule as written (docs/SBD_FORMAT.md, Scene breakdown): trimmed text of at
- * most MAX_LINE units, one line, no control or format character but the two joiners (holdsNotInALine), no lone surrogate.
+ * Whether a stored or sent line is within the rule as written (docs/SBD_FORMAT.md, Scene breakdown): trimmed text (of
+ * spaces, and of joiners at its ends) of at most MAX_LINE units, one line, no control or format character but the two
+ * joiners (holdsNotInALine), no lone surrogate, and something left once the joiners are taken out (round 4).
  */
 export function lineWithinRule(value: JsonValue | undefined): value is string {
   return (
     typeof value === 'string' &&
     value.length <= MAX_LINE &&
-    value === value.trim() &&
+    value === trimmed(value) &&
+    withoutJoiners(value) !== '' &&
     !holdsNotInALine(value) &&
     !LINE_BREAK.test(value) &&
     !new RegExp(LONE_SURROGATE.source).test(value)
@@ -70,25 +79,31 @@ export function lineWithinRule(value: JsonValue | undefined): value is string {
 
 /**
  * A line as kept: line breaks become spaces, other control and format characters (the joiners kept, as the rule keeps
- * them) and lone surrogates go, trimmed, at most MAX_LINE units (never cutting a surrogate pair in two). '' for nothing
- * left.
+ * them) and lone surrogates go, trimmed (spaces, and joiners at the ends), at most MAX_LINE units (never cutting a
+ * surrogate pair in two). '' for nothing left, joiners alone included (round 4).
  */
 export function cleanLine(text: string): string {
-  const kept = text
-    .replace(new RegExp(LINE_BREAK.source, 'gu'), ' ')
-    .replace(CONTROL_OR_FORMAT, (char) => (isJoiner(char) ? char : ''))
-    .replace(LONE_SURROGATE, '')
-    .trim();
+  const kept = trimmed(
+    text
+      .replace(new RegExp(LINE_BREAK.source, 'gu'), ' ')
+      .replace(CONTROL_OR_FORMAT, (char) => (isJoiner(char) ? char : ''))
+      .replace(LONE_SURROGATE, ''),
+  );
   let out = '';
   for (const char of kept) {
     if (out.length + char.length > MAX_LINE) break;
     out += char;
   }
-  return out.trim();
+  const line = trimmed(out);
+  return withoutJoiners(line) === '' ? '' : line;
 }
 
-/** Two lines are the same when they read the same ignoring case and the spaces around them. */
-export const sameLine = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+/**
+ * Two lines are the same when they read the same ignoring case, the spaces around them and the joiners (round 4: a
+ * joiner changes how a line is drawn, never which line it is).
+ */
+export const sameLine = (a: string, b: string): boolean =>
+  withoutJoiners(a).trim().toLowerCase() === withoutJoiners(b).trim().toLowerCase();
 
 /** One list as stored: its lines (only the text ones), and whether it can be written (absent, or a list of text). */
 export interface StoredLines {

@@ -7,7 +7,8 @@ import { textFileStatement } from '../../src/core/media/store';
 import { apply, type Change } from '../../src/core/ops/ops';
 import { nodeDriver } from '../../src/core/storage/nodeDriver';
 import { createProject } from '../../src/core/storage/project';
-import { fountainBodyStart } from '../../src/core/script/fountain';
+import { parseFdx } from '../../src/core/script/fdx';
+import { fountainBodyStart, parseFountain } from '../../src/core/script/fountain';
 import { pdfLayoutText, type PdfText } from '../../src/core/script/pdfLayout';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { guardedAnswer } from '../src/guard';
@@ -218,6 +219,59 @@ describe('read_script, no title page through a heading-like title (round 3)', ()
   });
 });
 
+describe('read_script, the title page decided on the stored text (round 4)', () => {
+  // A title page whose line the scrub would make blank (a zero-width space, a full-width boneyard), with an email the
+  // free-text rule takes out, which is what makes it normalise the text: decided on the text as stored, it still ends at
+  // its blank line.
+  const page = (blankToTheScrub: string) =>
+    `Title:\n${blankToTheScrub}\n    .KITCHEN\nContact: robin.vale@example.org\n    9 Quay Lane, Port Ellis\n\n.KITCHEN\n\nMara waits.\n`;
+
+  it('never ends a title page early at a line of a zero-width space', async () => {
+    const read = answer(await projectWith('Zero Width', page(String.fromCharCode(0x200b))));
+    const text = String(read.text);
+    expect(text).not.toContain('Quay');
+    expect(text).not.toContain('robin.vale');
+    expect(text).toBe('.KITCHEN\n\nMara waits.\n');
+    expect(read.scenes).toEqual([{ number: null, heading: 'KITCHEN', at: 0 }]);
+  });
+
+  it('never ends a title page early at a line of a full-width boneyard', async () => {
+    const fullWidth = String.fromCharCode(0xff0f, 0xff0a) + ' draft ' + String.fromCharCode(0xff0a, 0xff0f);
+    const read = answer(await projectWith('Full Width', page(fullWidth)));
+    const text = String(read.text);
+    expect(text).not.toContain('Quay');
+    expect(text).toBe('.KITCHEN\n\nMara waits.\n');
+    expect(read.scenes).toEqual([{ number: null, heading: 'KITCHEN', at: 0 }]);
+  });
+
+  it('never ends a title page at a boneyard line, while the import reads the file as before', async () => {
+    const buried = 'Title: A\n/* Draft 3 */\n    .KITCHEN\nContact:\n    9 Quay Lane\n\n.KITCHEN\n';
+    const read = answer(await projectWith('Boneyard Line', buried));
+    expect(String(read.text)).not.toContain('Quay');
+    expect(read.text).toBe('.KITCHEN\n');
+    // The import's own scenes are unchanged: to the parser the boneyard line is blank, so its title page ends there
+    // and the indented `.KITCHEN` under it is a scene, as it was before round 4.
+    const imported = parseFountain(buried);
+    expect(imported.title).toBe('A');
+    expect(imported.scenes.map((s) => [s.heading, s.number, s.eighths])).toEqual([
+      ['KITCHEN', null, 1],
+      ['KITCHEN', null, 1],
+    ]);
+    expect(fountainBodyStart(buried)).toBe(buried.indexOf('\n\n') + 2);
+  });
+
+  it('places the headings in the scrubbed text when something is taken out of the body', async () => {
+    const body = 'INT. TICKET OFFICE - DAWN\n\nCall robin.vale@example.org at once.\n\nEXT. DECK - NIGHT\n\nWind.\n';
+    const read = answer(await projectWith('Taken Out', body));
+    const text = String(read.text);
+    expect(text).toContain(TAKEN_OUT);
+    expect(read.scenes).toEqual([
+      { number: null, heading: 'INT. TICKET OFFICE - DAWN', at: 0 },
+      { number: null, heading: 'EXT. DECK - NIGHT', at: text.indexOf('EXT. DECK') },
+    ]);
+  });
+});
+
 describe('read_script, Final Draft’s script body only (round 3)', () => {
   const head = '<Paragraph Number="1" Type="Scene Heading"><Text>INT. TICKET OFFICE - DAWN</Text></Paragraph>';
   const fdx = (inside: string, around = '') => `<?xml version="1.0" encoding="UTF-8"?>
@@ -267,6 +321,22 @@ describe('read_script, Final Draft’s script body only (round 3)', () => {
     expect(inside).toContain('The ferry horn.');
     const after = await read('Title After', fdx('', trick.replace('<Paragraph Type="Action"><Text>The ferry horn.</Text></Paragraph>', '')));
     expect(after).not.toMatch(/TitlePage|Quay|Robin Vale|Port Ellis|CDATA/);
+  });
+
+  it('never gives a title page nested in another, up to the outer one’s end (round 4)', async () => {
+    const nested = `
+    <TitlePage>
+      <TitlePage><Content><Paragraph Type="Text"><Text>Harbor Lights</Text></Paragraph></Content></TitlePage>
+      <Content><Paragraph Type="Text"><Text>Robin Vale, 9 Quay Lane, Port Ellis</Text></Paragraph></Content>
+    </TitlePage>
+    <Paragraph Type="Action"><Text>The ferry horn.</Text></Paragraph>`;
+    const text = await read('Nested', fdx(nested));
+    expect(text).not.toMatch(/TitlePage|Quay|Robin Vale|Port Ellis|Harbor Lights/);
+    expect(text).toContain('The ferry horn.');
+    // The import reads none of it as the script: the scene is as long as it is without the title page.
+    const plain = fdx('<Paragraph Type="Action"><Text>The ferry horn.</Text></Paragraph>');
+    expect(parseFdx(fdx(nested)).scenes).toEqual(parseFdx(plain).scenes);
+    expect(parseFdx(fdx(nested)).title).toBe('Harbor Lights');
   });
 });
 
