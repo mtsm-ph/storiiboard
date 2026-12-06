@@ -755,7 +755,8 @@ const jsonBytes = (text: string): number => new TextEncoder().encode(JSON.string
  * each target's time likewise, at RESERVE_NAME and RESERVE_TIME. A file that can't be read as one counts at its real
  * size; a value past its reserve (an edited file) is never counted at less than it is. Round 9: one holding more than
  * MAX_SUGGESTIONS entries counts at the larger of its size and MAX_CHANGE_FILE_BYTES, unwalked; each reserve's size is
- * kept per bound (reserveWrittenSize).
+ * kept per bound (reserveWrittenSize). Round 10: a walked file counts at most MAX_CHANGE_FILE_BYTES, or its real size
+ * when that is larger, so editing reserves up never makes it count past the most one change file can be.
  */
 export function waitingAtReserve(bytes: Uint8Array): number {
   let parsed: unknown;
@@ -782,7 +783,9 @@ export function waitingAtReserve(bytes: Uint8Array): number {
       size += Math.max(0, reserveWrittenSize(bound, value) - writtenSize(value, BEFORE_DEPTH));
     }
   }
-  return size;
+  // Round 10: never past the most one change file can be, unless it really is larger, so an edited file of
+  // MAX_SUGGESTIONS entries never counts at more than one of MAX_SUGGESTIONS + 1.
+  return Math.max(bytes.byteLength, Math.min(size, MAX_CHANGE_FILE_BYTES));
 }
 
 /** A checked change file, and the size it was counted at: the room check counts the new file at this (round 5). */

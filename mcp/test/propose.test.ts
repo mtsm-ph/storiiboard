@@ -1532,6 +1532,18 @@ describe('the propose tools, round 9', () => {
     expect(() => {
       checkRoom(folder, new Set(), MAX_FOLDER_BYTES, waitingAtReserve);
     }).toThrow(FolderRefused);
+    // Round 10: a name that is only `.sbdchanges` has no extension to Rust's Path::extension(), so the app skips it.
+    unlinkSync(join(suggestionsDir, 'notes.sbdchanges'));
+    writeFileSync(join(suggestionsDir, '.sbdchanges'), big);
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES, waitingAtReserve);
+    }).not.toThrow();
+    // But `..sbdchanges` has one (its stem is `.`), so the app reads it and it counts.
+    unlinkSync(join(suggestionsDir, '.sbdchanges'));
+    writeFileSync(join(suggestionsDir, '..sbdchanges'), big);
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES, waitingAtReserve);
+    }).toThrow(FolderRefused);
   });
 
   it('keeps each reserve’s size per bound with the same result as working it out afresh, for every bounded field kind', () => {
@@ -1566,6 +1578,32 @@ describe('the propose tools, round 9', () => {
     expect(performance.now() - started).toBeLessThan(2000);
     expect(counted).toBe(MAX_CHANGE_FILE_BYTES);
     // And so in the room check, under a name of the server's shape.
+    writeFileSync(join(suggestionsDir, `2026-01-01 00-00-00Z ${CLIENT} 0123abcd.sbdchanges`), bytes);
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES, waitingAtReserve);
+    }).not.toThrow();
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES + 1, waitingAtReserve);
+    }).toThrow(FolderRefused);
+  });
+});
+
+describe('the propose tools, round 10', () => {
+  it('counts an edited waiting file of exactly 2,000 gear lists at 5 MB, never past it', async () => {
+    const { dir, path } = freshProject();
+    const data = await readProject(path);
+    const suggestionsDir = join(dir, SUGGESTIONS);
+    mkdirSync(suggestionsDir);
+    writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
+    const folder = suggestionsFolder(path, data.projectId, data.name);
+    const entry = JSON.stringify({ target: { type: 'shot' }, data: { before: { gear_ids: 0 } } });
+    const count = MAX_SUGGESTIONS;
+    expect(count).toBe(2000);
+    const head = JSON.stringify({ format: 'storiiboard.changes', version: 1, project_id: data.projectId, id: crypto.randomUUID() }).slice(0, -1);
+    const bytes = new TextEncoder().encode(`${head},"suggestions":[${Array.from({ length: count }, () => entry).join(',')}]}`);
+    expect(bytes.byteLength).toBeLessThan(MAX_CHANGE_FILE_BYTES);
+    // Walked, each gear list's ~80 KB reserve would put it near 160 MB; one entry more counts at 5 MB unwalked.
+    expect(waitingAtReserve(bytes)).toBe(MAX_CHANGE_FILE_BYTES);
     writeFileSync(join(suggestionsDir, `2026-01-01 00-00-00Z ${CLIENT} 0123abcd.sbdchanges`), bytes);
     expect(() => {
       checkRoom(folder, new Set(), MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES, waitingAtReserve);

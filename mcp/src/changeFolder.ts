@@ -395,8 +395,9 @@ export function checkRoom(folder: RoomFolder, broughtIn: ReadonlySet<string>, ad
   const full = () => files > MAX_FOLDER_FILES || bytes > MAX_FOLDER_BYTES;
   // In name order on every system (round 7), so which files the read budget reaches never turns on the file system's.
   for (const name of readdirSync(folder.path).sort()) {
-    // As the app's is_change_file_name (src-tauri/src/changes.rs): the dot is a dot (round 9).
-    if (!/\.sbdchanges$/i.test(name)) continue;
+    // As the app's is_change_file_name (src-tauri/src/changes.rs): the dot is a dot (round 9), and a name that is only
+    // `.sbdchanges` has no extension to Rust's Path::extension(), so it is skipped there and here (round 10).
+    if (!/^.+\.sbdchanges$/i.test(name)) continue;
     const path = join(folder.path, name);
     try {
       const stat = lstatSync(path);

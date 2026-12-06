@@ -233,7 +233,7 @@ existing file.
   and each target's time count at their reserves too (round 7). A file of a name the server wrote that isn't brought in
   is always read, whatever the read budget holds, and counted at its reserve (round 8); only one that can't be read, or
   that holds more entries than a change file may (2,000, round 9), counts at 5 MB, the most one change file can be,
-  whatever it holds. Each kind of reserve's size is worked out once, so a count costs no more than the bytes read.
+  whatever it holds. Each text, short and id-list reserve's size is worked out once, so a count costs no more than the bytes read.
   Reading stops once the count passes 50 MB or 1,000 files. The folder is read in name order on every system, and only
   names that end in `.sbdchanges` count, as the app reads them. A file of any other name, which the server didn't
   write, counts at its real size.
