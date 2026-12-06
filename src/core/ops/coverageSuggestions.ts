@@ -2,7 +2,7 @@ import { coverageFor, type KeptScriptText } from '../model/coverage';
 import { coverageAction } from '../model/coverageTemplates';
 import { characterName } from '../model/person';
 import type { JsonValue, SbdRecord } from '../model/record';
-import { cleanText, keptSuggestion } from '../model/suggestion';
+import { APP_SOURCE, cleanText, keptSuggestion } from '../model/suggestion';
 import type { Change } from './ops';
 import { keyAfter, keyAfterKeys } from './order';
 import { boardScene } from './storyboardEdits';
@@ -19,10 +19,7 @@ import { boardScene } from './storyboardEdits';
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
-/** The source of a suggestion made in this app (7.8), beside a change file's `change_file` and the assistant's `mcp`. */
-export const APP_SOURCE = 'app';
-
-/** Who makes it: the person picked with This is me, else `local` (the op log's word for no name). */
+/** Who makes it: the person picked with This is me, else no name (''), which reads as this app. */
 export interface CoverageAuthor {
   name: string;
   role: string;

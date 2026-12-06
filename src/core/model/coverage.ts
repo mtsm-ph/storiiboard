@@ -1,11 +1,12 @@
 import { parseFdx } from '../script/fdx';
 import { parseFountain } from '../script/fountain';
+import { numberScriptScenes } from '../script/importNumbers';
 import { pdfItemsOfText, screenplayPdfScenes } from '../script/pdfLayout';
 import type { ScriptScene } from '../script/script';
 import type { ScriptFormat } from './keptScript';
 import { characterName, sceneCharacters } from './person';
 import type { SbdRecord } from './record';
-import { isSceneNumber, sceneFields, type ShotSize } from './storyboard';
+import { sceneFields, type ShotSize } from './storyboard';
 
 // Suggest coverage (7.8, Phase 7 decision 11): a plain rule, no AI. For a scene it proposes a master, a medium, a single
 // per speaking character (at most four) and one insert, in that order, each with its characters and shot size; the
@@ -13,8 +14,8 @@ import { isSceneNumber, sceneFields, type ShotSize } from './storyboard';
 // no storage. The proposal becomes suggestions (src/core/ops/coverageSuggestions.ts) that a person applies one by one.
 //
 // Who speaks: the characters with a dialogue cue in the scene's part of the kept script (7.7a), read by the import's own
-// parser (Fountain, Final Draft, or a PDF's kept text by the import's layout reader), in the order they first speak.
-// With no kept script, no scene of it matching this one, or no cue in that scene that names one of the scene's
+// parser (Fountain, Final Draft, or a PDF's kept text by the import's layout reader), in the order they first speak;
+// the scene's part is the one the import's numbering finds as this scene (matchScriptScene). With no kept script, no scene of it matching this one, or no cue in that scene that names one of the scene's
 // characters, the scene's characters in their stored order count as speaking: an import stores them in the order they
 // first speak, so for an imported scene that is the same order, and a scene typed by hand has no other.
 
@@ -57,28 +58,18 @@ export function scriptScenesOf(script: KeptScriptText): ScriptScene[] {
 
 const tidy = (text: string): string => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
-/** A scene as the import matches it: INT/EXT and its name, whatever the case and spacing. */
-const sceneKey = (intExt: string | null, name: string): string => `${intExt ?? ''}|${tidy(name)}`;
-
-/** A script scene's name as the import stores it: its place, and a time of day the board has no value for. */
-const scriptSceneName = (scene: ScriptScene): string => (scene.otherTime ? `${scene.location.trim()} — ${scene.otherTime}` : scene.location.trim());
-
-/** A printed number as the slate has it (as the import reads one): `1-a` and `4 A` are 1A and 4A; null for none. */
-function slateNumber(printed: string | null): string | null {
-  const number = (printed ?? '').toUpperCase().trim().replace(/(\d)[\s-]+([A-Z])/g, '$1$2').replace(/([A-Z])[\s-]+(\d)/g, '$1$2');
-  return isSceneNumber(number) ? number : null;
-}
-
 /**
- * The kept script's scene that is this one: the one printing its number under the same heading (INT/EXT and name), else
- * the only one with that heading. Null when none is, or several are and none prints its number.
+ * The kept script's scene that is this one, by the import's own rule (src/core/script/importNumbers.ts): the script
+ * scene an import of it would number as this scene and find on the board as this scene (`same`). A script scene that
+ * prints another number, or that the import would number otherwise, isn't this one, whatever its heading. `records`
+ * is the board the import would read: the scene's project's scenes; left out, the scene alone. Null when none is.
  */
-export function matchScriptScene(scene: SbdRecord, scenes: readonly ScriptScene[]): ScriptScene | null {
-  const fields = sceneFields(scene.props);
-  const key = sceneKey(fields.intExt, fields.name);
-  const same = scenes.filter((s) => sceneKey(s.intExt, scriptSceneName(s)) === key);
-  const number = fields.number.toUpperCase();
-  return same.find((s) => number !== '' && slateNumber(s.number) === number) ?? (same.length === 1 ? (same[0] ?? null) : null);
+export function matchScriptScene(scene: SbdRecord, scenes: readonly ScriptScene[], records: Records = { [scene.id]: scene }): ScriptScene | null {
+  const number = sceneFields(scene.props).number.toUpperCase();
+  if (number === '' || scene.parentId === null) return null;
+  const numbered = numberScriptScenes(records, scene.parentId, scenes);
+  const at = numbered.findIndex((s) => s.status === 'same' && s.number === number);
+  return at === -1 ? null : (scenes[at] ?? null);
 }
 
 /**
@@ -90,21 +81,23 @@ export function matchScriptScene(scene: SbdRecord, scenes: readonly ScriptScene[
 export function coverageFor(records: Records, sceneId: string, script: KeptScriptText | null): Coverage | null {
   const scene = Object.hasOwn(records, sceneId) ? records[sceneId] : undefined;
   if (scene?.type !== 'scene' || scene.trashedAt !== null) return null;
-  const characters = sceneCharacters(records, scene);
+  // Each once: a hand-edited or merged file can list one twice in `character_ids`.
+  const characters = [...new Map(sceneCharacters(records, scene).map((c) => [c.id, c])).values()];
   const everyone = characters.map((c) => c.id);
   const byName = new Map<string, string>();
   for (const character of characters) {
     const name = tidy(characterName(character));
     if (name !== '' && !byName.has(name)) byName.set(name, character.id);
   }
-  const matched = script ? matchScriptScene(scene, scriptScenesOf(script)) : null;
+  const matched = script ? matchScriptScene(scene, scriptScenesOf(script), records) : null;
   const cued = matched ? [...new Set(matched.characters.flatMap((name) => byName.get(tidy(name)) ?? []))] : [];
+  // With no cue found, everyone counts as speaking (the comment above), so the medium has everyone either way.
   const speakers = cued.length > 0 ? cued : everyone;
   const frame = (kind: CoverageKind, characterIds: string[]): CoverageFrame => ({ kind, size: COVERAGE_SIZE[kind], characterIds });
   return {
     frames: [
       frame('master', everyone),
-      frame('medium', speakers.length > 0 ? speakers : everyone),
+      frame('medium', speakers),
       ...speakers.slice(0, MAX_SINGLES).map((id) => frame('single', [id])),
       frame('insert', []),
     ],

@@ -1,5 +1,6 @@
 import type { PlanUnit } from '../../core/model/length';
 import type { SbdRecord } from '../../core/model/record';
+import { APP_SOURCE } from '../../core/model/suggestion';
 import { childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import type { ProjectFile } from '../../core/storage/driver';
 import { listVersions, type NamedVersion } from '../../core/storage/versions';
@@ -238,6 +239,12 @@ export async function stepRecords(
       return [...diff.added, ...diff.removed, ...timed];
     });
     for (const id of new Set([...places, ...people])) if (typeof id === 'string' && id !== '') asks.push({ group, id, seq: end });
+    // Suggest coverage (7.8) names its scene, which the step doesn't write: the scene its first suggestion's frame goes
+    // into. An id of an id's length only: the record is untrusted.
+    const coverage = ops.find((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.source === APP_SOURCE);
+    const coverageData = coverage?.after?.props.data;
+    const coverageScene = isObject(coverageData) ? coverageData.parent_id : undefined;
+    if (typeof coverageScene === 'string' && coverageScene !== '' && coverageScene.length <= 100 && !ops.some((op) => op.recordId === coverageScene)) asks.push({ group, id: coverageScene, seq: end });
     // A suggestion decided in the step (7.0): its target (for a call sheet, its day), so a Reject names it by its own name
     // as the step left it rather than the change file's label. An id of an id's length only: the record is untrusted.
     const decided = ops.find((op) => op.after?.type === 'suggestion');

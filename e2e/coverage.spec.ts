@@ -59,3 +59,33 @@ test('Suggest coverage on a scene with two characters: five suggestions, Apply t
   const frames = board(page).getByRole('list', { name: 'Frames in SC 01' }).getByRole('button', { name: /Need to shoot$/ });
   await expect(frames).toHaveText([/1AWS/, /1BMS/, /1CMCU/, /1DMCU/, /1EINS/]);
 });
+
+test('a scene heading’s menu, opened near the window’s foot, is named by its scene and stays in the window', async ({ page }) => {
+  // Eight scenes, so the last heading can be scrolled to the board's foot, at the window's.
+  const places = ['HARBOR OFFICE', 'PIER', 'LIGHTHOUSE', 'BOAT SHED', 'FISH MARKET', 'CHAPEL', 'STATION', 'CLIFF ROAD'];
+  const script = `Title: Harbor Lights\n\n${places.map((place) => `INT. ${place} - NIGHT\n\nRain on the glass.\n`).join('\n')}`;
+  const chooser = page.waitForEvent('filechooser');
+  await scenesTile(page).getByRole('button', { name: 'Import script…' }).click();
+  await (await chooser).setFiles({ name: 'Harbor Lights.fountain', mimeType: 'text/plain', buffer: Buffer.from(script) });
+  const preview = page.getByRole('dialog', { name: /^Import / });
+  await preview.getByRole('button', { name: 'Import 8 scenes' }).click();
+  await expect(preview).toHaveCount(0);
+
+  const heading = board(page).locator('[data-heading-row]').last();
+  await heading.evaluate((element) => {
+    element.scrollIntoView({ block: 'end' });
+  });
+  const box = await heading.boundingBox();
+  const viewport = page.viewportSize();
+  if (!box || !viewport) throw new Error('no heading or viewport');
+  // Pressed at its lowest point inside the window.
+  const y = Math.min(box.y + box.height, viewport.height) - 2;
+  await heading.click({ button: 'right', position: { x: 20, y: y - box.y } });
+  const menu = page.getByRole('group', { name: 'Menu for SC 08', exact: true });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Suggest coverage', exact: true })).toBeVisible();
+  const placed = await menu.boundingBox();
+  if (!placed) throw new Error('no menu');
+  expect(placed.y).toBeGreaterThanOrEqual(0);
+  expect(placed.y + placed.height).toBeLessThanOrEqual(viewport.height);
+});

@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { localDateTime } from '../../app/format';
+import { profileStore } from '../../app/settings/profileStore';
+import { projectSelfStore } from '../../app/settings/projectRole';
 import { setLocale } from '../../core/i18n';
+import { textFileStatement } from '../../core/media/store';
 import type { SbdRecord } from '../../core/model/record';
+import type { ProjectFile } from '../../core/storage/driver';
+import { EMPTY_PROFILE } from '../../core/storage/settings';
+import { loadSteps } from '../history/steps';
+import { lineText } from '../history/summary';
+import { coverageAuthor, keptText } from './suggestCoverage';
 import { shotFields } from '../../core/model/storyboard';
 import { keptSuggestion } from '../../core/model/suggestion';
 import { coverageSuggestionChanges, type CoverageAuthor } from '../../core/ops/coverageSuggestions';
@@ -11,7 +20,7 @@ import { createProject, type Project } from '../../core/storage/project';
 import { loadSlateNumbers } from '../../core/storage/slateNumbers';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { applyRest, type DecisionQueue } from './decide';
-import { authorName, groupReviews, restToApply, sourceWord, suggestionGroups } from './review';
+import { authorName, groupLine, groupListName, groupReviews, openGroupName, restToApply, sourceWord, suggestionGroups } from './review';
 
 // Suggest coverage in a file (7.8, Phase 7 decision 11): one op group of pending creates, nothing applied; a second run
 // refused while the first waits; each Apply makes its frame by the board's own edit (numbered by the scene's rule), one
@@ -63,6 +72,8 @@ describe('Suggest coverage in a file', () => {
   });
   afterEach(async () => {
     setLocale('en');
+    profileStore.setState(EMPTY_PROFILE);
+    projectSelfStore.setState({}, true);
     await project.close();
     folder.remove();
   });
@@ -199,6 +210,118 @@ describe('Suggest coverage in a file', () => {
     // One undo takes back the last frame only.
     await undo(project.file);
     expect(frames(await read()).map((r) => shotFields(r.props).number)).toEqual(['4A', '4B', '4C', '4D']);
+  });
+
+  it('a kept script naming a stored PDF’s hash reads as no script: stored order, and no bytes read', async () => {
+    const p = project.projectId;
+    const sha = 'b'.repeat(64);
+    await project.file.tx([textFileStatement(sha, new TextEncoder().encode('%PDF-1.7 made-up bytes\nTHEO\nA line.\n'), 'application/pdf', now)]);
+    await apply(project.file, [{ kind: 'create', record: { id: 'script', type: 'media', parentId: p, sortKey: 'S', props: { kind: 'script', file: sha, format: 'fountain', source_name: 'Harbor Lights.fountain', byte_size: 30 } } }]);
+    let blobs = 0;
+    const counted: ProjectFile = new Proxy(project.file, {
+      get(target, key, receiver) {
+        if (key === 'readBlob') {
+          return (...args: Parameters<ProjectFile['readBlob']>) => {
+            blobs += 1;
+            return target.readBlob(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, key, receiver);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const records = await read();
+    const script = await keptText(counted, records, p);
+    expect(script).toBeNull();
+    expect(blobs).toBe(0);
+    const made = coverageSuggestionChanges(records, p, 'sc4', { script, author: ROBIN, now });
+    expect(made.speakers).toBe('stored');
+
+    // The same record on a text blob is read: the reader is the one the MCP server's read_script uses.
+    const text = 'c'.repeat(64);
+    await project.file.tx([textFileStatement(text, new TextEncoder().encode(`INT. HARBOR OFFICE\n\nTHEO\nA line.\n`), 'text/plain', now)]);
+    await apply(project.file, [{ kind: 'update', id: 'script', set: { file: text } }]);
+    const kept = await keptText(counted, await read(), p);
+    expect(kept?.text).toContain('THEO');
+    expect(blobs).toBe(1);
+    expect(coverageSuggestionChanges(await read(), p, 'sc4', { script: kept, author: ROBIN, now }).speakers).toBe('script');
+  });
+
+  it('who makes it: no one picked is no name; picked, their name, or their initials when the profile asks', async () => {
+    const p = project.projectId;
+    const records = await read();
+    expect(coverageAuthor(records, p)).toEqual({ name: '', role: '', personId: null });
+    projectSelfStore.setState({ [p]: 'robin' });
+    expect(coverageAuthor(records, p)).toEqual({ name: 'Robin Vale', role: 'director', personId: 'robin' });
+    profileStore.setState({ ...EMPTY_PROFILE, name: 'Someone Else', historyInitials: true });
+    expect(coverageAuthor(records, p)).toEqual({ name: 'RV', role: 'director', personId: 'robin' });
+
+    // Stored with no name, every reader shows this app: the group lists no author, the line names the source.
+    projectSelfStore.setState({}, true);
+    const made = await suggest(coverageAuthor(records, p));
+    const after = await read();
+    const first = Object.values(after).find((r) => r.type === 'suggestion');
+    expect(first?.props.author).toEqual({ name: '', role: '' });
+    expect(first && authorName(keptSuggestion(first))).toBe('this app');
+    const [group] = suggestionGroups(after, p);
+    expect(group?.id).toBe(made.groupId);
+    expect(group?.authors).toEqual([]);
+  });
+
+  it('History names the scene the coverage was suggested for', async () => {
+    await suggest();
+    const { steps } = await loadSteps(project.file, 5);
+    expect(lineText(steps[0]?.line ?? [])).toBe('Suggested coverage for SC 04: 5 frames');
+    setLocale('es');
+    const again = await loadSteps(project.file, 5);
+    expect(lineText(again.steps[0]?.line ?? [])).toBe('Cobertura sugerida para ESC 04: 5 cuadros');
+  });
+
+  it('an in-app group has its own words: suggested, not brought in', async () => {
+    await suggest();
+    const records = await read();
+    const [group] = suggestionGroups(records, project.projectId);
+    if (!group) throw new Error('no group');
+    const when = localDateTime(new Date(group.broughtInAt));
+    expect(when).not.toBe('');
+    expect(lineText(groupLine(group))).toBe(`Suggested ${when} · 5 of 5 to review`);
+    expect(openGroupName(group, 'Robin Vale')).toBe(`Review the suggestions made ${when}`);
+    expect(groupListName(group, 'Robin Vale')).toBe('Suggestions from Robin Vale, in the order suggested');
+    // A change file's group keeps its words.
+    const imported = { ...group, source: 'change_file' };
+    expect(lineText(groupLine(imported))).toBe(`Brought in ${when} · 5 of 5 to review`);
+    expect(openGroupName(imported, 'Robin Vale')).toBe(`Review the suggestions from Robin Vale, brought in ${when}`);
+    expect(groupListName(imported, 'Robin Vale')).toBe('Suggestions from Robin Vale, in the file’s order');
+    setLocale('es');
+    const cuando = localDateTime(new Date(group.broughtInAt));
+    expect(lineText(groupLine(group))).toBe(`Sugeridas ${cuando} · 5 de 5 por revisar`);
+    expect(openGroupName(group, 'Robin Vale')).toBe(`Revisar las sugerencias hechas ${cuando}`);
+    expect(groupListName(group, 'Robin Vale')).toBe('Sugerencias de Robin Vale, en el orden sugerido');
+  });
+
+  it('the frame it was placed after trashed: the first is applied by hand, then Apply the rest takes the rest', async () => {
+    const p = project.projectId;
+    await apply(project.file, [{ kind: 'create', record: { id: 'a', type: 'shot', parentId: 'sc4', sortKey: 'M', props: { number: '4A', status: 'need' } } }]);
+    await suggest();
+    await apply(project.file, [{ kind: 'trash', id: 'a' }]);
+    let records = await read();
+    const [group] = suggestionGroups(records, p);
+    if (!group) throw new Error('no group');
+    const [first, ...rest] = group.ids;
+    if (!first) throw new Error('no suggestion');
+    // Flagged (what it went after is gone), so Apply the rest takes none: each of the rest waits for it.
+    const reviews = groupReviews(records, p, group, await loadSlateNumbers(project.file));
+    expect(reviews.get(first)?.flags).toContainEqual({ kind: 'gone', what: 'after' });
+    expect(restToApply(group, reviews)).toEqual([]);
+    // Applied by hand, at the scene's end.
+    expect((await applySuggestion(project.file, p, first, { author: 'Robin Vale' })).applied).toBe(true);
+    records = await read();
+    const [now2] = suggestionGroups(records, p);
+    if (!now2) throw new Error('no group');
+    const ids = restToApply(now2, groupReviews(records, p, now2, await loadSlateNumbers(project.file)));
+    expect(ids).toEqual(rest);
+    expect(await applyRest(ids, queue)).toMatchObject({ done: 4, stopped: false });
+    expect(frames(await read()).map((r) => shotFields(r.props).size)).toEqual(['WS', 'MS', 'MCU', 'MCU', 'INSERT']);
   });
 
   it('the first frame goes after the scene’s last frame', async () => {

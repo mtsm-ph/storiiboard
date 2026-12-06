@@ -1,12 +1,13 @@
 import { showInfo } from '../../app/notice';
 import { projectStore } from '../../app/projectStore';
-import { NO_AUTHOR } from '../../app/settings/profileStore';
+import { NO_AUTHOR, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
 import { t, tn } from '../../core/i18n';
-import { readOriginal } from '../../core/media/store';
+import { readScriptText } from '../../core/media/store';
 import type { KeptScriptText } from '../../core/model/coverage';
 import { keptScriptFields, projectScript } from '../../core/model/keptScript';
 import type { SbdRecord } from '../../core/model/record';
+import { initialsOf } from '../../core/model/role';
 import { sceneFields, sceneLabel } from '../../core/model/storyboard';
 import { coverageSuggestionChanges, type CoverageAuthor, type CoverageGroup } from '../../core/ops/coverageSuggestions';
 import type { ProjectFile } from '../../core/storage/driver';
@@ -19,28 +20,37 @@ import { openSuggestions } from './suggestionsFocus';
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
-/** The kept script's text (7.7a), or null when there is none or its bytes can't be read: the rule then reads none. */
-async function keptText(file: ProjectFile, records: Records, projectId: string): Promise<KeptScriptText | null> {
+/**
+ * The kept script's text (7.7a), or null when there is none or its bytes can't be read: the rule then reads none. Read
+ * by the MCP server's own reader (readScriptText): only a text blob within 5 MB, asked before any bytes are read, so a
+ * record naming a stored PDF or picture is never loaded.
+ */
+export async function keptText(file: ProjectFile, records: Records, projectId: string): Promise<KeptScriptText | null> {
   const record = projectScript(records, projectId);
   const fields = record ? keptScriptFields(record.props) : null;
   if (!fields || fields.file === '') return null;
   try {
-    const read = await readOriginal(file, fields.file);
-    return read ? { text: new TextDecoder().decode(read.bytes), format: fields.format } : null;
+    const text = await readScriptText(file, fields.file);
+    return text === null ? null : { text, format: fields.format };
   } catch {
     return null;
   }
 }
 
-/** Who makes it: the live person picked with This is me on this project, else `local`. */
-function author(records: Records, projectId: string): CoverageAuthor {
+/**
+ * Who makes it: the live person picked with This is me on this project, signed as an approval is (approvalNow): their
+ * name, or their initials when the profile asks for initials. Else no name (''), which reads as this app here and as
+ * no name in a version before 7.8; never `local`, the op log's word, which such a version would show as a name.
+ */
+export function coverageAuthor(records: Records, projectId: string): CoverageAuthor {
   const selfId = projectSelfStore.getState()[projectId];
   const person = selfId && Object.hasOwn(records, selfId) ? records[selfId] : undefined;
   if (person?.type === 'person' && person.trashedAt === null && person.parentId === projectId) {
     const name = typeof person.props.name === 'string' ? person.props.name.trim() : '';
-    return { name: name || NO_AUTHOR, role: typeof person.props.role === 'string' ? person.props.role : '', personId: person.id };
+    const signed = profileStore.getState().historyInitials ? initialsOf(name) : name;
+    return { name: signed === NO_AUTHOR ? '' : signed, role: typeof person.props.role === 'string' ? person.props.role : '', personId: person.id };
   }
-  return { name: NO_AUTHOR, role: '', personId: null };
+  return { name: '', role: '', personId: null };
 }
 
 /** Makes the scene's coverage suggestions. Resolves to the group made, or null when nothing was written. */
@@ -54,7 +64,7 @@ export async function suggestCoverage(sceneId: string): Promise<CoverageGroup | 
   const written = await projectStore.getState().applyWith((records) => {
     // Another file opened meanwhile (a copy keeps the id): nothing goes into it.
     if (projectStore.getState().project !== opened) return { changes: [] };
-    made = coverageSuggestionChanges(records, projectId, sceneId, { script, author: author(records, projectId), now: new Date() });
+    made = coverageSuggestionChanges(records, projectId, sceneId, { script, author: coverageAuthor(records, projectId), now: new Date() });
     return { changes: made.changes };
   });
   const group = made as CoverageGroup | null;

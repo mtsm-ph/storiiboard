@@ -133,6 +133,49 @@ describe('the coverage rule', () => {
   });
 });
 
+describe('the scene’s part of the script, by the import’s numbering (round 2)', () => {
+  const office = (id: string, number: string, intExt: string, name: string) => record(id, 'scene', 'p', { number, name, int_ext: intExt, character_ids: ['mara', 'theo'] });
+  const singles = (records: Record<string, SbdRecord>, sceneId: string, script: KeptScriptText) =>
+    coverageFor(records, sceneId, script)?.frames.filter((f) => f.kind === 'single').map((f) => f.characterIds);
+
+  it('a script scene printing another number is not this scene, whatever its heading', () => {
+    const records = recordsOf(record('p', 'project', null, {}), office('sc4', '4', 'INT', 'OFFICE'), ...characters);
+    const script: KeptScriptText = { text: `INT. OFFICE - NIGHT #7#\n\n${cues('THEO')}`, format: 'fountain' };
+    const coverage = coverageFor(records, 'sc4', script);
+    expect(coverage?.speakers).toBe('stored');
+    expect(singles(records, 'sc4', script)).toEqual([['mara'], ['theo']]);
+  });
+
+  it('a script returning to one heading unnumbered: each scene is the one the import numbered as it', () => {
+    const records = recordsOf(
+      record('p', 'project', null, {}),
+      office('s1', '1', 'INT', 'OFFICE'),
+      office('s2', '2', 'EXT', 'PIER'),
+      office('s3', '3', 'INT', 'OFFICE'),
+      ...characters,
+    );
+    const script: KeptScriptText = { text: `INT. OFFICE\n\n${cues('THEO')}\nEXT. PIER\n\n${cues('MARA')}\nINT. OFFICE\n\n${cues('MARA')}`, format: 'fountain' };
+    expect(coverageFor(records, 's1', script)?.speakers).toBe('script');
+    expect(singles(records, 's1', script)).toEqual([['theo']]);
+    expect(singles(records, 's3', script)).toEqual([['mara']]);
+    const scenes = scriptScenesOf(script);
+    const s3 = records.s3;
+    if (!s3) throw new Error('no scene');
+    expect(matchScriptScene(s3, scenes, records)).toBe(scenes[2]);
+  });
+
+  it('a character listed twice in the scene counts once', () => {
+    const records = recordsOf(record('p', 'project', null, {}), record('sc4', 'scene', 'p', { number: '4', name: 'OFFICE', int_ext: 'INT', character_ids: ['mara', 'theo', 'mara'] }), ...characters);
+    expect(coverageFor(records, 'sc4', null)?.frames.map((f) => [f.kind, f.characterIds])).toEqual([
+      ['master', ['mara', 'theo']],
+      ['medium', ['mara', 'theo']],
+      ['single', ['mara']],
+      ['single', ['theo']],
+      ['insert', []],
+    ]);
+  });
+});
+
 describe('the coverage templates', () => {
   it('one per kind', () => {
     expect(Object.keys(COVERAGE_TEMPLATES).sort()).toEqual([...COVERAGE_KINDS].sort());
