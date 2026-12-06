@@ -617,6 +617,33 @@ mod backups_and_app_data {
     }
 
     #[test]
+    fn keeps_a_replaced_version_in_the_backups_folder_and_never_lists_it_as_a_backup() {
+        let h = Harness::new("keep-replaced");
+        let handle = h.project("Bey County.sbd", "CREATE TABLE shots (id TEXT)");
+        let name = "Bey County replaced 2026-12-06 14-05.sbd";
+        assert_eq!(
+            h.call(
+                "sbd_keep_replaced",
+                json!({ "handle": handle, "fileName": name })
+            ),
+            Ok(Json::Null)
+        );
+        assert!(h.dir().join("Backups").join(name).is_file());
+        assert_eq!(
+            h.call("sbd_backups", json!({ "handle": handle })),
+            Ok(json!([]))
+        );
+        assert_eq!(
+            refused(h.call(
+                "sbd_keep_replaced",
+                json!({ "handle": handle, "fileName": "Bey County 2026-12-06 14-05.sbd" })
+            )),
+            "\"Bey County 2026-12-06 14-05.sbd\" isn't a name for a replaced version of this project."
+        );
+        h.call("sbd_close", json!({ "handle": handle })).unwrap();
+    }
+
+    #[test]
     fn says_who_else_has_a_project_open_and_ignores_this_computer() {
         let h = Harness::new("lock");
         let path = h.path("Bey County.sbd");

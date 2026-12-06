@@ -447,6 +447,46 @@ impl SbdFile {
         copied
     }
 
+    /// The version that was being edited, kept when a sync replaced the project (file-swapped-words): on the reopen
+    /// path, before this handle closes, the page asks for a copy of the file this connection still reads. On macOS and
+    /// Linux a file renamed over stays readable through the connection that has it open, and it holds every edit made
+    /// since the versions parted, which the newer file may not. So unlike every other copy this one skips
+    /// `check_unchanged`: the file being replaced is the point. SQLite's own copy (VACUUM INTO, only reading this file),
+    /// never a raw file copy, into the backups folder under `<Project> replaced YYYY-MM-DD HH-mm.sbd`
+    /// (`is_replaced_name`), which is never a backup name, so pruning neither keeps nor deletes it. Made in a file
+    /// created here, empty and new, so nothing is overwritten; one cut off by an error is deleted.
+    pub fn keep_replaced(&mut self, file_name: &str) -> Result<PathBuf, String> {
+        if !is_replaced_name(self.stem()?, file_name) {
+            return Err(format!(
+                "\"{file_name}\" isn't a name for a replaced version of this project."
+            ));
+        }
+        let dir = self.backups_dir()?;
+        fs::create_dir_all(&dir).map_err(text)?;
+        let dest = dir.join(file_name);
+        let dest_text = dest.to_str().ok_or("The copy's path isn't valid text.")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    "A file already exists at that path.".to_string()
+                }
+                _ => text(error),
+            })?;
+        let copied = self
+            .conn
+            .execute("VACUUM INTO ?1", [dest_text])
+            .map(|_| ())
+            .map_err(text);
+        if let Err(error) = copied {
+            let _ = fs::remove_file(&dest);
+            return Err(error);
+        }
+        Ok(dest)
+    }
+
     fn configure(conn: Connection, path: &Path) -> Result<Self, String> {
         // The rollback journal, not WAL: WAL keeps -wal and -shm files beside the project, and Dropbox or email can
         // split them from it. This is also the first read of the file, so it's where a non-SQLite file fails.
@@ -1160,6 +1200,16 @@ fn is_stamp_copy(rest: &str) -> bool {
         && digits.bytes().all(|b| b.is_ascii_digit())
         && !digits.starts_with('0')
         && digits != "1"
+}
+
+/// `<Project> replaced YYYY-MM-DD HH-mm.sbd`, or `… HH-mm (2).sbd` to `(99)`: the version a sync replaced, kept by
+/// `keep_replaced` (src/core/storage/backups.ts makes these names). The word between the name and the stamp keeps it
+/// from ever being a backup name (`is_backup_name`), so pruning never counts or deletes it.
+pub fn is_replaced_name(stem: &str, name: &str) -> bool {
+    name.strip_prefix(stem)
+        .and_then(|rest| rest.strip_prefix(" replaced "))
+        .and_then(|rest| rest.strip_suffix(".sbd"))
+        .is_some_and(|rest| is_stamp(rest) || is_stamp_copy(rest))
 }
 
 /// `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm`, made before a migration.
@@ -2128,6 +2178,16 @@ pub async fn sbd_save_copy(
     files.save_copy(handle, Path::new(&dest))
 }
 
+/// The version a sync replaced, kept in the backups folder before the page closes its handle (`keep_replaced`).
+#[tauri::command]
+pub async fn sbd_keep_replaced(
+    files: State<'_, OpenFiles>,
+    handle: u32,
+    file_name: String,
+) -> Result<(), String> {
+    files.with(handle, |file| file.keep_replaced(&file_name).map(|_| ()))
+}
+
 #[tauri::command]
 pub async fn sbd_keep_copy(
     files: State<'_, OpenFiles>,
@@ -3056,6 +3116,97 @@ mod tests {
                 .unwrap(),
             CHANGED_ON_DISK
         );
+    }
+
+    /// Shot ids in a closed copy, read-only.
+    fn ids_in_copy(path: &Path) -> Vec<String> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut statement = conn.prepare("SELECT id FROM shots ORDER BY id").unwrap();
+        let ids = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap();
+        drop(statement);
+        ids
+    }
+
+    #[test]
+    fn keeps_the_version_being_edited_in_the_backups_folder_out_of_pruning() {
+        let dir = temp_dir("keep-replaced");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('4A', 35)", vec![])])
+            .unwrap();
+        let backup = "Bey County 2026-12-06 14-00.sbd";
+        file.backup(BackupKind::Scheduled, backup).unwrap();
+        // A handle that has refused a write: every copy as if current refuses, but the version it was editing is kept.
+        file.poison();
+        assert_eq!(
+            file.tx(&[statement("INSERT INTO shots VALUES ('4B', 50)", vec![])])
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        let name = "Bey County replaced 2026-12-06 14-05.sbd";
+        let kept = file.keep_replaced(name).unwrap();
+        assert_eq!(kept, dir.join("Backups").join(name));
+        assert_eq!(ids_in_copy(&kept), vec!["4A".to_string()]);
+        // Never over a file already there, and only under this project's replaced-version names.
+        assert_eq!(
+            file.keep_replaced(name).err().unwrap(),
+            "A file already exists at that path."
+        );
+        for wrong in [
+            "Bey County 2026-12-06 14-05.sbd",
+            "Other replaced 2026-12-06 14-05.sbd",
+            "../Bey County replaced 2026-12-06 14-05.sbd",
+            "Bey County replaced 2026-12-06 14-05 (1).sbd",
+            "Bey County replaced 2026-12-06 14-05.sbd.partial",
+        ] {
+            assert!(file.keep_replaced(wrong).is_err(), "{wrong}");
+        }
+        file.keep_replaced("Bey County replaced 2026-12-06 14-05 (2).sbd")
+            .unwrap();
+        // Pruning never sees it: not listed among the backups, and not deletable as one.
+        assert!(!is_backup_name("Bey County", name));
+        assert_eq!(names(&file), vec![backup.to_string()]);
+        assert!(file.delete_backup(name).is_err());
+        assert!(kept.exists());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Unix only: Windows won't rename over a file SQLite has open (see fingerprint).
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_replaced_file_with_its_edits_after_a_sync_renames_another_over_it() {
+        let dir = temp_dir("keep-replaced-renamed");
+        let path = dir.join("Bey County.sbd");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('4A', 35)", vec![])])
+            .unwrap();
+        drop(new_file(&dir, "incoming.sbd"));
+        fs::rename(dir.join("incoming.sbd"), &path).unwrap();
+        assert_eq!(
+            file.tx(&[statement("INSERT INTO shots VALUES ('4B', 50)", vec![])])
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        // The newer file lacks the edit; the replaced one, still read through this connection, has it.
+        assert!(ids_in_copy(&path).is_empty());
+        let name = "Bey County replaced 2026-12-06 14-05.sbd";
+        let kept = file.keep_replaced(name).unwrap();
+        assert_eq!(kept, dir.join("Backups").join(name));
+        assert_eq!(ids_in_copy(&kept), vec!["4A".to_string()]);
+        // The newer file, opened as the page reopens it: its pruning neither lists nor deletes the kept version.
+        let reopened = SbdFile::open(&path).unwrap();
+        assert!(names(&reopened).is_empty());
+        assert!(reopened.delete_backup(name).is_err());
+        assert!(kept.exists());
+        drop(reopened);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

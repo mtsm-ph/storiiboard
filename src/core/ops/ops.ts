@@ -277,6 +277,28 @@ export function startStepClock(file: ProjectFile): void {
   void readStepClock(file).catch(() => undefined);
 }
 
+/**
+ * The op group a failed write was for, by the error it threw (file-swapped-words). A refusal because a sync replaced
+ * the file (CHANGED_ON_DISK) can come after the commit landed (a stat after it that failed), so the reopen looks each
+ * refused group up in the file it opens before calling it lost.
+ */
+const failedGroups = new WeakMap<object, string>();
+
+/** The id of the op group whose write threw `error`, or null when it wasn't a group's write. */
+export function failedGroupId(error: unknown): string | null {
+  return typeof error === 'object' && error !== null ? (failedGroups.get(error) ?? null) : null;
+}
+
+/** A group's transaction: a failure is thrown as it came, tagged with the group's id (failedGroupId). */
+async function groupTx(file: ProjectFile, groupId: string, statements: readonly Statement[]): Promise<void> {
+  try {
+    await file.tx(statements);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null) failedGroups.set(error, groupId);
+    throw error;
+  }
+}
+
 /** Writes the records, the op rows and the group row in one transaction. Nothing already in the log is touched. */
 async function commit(
   file: ProjectFile,
@@ -299,7 +321,7 @@ async function commit(
     [...new Set(ops.filter((op) => isNumbered(op.after ?? op.before)).map((op) => op.recordId))],
     at,
   );
-  await file.tx([
+  await groupTx(file, groupId, [
     ...alsoWrite,
     ...[...records].map(([id, record]) => write(id, record)),
     ...(numbered ? [numbered] : []),
@@ -1104,7 +1126,7 @@ export async function emptyTrash(
     'SELECT (SELECT coalesce(max(seq), 0) FROM ops) AS op, (SELECT coalesce(max(seq), 0) FROM op_groups) AS grp',
   );
   const firstSeq = Number(top?.op ?? 0) + 1;
-  await file.tx([
+  await groupTx(file, groupId, [
     { sql: 'UPDATE ops SET before = NULL, after = NULL WHERE record_id IN (SELECT value FROM json_each(?))', params: [gone] },
     { sql: 'DELETE FROM records WHERE id IN (SELECT value FROM json_each(?))', params: [gone] },
     // A frame's Seen goes with it (schema 7); nothing else reads those rows.

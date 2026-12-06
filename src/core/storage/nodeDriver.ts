@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isBackupName, isMigrationBackupName } from './backups';
+import { isBackupName, isMigrationBackupName, isReplacedName } from './backups';
 import { blobOf, CHANGED_ON_DISK, refuseBytes, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
 import { fileStem } from './paths';
 
@@ -488,6 +488,25 @@ function nodeFile(
           throw error;
         }
         drafts.add(dest);
+      }),
+    // As sbd.rs's keep_replaced: no check that the file is still the one open, since it was replaced.
+    keepReplaced: (name) =>
+      settle(() => {
+        if (!isReplacedName(stem, name)) throw new Error(`"${name}" isn't a name for a replaced version of this project.`);
+        mkdirSync(backupsDir, { recursive: true });
+        const dest = join(backupsDir, name);
+        try {
+          closeSync(openSync(dest, 'wx'));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file already exists at that path.', { cause: error });
+          throw error;
+        }
+        try {
+          db.prepare('VACUUM INTO ?').run(dest);
+        } catch (error) {
+          rmSync(dest, { force: true });
+          throw error;
+        }
       }),
     listBackups: () =>
       settle(() =>

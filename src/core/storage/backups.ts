@@ -42,6 +42,21 @@ export function backupFileName(projectStem: string, at: Date, copy = 1): string 
   return `${projectStem} ${stamp(at)}${copy > 1 ? ` (${String(copy)})` : ''}.sbd`;
 }
 
+/**
+ * `Bey County replaced 2026-12-06 14-05.sbd` (` (2)` to ` (99)` for a minute's later ones): the version a sync replaced,
+ * kept in the backups folder (driver.ts `keepReplaced`). The word before the stamp keeps it from ever being a backup's
+ * name (isBackupName), so pruning never counts or deletes it. It doesn't change with the language.
+ */
+export function replacedFileName(projectStem: string, at: Date, copy = 1): string {
+  return `${projectStem} replaced ${stamp(at)}${copy > 1 ? ` (${String(copy)})` : ''}.sbd`;
+}
+
+/** sbd.rs's `is_replaced_name`: one of this project's replaced-version names. */
+export function isReplacedName(projectStem: string, name: string): boolean {
+  const prefix = `${projectStem} replaced `;
+  return name.startsWith(prefix) && name.endsWith('.sbd') && BACKUP_STAMP.test(name.slice(prefix.length, -'.sbd'.length));
+}
+
 /** `Bey County.sbd.bak-v1-2026-11-02 14-05`, the copy made before upgrading a file from schema `from`. */
 export function migrationBackupName(projectFileName: string, from: number, at: Date): string {
   return `${projectFileName}.bak-v${String(from)}-${stamp(at)}`;

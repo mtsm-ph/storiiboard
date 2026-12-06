@@ -21,7 +21,8 @@ import { openOnboarding } from '../theme/onboarding';
 import { askWhenLocked, pickBackupToOpen, pickNewProjectPath, pickProjectToOpen } from './dialogs';
 import { createRecentStore } from './recentStore';
 import { projectsFolderForNew } from './synced';
-import { localizeError, t } from '../../core/i18n';
+import { localizeError, t, tn } from '../../core/i18n';
+import { changedReopenedNotice, keepReplacedVersion, withKept } from './changedNotice';
 
 // What the Projects screen and the switcher do: in the desktop app, or in the end-to-end tests' memory build
 // (src/app/fileAccess.ts). The plain browser build has no files to open, and says so instead of failing.
@@ -50,16 +51,22 @@ let reopening = false;
 
 /**
  * After a write was refused because a sync put a newer version of the file in place (most likely edited on another
- * computer): open that version, and say what happened. The refused change was never written.
+ * computer): keep a copy of the version being edited, open the newer one, and say what happened: how many changes
+ * weren't saved, or that they are in the newer file after all, and where the old version was kept
+ * (src/app/projects/changedNotice.ts).
  */
 export async function reopenChangedProject(): Promise<void> {
-  const path = projectStore.getState().project?.file.path;
-  if (!path || reopening) return;
+  const old = projectStore.getState().project;
+  const path = old?.file.path;
+  if (!old || !path || reopening) return;
   reopening = true;
   try {
     // The close after a failed reopen counts as opening too: the sidebar shrinks as the project goes, so its sections
     // stay disabled until it has (src/app/openingProject.ts), with no gap between the reopen's end and the close.
     await whileOpeningProject(async () => {
+      // Before the old connection closes, while the version it was editing can still be read through it: every edit
+      // since the two versions parted may be only there. A copy that fails is left unsaid.
+      const kept = await keepReplacedVersion(old.file);
       try {
         // The old connection is on a file that's no longer the project: it closes with no backup made of it.
         if (!(await reopenProjectFile(path, files, { flush: false }))) {
@@ -67,10 +74,13 @@ export async function reopenChangedProject(): Promise<void> {
           // to, so it closes rather than refuse every edit without a word. No queued backup is made of a file that's
           // no longer the project.
           await projectStore.getState().close({ flush: false });
-          showNotice(t('open.changedNotReopened'));
+          showNotice(withKept(t('open.changedNotReopened'), kept));
           return;
         }
-        showNotice(t('open.changedReopened'));
+        // In the queue behind every edit made in the old project, so those dropped as the newer one came in count too.
+        const lost = await projectStore.getState().takeLost(old);
+        const reopened = projectStore.getState().project;
+        showNotice(reopened ? await changedReopenedNotice(reopened.file, lost, kept) : withKept(tn('open.changedReopened', 1), kept));
       } catch (error) {
         // The open project is on a file that's been replaced, so it can't be saved to: it closes, and the notice says
         // why. No queued backup of it, as above.
