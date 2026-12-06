@@ -1,6 +1,7 @@
-import { copyFileSync, existsSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CHANGED_ON_DISK, type ProjectFile } from '../../core/storage/driver';
+import { isBackupName, isReplacedName, replacedFileName } from '../../core/storage/backups';
+import { CHANGED_ON_DISK, NOT_REPLACED, type ProjectFile } from '../../core/storage/driver';
 import { nodeDriver } from '../../core/storage/nodeDriver';
 import { createProject, openProject, type Project } from '../../core/storage/project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
@@ -140,15 +141,66 @@ describe('the notice after a sync replaced the open project', () => {
     await store.getState().apply([{ kind: 'update', id: projectId, set: { notes: 'Golden hour on 4A' } }]);
     const at = new Date(2026, 11, 6, 14, 5);
     const kept = await keepReplacedVersion(old.file, at);
-    expect(kept).toBe('Bey County replaced 2026-12-06 14-05.sbd');
-    expect(existsSync(folder.path('Backups', 'Bey County replaced 2026-12-06 14-05.sbd'))).toBe(true);
+    // Round 2: Windows can only rewrite the open file in place (arriveFromSync), and then the connection reads the
+    // newer file: nothing is kept, and nothing is written, rather than a copy called the version being edited.
+    if (process.platform === 'win32') {
+      expect(kept).toBeNull();
+      expect(existsSync(folder.path('Backups'))).toBe(false);
+      expect(await reopenAndSay(path, old, kept)).toBe(`${REOPENED} Your last change wasn’t saved; please make it again.`);
+      return;
+    }
+    expect(kept).toBe('Bey County (replaced 2026-12-06 14-05).sbd');
+    expect(existsSync(folder.path('Backups', 'Bey County (replaced 2026-12-06 14-05).sbd'))).toBe(true);
     // A second in the same minute takes the next name rather than fail or overwrite.
-    expect(await keepReplacedVersion(old.file, at)).toBe('Bey County replaced 2026-12-06 14-05 (2).sbd');
+    expect(await keepReplacedVersion(old.file, at)).toBe('Bey County (replaced 2026-12-06 14-05) (2).sbd');
+    // Named once whole: no draft is left beside them.
+    expect(readdirSync(folder.path('Backups')).sort()).toEqual(['Bey County (replaced 2026-12-06 14-05) (2).sbd', 'Bey County (replaced 2026-12-06 14-05).sbd']);
     expect(await old.file.listBackups()).toEqual([]);
-    await expect(old.file.deleteBackup('Bey County replaced 2026-12-06 14-05.sbd')).rejects.toThrow();
+    await expect(old.file.deleteBackup('Bey County (replaced 2026-12-06 14-05).sbd')).rejects.toThrow();
     expect(await reopenAndSay(path, old, kept)).toBe(
-      `${REOPENED} Your last change wasn’t saved; please make it again. The version you were editing was kept in Backups as Bey County replaced 2026-12-06 14-05.sbd.`,
+      `${REOPENED} Your last change wasn’t saved; please make it again. The version you were editing was kept in Backups as Bey County (replaced 2026-12-06 14-05).sbd.`,
     );
+  });
+
+  it('keeps nothing and writes nothing when no other file took the project’s place', async () => {
+    const { projectId, old } = await openBeyCounty();
+    // Refused with the same file still at the path, as a share that stalls the check does.
+    landThenRefuse(old, 0);
+    await store.getState().apply([{ kind: 'update', id: projectId, set: { notes: 'Golden hour on 4A' } }]);
+    expect(store.getState().changedOnDisk).toBe(true);
+    expect(await keepReplacedVersion(old.file, new Date(2026, 11, 6, 14, 5))).toBeNull();
+    expect(existsSync(folder.path('Backups'))).toBe(false);
+    // Asked directly, the driver says why, in sbd.rs's words.
+    await expect(old.file.keepReplaced?.('Bey County (replaced 2026-12-06 14-05).sbd')).rejects.toThrow(NOT_REPLACED);
+  });
+
+  it('names a kept version so no other project’s backups can take it for one of theirs', () => {
+    const name = replacedFileName('Bey County', new Date(2026, 11, 6, 14, 5));
+    expect(name).toBe('Bey County (replaced 2026-12-06 14-05).sbd');
+    expect(isReplacedName('Bey County', name)).toBe(true);
+    expect(isReplacedName('Bey County', 'Bey County (replaced 2026-12-06 14-05) (2).sbd')).toBe(true);
+    for (const wrong of ['Bey County replaced 2026-12-06 14-05.sbd', 'Bey County (replaced 2026-12-06 14-05) (1).sbd', 'Bey County (replaced 2026-12-06 14-05 (2)).sbd']) {
+      expect(isReplacedName('Bey County', wrong)).toBe(false);
+    }
+    // Round 1's name was a backup of a project called "Bey County replaced"; this one is a backup of none.
+    expect(isBackupName('Bey County replaced', 'Bey County replaced 2026-12-06 14-05.sbd')).toBe(true);
+    for (const stem of ['Bey County replaced', 'Bey County (replaced', 'Bey County', 'Bey County (replaced 2026-12-06 14-05)']) {
+      expect(isBackupName(stem, name)).toBe(false);
+      expect(isBackupName(stem, 'Bey County (replaced 2026-12-06 14-05) (2).sbd')).toBe(false);
+    }
+  });
+
+  it('counts an edit dropped when a copy opened at the lock question took the old project’s place', async () => {
+    const { path, projectId, old } = await openBeyCounty();
+    syncReplaces(path);
+    await store.getState().apply([{ kind: 'update', id: projectId, set: { notes: 'Golden hour on 4A' } }]);
+    // "Open a copy": another path, not the file opened again, and the edit made in the old one is lost all the same.
+    copyFileSync(path, folder.path('Bey County copy.sbd'));
+    const copy = await openProject(folder.path('Bey County copy.sbd'), { driver: nodeDriver, backups: false });
+    const shown = store.getState().open(copy, { flush: false });
+    const dropped = store.getState().apply([{ kind: 'update', id: projectId, set: { notes: 'Rain cover for 4B' } }]);
+    await Promise.all([shown, dropped]);
+    expect(await store.getState().takeLost(old)).toEqual({ groups: [expect.any(String)], dropped: 1 });
   });
 
   it('keeps nothing and says nothing of it where the driver has no file to keep', async () => {

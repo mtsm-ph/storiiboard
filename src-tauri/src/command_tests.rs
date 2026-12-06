@@ -659,15 +659,35 @@ mod backups_and_app_data {
     fn keeps_a_replaced_version_in_the_backups_folder_and_never_lists_it_as_a_backup() {
         let h = Harness::new("keep-replaced");
         let handle = h.project("Bey County.sbd", "CREATE TABLE shots (id TEXT)");
-        let name = "Bey County replaced 2026-12-06 14-05.sbd";
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        // Round 2: with the project's own file still at its path there's no other version to keep, and nothing is
+        // written (a rewrite in place would have the copy be the newer file).
         assert_eq!(
-            h.call(
+            refused(h.call(
                 "sbd_keep_replaced",
                 json!({ "handle": handle, "fileName": name })
-            ),
-            Ok(Json::Null)
+            )),
+            crate::sbd::NOT_REPLACED
         );
-        assert!(h.dir().join("Backups").join(name).is_file());
+        assert!(!h.dir().join("Backups").exists());
+        // Another file renamed over the project, as a sync on macOS and Linux delivers it (Windows refuses a rename
+        // over a file SQLite has open): the version being edited is kept, and never listed as a backup.
+        #[cfg(unix)]
+        {
+            let made = h
+                .call("sbd_create", json!({ "path": h.path("incoming.sbd") }))
+                .unwrap();
+            h.call("sbd_close", json!({ "handle": made })).unwrap();
+            std::fs::rename(h.dir().join("incoming.sbd"), h.dir().join("Bey County.sbd")).unwrap();
+            assert_eq!(
+                h.call(
+                    "sbd_keep_replaced",
+                    json!({ "handle": handle, "fileName": name })
+                ),
+                Ok(Json::Null)
+            );
+            assert!(h.dir().join("Backups").join(name).is_file());
+        }
         assert_eq!(
             h.call("sbd_backups", json!({ "handle": handle })),
             Ok(json!([]))

@@ -24,6 +24,15 @@ use crate::picture_door;
 pub const CHANGED_ON_DISK: &str =
     "The project file changed on disk since Storiiboard last saved it.";
 
+/// `keep_replaced`'s refusal when no other file took the project's place, so the connection may be reading the newer
+/// version (a rewrite in place) and there's no version of its own to keep. src/core/storage/driver.ts has the same
+/// text; the page keeps nothing and says nothing of it.
+pub const NOT_REPLACED: &str =
+    "The project file wasn't replaced by another, so there's no other version to keep.";
+
+/// The refusal of a name already taken, the one a copy under another name can get past (changedNotice.ts reads it).
+const NAME_TAKEN: &str = "A file already exists at that path.";
+
 /// How long an edit waits for a lock another program holds on the file: rusqlite's default, set again after a backup
 /// step turns it off.
 const EDIT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -463,39 +472,87 @@ impl SbdFile {
     /// Linux a file renamed over stays readable through the connection that has it open, and it holds every edit made
     /// since the versions parted, which the newer file may not. So unlike every other copy this one skips
     /// `check_unchanged`: the file being replaced is the point. SQLite's own copy (VACUUM INTO, only reading this file),
-    /// never a raw file copy, into the backups folder under `<Project> replaced YYYY-MM-DD HH-mm.sbd`
-    /// (`is_replaced_name`), which is never a backup name, so pruning neither keeps nor deletes it. Made in a file
-    /// created here, empty and new, so nothing is overwritten; one cut off by an error is deleted.
+    /// never a raw file copy, into the backups folder under `<Project> (replaced YYYY-MM-DD HH-mm).sbd`
+    /// (`is_replaced_name`), which is never a backup name, so pruning neither keeps nor deletes it.
+    /// Only when another file really took this one's place (`swapped_out`): after a rewrite in place (Windows, or any
+    /// system), or a refusal with nothing replaced (a stalled share, a failed check), this connection reads the newer
+    /// file, or a torn one, and a copy of it would be called the version being edited. Then it refuses with
+    /// NOT_REPLACED and writes nothing.
+    /// Written under `<name>.partial`, synced, then given its name without replacing anything (`backup::rename_new`),
+    /// so a copy cut off by a crash never passes for the version; one an error cut off is deleted, and one a crash left
+    /// is deleted with the backups' leftovers (`remove_leftover_copies`). Only the Backups folder itself is made, in the
+    /// project's folder as it stands: a folder moved or deleted under the project is never made again.
     pub fn keep_replaced(&mut self, file_name: &str) -> Result<PathBuf, String> {
         if !is_replaced_name(self.stem()?, file_name) {
             return Err(format!(
                 "\"{file_name}\" isn't a name for a replaced version of this project."
             ));
         }
+        if !self.swapped_out() {
+            return Err(NOT_REPLACED.into());
+        }
+        if !self.dir()?.is_dir() {
+            return Err("The project's folder isn't there any more.".into());
+        }
         let dir = self.backups_dir()?;
-        fs::create_dir_all(&dir).map_err(text)?;
+        match fs::create_dir(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(text(error))
+            }
+            _ => {}
+        }
         let dest = dir.join(file_name);
-        let dest_text = dest.to_str().ok_or("The copy's path isn't valid text.")?;
+        if dest.exists() {
+            return Err(NAME_TAKEN.into());
+        }
+        let draft = backup::partial_path(&dest);
+        let draft_text = draft.to_str().ok_or("The copy's path isn't valid text.")?;
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&dest)
+            .open(&draft)
             .map_err(|error| match error.kind() {
-                std::io::ErrorKind::AlreadyExists => {
-                    "A file already exists at that path.".to_string()
-                }
+                std::io::ErrorKind::AlreadyExists => NAME_TAKEN.to_string(),
                 _ => text(error),
             })?;
-        let copied = self
+        self.mid_write();
+        let kept = self
             .conn
-            .execute("VACUUM INTO ?1", [dest_text])
+            .execute("VACUUM INTO ?1", [draft_text])
             .map(|_| ())
-            .map_err(text);
-        if let Err(error) = copied {
-            let _ = fs::remove_file(&dest);
+            .map_err(text)
+            .and_then(|()| {
+                // Opened for writing, as Windows needs to flush a file.
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&draft)
+                    .and_then(|file| file.sync_all())
+                    .map_err(text)
+            })
+            .and_then(|()| {
+                backup::rename_new(&draft, &dest).map_err(|error| {
+                    if dest.exists() {
+                        NAME_TAKEN.to_string()
+                    } else {
+                        error
+                    }
+                })
+            });
+        if let Err(error) = kept {
+            let _ = fs::remove_file(&draft);
             return Err(error);
         }
         Ok(dest)
+    }
+
+    /// Whether the file at the path is another one than this connection reads: gone, or with another identity. False
+    /// where the identity can't be trusted (None): size and time alone can't tell a file renamed over from one
+    /// rewritten in place, and after a rewrite in place this connection reads the newer file.
+    fn swapped_out(&self) -> bool {
+        match self.identity {
+            Some(identity) => fingerprint(&self.path).map_or(true, |now| now.id != Some(identity)),
+            None => false,
+        }
     }
 
     fn configure(conn: Connection, path: &Path) -> Result<Self, String> {
@@ -1029,8 +1086,9 @@ impl SbdFile {
     }
 
     /// Deletes copies a crash or a quit cut off before they were finished: `<backup>.partial` files under this
-    /// project's own backup names. It runs with no copy in progress here, but a finished copy may still be syncing to
-    /// disk after letting go of the file (back_up), so a partial touched in the last ten minutes is left alone.
+    /// project's own backup names, and those of its replaced versions (`keep_replaced`). It runs with no copy in progress
+    /// here, but a finished copy may still be syncing to disk after letting go of the file (back_up), so a partial
+    /// touched in the last ten minutes is left alone.
     fn remove_leftover_copies(&self, kind: BackupKind) -> Result<(), String> {
         let (dir, stem, file_name) = match kind {
             BackupKind::Scheduled => (self.backups_dir()?, self.stem()?, ""),
@@ -1044,7 +1102,9 @@ impl SbdFile {
                 continue;
             };
             let ours = match kind {
-                BackupKind::Scheduled => is_backup_name(stem, backup),
+                BackupKind::Scheduled => {
+                    is_backup_name(stem, backup) || is_replaced_name(stem, backup)
+                }
                 BackupKind::Migration => is_migration_backup_name(file_name, backup),
             };
             let path = dir.join(&name);
@@ -1223,14 +1283,26 @@ fn is_stamp_copy(rest: &str) -> bool {
         && digits != "1"
 }
 
-/// `<Project> replaced YYYY-MM-DD HH-mm.sbd`, or `… HH-mm (2).sbd` to `(99)`: the version a sync replaced, kept by
-/// `keep_replaced` (src/core/storage/backups.ts makes these names). The word between the name and the stamp keeps it
-/// from ever being a backup name (`is_backup_name`), so pruning never counts or deletes it.
+/// `<Project> (replaced YYYY-MM-DD HH-mm).sbd`, or `<Project> (replaced YYYY-MM-DD HH-mm) (2).sbd` to `(99)`: the
+/// version a sync replaced, kept by `keep_replaced` (src/core/storage/backups.ts makes these names). A backup's name
+/// ends in its stamp or its copy number, never in `)` after a stamp, so no project's backup, whatever its name, can
+/// have this one (`is_backup_name`): pruning never counts or deletes it.
 pub fn is_replaced_name(stem: &str, name: &str) -> bool {
-    name.strip_prefix(stem)
-        .and_then(|rest| rest.strip_prefix(" replaced "))
+    let Some(rest) = name
+        .strip_prefix(stem)
+        .and_then(|rest| rest.strip_prefix(" (replaced "))
         .and_then(|rest| rest.strip_suffix(".sbd"))
-        .is_some_and(|rest| is_stamp(rest) || is_stamp_copy(rest))
+    else {
+        return false;
+    };
+    let Some((stamp, copy)) = rest.split_at_checked(16) else {
+        return false;
+    };
+    let Some(copy) = copy.strip_prefix(')') else {
+        return false;
+    };
+    // The copy number as a backup's: ` (2)` to ` (99)`, so the shape is checked by the same function.
+    is_stamp(stamp) && (copy.is_empty() || is_stamp_copy(&format!("{stamp}{copy}")))
 }
 
 /// `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm`, made before a migration.
@@ -3303,15 +3375,16 @@ mod tests {
             .unwrap();
         let backup = "Bey County 2026-12-06 14-00.sbd";
         file.backup(BackupKind::Scheduled, backup).unwrap();
-        // A handle that has refused a write: every copy as if current refuses, but the version it was editing is kept.
-        file.poison();
+        // A handle that has refused a write because another file took its place (`as_if_swapped`, round 2: a copy is
+        // kept only then): every copy as if current refuses, but the version it was editing is kept.
+        as_if_swapped(&mut file, &dir);
         assert_eq!(
             file.tx(&[statement("INSERT INTO shots VALUES ('4B', 50)", vec![])])
                 .err()
                 .unwrap(),
             CHANGED_ON_DISK
         );
-        let name = "Bey County replaced 2026-12-06 14-05.sbd";
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
         let kept = file.keep_replaced(name).unwrap();
         assert_eq!(kept, dir.join("Backups").join(name));
         assert_eq!(ids_in_copy(&kept), vec!["4A".to_string()]);
@@ -3322,14 +3395,17 @@ mod tests {
         );
         for wrong in [
             "Bey County 2026-12-06 14-05.sbd",
-            "Other replaced 2026-12-06 14-05.sbd",
-            "../Bey County replaced 2026-12-06 14-05.sbd",
-            "Bey County replaced 2026-12-06 14-05 (1).sbd",
-            "Bey County replaced 2026-12-06 14-05.sbd.partial",
+            "Other (replaced 2026-12-06 14-05).sbd",
+            "../Bey County (replaced 2026-12-06 14-05).sbd",
+            "Bey County (replaced 2026-12-06 14-05) (1).sbd",
+            "Bey County (replaced 2026-12-06 14-05) (100).sbd",
+            "Bey County (replaced 2026-12-06 14-05 (2)).sbd",
+            "Bey County (replaced 2026-12-06 14-05).sbd.partial",
+            "Bey County replaced 2026-12-06 14-05.sbd",
         ] {
             assert!(file.keep_replaced(wrong).is_err(), "{wrong}");
         }
-        file.keep_replaced("Bey County replaced 2026-12-06 14-05 (2).sbd")
+        file.keep_replaced("Bey County (replaced 2026-12-06 14-05) (2).sbd")
             .unwrap();
         // Pruning never sees it: not listed among the backups, and not deletable as one.
         assert!(!is_backup_name("Bey County", name));
@@ -3359,7 +3435,7 @@ mod tests {
         );
         // The newer file lacks the edit; the replaced one, still read through this connection, has it.
         assert!(ids_in_copy(&path).is_empty());
-        let name = "Bey County replaced 2026-12-06 14-05.sbd";
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
         let kept = file.keep_replaced(name).unwrap();
         assert_eq!(kept, dir.join("Backups").join(name));
         assert_eq!(ids_in_copy(&kept), vec!["4A".to_string()]);
@@ -3371,6 +3447,164 @@ mod tests {
         drop(reopened);
         drop(file);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The files in a folder, by name; none when it isn't there.
+    fn files_in(dir: &Path) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn keeps_nothing_after_another_program_commits_in_place() {
+        // Before round 2 this kept a copy holding the other program's row ('9Z'): through a connection on a file
+        // rewritten in place, the copy is the newer file, never the version being edited.
+        let dir = temp_dir("keep-in-place");
+        let path = dir.join("Bey County.sbd");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('4A', 35)", vec![])])
+            .unwrap();
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute_batch("INSERT INTO shots VALUES ('9Z', 99)")
+            .unwrap();
+        drop(other);
+        assert_eq!(
+            file.tx(&[statement("INSERT INTO shots VALUES ('4B', 50)", vec![])])
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        assert_eq!(file.keep_replaced(name).err().unwrap(), NOT_REPLACED);
+        assert!(!dir.join("Backups").exists());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_nothing_after_a_refusal_with_nothing_replaced() {
+        // A stalled share or a failed check refuses with the same file still at the path: nothing to keep.
+        let dir = temp_dir("keep-unreplaced");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('4A', 35)", vec![])])
+            .unwrap();
+        file.poison();
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        assert_eq!(file.keep_replaced(name).err().unwrap(), NOT_REPLACED);
+        // Nor where the identity can't be trusted: size and time can't tell a rename from a rewrite in place.
+        file.identity = None;
+        assert_eq!(file.keep_replaced(name).err().unwrap(), NOT_REPLACED);
+        assert!(!dir.join("Backups").exists());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What the check sees after a sync put another file in the project's place, on every system: the connection's
+    /// identity pointed at another file (as `keeps_one_windows_identity_through_writes_and_refuses_a_file_with_another`
+    /// does), since Windows won't rename over a file SQLite has open; and the handle poisoned, as the refusal that saw
+    /// the swap leaves it.
+    fn as_if_swapped(file: &mut SbdFile, dir: &Path) {
+        let other = new_file(dir, "Elsewhere.sbd");
+        assert!(other.identity.is_some());
+        assert_ne!(other.identity, file.identity);
+        file.identity = other.identity;
+        file.poison();
+    }
+
+    #[test]
+    fn leaves_no_draft_and_no_kept_version_when_the_copy_fails() {
+        let dir = temp_dir("keep-fails");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        as_if_swapped(&mut file, &dir);
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        let dest = dir.join("Backups").join(name);
+        let draft = backup::partial_path(&dest);
+        // Something in the draft before SQLite copies into it: VACUUM INTO refuses a file that isn't empty.
+        let at = draft.clone();
+        file.mid_write = Some(Box::new(move |_: &Path| {
+            fs::write(&at, "not empty").unwrap();
+        }));
+        assert!(file.keep_replaced(name).is_err());
+        assert!(!dest.exists());
+        assert!(!draft.exists());
+        assert!(files_in(&dir.join("Backups")).is_empty());
+        file.mid_write = None;
+        // Copied, the draft takes the name, and nothing else is left.
+        file.keep_replaced(name).unwrap();
+        assert_eq!(files_in(&dir.join("Backups")), vec![name.to_string()]);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deletes_a_replaced_versions_draft_a_crash_left_with_the_backups_leftovers() {
+        let dir = temp_dir("keep-leftover");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        let backups = dir.join("Backups");
+        fs::create_dir_all(&backups).unwrap();
+        let left = backups.join("Bey County (replaced 2026-12-06 14-05).sbd.partial");
+        fs::write(&left, "cut off").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&left)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let other = backups.join("Other (replaced 2026-12-06 14-05).sbd.partial");
+        fs::write(&other, "someone else's").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        file.backup(BackupKind::Scheduled, "Bey County 2026-12-06 15-00.sbd")
+            .unwrap();
+        assert!(!left.exists());
+        assert!(other.exists());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kept_version_is_no_backup_of_a_project_named_like_it() {
+        let dir = temp_dir("keep-names");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        let neighbour = new_file(&dir, "Bey County replaced.sbd");
+        as_if_swapped(&mut file, &dir);
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        file.keep_replaced(name).unwrap();
+        // The name round 1 used would have been a backup of this neighbour's, and pruned with them.
+        assert!(is_backup_name(
+            "Bey County replaced",
+            "Bey County replaced 2026-12-06 14-05.sbd"
+        ));
+        assert!(names(&neighbour).is_empty());
+        assert!(neighbour.delete_backup(name).is_err());
+        assert!(dir.join("Backups").join(name).exists());
+        drop(neighbour);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Unix only: Windows won't delete or move a folder holding a file SQLite has open.
+    #[cfg(unix)]
+    #[test]
+    fn never_makes_again_a_folder_deleted_under_the_project() {
+        let dir = temp_dir("keep-folder-gone");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        fs::remove_dir_all(&dir).unwrap();
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        assert!(file.keep_replaced(name).is_err());
+        assert!(!dir.exists());
+        drop(file);
     }
 
     #[test]

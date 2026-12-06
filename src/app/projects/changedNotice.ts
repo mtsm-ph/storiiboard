@@ -13,8 +13,10 @@ const NAME_TAKEN = 'A file already exists at that path.';
 
 /**
  * Keeps a copy of the version being edited in the backups folder, through the connection still open on it, before it
- * closes: `<Project> replaced YYYY-MM-DD HH-mm.sbd`, or ` (2)` on for a minute's later ones. Its name, or null when
- * nothing was kept (the page's dev driver, or a copy that failed), which the notice then leaves unsaid.
+ * closes: `<Project> (replaced YYYY-MM-DD HH-mm).sbd`, or `<Project> (replaced YYYY-MM-DD HH-mm) (2).sbd` on for a
+ * minute's later ones. Its name, or null when nothing was kept, which the notice then leaves unsaid: the page's dev
+ * driver, a copy that failed, or no other file in the project's place (NOT_REPLACED: after a rewrite in place, as on
+ * Windows, the connection reads the newer file, so a copy would be called the version being edited and wouldn't be).
  */
 export async function keepReplacedVersion(file: ProjectFile, at = new Date()): Promise<string | null> {
   if (!file.keepReplaced) return null;
@@ -25,6 +27,7 @@ export async function keepReplacedVersion(file: ProjectFile, at = new Date()): P
       await file.keepReplaced(name);
       return name;
     } catch (error) {
+      // A name taken is the one refusal another name gets past; NOT_REPLACED and every other end it.
       if (!(error instanceof Error && error.message === NAME_TAKEN)) return null;
     }
   }
@@ -53,15 +56,21 @@ export async function missingEdits(file: ProjectFile, lost: LostEdits): Promise<
 /** The words after the reopen: what became of the lost edits, then where the old version was kept, if it was. */
 export async function changedReopenedNotice(file: ProjectFile, lost: LostEdits, kept: string | null): Promise<string> {
   const total = lost.groups.length + lost.dropped;
+  // Nothing counted (a refused backup step, Seen mark or note marked read): no change of the person's was refused, so
+  // they're never told to make one again, which may be in the file and would then be made twice.
+  if (total === 0) return withKept(t('open.changedReopenedNone'), kept);
   const missing = await missingEdits(file, lost);
-  // Nothing counted (a refused backup or Seen mark, say) keeps the words this notice always had.
-  const said =
-    total > 0 && missing === 0
-      ? total === 1
-        ? t('open.changedFoundOne')
-        : t('open.changedFoundAll')
-      : tn('open.changedReopened', Math.max(missing, 1));
+  const said = missing > 0 ? tn('open.changedReopened', missing) : total === 1 ? t('open.changedFoundOne') : t('open.changedFoundAll');
   return withKept(said, kept);
+}
+
+/**
+ * The words when the newer version wasn't opened (Cancel at "open on another computer"): the old one closed, and how
+ * many changes were refused. With no newer file to look in, every refused change is counted as not saved.
+ */
+export function changedNotReopenedNotice(lost: LostEdits, kept: string | null): string {
+  const total = lost.groups.length + lost.dropped;
+  return withKept(total === 0 ? t('open.changedNotReopenedNone') : tn('open.changedNotReopened', total), kept);
 }
 
 /** A notice with the sentence saying where the replaced version was kept, when it was. */

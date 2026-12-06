@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isBackupName, isMigrationBackupName, isReplacedName } from './backups';
-import { blobOf, CHANGED_ON_DISK, refuseBytes, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
+import { blobOf, CHANGED_ON_DISK, NOT_REPLACED, refuseBytes, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
 import { fileStem } from './paths';
 
 // The same contract as the Rust commands in src-tauri/src/sbd.rs, on Node's built-in SQLite: Vitest runs on it now,
@@ -286,6 +286,16 @@ function nodeFile(
       throw new Error(CHANGED_ON_DISK, { cause: error });
     }
   };
+  // As sbd.rs's swapped_out: whether the file at the path is another than this connection reads (gone, or another
+  // identity). False without an identity: size and time can't tell a rename from a rewrite in place.
+  const swappedOut = (): boolean => {
+    if (ownIdentity === null) return false;
+    try {
+      return idOf(statSync(path, { bigint: true })) !== ownIdentity;
+    } catch {
+      return true;
+    }
+  };
   // Tests only (skipSettle): the file as the write left it, with no identity check, so only SQLite's own refusal can
   // refuse a moved file. Still recorded, or the handle's next write would fail its check on its own last write.
   const recordUnchecked = () => {
@@ -489,22 +499,47 @@ function nodeFile(
         }
         drafts.add(dest);
       }),
-    // As sbd.rs's keep_replaced: no check that the file is still the one open, since it was replaced.
+    // As sbd.rs's keep_replaced: no check that the file is still the one open, since it was replaced; but only when
+    // another file is at the path (or none is), or the copy would be of the newer file this connection now reads.
     keepReplaced: (name) =>
       settle(() => {
         if (!isReplacedName(stem, name)) throw new Error(`"${name}" isn't a name for a replaced version of this project.`);
-        mkdirSync(backupsDir, { recursive: true });
-        const dest = join(backupsDir, name);
+        if (!swappedOut()) throw new Error(NOT_REPLACED);
+        if (!existsSync(dir)) throw new Error("The project's folder isn't there any more.");
+        // Only the Backups folder itself: a project folder moved or deleted is never made again.
         try {
-          closeSync(openSync(dest, 'wx'));
+          mkdirSync(backupsDir);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        const dest = join(backupsDir, name);
+        if (existsSync(dest)) throw new Error('A file already exists at that path.');
+        const draft = `${dest}.partial`;
+        try {
+          closeSync(openSync(draft, 'wx'));
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file already exists at that path.', { cause: error });
           throw error;
         }
         try {
-          db.prepare('VACUUM INTO ?').run(dest);
+          machine.midWrite?.(path);
+          db.prepare('VACUUM INTO ?').run(draft);
+          const written = openSync(draft, 'r+');
+          try {
+            fsyncSync(written);
+          } finally {
+            closeSync(written);
+          }
+          // A hard link refuses a name that's taken, as sbd.rs's rename_new does; the draft's name then goes.
+          try {
+            linkSync(draft, dest);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file already exists at that path.', { cause: error });
+            throw error;
+          }
+          rmSync(draft, { force: true });
         } catch (error) {
-          rmSync(dest, { force: true });
+          rmSync(draft, { force: true });
           throw error;
         }
       }),
