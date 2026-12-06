@@ -54,6 +54,8 @@ import { sceneBreakdown } from '../../core/model/breakdown';
 import { breakdownChange, type BreakdownProblem } from '../../core/ops/breakdownEdits';
 import { BreakdownSection } from './BreakdownSection';
 import { editOutcome } from './breakdownOutcome';
+import { Button } from '../../ui/Button';
+import { suggestCoverage } from '../suggestions/suggestCoverage';
 
 /** Escape from the inspector: focus goes back to the frame (or the scene) it was showing. */
 function focusBoard(shotId: string | null, sceneId: string | null) {
@@ -314,6 +316,21 @@ export function InspectorTile() {
                 return editOutcome(outcome.problem, outcome.writes, written);
               }}
             />
+          ) : undefined
+        }
+        coverage={
+          scene ? (
+            <div data-coverage="" className="flex flex-col items-start gap-2">
+              <p className="text-[12px] text-text-muted">{t('coverage.note')}</p>
+              <Button
+                aria-label={t('coverage.suggestFor', { scene: sceneLabel(sceneFields(scene.props).number) })}
+                onClick={() => {
+                  void suggestCoverage(scene.id);
+                }}
+              >
+                {t('coverage.suggest')}
+              </Button>
+            </div>
           ) : undefined
         }
         palette={

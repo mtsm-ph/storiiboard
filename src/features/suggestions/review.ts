@@ -9,6 +9,7 @@ import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard
 import { breakdownListOf, sameLine } from '../../core/model/breakdown';
 import { cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { ASSISTANT_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
+import { APP_SOURCE } from '../../core/ops/coverageSuggestions';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
 
@@ -66,7 +67,8 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
       }
       group.ids.push(record.id);
       if (suggestion.status === 'pending') group.pending.push(record.id);
-      if (suggestion.author.name !== '' && !group.authors.includes(suggestion.author.name)) group.authors.push(suggestion.author.name);
+      const name = shownAuthor(suggestion);
+      if (name !== '' && !group.authors.includes(name)) group.authors.push(name);
       if (record.createdAt !== '' && (group.broughtInAt === '' || record.createdAt < group.broughtInAt)) group.broughtInAt = record.createdAt;
       if (record.sortKey > (last.get(id) ?? '')) last.set(id, record.sortKey);
     }
@@ -421,13 +423,22 @@ export function reorderPlaces(records: Records, suggestion: Suggestion): { from:
   return { from: whereNow(records, target), to: wherePlace(records, suggestion, suggestion.data.parentId, suggestion.data.afterId) };
 }
 
-/** Who suggested it, as text: the author's name, else the source's word. */
-export function authorName(suggestion: Suggestion): string {
-  return suggestion.author.name || sourceWord(suggestion.source);
+/**
+ * The author's name as shown: one made in this app (7.8) with no one picked as This is me is `local`, the op log's word
+ * for no name, which reads as none.
+ */
+function shownAuthor(suggestion: Suggestion): string {
+  return suggestion.source === APP_SOURCE && suggestion.author.name === 'local' ? '' : suggestion.author.name;
 }
 
-/** The source's word: the assistant's, or a change file's. */
-export const sourceWord = (source: string): string => t(source === 'mcp' ? 'review.source.assistant' : 'review.source.changeFile');
+/** Who suggested it, as text: the author's name, else the source's word. */
+export function authorName(suggestion: Suggestion): string {
+  return shownAuthor(suggestion) || sourceWord(suggestion.source);
+}
+
+/** The source's word: the assistant's, this app's (Suggest coverage, 7.8), or a change file's. */
+export const sourceWord = (source: string): string =>
+  t(source === 'mcp' ? 'review.source.assistant' : source === APP_SOURCE ? 'review.source.app' : 'review.source.changeFile');
 
 /** Who an import is from, as text, made when shown (so a language switch rewords it): its authors' names, else its source. */
 export const fromWords = (authors: readonly string[], source: string): string => (authors.length > 0 ? list(authors) : sourceWord(source));

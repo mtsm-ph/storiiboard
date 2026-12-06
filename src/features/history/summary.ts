@@ -29,6 +29,7 @@ import { readSuggestion, sharedAuthor } from '../../core/model/suggestion';
 import type { SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
+import { APP_SOURCE } from '../../core/ops/coverageSuggestions';
 import type { GroupKind, KeptEdit, LoggedOp, OpGroup } from '../../core/ops/ops';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
 import { formatNumber, getLocale, labels, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
@@ -1990,6 +1991,8 @@ export function describeEdit(
   // as text, from the records it made.
   if (opsIn.every((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.status === 'pending')) {
     const made = opsIn.flatMap((op) => (op.after ? [op.after] : []));
+    // Made in this app by Suggest coverage (7.8), not brought in from anyone.
+    if (made.every((record) => record.props.source === APP_SOURCE)) return line(pluralKey('history.suggestedCoverage', made.length), {}, { count: made.length });
     const name = sharedAuthor(made);
     return name === null ? line(pluralKey('history.broughtIn', made.length), {}, { count: made.length }) : line(pluralKey('history.broughtInFrom', made.length), {}, { count: made.length, name });
   }

@@ -13,13 +13,14 @@ import { rovingIndex } from '../../ui/roving';
 import { boardsOf, boardTitle } from '../moodboards/boards';
 import { addToBoard } from '../moodboards/liveActions';
 import type { CardTarget } from '../moodboards/liveAdd';
+import { suggestCoverage } from '../suggestions/suggestCoverage';
 
 // The context menu on a frame or a scene's heading (5.4): "Add to board…" asks which board, then puts a live card for it
 // there and opens the board with the card selected. It opens at the pointer, or at the frame from the keyboard (the menu
 // key, Shift+F10); Escape or a click outside closes it and focus returns to where it came from. On a frame it has the
 // setup commands too (6.0): New setup from selection, Add to setup (the scene's setups) and Take out of setup. The
 // board selects one frame at a time, so the selection is the frame the menu is on. Up and Down move between its
-// commands and Tab leaves it, as in any menu.
+// commands and Tab leaves it, as in any menu. On a scene's heading it has Suggest coverage too (7.8).
 
 type View = 'root' | 'boards' | 'setups';
 
@@ -157,6 +158,23 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
           >
             {t('board.addToBoard')}
           </button>
+          {ask.target.kind === 'scene_card' && (
+            // 7.8: the scene's coverage as suggestions to review; the Suggestions tile opens on them.
+            <button
+              type="button"
+              tabIndex={-1}
+              data-suggest-coverage=""
+              className={item}
+              onClick={() => {
+                onClose();
+                // Back where it came from; once the group is made, the Suggestions tile takes the focus.
+                ask.from.focus();
+                if (ask.target.kind === 'scene_card') void suggestCoverage(ask.target.sceneId);
+              }}
+            >
+              {t('coverage.suggest')}
+            </button>
+          )}
           {frame && (
             <>
               <button
