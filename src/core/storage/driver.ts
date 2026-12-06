@@ -552,4 +552,9 @@ export interface SqlDriver {
   dropCopy(draft: string): Promise<void>;
   /** Another computer with this project open now, or null. Asked before opening, so the person can choose. */
   lockHolder(path: string): Promise<LockHolder | null>;
+  /**
+   * Whether two paths name one file, asked of the system: the desktop app's Rust (`same_file`, sbd.rs), which resolves
+   * links and, where it can, a mapped drive. A driver without it is compared by `pathKey` (`isSameFile`, paths.ts).
+   */
+  sameFile?(path: string, other: string): Promise<boolean>;
 }

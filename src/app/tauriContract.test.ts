@@ -565,6 +565,13 @@ describe('the contract between the page and Rust (6.14)', () => {
     expect(commands.get('sbd::sbd_import_tx_raw')?.raw).toBe(true);
   });
 
+  it('asks same_file with both paths, from the desktop driver (file-locks, Kevin Dec 6)', () => {
+    expect(commands.get('sbd::same_file')?.params.map((p) => p.key)).toEqual(['path', 'other']);
+    expect(calls.filter((call) => call.name === 'same_file').map((call) => [call.file, call.keys])).toEqual([
+      ['src/core/storage/tauriDriver.ts', ['path', 'other']],
+    ]);
+  });
+
   it('registers a #[tauri::command] function for every name lib.rs hands to generate_handler!', () => {
     expect(registered.filter((path) => !commands.has(path)).map((path) => `lib.rs registers ${path}, but no #[tauri::command] fn ${path} is in src-tauri/src`)).toEqual([]);
   });

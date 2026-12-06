@@ -6,7 +6,7 @@ import type { AppDataStore } from './appData';
 import { startBackups, type BackupOptions, type BackupSchedule } from './backups';
 import type { ProjectFile, SqlDriver } from './driver';
 import { migrate, setMeta, type MigrationResult } from './migrate';
-import { fileStem, pathKey } from './paths';
+import { fileStem, isSameFile } from './paths';
 import { rememberRecent } from './recent';
 
 export interface Project {
@@ -26,20 +26,22 @@ export interface Project {
 }
 
 /**
- * Files still closing, by `pathKey` (one key for two spellings of a path): a close that makes a queued backup first
- * can run on after a switch (projectStore's `open`), and the same file opened again meanwhile waits for it, up to
- * CLOSE_WAIT_MS.
+ * Files still closing, by the path each was opened by: a close that makes a queued backup first can run on after a
+ * switch (projectStore's `open`), and the same file opened again meanwhile, by that path or any other spelling of it
+ * (`isSameFile`, which asks the system), waits for it, up to CLOSE_WAIT_MS.
  */
 const closing = new Map<string, Promise<void>>();
 
 /**
  * How long opening a file waits for its last close (Kevin, Nov 20: nothing waits without an end). Past it the open
- * goes on and `onStillClosing` says so. That's safe: from the moment its close began, the old connection only reads
- * the project file, for its copy (what it writes and prunes is in the backups folder; its 5-minute timer and its lock
- * refresh stopped then, so it never rewrites the lock); the new connection opens beside it as a second one to the same
- * file; and the old one's close removes the lock file only when it's still its own session's (lock.rs, nodeDriver.ts),
- * so it never takes the new one's. In the desktop app every open file shares one lock in Rust (`OpenFiles`, sbd.rs),
- * so the new connection's calls still wait out any single copy step that stalls; a lock per file is a later item.
+ * goes on and `onStillClosing` says so. With the drivers that allow it (nodeDriver) that's safe: from the moment its
+ * close began, the old connection only reads the project file, for its copy (what it writes and prunes is in the
+ * backups folder; its 5-minute timer and its lock refresh stopped then, so it never rewrites the lock); the new
+ * connection opens beside it as a second one to the same file; and the old one's close removes the lock file only when
+ * it's still its own session's (lock.rs, nodeDriver.ts), so it never takes the new one's. The desktop app keeps one
+ * connection per file (`OpenFiles`, sbd.rs: one entry per file, each behind a lock of its own, so another project's
+ * calls never wait on this one's stalled copy step): there the open goes on to Rust's refusal, "still open here", and
+ * the person opens it again once the close has ended.
  */
 export const CLOSE_WAIT_MS = 10 * 1000;
 
@@ -90,8 +92,7 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
     now = () => new Date(),
     closeWaitMs = CLOSE_WAIT_MS,
   } = options;
-  const key = pathKey(path);
-  await closed(key, closeWaitMs, options.onStillClosing);
+  await closed(driver, path, closeWaitMs, options.onStillClosing);
   const file = isNew ? await driver.create(path) : await driver.open(path);
 
   const name = fileStem(path);
@@ -154,19 +155,31 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
         () => undefined,
         () => undefined,
       );
-      closing.set(key, settled);
+      closing.set(path, settled);
       void settled.then(() => {
-        if (closing.get(key) === settled) closing.delete(key);
+        if (closing.get(path) === settled) closing.delete(path);
       });
       return done;
     },
   };
 }
 
-/** Waits for the file's last close, if one is running, for at most `limitMs`; past it, says so and goes on. */
-async function closed(key: string, limitMs: number, onStillClosing: (() => void) | undefined): Promise<void> {
-  const last = closing.get(key);
-  if (!last) return;
+/**
+ * Waits for the file's last close, by whichever spelling of its path it was opened, if one is running, for at most
+ * `limitMs`; past it, says so and goes on.
+ */
+async function closed(
+  driver: SqlDriver,
+  path: string,
+  limitMs: number,
+  onStillClosing: (() => void) | undefined,
+): Promise<void> {
+  const lasts: Promise<void>[] = [];
+  for (const [closingPath, settled] of [...closing]) {
+    if (await isSameFile(driver, closingPath, path)) lasts.push(settled);
+  }
+  if (lasts.length === 0) return;
+  const last = Promise.all(lasts);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = await Promise.race([
     last.then(() => false),

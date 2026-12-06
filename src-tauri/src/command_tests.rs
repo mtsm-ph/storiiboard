@@ -302,6 +302,45 @@ mod project_file {
     }
 
     #[test]
+    fn says_whether_two_paths_are_one_file_and_opens_one_file_once() {
+        let h = Harness::new("same-file");
+        let path = h.path("Bey County.sbd");
+        let handle = h.call("sbd_create", json!({ "path": path })).unwrap();
+        // The same file by another spelling: a `.` on the way, and on Windows another case.
+        let dotted = h.dir().join(".").join(if cfg!(windows) {
+            "BEY COUNTY.sbd"
+        } else {
+            "Bey County.sbd"
+        });
+        let dotted = dotted.to_str().unwrap();
+        let same = |a: &str, b: &str| {
+            h.call("same_file", json!({ "path": a, "other": b }))
+                .unwrap()
+        };
+        assert_eq!(same(&path, dotted), json!(true));
+        let other = h.call("sbd_create", json!({ "path": h.path("Harbor Lights.sbd") }));
+        assert_eq!(same(&path, &h.path("Harbor Lights.sbd")), json!(false));
+        // A share and a drive letter the system can't resolve are "not the same", never a guess that they are.
+        assert_eq!(
+            same(
+                "//nas-unreachable.invalid/shoots/Bey County.sbd",
+                "Q:/Shoots/Bey County.sbd"
+            ),
+            json!(false)
+        );
+        // Opening it again by the other spelling is refused while it's open, in words the page translates.
+        assert_eq!(
+            refused(h.call("sbd_open", json!({ "path": dotted }))),
+            crate::sbd::ALREADY_OPEN
+        );
+        h.call("sbd_close", json!({ "handle": handle })).unwrap();
+        let again = h.call("sbd_open", json!({ "path": dotted })).unwrap();
+        h.call("sbd_close", json!({ "handle": again })).unwrap();
+        h.call("sbd_close", json!({ "handle": other.unwrap() }))
+            .unwrap();
+    }
+
+    #[test]
     fn refuses_a_project_already_there_one_missing_and_a_name_not_sbd() {
         let h = Harness::new("project-refusals");
         let path = h.path("Bey County.sbd");

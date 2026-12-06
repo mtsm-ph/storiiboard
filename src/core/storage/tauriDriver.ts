@@ -89,4 +89,5 @@ export const tauriDriver: SqlDriver = {
   keepCopy: (draft, dest) => command('sbd_keep_copy', { draft, dest }),
   dropCopy: (draft) => command('sbd_drop_copy', { draft }),
   lockHolder: (path) => command<LockHolder | null>('sbd_lock_holder', { path }),
+  sameFile: (path, other) => command<boolean>('same_file', { path, other }),
 };

@@ -5,7 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use rusqlite::types::{Value, ValueRef};
@@ -328,6 +329,12 @@ pub struct SbdFile {
     /// a new handle while this one is still open; from here on this one writes nothing, its lock included, so it can't
     /// overwrite the new handle's lock and then delete it on close.
     replaced: bool,
+    /// `replaced` as OpenFiles reads it without this file's lock (`OpenFiles::add`): set with it, in `poison`, so a
+    /// replaced handle gives its path's place to the reopen while it waits to be closed.
+    gave_way: Arc<AtomicBool>,
+    /// The one key for this file whatever spelling of its path reached it (`file_key`), taken as it opened: OpenFiles
+    /// keeps one live handle per key, and the lock file is written beside it.
+    key: PathBuf,
     /// Tests only: runs between a write's check and the write itself, so a test can rename another file over the
     /// project at exactly the moment a sync would.
     #[cfg(test)]
@@ -341,6 +348,10 @@ pub struct SbdFile {
     /// Tests only: how many of the next reads of `data_version` after a compaction fail.
     #[cfg(test)]
     failing_version_reads: u32,
+    /// Tests only: runs in each backup step under this file's lock, before the step copies (`step_backup`), so a test
+    /// can hold a step there as a stalled network share would.
+    #[cfg(test)]
+    mid_step: Option<MidWrite>,
     /// Held while the project is open; dropping the file drops the lock, which removes it.
     lock: Option<Lock>,
     /// Where scheduled backups go when it isn't `Backups/` beside the file: a folder on this computer, for a project
@@ -524,6 +535,8 @@ impl SbdFile {
             fingerprint,
             data_version: Some(data_version),
             replaced: false,
+            gave_way: Arc::new(AtomicBool::new(false)),
+            key: file_key(path),
             #[cfg(test)]
             mid_write: None,
             #[cfg(test)]
@@ -532,6 +545,8 @@ impl SbdFile {
             before_begin: None,
             #[cfg(test)]
             failing_version_reads: 0,
+            #[cfg(test)]
+            mid_step: None,
             conn,
             path: path.to_path_buf(),
             lock: None,
@@ -567,9 +582,10 @@ impl SbdFile {
         self.backups_dir()
     }
 
-    /// Writes this computer's lock next to the project (see lock.rs). Best effort: a read-only folder gets none.
+    /// Writes this computer's lock next to the project (see lock.rs). Best effort: a read-only folder gets none. Beside
+    /// the file's key (`file_key`), so two spellings of its path meet one lock, on this computer and on another.
     pub fn take_lock(&mut self, machine: &Machine) {
-        self.lock = Lock::take(&self.path, machine, lock::now_ms());
+        self.lock = Lock::take(&self.key, machine, lock::now_ms());
     }
 
     pub fn refresh_lock(&mut self) -> Result<(), String> {
@@ -698,6 +714,7 @@ impl SbdFile {
     fn poison(&mut self) {
         self.fingerprint.len = u64::MAX;
         self.replaced = true;
+        self.gave_way.store(true, Ordering::SeqCst);
     }
 
     /// After every write to the project (a transaction, committed or not, and a compaction): records the file as the
@@ -1006,7 +1023,7 @@ impl SbdFile {
             return Ok(Some(dest));
         }
         // SAFETY: the copy is kept in self.copying, declared before self.conn so it drops first, and both are only
-        // reached through OpenFiles' mutex.
+        // reached through this file's own mutex in OpenFiles.
         self.copying = Some(unsafe { Copying::start(&self.conn, &dest)? });
         Ok(None)
     }
@@ -1062,8 +1079,12 @@ impl SbdFile {
         // The rest of a copy would come from a file a sync has since replaced, and a last step taken as one arrived
         // would end on it. Either way dropping the copy deletes it.
         // No busy wait during a step: another program holding the file would otherwise hold every edit here for
-        // SQLite's five seconds a step, behind the files' lock. A busy step returns at once and is tried again.
+        // SQLite's five seconds a step, behind this file's lock. A busy step returns at once and is tried again.
         self.conn.busy_timeout(Duration::ZERO).map_err(text)?;
+        #[cfg(test)]
+        if let Some(hook) = self.mid_step.as_mut() {
+            hook(&self.path);
+        }
         let step = self
             .check_unchanged()
             .and_then(|()| {
@@ -1901,14 +1922,70 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// The refusal to open a file already open here by another spelling of its path (`OpenFiles::add`). The page asks
+/// `same_file` first, so it meets this only when the file's last close is still running past its wait
+/// (src/core/storage/project.ts, CLOSE_WAIT_MS).
+pub const ALREADY_OPEN: &str = "That project is still open here. Try again once it has closed.";
+
+/// The one key for a file, whatever spelling of its path reached it: `Z:\Shoots\A.sbd`, `z:/shoots/a.sbd` and, where
+/// the system can resolve a mapped drive, `\\nas\shoots\A.sbd`. The system's own resolved path where it gives one (on
+/// Windows the `\\?\` form, with the name's case as it is on disk; links followed everywhere). Where it can't (a share
+/// that won't answer, a path that isn't there), the path as written, on Windows in one case with one separator, as NTFS
+/// and SMB compare names; a Mac or Linux path keeps its case. So two spellings the system can't resolve, a UNC share
+/// and the drive letter mapped to it, read as two files: "not the same", never a guess that they are.
+pub(crate) fn file_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| written_key(path))
+}
+
+#[cfg(windows)]
+fn written_key(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().replace('\\', "/").to_lowercase())
+}
+
+#[cfg(not(windows))]
+fn written_key(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 /// The open projects, by a handle the UI holds. A handle is a plain number, so the UI never sees a connection.
+///
+/// Lock order. Two kinds of lock: the outer one (`self.0`, over the map, the drafts and the handle counter) and one per
+/// open file (each entry's `Mutex<Option<SbdFile>>`). One rule: never take the outer lock while holding a file's. The
+/// outer lock is held only to look a handle up, insert or remove an entry, or read and change the drafts or the
+/// counter, never across SQLite work or a file system call, so one project's stalled share never holds another's
+/// edits. A thread holds at most one file's lock at a time: no path needs two files at once (save_copy writes a new file
+/// through its project's own connection; `copy`, for Open backup, opens a file that isn't open here; keep_copy and
+/// drop_copy touch only a closed draft), so there is no order between files to keep. The test hooks (`mid_write`,
+/// `mid_tx`, `before_begin`, `mid_step`) run under their file's lock and never take the outer one.
+/// Who takes which:
+/// - outer only: `add` (insert, with the key check), `entry` (look up and clone the file's `Arc`), `close` and
+///   `close_all` (remove; the file is dropped after the outer lock is let go), `save_copy`'s second half,
+///   `claim_draft` and `give_back_draft` (for keep_copy and drop_copy, whose rename or delete runs under neither);
+/// - a file's only: `with` (after `entry`), and through it every command on one project, `admit` (after `add`, to take
+///   the lock file), `back_up` (one step per `with`, letting go between steps), `links_video_inside`, `save_copy`'s
+///   first half, `close` (waiting for a step in flight on that file alone, then dropping it), and in open.rs,
+///   changes.rs, originals.rs and video.rs, `with`.
 #[derive(Default)]
 pub struct OpenFiles(Mutex<Files>);
+
+/// One open project: its file behind its own lock, None once `close` has taken it, so a call that looked the handle up
+/// just before the close finds it closed rather than a file half dropped.
+type Shared = Arc<Mutex<Option<SbdFile>>>;
+
+struct Entry {
+    file: Shared,
+    /// The path as it was opened, which `draft` compares without taking the file's lock.
+    path: PathBuf,
+    /// `file_key` of it, taken as the file opened.
+    key: PathBuf,
+    /// The file's `gave_way`: set once it has refused a write because the file was replaced, read here without its lock.
+    replaced: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 struct Files {
     next: u32,
-    open: HashMap<u32, SbdFile>,
+    open: HashMap<u32, Entry>,
     /// Copies save_copy made that aren't finished yet (Open version restores one before giving it its name). Only
     /// these can be renamed or deleted through keep_copy and drop_copy, so the page can never name another file.
     drafts: HashSet<PathBuf>,
@@ -1917,35 +1994,103 @@ struct Files {
 impl OpenFiles {
     /// Closes every open project, which removes their lock files. Quitting ends the process without running the
     /// page's close, so the app calls this on exit; otherwise another computer would see the project as still open.
+    /// The outer lock is held only to empty the map; the files are dropped after, so a stalled `stat` on one share can't
+    /// hang quit for the rest. A file a backup step is still working on is dropped when that step lets go of it.
     pub fn close_all(&self) {
-        if let Ok(mut files) = self.0.lock() {
-            files.open.clear();
-        }
+        let drained: Vec<Entry> = match self.0.lock() {
+            Ok(mut files) => files.open.drain().map(|(_, entry)| entry).collect(),
+            Err(_) => return,
+        };
+        drop(drained);
     }
 
+    /// Puts a file that has just opened among the open ones. Refused when the same file (by `file_key`) is open here
+    /// already under a handle that hasn't seen it replaced: two connections to one file would each write their own
+    /// lock session. A replaced handle gives way (the page reopens the newer file while the old handle waits to close).
     fn add(&self, file: SbdFile) -> Result<u32, String> {
-        let mut files = self
-            .0
-            .lock()
-            .map_err(|_| "Project storage is unavailable.")?;
-        files.next += 1;
-        let handle = files.next;
-        files.open.insert(handle, file);
+        let entry = Entry {
+            path: file.path.clone(),
+            key: file.key.clone(),
+            replaced: Arc::clone(&file.gave_way),
+            file: Arc::new(Mutex::new(Some(file))),
+        };
+        let added = {
+            let mut files = self
+                .0
+                .lock()
+                .map_err(|_| "Project storage is unavailable.")?;
+            let taken = files
+                .open
+                .values()
+                .any(|open| open.key == entry.key && !open.replaced.load(Ordering::SeqCst));
+            if taken {
+                Err(entry)
+            } else {
+                files.next += 1;
+                let handle = files.next;
+                files.open.insert(handle, entry);
+                Ok(handle)
+            }
+        };
+        // Refused: the connection closes here, outside the outer lock. It never took a lock file, so the open handle's
+        // is untouched.
+        added.map_err(|entry| {
+            drop(entry);
+            ALREADY_OPEN.to_string()
+        })
+    }
+
+    /// Opens a project the page asked for (sbd_create, sbd_open) and takes its lock file once it's among the open
+    /// files, so a refused second open of the same file never writes over the first one's lock.
+    fn admit(&self, file: SbdFile, machine: &Machine) -> Result<u32, String> {
+        let handle = self.add(file)?;
+        self.with(handle, |file| {
+            file.take_lock(machine);
+            Ok(())
+        })?;
         Ok(handle)
     }
 
-    /// Writes an unfinished copy of an open project (save_copy) and remembers it as one of this app's drafts.
-    pub fn save_copy(&self, handle: u32, dest: &Path) -> Result<(), String> {
-        let mut files = self
+    /// Closes one project: its entry leaves the map under the outer lock, then the file is taken under its own lock,
+    /// which waits for a step in flight on this file alone (it finishes or fails on its own file), and dropped, which
+    /// closes the connection and removes the lock file before this returns.
+    pub fn close(&self, handle: u32) -> Result<(), String> {
+        let entry = self
+            .0
+            .lock()
+            .map_err(|_| "Project storage is unavailable.")?
+            .open
+            .remove(&handle);
+        if let Some(entry) = entry {
+            let file = match entry.file.lock() {
+                Ok(mut file) => file.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            // Dropping the connection closes the file.
+            drop(file);
+        }
+        Ok(())
+    }
+
+    /// The file behind a handle, looked up under the outer lock and handed back to be locked after letting go of it.
+    fn entry(&self, handle: u32) -> Result<Shared, String> {
+        let files = self
             .0
             .lock()
             .map_err(|_| "Project storage is unavailable.")?;
-        let file = files
-            .open
-            .get_mut(&handle)
-            .ok_or("That project isn't open.")?;
-        file.save_copy(dest)?;
-        files.drafts.insert(dest.to_path_buf());
+        let entry = files.open.get(&handle).ok_or("That project isn't open.")?;
+        Ok(Arc::clone(&entry.file))
+    }
+
+    /// Writes an unfinished copy of an open project (save_copy) and remembers it as one of this app's drafts: the copy
+    /// under the file's lock, then the draft under the outer one.
+    pub fn save_copy(&self, handle: u32, dest: &Path) -> Result<(), String> {
+        self.with(handle, |file| file.save_copy(dest))?;
+        self.0
+            .lock()
+            .map_err(|_| "Project storage is unavailable.")?
+            .drafts
+            .insert(dest.to_path_buf());
         Ok(())
     }
 
@@ -1953,42 +2098,56 @@ impl OpenFiles {
     /// name already taken.
     pub fn keep_copy(&self, draft: &Path, dest: &Path) -> Result<(), String> {
         check_extension(dest)?;
-        let mut files = self.draft(draft)?;
-        // Checked first: rename itself would replace a file that's there, on Windows as everywhere else.
-        if dest.exists() {
-            return Err("A file already exists at that path.".into());
+        self.claim_draft(draft)?;
+        let kept = (|| {
+            // Checked first: rename itself would replace a file that's there, on Windows as everywhere else.
+            if dest.exists() {
+                return Err("A file already exists at that path.".to_string());
+            }
+            // Shown before it takes the version's name, so a copy is never kept under it hidden.
+            unhide(draft).map_err(text)?;
+            fs::rename(draft, dest).map_err(text)
+        })();
+        if kept.is_err() {
+            self.give_back_draft(draft);
         }
-        // Shown before it takes the version's name, so a copy is never kept under it hidden.
-        unhide(draft).map_err(text)?;
-        fs::rename(draft, dest).map_err(text)?;
-        files.drafts.remove(draft);
-        Ok(())
+        kept
     }
 
     /// Deletes a draft cut off partway, which nothing else has seen. Nothing but a draft can be deleted this way.
     pub fn drop_copy(&self, draft: &Path) -> Result<(), String> {
-        let mut files = self.draft(draft)?;
+        self.claim_draft(draft)?;
         match fs::remove_file(draft) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(text(error)),
-            _ => {}
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                self.give_back_draft(draft);
+                Err(text(error))
+            }
+            _ => Ok(()),
         }
-        files.drafts.remove(draft);
-        Ok(())
     }
 
-    /// The files, once `draft` is known to be one of this app's drafts, and closed.
-    fn draft(&self, draft: &Path) -> Result<std::sync::MutexGuard<'_, Files>, String> {
-        let files = self
+    /// Takes `draft` out of the drafts once it's known to be one of this app's and closed, under the outer lock, so the
+    /// rename or delete that follows runs without it and no other call can claim the same draft meanwhile.
+    fn claim_draft(&self, draft: &Path) -> Result<(), String> {
+        let mut files = self
             .0
             .lock()
             .map_err(|_| "Project storage is unavailable.")?;
         if !files.drafts.contains(draft) {
             return Err("That isn't a copy Storiiboard is making.".into());
         }
-        if files.open.values().any(|file| file.path == draft) {
+        if files.open.values().any(|entry| entry.path == draft) {
             return Err("That copy is still open.".into());
         }
-        Ok(files)
+        files.drafts.remove(draft);
+        Ok(())
+    }
+
+    /// A draft whose rename or delete failed stays one of this app's, as it was before.
+    fn give_back_draft(&self, draft: &Path) {
+        if let Ok(mut files) = self.0.lock() {
+            files.drafts.insert(draft.to_path_buf());
+        }
     }
 
     /// Whether `video` is inside the open project `handle`'s own folder and a live video record of it links it there
@@ -2047,21 +2206,29 @@ impl OpenFiles {
         self.add(file).unwrap()
     }
 
+    /// Runs `run` on one open project under that file's lock alone: the outer lock is let go of before the file's is
+    /// taken, so a call on one project never waits on another's.
     pub(crate) fn with<T>(
         &self,
         handle: u32,
         run: impl FnOnce(&mut SbdFile) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut files = self
-            .0
+        let shared = self.entry(handle)?;
+        let mut file = shared
             .lock()
             .map_err(|_| "Project storage is unavailable.")?;
-        let file = files
-            .open
-            .get_mut(&handle)
-            .ok_or("That project isn't open.")?;
+        // Closed between the lookup and here.
+        let file = file.as_mut().ok_or("That project isn't open.")?;
         run(file)
     }
+}
+
+/// Whether two paths name one file (`file_key`), for the page: which project is open and which is still closing are
+/// compared by this, never by the paths' text. Two spellings the system can't resolve (a UNC share and the drive letter
+/// mapped to it, when the share doesn't answer) are "not the same".
+#[tauri::command]
+pub async fn same_file(path: String, other: String) -> Result<bool, String> {
+    Ok(file_key(Path::new(&path)) == file_key(Path::new(&other)))
 }
 
 // The commands are async so a slow disk or a large backup never blocks the window's main thread.
@@ -2072,9 +2239,8 @@ pub async fn sbd_create(
     machine: State<'_, Machine>,
     path: String,
 ) -> Result<u32, String> {
-    let mut file = SbdFile::create(Path::new(&path))?;
-    file.take_lock(&machine);
-    files.add(file)
+    let file = SbdFile::create(Path::new(&path))?;
+    files.admit(file, &machine)
 }
 
 #[tauri::command]
@@ -2083,9 +2249,8 @@ pub async fn sbd_open(
     machine: State<'_, Machine>,
     path: String,
 ) -> Result<u32, String> {
-    let mut file = SbdFile::open(Path::new(&path))?;
-    file.take_lock(&machine);
-    files.add(file)
+    let file = SbdFile::open(Path::new(&path))?;
+    files.admit(file, &machine)
 }
 
 /// Another computer that has this project open now, asked before opening it (null when none does).
@@ -2094,7 +2259,12 @@ pub async fn sbd_lock_holder(
     machine: State<'_, Machine>,
     path: String,
 ) -> Result<Option<Holder>, String> {
-    Ok(lock::holder(Path::new(&path), &machine, lock::now_ms()))
+    // Beside the file's key, where an open of it writes its lock (`take_lock`).
+    Ok(lock::holder(
+        &file_key(Path::new(&path)),
+        &machine,
+        lock::now_ms(),
+    ))
 }
 
 /// Decides where this project's scheduled backups go and returns the folder. A project in a synced folder keeps them
@@ -2204,13 +2374,7 @@ pub async fn sbd_drop_copy(files: State<'_, OpenFiles>, draft: String) -> Result
 
 #[tauri::command]
 pub async fn sbd_close(files: State<'_, OpenFiles>, handle: u32) -> Result<(), String> {
-    let mut files = files
-        .0
-        .lock()
-        .map_err(|_| "Project storage is unavailable.")?;
-    // Dropping the connection closes the file.
-    files.open.remove(&handle);
-    Ok(())
+    files.close(handle)
 }
 
 #[tauri::command]
@@ -2322,9 +2486,9 @@ pub async fn sbd_query(
     files.with(handle, |file| file.query(&sql, &params))
 }
 
-/// Makes a backup of an open project. A clone is done at once. A full copy takes the files' lock for one step at a time
-/// and lets go between steps, so an edit waits for a step, never the whole copy (over a second at 1000 frames).
-/// Returns whether it cloned.
+/// Makes a backup of an open project. A clone is done at once. A full copy takes this file's lock (never the other open
+/// files') for one step at a time and lets go between steps, so an edit waits for a step, never the whole copy (over a
+/// second at 1000 frames), and another project's edits never wait for it at all. Returns whether it cloned.
 fn back_up(
     files: &OpenFiles,
     handle: u32,
@@ -2372,8 +2536,8 @@ pub async fn sbd_backup<R: tauri::Runtime>(
     .map_err(text)?
 }
 
-/// Compacts an open project (SbdFile::compact), on a thread of its own: a large file takes a few seconds, and edits wait
-/// for it behind the files' lock.
+/// Compacts an open project (SbdFile::compact), on a thread of its own: a large file takes a few seconds, and its edits
+/// wait for it behind its file's lock.
 #[tauri::command]
 pub async fn sbd_compact<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -4789,6 +4953,390 @@ mod tests {
         assert!(
             !backup::partial_path(&dir.join("Backups").join("Bey 2026-11-03 09-00.sbd")).exists()
         );
+    }
+
+    /// How long a held step waits at its gate before going on by itself: only so a broken test can't hang the run.
+    const GATE: Duration = Duration::from_secs(30);
+    /// How long a test waits for what must happen while a step is held: well under GATE.
+    const WAIT: Duration = Duration::from_secs(3);
+
+    fn studio() -> Machine {
+        Machine {
+            id: "studio-id".into(),
+            name: "Studio".into(),
+        }
+    }
+
+    /// Holds the next backup step of `handle` at a gate, under its file's lock, as a stalled network share would hold
+    /// it. The first receiver hears when a step is there; dropping the sender opens the gate for that step and every
+    /// later one.
+    fn hold_steps(
+        files: &OpenFiles,
+        handle: u32,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        files
+            .with(handle, |file| {
+                file.mid_step = Some(Box::new(move |_: &Path| {
+                    let _ = at_gate.send(());
+                    let _ = opened.recv_timeout(GATE);
+                }));
+                Ok(())
+            })
+            .unwrap();
+        (entered, open)
+    }
+
+    fn edit_and_read(files: &OpenFiles, handle: u32, id: &str) -> Result<usize, String> {
+        files.with(handle, |file| {
+            file.tx(&[statement(
+                "INSERT INTO shots VALUES (?1, 35)",
+                vec![Json::from(id)],
+            )])?;
+            Ok(file.query("SELECT id FROM shots", &[])?.len())
+        })
+    }
+
+    /// Whether `handle` is still in the open files' map, read without its file's lock.
+    fn listed(files: &OpenFiles, handle: u32) -> bool {
+        files.0.lock().unwrap().open.contains_key(&handle)
+    }
+
+    /// Waits until the close of `handle` has taken its entry out of the map, so what follows runs with the close
+    /// waiting on the file's own lock.
+    fn wait_until_unlisted(files: &OpenFiles, handle: u32) {
+        let deadline = std::time::Instant::now() + WAIT;
+        while listed(files, handle) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the close never took the entry out"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_copy_step_held_on_one_file_never_holds_an_edit_or_a_query_on_another() {
+        let dir = temp_dir("held-step");
+        let files = OpenFiles::default();
+        let held = files.add(new_file(&dir, "Bey.sbd")).unwrap();
+        let other = files.add(new_file(&dir, "Harbor Lights.sbd")).unwrap();
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let (said, answer) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = said.send(edit_and_read(files, other, "4A"));
+            });
+            let answered = answer.recv_timeout(WAIT);
+            drop(open);
+            assert_eq!(
+                answered.expect("the other project's edit waited for the held step"),
+                Ok(1)
+            );
+            assert!(!backup.join().unwrap().unwrap());
+        });
+        // The held project's own edits go on once its step let go.
+        assert_eq!(edit_and_read(files, held, "1A"), Ok(1));
+    }
+
+    #[test]
+    fn closing_a_file_while_its_copy_step_is_held_ends_cleanly() {
+        let dir = temp_dir("close-held");
+        let files = OpenFiles::default();
+        let held = files
+            .admit(
+                SbdFile::open(&new_file_path(&dir, "Bey.sbd")).unwrap(),
+                &studio(),
+            )
+            .unwrap();
+        let other = files.add(new_file(&dir, "Harbor Lights.sbd")).unwrap();
+        let lock_file = lock::lock_path(&file_key(&dir.join("Bey.sbd"))).unwrap();
+        assert!(lock_file.exists());
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let (said, closed) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = said.send(files.close(held));
+            });
+            // The close has the entry out of the map and waits on this file alone: the handle reads as closed, and
+            // another project's edit doesn't wait.
+            wait_until_unlisted(files, held);
+            assert_eq!(
+                files.with(held, |_| Ok(())).err().unwrap(),
+                "That project isn't open."
+            );
+            assert_eq!(edit_and_read(files, other, "4A"), Ok(1));
+            drop(open);
+            assert_eq!(closed.recv_timeout(WAIT).expect("the close ended"), Ok(()));
+            // The step finished on its own file, or the next one found it closed: either way, no panic and no hang.
+            match backup.join().unwrap() {
+                Ok(cloned) => assert!(!cloned),
+                Err(error) => assert_eq!(error, "That project isn't open."),
+            }
+        });
+        // Closed by the time close returned: its lock file is gone.
+        assert!(!lock_file.exists());
+        assert_eq!(edit_and_read(files, other, "4B"), Ok(2));
+    }
+
+    #[test]
+    fn a_switch_while_the_old_projects_last_hand_backup_runs_ends_cleanly_for_both() {
+        // #244 round 3: Ctrl+S, then a switch: the old project's last hand backup runs beside the new project.
+        let dir = temp_dir("switch-held");
+        let files = OpenFiles::default();
+        let old = files
+            .admit(
+                SbdFile::open(&new_file_path(&dir, "Bey.sbd")).unwrap(),
+                &studio(),
+            )
+            .unwrap();
+        let (entered, open) = hold_steps(&files, old);
+        let new_path = new_file_path(&dir, "Harbor Lights.sbd");
+        let files = &files;
+        std::thread::scope(|scope| {
+            let last_backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    old,
+                    BackupKind::Scheduled,
+                    "Bey 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            // The new project opens, takes its lock and is edited while the old one's step is held.
+            let (said, answer) = std::sync::mpsc::channel();
+            let opening = new_path.clone();
+            scope.spawn(move || {
+                let opened = SbdFile::open(&opening).and_then(|file| files.admit(file, &studio()));
+                let edited = opened.and_then(|handle| {
+                    edit_and_read(files, handle, "4A").map(|count| (handle, count))
+                });
+                let _ = said.send(edited);
+            });
+            let (new, count) = answer
+                .recv_timeout(WAIT)
+                .expect("the new project waited for the old one's step")
+                .unwrap();
+            assert_eq!(count, 1);
+            // The old one closes once the new one is on screen, its step still held.
+            let (said, closed) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = said.send(files.close(old));
+            });
+            wait_until_unlisted(files, old);
+            drop(open);
+            assert_eq!(
+                closed.recv_timeout(WAIT).expect("the old close ended"),
+                Ok(())
+            );
+            match last_backup.join().unwrap() {
+                Ok(cloned) => assert!(!cloned),
+                Err(error) => assert_eq!(error, "That project isn't open."),
+            }
+            assert_eq!(edit_and_read(files, new, "4B"), Ok(2));
+            assert!(lock::lock_path(&file_key(&new_path)).unwrap().exists());
+        });
+        assert!(!lock::lock_path(&file_key(&dir.join("Bey.sbd")))
+            .unwrap()
+            .exists());
+    }
+
+    #[test]
+    fn quitting_with_a_copy_step_held_never_waits_for_it() {
+        let dir = temp_dir("quit-held");
+        let files = OpenFiles::default();
+        let held = files.add(new_file(&dir, "Bey.sbd")).unwrap();
+        files.add(new_file(&dir, "Harbor Lights.sbd")).unwrap();
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let (said, quit) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                files.close_all();
+                let _ = said.send(());
+            });
+            let quit = quit.recv_timeout(WAIT);
+            drop(open);
+            quit.expect("close_all waited for the held step");
+            assert!(files.0.lock().unwrap().open.is_empty());
+            match backup.join().unwrap() {
+                Ok(cloned) => assert!(!cloned),
+                Err(error) => assert_eq!(error, "That project isn't open."),
+            }
+        });
+    }
+
+    #[test]
+    fn the_same_file_by_three_spellings_opens_once() {
+        let dir = temp_dir("spellings");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        fs::create_dir_all(dir.join("Scouting")).unwrap();
+        let mut spellings = vec![
+            dir.join(".").join("Bey County.sbd"),
+            dir.join("Scouting").join("..").join("Bey County.sbd"),
+        ];
+        // Windows compares names in any case, as NTFS does.
+        if cfg!(windows) {
+            spellings.push(dir.join("BEY COUNTY.SBD"));
+        }
+        for spelling in &spellings {
+            assert_eq!(file_key(spelling), file_key(&path), "{spelling:?}");
+        }
+        assert_ne!(
+            file_key(&path),
+            file_key(&new_file_path(&dir, "Harbor Lights.sbd"))
+        );
+
+        let files = OpenFiles::default();
+        let first = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let lock_file = lock::lock_path(&file_key(&path)).unwrap();
+        let session = fs::read_to_string(&lock_file).unwrap();
+        for spelling in &spellings {
+            assert_eq!(
+                files
+                    .admit(SbdFile::open(spelling).unwrap(), &studio())
+                    .err()
+                    .unwrap(),
+                ALREADY_OPEN,
+                "{spelling:?}"
+            );
+        }
+        // One entry, and the first open's lock as it was: a refused open never wrote its own.
+        assert_eq!(files.0.lock().unwrap().open.len(), 1);
+        assert_eq!(fs::read_to_string(&lock_file).unwrap(), session);
+        // Once closed, any spelling opens it again.
+        files.close(first).unwrap();
+        let again = files
+            .admit(SbdFile::open(&spellings[1]).unwrap(), &studio())
+            .unwrap();
+        assert_ne!(again, first);
+        files.close(again).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_handle_gives_way_to_the_reopen_of_its_path() {
+        let dir = temp_dir("gives-way");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let files = OpenFiles::default();
+        let old = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        // While it's live, the path is its own.
+        assert_eq!(
+            files
+                .admit(SbdFile::open(&path).unwrap(), &studio())
+                .err()
+                .unwrap(),
+            ALREADY_OPEN
+        );
+        // Another program commits to the file between the write's check and the write: refused, and poisoned.
+        files
+            .with(old, |file| {
+                let mut once = true;
+                file.mid_write = Some(Box::new(move |path: &Path| {
+                    if std::mem::take(&mut once) {
+                        Connection::open(path)
+                            .unwrap()
+                            .execute_batch("INSERT INTO shots VALUES ('9Z', 85)")
+                            .unwrap();
+                    }
+                }));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            edit_and_read(&files, old, "4A").err().unwrap(),
+            CHANGED_ON_DISK
+        );
+        // The page reopens the same path while the old handle is still open: a new handle, which writes.
+        let reopened = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        assert_ne!(reopened, old);
+        assert_eq!(edit_and_read(&files, reopened, "4B"), Ok(2));
+        assert_eq!(
+            edit_and_read(&files, old, "4C").err().unwrap(),
+            CHANGED_ON_DISK
+        );
+        // A second reopen while the new one is live is refused again: only a replaced handle gives way.
+        assert_eq!(
+            files
+                .admit(SbdFile::open(&path).unwrap(), &studio())
+                .err()
+                .unwrap(),
+            ALREADY_OPEN
+        );
+        // The old handle's close leaves the new one's lock where it is.
+        let lock_file = lock::lock_path(&file_key(&path)).unwrap();
+        let session = fs::read_to_string(&lock_file).unwrap();
+        files.close(old).unwrap();
+        assert_eq!(fs::read_to_string(&lock_file).unwrap(), session);
+        files.close(reopened).unwrap();
+        assert!(!lock_file.exists());
+    }
+
+    #[test]
+    fn two_spellings_that_cant_be_resolved_are_two_files() {
+        // Neither is there to resolve, so each is read as written: a share and a drive letter never match, while two
+        // spellings of one Windows path do.
+        let share = Path::new("//nas-unreachable.invalid/shoots/Bey County.sbd");
+        let drive = Path::new("Q:/Shoots/Bey County.sbd");
+        assert_ne!(file_key(share), file_key(drive));
+        assert_eq!(
+            file_key(Path::new("Q:/Shoots/Bey County.sbd"))
+                == file_key(Path::new("q:\\shoots\\bey county.sbd")),
+            cfg!(windows)
+        );
+    }
+
+    /// A new project file with the test table, closed, at `dir/name`.
+    fn new_file_path(dir: &Path, name: &str) -> PathBuf {
+        drop(new_file(dir, name));
+        dir.join(name)
     }
 
     #[test]

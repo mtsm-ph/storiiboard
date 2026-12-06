@@ -1618,6 +1618,7 @@ export const en = {
   'error.readsOnlyChosen': 'Storiiboard reads only the files you drop on it or choose.',
   'error.writesOnlyChosen': 'Storiiboard writes exports only where you choose.',
   'error.copyOpen': 'That copy is still open.',
+  'error.alreadyOpen': 'That project is still open here. Try again once it has closed.',
   'error.fileTooLarge': 'That file is too large to open.',
   'error.notACopy': 'That isn\'t a copy Storiiboard is making.',
   'error.badExportName': 'That isn\'t a name an export can have.',

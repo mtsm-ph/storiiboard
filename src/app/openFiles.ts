@@ -3,7 +3,7 @@ import type { AppDataStore } from '../core/storage/appData';
 import type { BackupOptions } from '../core/storage/backups';
 import type { LockHolder, SqlDriver } from '../core/storage/driver';
 import { copyBeside } from '../core/storage/openBackup';
-import { fileName, fileStem } from '../core/storage/paths';
+import { fileName, fileStem, isSameFile } from '../core/storage/paths';
 import { createProject, openProject, type Project } from '../core/storage/project';
 import { rememberCloseBackupFailure, takeCloseBackupFailure } from '../core/storage/settings';
 import { showInfo, showNotice } from './notice';
@@ -49,7 +49,10 @@ export class OpenFileError extends Error {
  * to whether it's open: Cancel at "open on another computer" opens nothing.
  */
 export async function openProjectFile(path: string, options: OpenFileOptions): Promise<boolean> {
-  if (options.store.getState().project?.file.path === path) return true;
+  // The same file by another spelling of its path (`z:/shoots/a.sbd` for `Z:\Shoots\A.sbd`) is the one open: the
+  // system says so (`isSameFile`), never the paths' text alone.
+  const open = options.store.getState().project;
+  if (open && (await isSameFile(options.driver, open.file.path, path))) return true;
   return openChecked(path, options);
 }
 
