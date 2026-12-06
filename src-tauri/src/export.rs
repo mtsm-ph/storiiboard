@@ -959,7 +959,12 @@ mod tests {
     #[test]
     fn a_kept_scripts_copy_is_a_save_dialog_name_only() {
         // 7.7: the Save dialog takes a script's copy; a folder of files never does.
-        for name in ["Harbor Lights.fountain", "Harbor Lights.spmd", "Harbor Lights.fdx", "Harbor Lights.txt"] {
+        for name in [
+            "Harbor Lights.fountain",
+            "Harbor Lights.spmd",
+            "Harbor Lights.fdx",
+            "Harbor Lights.txt",
+        ] {
             assert!(plain_save_name(name), "{name}");
             assert!(!plain_name(name), "{name}");
         }
