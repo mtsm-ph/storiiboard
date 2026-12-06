@@ -27,12 +27,12 @@ use std::{
 
 use reqwest::Url;
 use serde_json::Value as Json;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     originals::{self, Pointers},
-    sbd::OpenFiles,
+    sbd::{on_files, OpenFiles},
 };
 
 const NOT_A_LINK: &str = "Storiiboard opens only web links (http or https).";
@@ -262,7 +262,6 @@ fn pdf_copy(bytes: Option<Vec<u8>>, folder: &Path, name: &str) -> Result<PathBuf
 #[tauri::command]
 pub async fn open_pdf<R: Runtime>(
     app: AppHandle<R>,
-    files: State<'_, OpenFiles>,
     handle: u32,
     sha256: String,
     name: String,
@@ -270,12 +269,16 @@ pub async fn open_pdf<R: Runtime>(
     if !is_sha256(&sha256) {
         return Err(PDF_GONE.to_owned());
     }
-    let bytes = files.with(handle, |file| {
-        file.read_blob(
-            "SELECT bytes FROM media_files WHERE sha256 = ?",
-            &[Json::String(sha256.to_ascii_lowercase())],
-        )
-    })?;
+    let bytes = on_files(app.clone(), move |files| {
+        files.with(handle, |file| {
+            file.read_blob(
+                "SELECT bytes FROM media_files WHERE sha256 = ?",
+                &[Json::String(sha256.to_ascii_lowercase())],
+            )
+        })
+    })
+    .await
+    .map_err(|_| COULD_NOT_OPEN.to_owned())??;
     let path = pdf_copy(bytes, &opened_folder(&app)?, &name)?;
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
@@ -294,40 +297,42 @@ fn original_to_show(found: Option<Pointers>) -> Result<PathBuf, String> {
 /// Whether the picture's recorded original can be shown in its folder now (false for anything else, a refusal included).
 /// `record_id` is the picture's own `media` record: only that one's recorded path is looked at.
 #[tauri::command]
-pub async fn original_shown(
-    files: State<'_, OpenFiles>,
+pub async fn original_shown<R: Runtime>(
+    app: AppHandle<R>,
     handle: u32,
     record_id: String,
     sha256: String,
 ) -> Result<bool, String> {
-    // Only the lookup under the lock; the disk is asked once it is let go, off the main thread.
-    let Ok(found) = files.with(handle, |file| {
-        originals::record_pointer(file, &record_id, &sha256)
-    }) else {
-        return Ok(false);
-    };
-    tauri::async_runtime::spawn_blocking(move || original_to_show(found).is_ok())
-        .await
-        .map_err(|_| COULD_NOT_OPEN.to_owned())
+    // Only the lookup under the lock; the disk is asked once it is let go, all off the async runtime.
+    on_files(app, move |files| {
+        files
+            .with(handle, |file| {
+                originals::record_pointer(file, &record_id, &sha256)
+            })
+            .is_ok_and(|found| original_to_show(found).is_ok())
+    })
+    .await
+    .map_err(|_| COULD_NOT_OPEN.to_owned())
 }
 
 /// Shows the picture's recorded original in its folder, selected: the opener's reveal, never an open.
 #[tauri::command]
 pub async fn reveal_original<R: Runtime>(
     app: AppHandle<R>,
-    files: State<'_, OpenFiles>,
     handle: u32,
     record_id: String,
     sha256: String,
 ) -> Result<(), String> {
-    let found = files
-        .with(handle, |file| {
-            originals::record_pointer(file, &record_id, &sha256)
-        })
-        .map_err(|_| ORIGINAL_GONE.to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let revealing = app.clone();
+    on_files(app, move |files| {
+        let found = files
+            .with(handle, |file| {
+                originals::record_pointer(file, &record_id, &sha256)
+            })
+            .map_err(|_| ORIGINAL_GONE.to_owned())?;
         let path = original_to_show(found)?;
-        app.opener()
+        revealing
+            .opener()
             .reveal_item_in_dir(path)
             .map_err(|_| ORIGINAL_GONE.to_owned())
     })

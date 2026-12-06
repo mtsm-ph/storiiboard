@@ -18,18 +18,41 @@ export function pathKey(path: string): string {
   return /^[A-Za-z]:\//.test(same) || same.startsWith('//') ? same.toLowerCase() : same;
 }
 
+/** How long asking the system whether two paths are one file may take before the paths' text decides. */
+export const SAME_FILE_WAIT_MS = 2 * 1000;
+
 /**
- * Whether two paths name one file. The same text always does; otherwise the driver asks the system (`same_file` in the
- * desktop app, sbd.rs: links followed, a mapped drive resolved where the system can), and a driver that can't, or an
- * ask that fails, compares `pathKey`s. Which project is open and which is still closing are compared through this.
+ * Whether two paths name one file. The same text always does, and two file names that differ (in any case) never do,
+ * without asking: one of the paths may sit on a share that has stopped answering, and asking would wait on it before
+ * the open even shows. A link by another name is still one file to Rust, which refuses a second open of it
+ * (`OpenFiles::add`). Otherwise the driver asks the system (`same_file` in the desktop app, sbd.rs: links followed, a
+ * mapped drive resolved where the system can) for at most `limitMs`, and a driver that can't, an ask that fails or one
+ * that runs past it compares `pathKey`s. Which project is open and which is still closing are compared through this.
  */
-export async function isSameFile(driver: Pick<SqlDriver, 'sameFile'>, path: string, other: string): Promise<boolean> {
+export async function isSameFile(
+  driver: Pick<SqlDriver, 'sameFile'>,
+  path: string,
+  other: string,
+  limitMs = SAME_FILE_WAIT_MS,
+): Promise<boolean> {
   if (path === other) return true;
+  if (fileName(path).toLowerCase() !== fileName(other).toLowerCase()) return false;
   if (driver.sameFile) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await driver.sameFile(path, other);
+      const answer = await Promise.race([
+        driver.sameFile(path, other),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => {
+            resolve(undefined);
+          }, limitMs);
+        }),
+      ]);
+      if (answer !== undefined) return answer;
     } catch {
       // Asking never stops an open: the paths' text decides.
+    } finally {
+      clearTimeout(timer);
     }
   }
   return pathKey(path) === pathKey(other);

@@ -340,6 +340,71 @@ mod project_file {
             .unwrap();
     }
 
+    /// How long a held project waits at its gate before going on by itself: only so a broken test can't hang the run.
+    const GATE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How long a test waits for what must happen while a project is held: well under GATE.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    #[test]
+    fn a_query_on_one_project_answers_while_twice_as_many_calls_as_cores_wait_on_another() {
+        // Every command that waits on a file's lock runs on a blocking thread of its own (sbd.rs, `on_files`), never
+        // on one of the async runtime's few workers: with A held, as a stalled share holds it, calls on A park as many
+        // threads as they like, and B's query still answers.
+        let h = Harness::new("parked-workers");
+        let a = h.project("Bey County.sbd", SHOTS);
+        let b = h.project("Harbor Lights.sbd", SHOTS);
+        let held = a.as_u64().unwrap() as u32;
+        let files = h.app.state::<crate::sbd::OpenFiles>();
+        let files = files.inner();
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                files.with(held, |_| {
+                    let _ = at_gate.send(());
+                    let _ = opened.recv_timeout(GATE);
+                    Ok(())
+                })
+            });
+            entered.recv_timeout(WAIT).expect("A is held");
+            let query = |handle: &Json| json!({ "handle": handle, "sql": "SELECT id FROM shots", "params": [] });
+            let waiting: Vec<_> = (0..2 * cores)
+                .map(|_| {
+                    let (window, args) = (h.window.clone(), query(&a));
+                    scope.spawn(move || {
+                        Harness::request_from(
+                            &window,
+                            page_url(),
+                            "sbd_query",
+                            InvokeBody::Json(args),
+                        )
+                        .is_ok()
+                    })
+                })
+                .collect();
+            // Setup, not what's tested: time for the calls on A to reach the commands and wait on A's lock.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let (said, answer) = std::sync::mpsc::channel();
+            let (window, args) = (h.window.clone(), query(&b));
+            scope.spawn(move || {
+                let _ = said.send(
+                    Harness::request_from(&window, page_url(), "sbd_query", InvokeBody::Json(args))
+                        .map(as_json),
+                );
+            });
+            let answered = answer.recv_timeout(WAIT);
+            drop(open);
+            assert_eq!(
+                answered.expect("B's query waited for the calls parked on A"),
+                Ok(json!([]))
+            );
+            for call in waiting {
+                assert!(call.join().unwrap(), "A's queries answer once it is let go");
+            }
+        });
+    }
+
     #[test]
     fn refuses_a_project_already_there_one_missing_and_a_name_not_sbd() {
         let h = Harness::new("project-refusals");

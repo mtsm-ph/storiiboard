@@ -284,6 +284,17 @@ pub type Bound = (String, Vec<Value>);
 #[cfg(test)]
 type MidWrite = Box<dyn FnMut(&Path) + Send>;
 
+/// Tests only: a hook run with the file's path when the file it sits in is dropped (`SbdFile::on_drop`).
+#[cfg(test)]
+pub(crate) struct OnDrop(MidWrite, PathBuf);
+
+#[cfg(test)]
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        (self.0)(&self.1);
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Tests only: runs in `SbdFile::open` after SQLite opened the file and before its identity is taken, so a test can
@@ -318,6 +329,10 @@ fn open_snapshot(path: &Path) -> Option<(Option<(u64, u64)>, Fingerprint)> {
 }
 
 pub struct SbdFile {
+    /// Tests only: runs as the file is dropped, before anything else in it closes, so a test can hold a close there as
+    /// a stalled share would. First, so it drops first.
+    #[cfg(test)]
+    on_drop: Option<OnDrop>,
     /// A full backup copy being made a step at a time. Declared before `conn` so it's dropped first: SQLite's backup
     /// must end before the connection it reads from closes.
     copying: Option<Copying>,
@@ -344,6 +359,15 @@ pub struct SbdFile {
     /// The one key for this file whatever spelling of its path reached it (`file_key`), taken as it opened: OpenFiles
     /// keeps one live handle per key, and the lock file is written beside it.
     key: PathBuf,
+    /// Where its lock file goes (`lock_place`): beside the resolved path, else the path as written, never the key's
+    /// lowercased text.
+    lock_place: PathBuf,
+    /// Set when the app quits (`OpenFiles::close_all`), read here without the outer lock: a backup copy stops at its next
+    /// step rather than take another on a share that may stall.
+    stopping: Arc<AtomicBool>,
+    /// Tests only: makes the next `BEGIN IMMEDIATE` of a compaction fail as SQLite does for a file renamed over.
+    #[cfg(test)]
+    begin_moved: bool,
     /// Tests only: runs between a write's check and the write itself, so a test can rename another file over the
     /// project at exactly the moment a sync would.
     #[cfg(test)]
@@ -586,14 +610,21 @@ impl SbdFile {
             .query_row("PRAGMA data_version", [], |row| row.get(0))
             .map_err(text)?;
         let (identity, fingerprint) = open_snapshot(path).ok_or(CHANGED_ON_DISK)?;
+        let (key, lock_place) = resolve(path);
         Ok(Self {
+            #[cfg(test)]
+            on_drop: None,
             copying: None,
             identity,
             fingerprint,
             data_version: Some(data_version),
             replaced: false,
             gave_way: Arc::new(AtomicBool::new(false)),
-            key: file_key(path),
+            key,
+            lock_place,
+            stopping: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            begin_moved: false,
             #[cfg(test)]
             mid_write: None,
             #[cfg(test)]
@@ -640,9 +671,10 @@ impl SbdFile {
     }
 
     /// Writes this computer's lock next to the project (see lock.rs). Best effort: a read-only folder gets none. Beside
-    /// the file's key (`file_key`), so two spellings of its path meet one lock, on this computer and on another.
+    /// the file's resolved path (`lock_place`), so two spellings of its path meet one lock, on this computer and on
+    /// another, under the file's name as it is on disk.
     pub fn take_lock(&mut self, machine: &Machine) {
-        self.lock = Lock::take(&self.key, machine, lock::now_ms());
+        self.lock = Lock::take(&self.lock_place, machine, lock::now_ms());
     }
 
     pub fn refresh_lock(&mut self) -> Result<(), String> {
@@ -692,6 +724,13 @@ impl SbdFile {
     fn lock_unwritten_elsewhere(&mut self) -> Result<(), String> {
         self.set_locking_mode("EXCLUSIVE")?;
         self.before_begin();
+        #[cfg(test)]
+        if std::mem::take(&mut self.begin_moved) {
+            return Err(sql_error(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY_DBMOVED),
+                None,
+            )));
+        }
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(sql_error)?;
@@ -1135,6 +1174,13 @@ impl SbdFile {
     pub fn step_backup(&mut self) -> Result<Option<Partial>, String> {
         if self.copying.is_none() {
             return Err("No backup of this project is being made.".into());
+        }
+        // The app is quitting: no further step, which on a stalled share could hold the file past quit's limit. The
+        // unfinished copy is dropped, which deletes it. In the words of a project closed under a copy (`back_up`), which
+        // the page already has: this one is closing too.
+        if self.stopping.load(Ordering::SeqCst) {
+            self.copying = None;
+            return Err("That project isn't open.".into());
         }
         // The rest of a copy would come from a file a sync has since replaced, and a last step taken as one arrived
         // would end on it. Either way dropping the copy deletes it.
@@ -2006,7 +2052,64 @@ pub const ALREADY_OPEN: &str = "That project is still open here. Try again once 
 /// and SMB compare names; a Mac or Linux path keeps its case. So two spellings the system can't resolve, a UNC share
 /// and the drive letter mapped to it, read as two files: "not the same", never a guess that they are.
 pub(crate) fn file_key(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| written_key(path))
+    resolve(path).0
+}
+
+/// Where a file's lock file goes (`take_lock`, `sbd_lock_holder`): beside the system's resolved path where it gives one,
+/// which is also the key, else beside the path as written, its name's case as typed. The lowercased written key is for
+/// comparing only: a lock file named from it would read `.bey county.sbd.lock` on disk.
+fn lock_place(path: &Path) -> PathBuf {
+    resolve(path).1
+}
+
+/// The key (`file_key`) and the lock's place (`lock_place`) from one ask of the system.
+fn resolve(path: &Path) -> (PathBuf, PathBuf) {
+    #[cfg(test)]
+    let failed = {
+        // Cloned out first, so a hook that waits never holds the list.
+        let hooks = BEFORE_CANONICALIZE.lock().map_or_else(
+            |poisoned| poisoned.into_inner().clone(),
+            |hooks| hooks.clone(),
+        );
+        // Every hook runs (no short cut), so each test's own sees its path.
+        hooks.iter().filter(|hook| hook(path)).count() > 0
+    };
+    #[cfg(not(test))]
+    let failed = false;
+    match (!failed).then(|| fs::canonicalize(path)) {
+        Some(Ok(resolved)) => (resolved.clone(), resolved),
+        _ => (written_key(path), path.to_path_buf()),
+    }
+}
+
+/// Tests only: what runs just before `resolve` asks the system, each hook gated by its test on that test's own path;
+/// true makes the ask count as failed. A static, not a thread local, since commands run on other threads.
+#[cfg(test)]
+type BeforeCanonicalize = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+#[cfg(test)]
+static BEFORE_CANONICALIZE: Mutex<Vec<BeforeCanonicalize>> = Mutex::new(Vec::new());
+
+/// Tests only: adds a hook to `BEFORE_CANONICALIZE` until the returned guard drops.
+#[cfg(test)]
+pub(crate) fn before_canonicalize(
+    hook: impl Fn(&Path) -> bool + Send + Sync + 'static,
+) -> impl Drop {
+    struct Remove(BeforeCanonicalize);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let mut hooks = BEFORE_CANONICALIZE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            hooks.retain(|hook| !Arc::ptr_eq(hook, &self.0));
+        }
+    }
+    let hook: BeforeCanonicalize = Arc::new(hook);
+    BEFORE_CANONICALIZE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(Arc::clone(&hook));
+    Remove(hook)
 }
 
 #[cfg(windows)]
@@ -2023,20 +2126,25 @@ fn written_key(path: &Path) -> PathBuf {
 ///
 /// Lock order. Two kinds of lock: the outer one (`self.0`, over the map, the drafts and the handle counter) and one per
 /// open file (each entry's `Mutex<Option<SbdFile>>`). One rule: never take the outer lock while holding a file's. The
-/// outer lock is held only to look a handle up, insert or remove an entry, or read and change the drafts or the
-/// counter, never across SQLite work or a file system call, so one project's stalled share never holds another's
-/// edits. A thread holds at most one file's lock at a time: no path needs two files at once (save_copy writes a new file
-/// through its project's own connection; `copy`, for Open backup, opens a file that isn't open here; keep_copy and
-/// drop_copy touch only a closed draft), so there is no order between files to keep. The test hooks (`mid_write`,
-/// `mid_tx`, `before_begin`, `mid_step`) run under their file's lock and never take the outer one.
+/// outer lock is held only to look a handle up, insert or remove an entry, or read and change the drafts, the closing
+/// files or the counter, never across SQLite work or a file system call, so one project's stalled share never holds
+/// another's edits. A thread holds at most one file's lock at a time: no path needs two files at once (save_copy writes a
+/// new file through its project's own connection; `copy`, for Open backup, opens a file that isn't open here; keep_copy
+/// and drop_copy touch only a closed draft), so there is no order between files to keep. The test hooks (`mid_write`,
+/// `mid_tx`, `before_begin`, `mid_step`, `on_drop`) run under their file's lock and never take the outer one.
 /// Who takes which:
-/// - outer only: `add` (insert, with the key check), `entry` (look up and clone the file's `Arc`), `close` and
-///   `close_all` (remove; the file is dropped after the outer lock is let go), `save_copy`'s second half,
-///   `claim_draft` and `give_back_draft` (for keep_copy and drop_copy, whose rename or delete runs under neither);
+/// - outer only: `add` (insert, with the key and identity check), `entry` (look up and clone the file's `Arc`), `close`
+///   and `close_all` (remove, and note the file as closing; the file is dropped after the outer lock is let go, then
+///   its closing note removed), `same_file` (the keys of open and closing files, read without a file system call),
+///   `save_copy`'s second half, `claim_draft` and `give_back_draft` (for keep_copy and drop_copy, whose rename or delete
+///   runs under neither);
 /// - a file's only: `with` (after `entry`), and through it every command on one project, `admit` (after `add`, to take
 ///   the lock file), `back_up` (one step per `with`, letting go between steps), `links_video_inside`, `save_copy`'s
-///   first half, `close` (waiting for a step in flight on that file alone, then dropping it), and in open.rs,
-///   changes.rs, originals.rs and video.rs, `with`.
+///   first half, `close` (waiting for a step in flight on that file alone, then dropping it), `close_all`'s threads (one
+///   per file, each taking that file's lock alone), and in open.rs, changes.rs, originals.rs and video.rs, `with`.
+///
+/// No command waits on either kind of lock on one of the async runtime's workers: each runs its body on a blocking
+/// thread (`on_files`), so calls parked on one stalled file can't starve another project's.
 #[derive(Default)]
 pub struct OpenFiles(Mutex<Files>);
 
@@ -2052,7 +2160,16 @@ struct Entry {
     key: PathBuf,
     /// The file's `gave_way`: set once it has refused a write because the file was replaced, read here without its lock.
     replaced: Arc<AtomicBool>,
+    /// The file's identity as it opened (`SbdFile::identity`): one file reached by two keys (a name whose case changed
+    /// while it was open, a hard link) still has one identity.
+    identity: Option<(u64, u64)>,
+    /// The file's `stopping`, set at quit.
+    stopping: Arc<AtomicBool>,
 }
+
+/// How long quitting waits for the open files to close (`close_all`): long enough for a write or a compaction in flight
+/// on a healthy disk to end, short enough that a stalled share never holds the app open.
+pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Files {
@@ -2061,29 +2178,88 @@ struct Files {
     /// Copies save_copy made that aren't finished yet (Open version restores one before giving it its name). Only
     /// these can be renamed or deleted through keep_copy and drop_copy, so the page can never name another file.
     drafts: HashSet<PathBuf>,
+    /// Files taken out of `open` whose close hasn't dropped them yet, by handle: their path as opened and their key, so
+    /// `same_file` can answer for a closing file without asking the system about its path.
+    closing: HashMap<u32, (PathBuf, PathBuf)>,
+    /// Tests only set it: `close_all`'s limit, QUIT_WAIT when None.
+    quit_wait: Option<Duration>,
 }
 
 impl OpenFiles {
     /// Closes every open project, which removes their lock files. Quitting ends the process without running the
     /// page's close, so the app calls this on exit; otherwise another computer would see the project as still open.
-    /// The outer lock is held only to empty the map; the files are dropped after, so a stalled `stat` on one share can't
-    /// hang quit for the rest. A file a backup step is still working on is dropped when that step lets go of it.
+    /// The outer lock is held only to empty the map (and mark each file stopping, so a backup copy takes no further
+    /// step); then one thread per file takes that file's lock alone and drops it, so a write or a compaction in flight
+    /// ends first and leaves no journal, and this waits for all of them up to QUIT_WAIT. A file still held past it (a
+    /// stalled share) is left to its thread, and never holds another file's close.
     pub fn close_all(&self) {
-        let drained: Vec<Entry> = match self.0.lock() {
-            Ok(mut files) => files.open.drain().map(|(_, entry)| entry).collect(),
+        let (drained, limit) = match self.0.lock() {
+            Ok(mut files) => {
+                let drained: Vec<(u32, Entry)> = files.open.drain().collect();
+                for (handle, entry) in &drained {
+                    entry.stopping.store(true, Ordering::SeqCst);
+                    files
+                        .closing
+                        .insert(*handle, (entry.path.clone(), entry.key.clone()));
+                }
+                (drained, files.quit_wait.unwrap_or(QUIT_WAIT))
+            }
             Err(_) => return,
         };
-        drop(drained);
+        let deadline = std::time::Instant::now() + limit;
+        let (said, closed) = std::sync::mpsc::channel();
+        let mut waiting = 0;
+        for (handle, entry) in drained {
+            let said = said.clone();
+            let spawned = std::thread::Builder::new()
+                .name("sbd-quit".into())
+                .spawn(move || {
+                    let file = match entry.file.lock() {
+                        Ok(mut file) => file.take(),
+                        Err(poisoned) => poisoned.into_inner().take(),
+                    };
+                    // Dropping the connection closes the file and removes its lock file.
+                    drop(file);
+                    let _ = said.send(handle);
+                });
+            // No thread to close it on: the process's end closes the file, and its lock goes stale on its own.
+            if spawned.is_ok() {
+                waiting += 1;
+            }
+        }
+        drop(said);
+        let mut done = Vec::new();
+        while done.len() < waiting {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match closed.recv_timeout(left) {
+                Ok(handle) => done.push(handle),
+                Err(_) => break,
+            }
+        }
+        if let Ok(mut files) = self.0.lock() {
+            for handle in done {
+                files.closing.remove(&handle);
+            }
+        }
     }
 
-    /// Puts a file that has just opened among the open ones. Refused when the same file (by `file_key`) is open here
-    /// already under a handle that hasn't seen it replaced: two connections to one file would each write their own
-    /// lock session. A replaced handle gives way (the page reopens the newer file while the old handle waits to close).
+    /// Sets `close_all`'s limit, for tests that hold a file past it.
+    #[cfg(test)]
+    fn quit_within(&self, limit: Duration) {
+        self.0.lock().unwrap().quit_wait = Some(limit);
+    }
+
+    /// Puts a file that has just opened among the open ones. Refused when the same file is open here already under a
+    /// handle that hasn't seen it replaced: two connections to one file would each write their own lock session. The
+    /// same file is the same key (`file_key`), or the same identity where both have one (a case-only rename while open,
+    /// a hard link). A replaced handle gives way (the page reopens the newer file while the old handle waits to close).
     fn add(&self, file: SbdFile) -> Result<u32, String> {
         let entry = Entry {
             path: file.path.clone(),
             key: file.key.clone(),
             replaced: Arc::clone(&file.gave_way),
+            identity: file.identity,
+            stopping: Arc::clone(&file.stopping),
             file: Arc::new(Mutex::new(Some(file))),
         };
         let added = {
@@ -2091,10 +2267,11 @@ impl OpenFiles {
                 .0
                 .lock()
                 .map_err(|_| "Project storage is unavailable.")?;
-            let taken = files
-                .open
-                .values()
-                .any(|open| open.key == entry.key && !open.replaced.load(Ordering::SeqCst));
+            let taken = files.open.values().any(|open| {
+                let same = open.key == entry.key
+                    || matches!((open.identity, entry.identity), (Some(a), Some(b)) if a == b);
+                same && !open.replaced.load(Ordering::SeqCst)
+            });
             if taken {
                 Err(entry)
             } else {
@@ -2113,26 +2290,49 @@ impl OpenFiles {
     }
 
     /// Opens a project the page asked for (sbd_create, sbd_open) and takes its lock file once it's among the open
-    /// files, so a refused second open of the same file never writes over the first one's lock.
+    /// files, so a refused second open of the same file never writes over the first one's lock. When taking the lock
+    /// file fails, the entry is closed again, so no handle is left that nobody holds, reading "still open here" until quit.
     fn admit(&self, file: SbdFile, machine: &Machine) -> Result<u32, String> {
         let handle = self.add(file)?;
-        self.with(handle, |file| {
+        let locked = self.with(handle, |file| {
             file.take_lock(machine);
             Ok(())
-        })?;
+        });
+        if let Err(error) = locked {
+            let _ = self.close(handle);
+            return Err(error);
+        }
         Ok(handle)
+    }
+
+    /// sbd_create's body: a new file, admitted. Refused (the same file open here by another of its paths), the empty file
+    /// it just made is removed again, so a refusal leaves nothing behind.
+    fn create_admitted(&self, path: &Path, machine: &Machine) -> Result<u32, String> {
+        let file = SbdFile::create(path)?;
+        self.admit(file, machine).inspect_err(|_| {
+            // `create` refuses a path that's there, so whatever is there now is the file it made.
+            let _ = fs::remove_file(path);
+        })
     }
 
     /// Closes one project: its entry leaves the map under the outer lock, then the file is taken under its own lock,
     /// which waits for a step in flight on this file alone (it finishes or fails on its own file), and dropped, which
-    /// closes the connection and removes the lock file before this returns.
+    /// closes the connection and removes the lock file before this returns. Until then it's noted as closing, so
+    /// `same_file` still knows its key.
     pub fn close(&self, handle: u32) -> Result<(), String> {
-        let entry = self
-            .0
-            .lock()
-            .map_err(|_| "Project storage is unavailable.")?
-            .open
-            .remove(&handle);
+        let entry = {
+            let mut files = self
+                .0
+                .lock()
+                .map_err(|_| "Project storage is unavailable.")?;
+            let entry = files.open.remove(&handle);
+            if let Some(entry) = &entry {
+                files
+                    .closing
+                    .insert(handle, (entry.path.clone(), entry.key.clone()));
+            }
+            entry
+        };
         if let Some(entry) = entry {
             let file = match entry.file.lock() {
                 Ok(mut file) => file.take(),
@@ -2140,8 +2340,37 @@ impl OpenFiles {
             };
             // Dropping the connection closes the file.
             drop(file);
+            if let Ok(mut files) = self.0.lock() {
+                files.closing.remove(&handle);
+            }
         }
         Ok(())
+    }
+
+    /// Whether two paths name one file (`file_key`). A path whose text is an open or closing file's own is answered
+    /// with that file's key, read under the outer lock without asking the system: a project on a stalled share is never
+    /// asked about again while another opens. Only a path not open here is resolved, and the caller does that off the
+    /// async runtime (`same_file`).
+    pub(crate) fn same_file(&self, path: &Path, other: &Path) -> Result<bool, String> {
+        let (known, known_other) = {
+            let files = self
+                .0
+                .lock()
+                .map_err(|_| "Project storage is unavailable.")?;
+            let known = |wanted: &Path| {
+                files
+                    .open
+                    .values()
+                    .map(|entry| (&entry.path, &entry.key))
+                    .chain(files.closing.values().map(|(path, key)| (path, key)))
+                    .find(|(path, _)| path.as_os_str() == wanted.as_os_str())
+                    .map(|(_, key)| key.clone())
+            };
+            (known(path), known(other))
+        };
+        let key = known.unwrap_or_else(|| file_key(path));
+        let other_key = known_other.unwrap_or_else(|| file_key(other));
+        Ok(key == other_key)
     }
 
     /// The file behind a handle, looked up under the outer lock and handed back to be locked after letting go of it.
@@ -2279,7 +2508,9 @@ impl OpenFiles {
     }
 
     /// Runs `run` on one open project under that file's lock alone: the outer lock is let go of before the file's is
-    /// taken, so a call on one project never waits on another's.
+    /// taken, so a call on one project never waits on another's. Every CHANGED_ON_DISK `run` returns poisons the file
+    /// here, under the same hold, whichever step of it said so (a check, SQLite's own refusal of a file that moved), so
+    /// the handle gives way to the reopen and writes nothing more.
     pub(crate) fn with<T>(
         &self,
         handle: u32,
@@ -2291,52 +2522,89 @@ impl OpenFiles {
             .map_err(|_| "Project storage is unavailable.")?;
         // Closed between the lookup and here.
         let file = file.as_mut().ok_or("That project isn't open.")?;
-        run(file)
+        let result = run(file);
+        if matches!(&result, Err(error) if error == CHANGED_ON_DISK) {
+            file.poison();
+        }
+        result
     }
+}
+
+/// Runs a command's body on a blocking thread of its own, with the open files: never on one of the async runtime's few
+/// workers, where a call waiting on a stalled file's lock (or on a project path's share) would park the worker, and
+/// enough of them would stop every other project's calls. The body's own result comes back inside; the outer error is
+/// only a body that panicked.
+pub(crate) async fn on_files<R: tauri::Runtime, T: Send + 'static>(
+    app: tauri::AppHandle<R>,
+    run: impl FnOnce(&OpenFiles) -> T + Send + 'static,
+) -> Result<T, tauri::Error> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || run(&app.state::<OpenFiles>())).await
 }
 
 /// Whether two paths name one file (`file_key`), for the page: which project is open and which is still closing are
 /// compared by this, never by the paths' text. Two spellings the system can't resolve (a UNC share and the drive letter
-/// mapped to it, when the share doesn't answer) are "not the same".
+/// mapped to it, when the share doesn't answer) are "not the same". A path open or closing here is never asked about
+/// (`OpenFiles::same_file`); another is, off the async runtime.
 #[tauri::command]
-pub async fn same_file(path: String, other: String) -> Result<bool, String> {
-    Ok(file_key(Path::new(&path)) == file_key(Path::new(&other)))
+pub async fn same_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+    other: String,
+) -> Result<bool, String> {
+    on_files(app, move |files| {
+        files.same_file(Path::new(&path), Path::new(&other))
+    })
+    .await
+    .map_err(text)?
 }
 
-// The commands are async so a slow disk or a large backup never blocks the window's main thread.
+// The commands are async so a slow disk or a large backup never blocks the window's main thread, and each body runs
+// through `on_files`, so a stalled file never blocks the runtime either.
 
 #[tauri::command]
-pub async fn sbd_create(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_create<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     machine: State<'_, Machine>,
     path: String,
 ) -> Result<u32, String> {
-    let file = SbdFile::create(Path::new(&path))?;
-    files.admit(file, &machine)
+    let machine = machine.inner().clone();
+    on_files(app, move |files| {
+        files.create_admitted(Path::new(&path), &machine)
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_open(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     machine: State<'_, Machine>,
     path: String,
 ) -> Result<u32, String> {
-    let file = SbdFile::open(Path::new(&path))?;
-    files.admit(file, &machine)
+    let machine = machine.inner().clone();
+    on_files(app, move |files| {
+        let file = SbdFile::open(Path::new(&path))?;
+        files.admit(file, &machine)
+    })
+    .await
+    .map_err(text)?
 }
 
 /// Another computer that has this project open now, asked before opening it (null when none does).
 #[tauri::command]
-pub async fn sbd_lock_holder(
+pub async fn sbd_lock_holder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     machine: State<'_, Machine>,
     path: String,
 ) -> Result<Option<Holder>, String> {
-    // Beside the file's key, where an open of it writes its lock (`take_lock`).
-    Ok(lock::holder(
-        &file_key(Path::new(&path)),
-        &machine,
-        lock::now_ms(),
-    ))
+    let machine = machine.inner().clone();
+    // Beside the file's resolved path, where an open of it writes its lock (`take_lock`).
+    on_files(app, move |_| {
+        lock::holder(&lock_place(Path::new(&path)), &machine, lock::now_ms())
+    })
+    .await
+    .map_err(text)
 }
 
 /// Decides where this project's scheduled backups go and returns the folder. A project in a synced folder keeps them
@@ -2345,21 +2613,24 @@ pub async fn sbd_lock_holder(
 #[tauri::command]
 pub async fn sbd_place_backups<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    files: State<'_, OpenFiles>,
     handle: u32,
     next_to_project: bool,
 ) -> Result<String, String> {
     use tauri::Manager;
     let home = app.path().home_dir().map_err(|error| error.to_string())?;
     let local_root = local_backups_root(&app)?;
-    files.with(handle, |file| {
-        let synced = crate::synced::service(&file.path, &home).is_some();
-        let root = (synced && !next_to_project).then_some(local_root.as_path());
-        let dir = file.place_backups(root)?;
-        dir.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "The backups folder's path isn't valid text.".into())
+    on_files(app, move |files| {
+        files.with(handle, |file| {
+            let synced = crate::synced::service(&file.path, &home).is_some();
+            let root = (synced && !next_to_project).then_some(local_root.as_path());
+            let dir = file.place_backups(root)?;
+            dir.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "The backups folder's path isn't valid text.".into())
+        })
     })
+    .await
+    .map_err(text)?
 }
 
 /// Where a synced project's backups go instead of next to it: a folder of the app's own on this computer, under which
@@ -2377,16 +2648,20 @@ pub(crate) fn local_backups_root<R: tauri::Runtime>(
 
 /// The folder this project's backups go to.
 #[tauri::command]
-pub async fn sbd_backups_folder(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_backups_folder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
 ) -> Result<String, String> {
-    files.with(handle, |file| {
-        file.backups_dir()?
-            .to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "The backups folder's path isn't valid text.".into())
+    on_files(app, move |files| {
+        files.with(handle, |file| {
+            file.backups_dir()?
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "The backups folder's path isn't valid text.".into())
+        })
     })
+    .await
+    .map_err(text)?
 }
 
 /// Show backups: opens the open project's own backups folder in Finder or Explorer, making it first if no backup has
@@ -2394,68 +2669,111 @@ pub async fn sbd_backups_folder(
 #[tauri::command]
 pub async fn sbd_show_backups<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    files: State<'_, OpenFiles>,
     handle: u32,
 ) -> Result<(), String> {
-    crate::open::show_backups(&app, &files, handle)
+    let showing = app.clone();
+    on_files(app, move |files| {
+        crate::open::show_backups(&showing, files, handle)
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_lock_refresh(files: State<'_, OpenFiles>, handle: u32) -> Result<(), String> {
-    files.with(handle, |file| file.refresh_lock())
+pub async fn sbd_lock_refresh<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<(), String> {
+    on_files(app, move |files| {
+        files.with(handle, |file| file.refresh_lock())
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_copy(source: String, dest: String) -> Result<(), String> {
-    SbdFile::copy(Path::new(&source), Path::new(&dest))
+pub async fn sbd_copy<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source: String,
+    dest: String,
+) -> Result<(), String> {
+    on_files(app, move |_| {
+        SbdFile::copy(Path::new(&source), Path::new(&dest))
+    })
+    .await
+    .map_err(text)?
 }
 
 /// Open version (1.23): an unfinished copy of an open project, restored and then named with sbd_keep_copy.
 #[tauri::command]
-pub async fn sbd_save_copy(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_save_copy<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     dest: String,
 ) -> Result<(), String> {
-    files.save_copy(handle, Path::new(&dest))
+    on_files(app, move |files| files.save_copy(handle, Path::new(&dest)))
+        .await
+        .map_err(text)?
 }
 
 /// The version a sync replaced, kept in the backups folder before the page closes its handle (`keep_replaced`).
 #[tauri::command]
-pub async fn sbd_keep_replaced(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_keep_replaced<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     file_name: String,
 ) -> Result<(), String> {
-    files.with(handle, |file| file.keep_replaced(&file_name).map(|_| ()))
+    on_files(app, move |files| {
+        files.with(handle, |file| file.keep_replaced(&file_name).map(|_| ()))
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_keep_copy(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_keep_copy<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     draft: String,
     dest: String,
 ) -> Result<(), String> {
-    files.keep_copy(Path::new(&draft), Path::new(&dest))
+    on_files(app, move |files| {
+        files.keep_copy(Path::new(&draft), Path::new(&dest))
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_drop_copy(files: State<'_, OpenFiles>, draft: String) -> Result<(), String> {
-    files.drop_copy(Path::new(&draft))
+pub async fn sbd_drop_copy<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    draft: String,
+) -> Result<(), String> {
+    on_files(app, move |files| files.drop_copy(Path::new(&draft)))
+        .await
+        .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_close(files: State<'_, OpenFiles>, handle: u32) -> Result<(), String> {
-    files.close(handle)
+pub async fn sbd_close<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<(), String> {
+    on_files(app, move |files| files.close(handle))
+        .await
+        .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_tx(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_tx<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     statements: Vec<Statement>,
 ) -> Result<Vec<usize>, String> {
-    files.with(handle, |file| file.tx(&statements))
+    on_files(app, move |files| {
+        files.with(handle, |file| file.tx(&statements))
+    })
+    .await
+    .map_err(text)?
 }
 
 /// One transaction whose parameters can include bytes (images, thumbnails), sent raw rather than as JSON.
@@ -2463,15 +2781,19 @@ pub async fn sbd_tx(
 /// `{ "handle": 3, "statements": [{ "sql": "…", "params": [1, "a", { "$blob": [0, 51234] }] }] }`, where
 /// `[offset, length]` locate a blob after the header.
 #[tauri::command]
-pub async fn sbd_tx_raw(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_tx_raw<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Vec<usize>, String> {
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("Expected the transaction as raw bytes.".into());
     };
     let (handle, statements) = parse_raw_tx(body)?;
-    files.with(handle, |file| file.tx_values(&statements))
+    on_files(app, move |files| {
+        files.with(handle, |file| file.tx_values(&statements))
+    })
+    .await
+    .map_err(text)?
 }
 
 /// Import project data's rows (src/core/storage/projectJson.ts, 6.27b): the same body as `sbd_tx_raw`, written
@@ -2479,15 +2801,19 @@ pub async fn sbd_tx_raw(
 /// is their name. The page sends only that import's rows this way (tauriDriver.ts, `imported`); every other write goes
 /// through `sbd_tx` or `sbd_tx_raw` and keeps the door.
 #[tauri::command]
-pub async fn sbd_import_tx_raw(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_import_tx_raw<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Vec<usize>, String> {
     let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
         return Err("Expected the transaction as raw bytes.".into());
     };
     let (handle, statements) = parse_raw_tx(body)?;
-    files.with(handle, |file| file.import_tx_values(&statements))
+    on_files(app, move |files| {
+        files.with(handle, |file| file.import_tx_values(&statements))
+    })
+    .await
+    .map_err(text)?
 }
 
 #[derive(Deserialize)]
@@ -2538,24 +2864,32 @@ fn parse_raw_tx(body: &[u8]) -> Result<(u32, Vec<Bound>), String> {
 /// An image or thumbnail's bytes, raw (an ArrayBuffer on the page). Empty when there's no such row, which the page
 /// reads as "not in this project".
 #[tauri::command]
-pub async fn sbd_read_blob(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_read_blob<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     sql: String,
     params: Vec<Json>,
 ) -> Result<tauri::ipc::Response, String> {
-    let bytes = files.with(handle, |file| file.read_blob(&sql, &params))?;
+    let bytes = on_files(app, move |files| {
+        files.with(handle, |file| file.read_blob(&sql, &params))
+    })
+    .await
+    .map_err(text)??;
     Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
 }
 
 #[tauri::command]
-pub async fn sbd_query(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_query<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     sql: String,
     params: Vec<Json>,
 ) -> Result<Vec<Row>, String> {
-    files.with(handle, |file| file.query(&sql, &params))
+    on_files(app, move |files| {
+        files.with(handle, |file| file.query(&sql, &params))
+    })
+    .await
+    .map_err(text)?
 }
 
 /// Makes a backup of an open project. A clone is done at once. A full copy takes this file's lock (never the other open
@@ -2599,10 +2933,9 @@ pub async fn sbd_backup<R: tauri::Runtime>(
     kind: BackupKind,
     file_name: String,
 ) -> Result<(), String> {
-    use tauri::Manager;
     // On a thread of its own, since a full copy sleeps between steps.
-    tauri::async_runtime::spawn_blocking(move || {
-        back_up(&app.state::<OpenFiles>(), handle, kind, &file_name, true).map(|_| ())
+    on_files(app, move |files| {
+        back_up(files, handle, kind, &file_name, true).map(|_| ())
     })
     .await
     .map_err(text)?
@@ -2615,29 +2948,32 @@ pub async fn sbd_compact<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     handle: u32,
 ) -> Result<(), String> {
-    use tauri::Manager;
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<OpenFiles>().with(handle, |file| file.compact())
-    })
-    .await
-    .map_err(text)?
+    on_files(app, move |files| files.with(handle, |file| file.compact()))
+        .await
+        .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_backups(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_backups<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
 ) -> Result<Vec<BackupFile>, String> {
-    files.with(handle, |file| file.backups())
+    on_files(app, move |files| files.with(handle, |file| file.backups()))
+        .await
+        .map_err(text)?
 }
 
 #[tauri::command]
-pub async fn sbd_delete_backup(
-    files: State<'_, OpenFiles>,
+pub async fn sbd_delete_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     file_name: String,
 ) -> Result<(), String> {
-    files.with(handle, |file| file.delete_backup(&file_name))
+    on_files(app, move |files| {
+        files.with(handle, |file| file.delete_backup(&file_name))
+    })
+    .await
+    .map_err(text)?
 }
 
 #[cfg(test)]
@@ -5409,6 +5745,8 @@ mod tests {
     fn quitting_with_a_copy_step_held_never_waits_for_it() {
         let dir = temp_dir("quit-held");
         let files = OpenFiles::default();
+        // Quit waits for a held step up to its limit, never past it: a limit well under WAIT here.
+        files.quit_within(SHORT_QUIT);
         let held = files.add(new_file(&dir, "Bey.sbd")).unwrap();
         files.add(new_file(&dir, "Harbor Lights.sbd")).unwrap();
         let (entered, open) = hold_steps(&files, held);
@@ -5565,6 +5903,453 @@ mod tests {
                 == file_key(Path::new("q:\\shoots\\bey county.sbd")),
             cfg!(windows)
         );
+    }
+
+    /// Quit's limit in the tests that hold a file past it: well under WAIT.
+    const SHORT_QUIT: Duration = Duration::from_millis(300);
+
+    /// Holds `resolve` for exactly `path` (by its text) at a gate, as a share that stalls holds `canonicalize`, until
+    /// the returned sender drops. The flag says whether it was ever asked.
+    fn hold_canonicalize(path: &Path) -> (impl Drop, std::sync::mpsc::Sender<()>, Arc<AtomicBool>) {
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        let opened = Mutex::new(opened);
+        let asked = Arc::new(AtomicBool::new(false));
+        let (gated, seen) = (path.as_os_str().to_owned(), Arc::clone(&asked));
+        let hook = before_canonicalize(move |at: &Path| {
+            if at.as_os_str() == gated {
+                seen.store(true, Ordering::SeqCst);
+                let _ = opened.lock().unwrap().recv_timeout(GATE);
+            }
+            false
+        });
+        (hook, open, asked)
+    }
+
+    #[test]
+    fn same_file_never_asks_the_system_about_an_open_files_path() {
+        let dir = temp_dir("same-open");
+        let a = new_file_path(&dir, "Bey County.sbd");
+        let b = new_file_path(&dir, "Harbor Lights.sbd");
+        let files = OpenFiles::default();
+        files.admit(SbdFile::open(&a).unwrap(), &studio()).unwrap();
+        // A sits on a share that has stopped answering.
+        let (_hook, open, asked) = hold_canonicalize(&a);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let (said, answer) = std::sync::mpsc::channel();
+            let (a, b) = (a.clone(), b.clone());
+            scope.spawn(move || {
+                let dotted = a.parent().unwrap().join(".").join("Bey County.sbd");
+                let _ = said.send((files.same_file(&a, &b), files.same_file(&a, &dotted)));
+            });
+            let answered = answer.recv_timeout(WAIT);
+            drop(open);
+            assert_eq!(
+                answered.expect("same_file waited on the open file's share"),
+                (Ok(false), Ok(true))
+            );
+        });
+        assert!(
+            !asked.load(Ordering::SeqCst),
+            "A's path was never asked about"
+        );
+    }
+
+    #[test]
+    fn same_file_never_asks_the_system_about_a_closing_files_path() {
+        let dir = temp_dir("same-closing");
+        let a = new_file_path(&dir, "Bey County.sbd");
+        let b = new_file_path(&dir, "Harbor Lights.sbd");
+        let files = OpenFiles::default();
+        let held = files.admit(SbdFile::open(&a).unwrap(), &studio()).unwrap();
+        let (entered, step_gate) = hold_steps(&files, held);
+        let (_hook, open, asked) = hold_canonicalize(&a);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey County 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            scope.spawn(move || files.close(held));
+            // Closing, its step still held: out of the map, still noted as closing.
+            wait_until_unlisted(files, held);
+            let (said, answer) = std::sync::mpsc::channel();
+            let (a, b) = (a.clone(), b.clone());
+            scope.spawn(move || {
+                let _ = said.send((files.same_file(&a, &b), files.same_file(&a, &a)));
+            });
+            let answered = answer.recv_timeout(WAIT);
+            drop(open);
+            drop(step_gate);
+            assert_eq!(
+                answered.expect("same_file waited on the closing file's share"),
+                (Ok(false), Ok(true))
+            );
+            let _ = backup.join().unwrap();
+        });
+        assert!(
+            !asked.load(Ordering::SeqCst),
+            "A's path was never asked about"
+        );
+        // Once its close has dropped it, it's no longer noted.
+        assert!(files.0.lock().unwrap().closing.is_empty());
+    }
+
+    #[test]
+    fn quitting_lets_a_write_in_flight_end_first() {
+        let dir = temp_dir("quit-write");
+        let path = new_file_path(&dir, "Bey.sbd");
+        let files = OpenFiles::default();
+        let handle = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let lock_file = lock::lock_path(&lock_place(&path)).unwrap();
+        assert!(lock_file.exists());
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        files
+            .with(handle, |file| {
+                file.mid_tx = Some(Box::new(move |_: &Path| {
+                    let _ = at_gate.send(());
+                    let _ = opened.recv_timeout(GATE);
+                }));
+                Ok(())
+            })
+            .unwrap();
+        let (noted, order) = std::sync::mpsc::channel();
+        let files = &files;
+        std::thread::scope(|scope| {
+            let note = noted.clone();
+            let write = scope.spawn(move || {
+                files.with(handle, |file| {
+                    let written =
+                        file.tx(&[statement("INSERT INTO shots VALUES ('4A', 35)", vec![])]);
+                    // Under the file's lock, so it's noted before quit can drop the file.
+                    let _ = note.send("write done");
+                    written
+                })
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the write reached its gate");
+            let note = noted.clone();
+            scope.spawn(move || {
+                files.close_all();
+                let _ = note.send("quit done");
+            });
+            wait_until_unlisted(files, handle);
+            drop(open);
+            let first = order.recv_timeout(WAIT);
+            let second = order.recv_timeout(WAIT);
+            assert_eq!((first, second), (Ok("write done"), Ok("quit done")));
+            assert_eq!(write.join().unwrap(), Ok(vec![1]));
+        });
+        assert!(!dir.join("Bey.sbd-journal").exists());
+        assert!(!lock_file.exists());
+        let reopened = SbdFile::open(&path).unwrap();
+        assert_eq!(
+            reopened.query("SELECT id FROM shots", &[]).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn quitting_lets_a_compaction_in_flight_end_first() {
+        let dir = temp_dir("quit-compact");
+        let path = file_with_free_space(&dir, 200);
+        let before = contents(&SbdFile::open(&path).unwrap());
+        let files = OpenFiles::default();
+        let handle = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let lock_file = lock::lock_path(&lock_place(&path)).unwrap();
+        assert!(lock_file.exists());
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        files
+            .with(handle, |file| {
+                let mut once = true;
+                file.mid_write = Some(Box::new(move |_: &Path| {
+                    if std::mem::take(&mut once) {
+                        let _ = at_gate.send(());
+                        let _ = opened.recv_timeout(GATE);
+                    }
+                }));
+                Ok(())
+            })
+            .unwrap();
+        let (noted, order) = std::sync::mpsc::channel();
+        let files = &files;
+        std::thread::scope(|scope| {
+            let note = noted.clone();
+            let compaction = scope.spawn(move || {
+                files.with(handle, |file| {
+                    let compacted = file.compact();
+                    let _ = note.send("compaction done");
+                    compacted
+                })
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the compaction reached its gate");
+            let note = noted.clone();
+            scope.spawn(move || {
+                files.close_all();
+                let _ = note.send("quit done");
+            });
+            wait_until_unlisted(files, handle);
+            drop(open);
+            let first = order.recv_timeout(WAIT);
+            let second = order.recv_timeout(WAIT);
+            assert_eq!((first, second), (Ok("compaction done"), Ok("quit done")));
+            assert_eq!(compaction.join().unwrap(), Ok(()));
+        });
+        assert!(!dir.join("Compact.sbd-journal").exists());
+        assert!(!lock_file.exists());
+        assert_eq!(contents(&SbdFile::open(&path).unwrap()), before);
+    }
+
+    #[test]
+    fn quitting_never_waits_past_its_limit() {
+        let dir = temp_dir("quit-limit");
+        let files = OpenFiles::default();
+        files.quit_within(SHORT_QUIT);
+        let held = files
+            .admit(
+                SbdFile::open(&new_file_path(&dir, "Bey.sbd")).unwrap(),
+                &studio(),
+            )
+            .unwrap();
+        let other = new_file_path(&dir, "Harbor Lights.sbd");
+        files
+            .admit(SbdFile::open(&other).unwrap(), &studio())
+            .unwrap();
+        let other_lock = lock::lock_path(&lock_place(&other)).unwrap();
+        assert!(other_lock.exists());
+        let (entered, open) = hold_steps(&files, held);
+        let files = &files;
+        std::thread::scope(|scope| {
+            let backup = scope.spawn(move || {
+                back_up(
+                    files,
+                    held,
+                    BackupKind::Scheduled,
+                    "Bey 2026-11-03 09-00.sbd",
+                    false,
+                )
+            });
+            entered
+                .recv_timeout(WAIT)
+                .expect("the step reached the gate");
+            let (said, quit) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                files.close_all();
+                let _ = said.send(());
+            });
+            let quit = quit.recv_timeout(WAIT);
+            // Read before the gate opens: the other file closed while this one's step was still held.
+            let other_closed = !other_lock.exists();
+            drop(open);
+            quit.expect("close_all waited past its limit for the held step");
+            assert!(other_closed, "the other project's lock file is gone");
+            match backup.join().unwrap() {
+                Ok(cloned) => assert!(!cloned),
+                Err(error) => assert_eq!(error, "That project isn't open."),
+            }
+        });
+    }
+
+    #[test]
+    fn a_backup_takes_no_further_step_once_the_app_is_quitting() {
+        let dir = temp_dir("quit-stops-copy");
+        let mut file = large_file(&dir, "Bey.sbd", 2);
+        assert!(file
+            .start_backup(BackupKind::Scheduled, "Bey 2026-11-03 09-00.sbd", false)
+            .unwrap()
+            .is_none());
+        let partial = file.copying_path().unwrap();
+        assert!(partial.exists());
+        file.stopping.store(true, Ordering::SeqCst);
+        assert_eq!(
+            file.step_backup().err().unwrap(),
+            "That project isn't open."
+        );
+        // The unfinished copy is dropped, and with it its file.
+        assert!(file.copying.is_none());
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn quitting_never_waits_for_a_close_that_stalls() {
+        let dir = temp_dir("quit-drop");
+        let files = OpenFiles::default();
+        files.quit_within(SHORT_QUIT);
+        let stalled = new_file_path(&dir, "Bey.sbd");
+        let held = files
+            .admit(SbdFile::open(&stalled).unwrap(), &studio())
+            .unwrap();
+        let other = new_file_path(&dir, "Harbor Lights.sbd");
+        files
+            .admit(SbdFile::open(&other).unwrap(), &studio())
+            .unwrap();
+        let other_lock = lock::lock_path(&lock_place(&other)).unwrap();
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        files
+            .with(held, |file| {
+                file.on_drop = Some(OnDrop(
+                    Box::new(move |_: &Path| {
+                        let _ = at_gate.send(());
+                        let _ = opened.recv_timeout(GATE);
+                    }),
+                    stalled.clone(),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let (said, quit) = std::sync::mpsc::channel();
+        let files = &files;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                files.close_all();
+                let _ = said.send(());
+            });
+            let quit = quit.recv_timeout(WAIT);
+            let other_closed = !other_lock.exists();
+            let reached = entered.recv_timeout(WAIT);
+            drop(open);
+            quit.expect("close_all waited past its limit for a close that stalls");
+            reached.expect("the stalled file's close was reached");
+            assert!(other_closed, "the other project's lock file is gone");
+        });
+    }
+
+    #[test]
+    fn writes_the_lock_file_under_the_files_own_name_when_its_path_cant_be_resolved() {
+        let dir = temp_dir("lock-name");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let gated = path.as_os_str().to_owned();
+        // The system can't resolve it (a share that won't answer): the key is the path as written, lowercased on
+        // Windows for comparing, and the lock file still carries the file's own name.
+        let _hook = before_canonicalize(move |at: &Path| at.as_os_str() == gated);
+        let files = OpenFiles::default();
+        let handle = files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let locks = || -> Vec<String> {
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| name.ends_with(".lock"))
+                .collect()
+        };
+        assert_eq!(locks(), vec![".Bey County.sbd.lock".to_string()]);
+        files.close(handle).unwrap();
+        assert!(locks().is_empty());
+    }
+
+    /// On a Mac (and on Linux, where the new case is simply another name) the file keeps its identity under its new name.
+    #[test]
+    fn a_name_whose_case_changed_while_open_is_still_the_open_file() {
+        let dir = temp_dir("case-rename");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let files = OpenFiles::default();
+        files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        let renamed = dir.join("BEY COUNTY.sbd");
+        // Windows refuses to rename a file SQLite has open (it shares no delete), so there the case can't change
+        // under an open project at all, and two spellings of one name already meet in one resolved key.
+        if cfg!(windows) {
+            assert!(fs::rename(&path, &renamed).is_err());
+            return;
+        }
+        fs::rename(&path, &renamed).unwrap();
+        assert_eq!(
+            files
+                .admit(SbdFile::open(&renamed).unwrap(), &studio())
+                .err()
+                .unwrap(),
+            ALREADY_OPEN
+        );
+        assert_eq!(files.0.lock().unwrap().open.len(), 1);
+    }
+
+    #[test]
+    fn a_hard_link_to_an_open_file_is_the_open_file() {
+        let dir = temp_dir("hard-link");
+        let path = new_file_path(&dir, "Bey County.sbd");
+        let link = dir.join("Bey County linked.sbd");
+        fs::hard_link(&path, &link).unwrap();
+        let files = OpenFiles::default();
+        files
+            .admit(SbdFile::open(&path).unwrap(), &studio())
+            .unwrap();
+        assert_ne!(file_key(&link), file_key(&path));
+        assert_eq!(
+            files
+                .admit(SbdFile::open(&link).unwrap(), &studio())
+                .err()
+                .unwrap(),
+            ALREADY_OPEN
+        );
+        assert_eq!(files.0.lock().unwrap().open.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_create_removes_the_empty_file_it_made() {
+        let dir = temp_dir("create-refused");
+        let path = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        files.create_admitted(&path, &studio()).unwrap();
+        // Deleted while open: the open handle still has it, under the same key a new file there gets.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            files.create_admitted(&path, &studio()).err().unwrap(),
+            ALREADY_OPEN
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_compaction_refused_because_the_file_moved_poisons_the_handle() {
+        let dir = temp_dir("compact-moved");
+        let path = file_with_free_space(&dir, 50);
+        let files = OpenFiles::default();
+        let handle = files.add(SbdFile::open(&path).unwrap()).unwrap();
+        // SQLite's own refusal of a file renamed over, at the compaction's BEGIN IMMEDIATE.
+        files
+            .with(handle, |file| {
+                file.begin_moved = true;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            files.with(handle, |file| file.compact()).err().unwrap(),
+            CHANGED_ON_DISK
+        );
+        assert!(files
+            .with(handle, |file| Ok(file.gave_way.load(Ordering::SeqCst)))
+            .unwrap());
+        // So every write after refuses too, and the path gives way to the reopen.
+        assert_eq!(
+            files
+                .with(handle, |file| file
+                    .tx(&[statement("DELETE FROM ops", vec![])]))
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        assert!(files.add(SbdFile::open(&path).unwrap()).is_ok());
     }
 
     /// A new project file with the test table, closed, at `dir/name`.

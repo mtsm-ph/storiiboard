@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ProjectFile, SqlDriver } from '../core/storage/driver';
 import { nodeDriver } from '../core/storage/nodeDriver';
@@ -60,7 +61,8 @@ describe('the same file by another spelling', () => {
     const { driver, sameFile } = aliasDriver(pilot, folder.path('PILOT.SBD'));
     await openProjectFile(pilot, { store, driver });
     await openProjectFile(bey, { store, driver });
-    expect(sameFile).toHaveBeenCalledWith(pilot, bey);
+    // Round 2 (file-locks-2.md item 1): names that differ are never asked about, so a stalled share is never touched.
+    expect(sameFile).not.toHaveBeenCalled();
     expect(store.getState().project?.file.path).toBe(bey);
   });
 
@@ -106,6 +108,78 @@ describe('the same file by another spelling', () => {
     release();
     await closing;
     await again.close();
+  });
+});
+
+describe('a project on a share that has stopped answering', () => {
+  /** nodeDriver whose `same_file` never answers, as one waiting on a stalled share would. */
+  function stalledDriver(): { driver: SqlDriver; sameFile: SameFile } {
+    const sameFile: SameFile = vi.fn(() => new Promise<boolean>(() => undefined));
+    return { driver: { ...nodeDriver, sameFile }, sameFile };
+  }
+
+  it('is never asked about when another file opens: the names differ', async () => {
+    const pilot = folder.path('Pilot.sbd');
+    const bey = folder.path('Bey County.sbd');
+    await (await createProject(pilot, { driver: nodeDriver, backups: false })).close();
+    await (await createProject(bey, { driver: nodeDriver, backups: false })).close();
+    const { driver, sameFile } = stalledDriver();
+    await openProjectFile(pilot, { store, driver });
+    await expect(openProjectFile(bey, { store, driver })).resolves.toBe(true);
+    expect(sameFile).not.toHaveBeenCalled();
+    expect(store.getState().project?.file.path).toBe(bey);
+  });
+
+  it('holds up an open of a file of the same name for no longer than the close wait, asking included', async () => {
+    mkdirSync(folder.path('Scouting'));
+    const held = folder.path('Scouting', 'Bey County.sbd');
+    const opening = folder.path('Bey County.sbd');
+    await (await createProject(opening, { driver: nodeDriver, backups: false })).close();
+    let release: () => void = () => undefined;
+    const holding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = await createProject(held, {
+      driver: {
+        ...nodeDriver,
+        create: async (path) => {
+          const file = await nodeDriver.create(path);
+          return {
+            ...file,
+            close: async () => {
+              await holding;
+              await file.close();
+            },
+          };
+        },
+      },
+      backups: false,
+    });
+    const closing = first.close();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { driver, sameFile } = stalledDriver();
+      const stillClosing = vi.fn();
+      let opened = false;
+      // A limit under the ask's own (SAME_FILE_WAIT_MS): the open goes on at the close wait's end, the ask unanswered.
+      const again = openProject(opening, { driver, backups: false, closeWaitMs: 500, onStillClosing: stillClosing });
+      void again.then(() => {
+        opened = true;
+      });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(opened).toBe(false);
+      expect(sameFile).toHaveBeenCalledWith(held, opening);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      const project = await again;
+      // Not known to be this file, so nothing is said to be still closing.
+      expect(stillClosing).not.toHaveBeenCalled();
+      await project.close();
+    } finally {
+      vi.useRealTimers();
+      release();
+      await closing;
+    }
   });
 });
 

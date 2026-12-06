@@ -23,10 +23,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value as Json;
-use tauri::{ipc::Response, AppHandle, Manager, Runtime, State};
+use tauri::{ipc::Response, AppHandle, Manager, Runtime};
 
 use crate::pictures::Offered;
-use crate::sbd::OpenFiles;
+use crate::sbd::{on_files, OpenFiles};
 
 /// The largest change file read: the page's own limit (changeFile.ts, MAX_CHANGE_FILE_BYTES).
 pub(crate) const MAX_CHANGE_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -590,22 +590,25 @@ pub async fn changes_read<R: Runtime>(app: AppHandle<R>, path: String) -> Result
 
 /// The open project's suggestions folder, listed.
 #[tauri::command]
-pub async fn changes_folder(files: State<'_, OpenFiles>, handle: u32) -> Result<Listing, String> {
-    let (project, project_id) = project_of(&files, handle)?;
-    tauri::async_runtime::spawn_blocking(move || listing(&project, &project_id))
-        .await
-        .map_err(|_| FOLDER_UNREADABLE.to_owned())?
+pub async fn changes_folder<R: Runtime>(app: AppHandle<R>, handle: u32) -> Result<Listing, String> {
+    // The project's lock and its folder, both off the async runtime (sbd.rs, `on_files`).
+    on_files(app, move |files| {
+        let (project, project_id) = project_of(files, handle)?;
+        listing(&project, &project_id)
+    })
+    .await
+    .map_err(|_| FOLDER_UNREADABLE.to_owned())?
 }
 
 /// One file of the open project's suggestions folder, by its name.
 #[tauri::command]
-pub async fn changes_folder_read(
-    files: State<'_, OpenFiles>,
+pub async fn changes_folder_read<R: Runtime>(
+    app: AppHandle<R>,
     handle: u32,
     name: String,
 ) -> Result<Response, String> {
-    let (project, project_id) = project_of(&files, handle)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    on_files(app, move |files| {
+        let (project, project_id) = project_of(files, handle)?;
         read_from_folder(&project, &project_id, &name).map(Response::new)
     })
     .await
@@ -614,15 +617,17 @@ pub async fn changes_folder_read(
 
 /// A renamed project's folder renamed to match, after the person said Rename.
 #[tauri::command]
-pub async fn changes_folder_rename(
-    files: State<'_, OpenFiles>,
+pub async fn changes_folder_rename<R: Runtime>(
+    app: AppHandle<R>,
     handle: u32,
     from: String,
 ) -> Result<(), String> {
-    let (project, project_id) = project_of(&files, handle)?;
-    tauri::async_runtime::spawn_blocking(move || rename_folder(&project, &project_id, &from))
-        .await
-        .map_err(|_| RENAME_REFUSED.to_owned())?
+    on_files(app, move |files| {
+        let (project, project_id) = project_of(files, handle)?;
+        rename_folder(&project, &project_id, &from)
+    })
+    .await
+    .map_err(|_| RENAME_REFUSED.to_owned())?
 }
 
 #[cfg(test)]

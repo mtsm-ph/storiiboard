@@ -166,7 +166,8 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
 
 /**
  * Waits for the file's last close, by whichever spelling of its path it was opened, if one is running, for at most
- * `limitMs`; past it, says so and goes on.
+ * `limitMs`; past it, says so and goes on. Asking which closing file is this one runs inside the same limit, so the
+ * whole wait has one end, whatever a share that stalls does to the asking.
  */
 async function closed(
   driver: SqlDriver,
@@ -174,12 +175,17 @@ async function closed(
   limitMs: number,
   onStillClosing: (() => void) | undefined,
 ): Promise<void> {
-  const lasts: Promise<void>[] = [];
-  for (const [closingPath, settled] of [...closing]) {
-    if (await isSameFile(driver, closingPath, path)) lasts.push(settled);
-  }
-  if (lasts.length === 0) return;
-  const last = Promise.all(lasts);
+  const closingNow = [...closing];
+  if (closingNow.length === 0) return;
+  // Set once a closing file is known to be this one: only then is there a close to say is still running.
+  const asked = { found: false };
+  const last = Promise.all(
+    closingNow.map(async ([closingPath, settled]) => {
+      if (!(await isSameFile(driver, closingPath, path))) return;
+      asked.found = true;
+      await settled;
+    }),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = await Promise.race([
     last.then(() => false),
@@ -190,7 +196,7 @@ async function closed(
     }),
   ]);
   clearTimeout(timer);
-  if (!timedOut) return;
+  if (!timedOut || !asked.found) return;
   try {
     onStillClosing?.();
   } catch {
