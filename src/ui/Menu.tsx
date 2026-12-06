@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { cx } from './cx';
 import { useScrollLane } from './scrollLane';
 import { keepBrowserMenuOut } from './menuKey';
@@ -18,12 +18,19 @@ interface MenuProps {
   /** Added to the menu's own box (the button's and the panel's), so a row can let it shrink (min-w-0). */
   className?: string;
   panelClassName?: string;
+  /**
+   * Placed in window coordinates under the button, for a menu inside a box that clips (a tile's title bar): anything
+   * that moves the button (a scroll, a resize) closes it, as a colour panel's does.
+   */
+  floating?: boolean;
   /** The commands. `close` shuts the panel and returns focus to the button; call it from event handlers. */
   children: (close: () => void) => ReactNode;
 }
 
-export function Menu({ label, align = 'left', buttonClassName, buttonTitle, className, panelClassName, children }: MenuProps) {
+export function Menu({ label, align = 'left', buttonClassName, buttonTitle, className, panelClassName, floating = false, children }: MenuProps) {
   const [open, setOpen] = useState(false);
+  // Where a floating panel sits, worked out from the button as it opens.
+  const [place, setPlace] = useState<CSSProperties | undefined>(undefined);
   const panelId = useId();
   const triggerId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -36,7 +43,9 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
     if (!open) return;
     // Focus the first command that works; failing that the first still to come, which reads out its phase.
     const panel = rootRef.current?.querySelector<HTMLElement>(`#${CSS.escape(panelId)}`);
+    // A panel can name where focus starts (the choice in force, in a list of choices).
     (
+      panel?.querySelector<HTMLElement>('[data-menu-start]') ??
       panel?.querySelector<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])') ??
       panel?.querySelector<HTMLElement>('button:not(:disabled)') ??
       panel
@@ -55,17 +64,27 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
     const onFocusIn = (event: FocusEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
+    // A floating panel stays where its button was, so anything that moves the button closes it.
+    const onMoved = () => {
+      setOpen(false);
+    };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focusin', onFocusIn);
+    if (floating) {
+      window.addEventListener('scroll', onMoved, true);
+      window.addEventListener('resize', onMoved);
+    }
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('scroll', onMoved, true);
+      window.removeEventListener('resize', onMoved);
     };
     // focusTrigger only reads triggerId, which never changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, panelId]);
+  }, [open, panelId, floating]);
 
   const close = () => {
     setOpen(false);
@@ -80,7 +99,15 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
         title={buttonTitle}
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => {
+        onClick={(event) => {
+          if (floating) {
+            const box = event.currentTarget.getBoundingClientRect();
+            setPlace(
+              align === 'right'
+                ? { position: 'fixed', top: box.bottom, right: Math.max(0, window.innerWidth - box.right) }
+                : { position: 'fixed', top: box.bottom, left: Math.max(0, box.left) },
+            );
+          }
           setOpen((value) => !value);
         }}
         className={buttonClassName}
@@ -95,6 +122,7 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
           tabIndex={-1}
           // The menu key on a focused command opens no browser menu over the app's.
           onContextMenu={keepBrowserMenuOut}
+          style={floating ? place : undefined}
           className={cx(
             // Never past the status bar: a long list (Open tile) scrolls rather than covering its controls.
             'absolute top-full z-50 max-h-[calc(100dvh_-_var(--sb-topbar)_-_var(--sb-statusbar)_-_8px)] w-64 overflow-y-auto',

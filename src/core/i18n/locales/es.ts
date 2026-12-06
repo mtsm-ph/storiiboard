@@ -322,6 +322,18 @@ export const es: Messages = {
   'tile.restore': 'Restaurar {title}',
   'tile.maximize': 'Maximizar {title}',
   'tile.close': 'Cerrar {title}',
+  'tile.accent.button': 'Color de {title}',
+  'tile.accent.automatic': 'Automático',
+  'tile.accent.automaticWith': 'Automático ({color})',
+  'tile.accent.orange': 'Naranja',
+  'tile.accent.red': 'Rojo',
+  'tile.accent.pink': 'Rosa',
+  'tile.accent.purple': 'Morado',
+  'tile.accent.blue': 'Azul',
+  'tile.accent.cyan': 'Cian',
+  'tile.accent.green': 'Verde',
+  'tile.accent.yellow': 'Amarillo',
+  'tile.accent.white': 'Blanco',
   // src/app/shell/docking/LayoutMenu.tsx
   'layoutMenu.layout': 'Disposición',
   // src/app/shell/docking/Splitter.tsx

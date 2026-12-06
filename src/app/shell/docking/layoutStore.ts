@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import { ALL_WORKSPACES, isCustomWorkspaceId, TILES, workspaceById, type WorkspaceId } from '../workspaces';
 import { loadSettings, saveSettings } from '../../../core/storage/settings';
+import { tileAccentsOf, type TileAccentChoice, type TileAccentId } from '../../../ui/theme/tileAccent';
 import {
   dropTile,
   findStack,
@@ -33,6 +34,12 @@ export const LAYOUTS_KEY = 'storiiboard.layouts.2';
 export interface WorkspaceLayouts {
   current: Layout;
   saved: Layout;
+  /**
+   * Each tile's own colour (src/ui/theme/tileAccent.ts) by tile id, beside the layout rather than in it: a colour is no
+   * layout change to undo or save, and a preset (which carries layouts) never carries it. Absent (or a tile not in it)
+   * is Automatic.
+   */
+  accents?: Readonly<Record<TileId, TileAccentId>>;
 }
 
 interface LayoutChange {
@@ -53,8 +60,10 @@ export interface LayoutState {
   save: (workspace: WorkspaceId) => void;
   resetToSaved: (workspace: WorkspaceId) => void;
   resetToDefault: (workspace: WorkspaceId) => void;
-  /** A new workspace of the person's own (3.6d), current and saved both `layout`. */
-  add: (workspace: WorkspaceId, layout: Layout) => void;
+  /** A new workspace of the person's own (3.6d), current and saved both `layout`, its tiles' colours `accents`. */
+  add: (workspace: WorkspaceId, layout: Layout, accents?: WorkspaceLayouts['accents']) => void;
+  /** A tile's own colour in a workspace, null for Automatic: kept on this computer at once, never a layout undo step. */
+  setAccent: (workspace: WorkspaceId, tile: TileId, choice: TileAccentChoice) => void;
   /** A deleted one's layouts and its layout undo steps go with it. */
   remove: (workspace: WorkspaceId) => void;
   /** A workspace's layouts set whole, current and saved (saved = current when not given), its layout undo steps cleared: a settings preset applied (6.5.8). */
@@ -223,6 +232,12 @@ function withAdded(saved: Layout, added: (typeof TILES_ADDED)[number]): Layout {
   return next;
 }
 
+/** The tiles' colours as an entry keeps them: only when there is one, so an entry without any reads as it always has. */
+function accentsEntry(value: unknown): Pick<WorkspaceLayouts, 'accents'> {
+  const accents = tileAccentsOf(value);
+  return Object.keys(accents).length > 0 ? { accents } : {};
+}
+
 function load(storage: Storage | undefined, settings: Storage | undefined): Partial<Record<WorkspaceId, WorkspaceLayouts>> {
   let saved: Record<string, unknown> = {};
   try {
@@ -234,7 +249,7 @@ function load(storage: Storage | undefined, settings: Storage | undefined): Part
   const offered = loadSettings(settings).tilesOffered;
   const due = TILES_ADDED.filter((added) => !offered.includes(offeredKey(added)));
   const entries = ALL_WORKSPACES.map((workspace) => {
-    const entry = saved[workspace.id] as Partial<Record<'current' | 'saved', unknown>> | undefined;
+    const entry = saved[workspace.id] as Partial<Record<'current' | 'saved' | 'accents', unknown>> | undefined;
     // An earlier default kept only because another workspace was written is the default of today (PREVIOUS_DEFAULTS).
     const keptSaved = usable(entry?.saved);
     const keptCurrent = usable(entry?.current);
@@ -247,15 +262,15 @@ function load(storage: Storage | undefined, settings: Storage | undefined): Part
       if (fromSaved) savedLayout = withAdded(savedLayout, added);
       current = fromCurrent ? withAdded(current, added) : savedLayout;
     }
-    return [workspace.id, { current, saved: savedLayout }] as const;
+    return [workspace.id, { current, saved: savedLayout, ...accentsEntry(entry?.accents) }] as const;
   });
   // The person's own workspaces: their layouts as saved, else the layout each was made from.
   const own = loadSettings().customWorkspaces.flatMap((custom) => {
     const made = usable(custom.layout);
     if (!isCustomWorkspaceId(custom.id) || !made) return [];
-    const entry = saved[custom.id] as Partial<Record<'current' | 'saved', unknown>> | undefined;
+    const entry = saved[custom.id] as Partial<Record<'current' | 'saved' | 'accents', unknown>> | undefined;
     const savedLayout = usable(entry?.saved) ?? made;
-    return [[custom.id, { current: usable(entry?.current) ?? savedLayout, saved: savedLayout }] as const];
+    return [[custom.id, { current: usable(entry?.current) ?? savedLayout, saved: savedLayout, ...accentsEntry(entry?.accents) }] as const];
   });
   const layouts: Partial<Record<WorkspaceId, WorkspaceLayouts>> = Object.fromEntries([...entries, ...own]);
   if (due.length > 0) {
@@ -319,8 +334,7 @@ export function createLayoutStore(
       save: (workspace) => {
         const layouts = get().layouts;
         const entry = layoutsOf(layouts, workspace);
-        set({ layouts: { ...layouts, [workspace]: { ...entry, saved: entry.current } } });
-        persist();
+        set({ layouts: { ...layouts, [workspace]: { ...entry, saved: entry.current } } });        persist();
       },
       resetToSaved: (workspace) => {
         get().change(workspace, layoutsOf(get().layouts, workspace).saved);
@@ -328,8 +342,16 @@ export function createLayoutStore(
       resetToDefault: (workspace) => {
         get().change(workspace, workspaceById(workspace).defaultLayout());
       },
-      add: (workspace, layout) => {
-        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved: layout } } });
+      add: (workspace, layout, accents) => {
+        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved: layout, ...accentsEntry(accents) } } });
+        persist();
+      },
+      setAccent: (workspace, tile, choice) => {
+        const layouts = get().layouts;
+        const entry = layoutsOf(layouts, workspace);
+        const others = Object.fromEntries(Object.entries(entry.accents ?? {}).filter(([id]) => id !== tile));
+        const accents = choice === null ? others : { ...others, [tile]: choice };
+        set({ layouts: { ...layouts, [workspace]: { current: entry.current, saved: entry.saved, ...accentsEntry(accents) } } });
         persist();
       },
       remove: (workspace) => {
@@ -339,7 +361,9 @@ export function createLayoutStore(
         persist();
       },
       put: (workspace, layout, saved = layout) => {
-        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved } }, past: get().past.filter((c) => c.workspace !== workspace) });
+        // The tiles' colours stay: a preset carries layouts, never colours.
+        const accents = accentsEntry(get().layouts[workspace]?.accents);
+        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved, ...accents } }, past: get().past.filter((c) => c.workspace !== workspace) });
         persist();
       },
     };
