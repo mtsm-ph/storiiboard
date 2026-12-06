@@ -1310,13 +1310,14 @@ mod launch_check_step {
         )
     }
 
-    const PAGE_STEPS: [&str; 6] = [
+    const PAGE_STEPS: [&str; 7] = [
         "page",
         "policy-watch",
         "pdf-text",
-        "accents",
         "worker-policy",
         "no-violation",
+        "accents",
+        "no-violation-after",
     ];
 
     #[test]
@@ -1337,7 +1338,7 @@ mod launch_check_step {
     }
 
     #[test]
-    fn records_the_pages_six_steps_and_hands_the_pass_to_the_finisher() {
+    fn records_the_pages_seven_steps_and_hands_the_pass_to_the_finisher() {
         let h = Harness::new("launch-pass");
         let (lines, verdicts) = running(&h);
         let check = h.app.state::<LaunchCheck<MockRuntime>>();
@@ -1410,9 +1411,10 @@ mod launch_check_step {
                 "launch check: page ok (at 4.5 s)".to_owned(),
                 "launch check: policy-watch ok (at 6.0 s)".to_owned(),
                 "launch check: pdf-text ok (at 7.5 s)".to_owned(),
-                format!("launch check: accents ok ({note}) (at 9.0 s)"),
-                "launch check: worker-policy ok (at 10.5 s)".to_owned(),
-                "launch check: no-violation ok (at 12.0 s)".to_owned(),
+                "launch check: worker-policy ok (at 9.0 s)".to_owned(),
+                "launch check: no-violation ok (at 10.5 s)".to_owned(),
+                format!("launch check: accents ok ({note}) (at 12.0 s)"),
+                "launch check: no-violation-after ok (at 13.5 s)".to_owned(),
                 "launch check: passed".to_owned(),
             ]
         );
@@ -1441,7 +1443,7 @@ mod launch_check_step {
         );
         let failed = Verdict::Failed {
             step: "accents",
-            code: 16,
+            code: 18,
             why: "the worker gave no answer".to_owned(),
         };
         assert_eq!(*verdicts.lock().unwrap(), vec![failed]);

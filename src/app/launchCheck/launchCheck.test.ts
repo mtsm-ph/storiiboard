@@ -5,7 +5,7 @@ import type { PdfText } from '../../core/script/pdfLayout';
 import {
   BY_THE_PAGE,
   CANARY,
-  NO_CANVAS_READ,
+  CANT_BE_CHECKED,
   PAGE_STEPS,
   WORKER_POLICY,
   fileName,
@@ -14,6 +14,7 @@ import {
   type CheckDocument,
   type CheckWindow,
   type LaunchCheckDeps,
+  type PageStep,
   type ScriptAnswer,
   type Violation,
   type WorkerStart,
@@ -84,6 +85,15 @@ function fakes(change: (f: Fakes) => Partial<LaunchCheckDeps> = () => ({})): Fak
       },
       // The page reads the built-in picture fine: asked only after the accents step failed.
       accentsOnPage: () => Promise.resolve({ width: 16, height: 16, accents: 3 }),
+      // As askWorkerAlone does: a worker that can't be started is a null.
+      startAccentWorker: () => {
+        try {
+          new page.Worker(new URL(ACCENT_WORKER), { type: 'module' });
+        } catch {
+          return Promise.resolve(null);
+        }
+        return Promise.resolve(['#d02020']);
+      },
       getFile: (url) => {
         fetched.push(url);
         return Promise.resolve(goodScript());
@@ -169,7 +179,7 @@ function failedAt(step: string, why: string | RegExp): (reports: [string, boolea
 }
 
 describe('the launch check’s page steps (6.27l)', () => {
-  it('reports the six steps in order, each once, and puts window.Worker back', async () => {
+  it('reports the seven steps in order, each once, and puts window.Worker back', async () => {
     const f = fakes();
     await run(f);
     expect(f.reports).toEqual(allOk());
@@ -368,9 +378,15 @@ describe('the launch check’s page steps (6.27l)', () => {
           accentsOnPage: () => Promise.reject(atStage('The operation is insecure.', stage)),
         }));
         await run(f);
-        failedAt('accents', `${invalid} (worker: decode); on the page: ${stage} failed: The operation is insecure.`)(
-          f.reports,
-        );
+        if (stage === 'decode') {
+          failedAt('accents', `${invalid} (worker: decode); on the page: ${stage} failed: The operation is insecure.`)(
+            f.reports,
+          );
+          return;
+        }
+        // The page's own read is the verdict (Kevin, Dec 6): at canvas, draw or read, this machine can't be checked.
+        const note = `${CANT_BE_CHECKED} (worker: decode: ${invalid}; page: ${stage} failed: The operation is insecure.)`;
+        expect(f.reports).toEqual(PAGE_STEPS.map((step) => [step, true, step === 'accents' ? note : '']));
       });
     }
 
@@ -380,8 +396,9 @@ describe('the launch check’s page steps (6.27l)', () => {
         accentsOnPage: () => Promise.reject(atStage(invalid, 'read')),
       }));
       await run(f);
-      const why = `the accent worker failed or took over 15 s; on the page: read failed: ${invalid}`;
-      failedAt('accents', why)(f.reports);
+      // The page failing at read is the verdict (Kevin, Dec 6): can't be checked, the null's words kept in the note.
+      const note = `${CANT_BE_CHECKED} (worker: the accent worker failed or took over 15 s; page: read failed: ${invalid})`;
+      expect(f.reports).toEqual(PAGE_STEPS.map((step) => [step, true, step === 'accents' ? note : '']));
     });
 
     it('says when the page’s own failure has no stage, and when the page gives no answer in 10 s', async () => {
@@ -529,7 +546,7 @@ describe('the launch check’s page steps (6.27l)', () => {
     });
   });
 
-  describe('accents when this machine can’t read a canvas back (Kevin, Nov 20 night)', () => {
+  describe('accents when the page can’t read a canvas back: can’t be checked (Kevin, Dec 6)', () => {
     const invalid = 'The object is in an invalid state.';
     const insecure = 'The operation is insecure.';
     const atStage = (message: string, stage: string): Error => Object.assign(new Error(message), { stage });
@@ -562,6 +579,11 @@ describe('the launch check’s page steps (6.27l)', () => {
     /** The accents step's report for each combination: [ok, detail]. */
     function expected(worker: WorkerSays, page: Page): [boolean, string] {
       if (worker === 'ok') return [true, ''];
+      // The page's own read decides (Kevin, Dec 6): failing at canvas, draw or read, whatever the worker did.
+      if (canvasStages.includes(page)) {
+        const bare = worker === 'silent' ? 'the accent worker failed or took over 15 s' : `${worker}: ${invalid}`;
+        return [true, `${CANT_BE_CHECKED} (worker: ${bare}; page: ${page} failed: ${insecure})`];
+      }
       const onThePage = `on the page: ${pageWords(page)}`;
       if (worker === 'silent') return [false, `the accent worker failed or took over 15 s; ${onThePage}`];
       if (worker === 'decode') return [false, `${invalid} (worker: decode); on the page: ${pageWords(page)}`];
@@ -571,8 +593,7 @@ describe('the launch check’s page steps (6.27l)', () => {
           'the worker asked again: the same';
         return [true, note];
       }
-      if (page === 'decode') return [false, `${invalid} (worker: ${worker}); on the page: ${pageWords(page)}`];
-      return [true, `${NO_CANVAS_READ} (worker: ${worker}: ${invalid}; page: ${page} failed: ${insecure})`];
+      return [false, `${invalid} (worker: ${worker}); on the page: ${pageWords(page)}`];
     }
 
     for (const worker of workers) {
@@ -584,7 +605,7 @@ describe('the launch check’s page steps (6.27l)', () => {
             ? 'ok, no note'
             : detail.startsWith(BY_THE_PAGE)
               ? 'ok, by the page'
-              : 'ok, this machine can’t read a canvas back';
+              : 'ok, can’t be checked on this machine';
         it(`worker ${worker}, page ${page}: ${line}`, async () => {
           const f = fakes((g) => ({ accentsFromWorker: workerAnswer(g, worker), accentsOnPage: pageAnswer(page) }));
           await run(f);
@@ -613,37 +634,61 @@ describe('the launch check’s page steps (6.27l)', () => {
           }));
           await run(f);
           const note =
-            `this machine can't read a canvas back (worker: ${stage}: ${invalid}; ` +
+            `can't be checked on this machine (worker: ${stage}: ${invalid}; ` +
             `page: ${pageStage} failed: ${insecure})`;
           expect(f.reports).toEqual(PAGE_STEPS.map((step) => [step, true, step === 'accents' ? note : '']));
-          expect(note.startsWith(NO_CANVAS_READ)).toBe(true);
+          expect(note.startsWith(CANT_BE_CHECKED)).toBe(true);
           // No second ask: that is for a pass by the page alone.
           expect(asked).toHaveLength(1);
           expect(onPage).toHaveLength(1);
           for (const picture of [...asked, ...onPage]) expect(picture).toBe(f.deps.picture);
-          // worker-policy and no-violation ran as they do today.
+          // worker-policy and the first no-violation ran before accents, each script fetched once.
           expect(f.fetched).toHaveLength(2);
         });
       }
     }
 
-    it('fails when the worker gives no answer in 20 s, though the page fails at read', async () => {
+    it('can’t be checked when the worker gives no answer in 20 s and the page fails at read', async () => {
       const f = fakes(() => ({
         accentsFromWorker: () => never<string[] | null>(),
         accentsOnPage: () => Promise.reject(atStage(insecure, 'read')),
       }));
       await run(f);
-      failedAt('accents', `no answer from the accent worker in 20 s; on the page: read failed: ${insecure}`)(f.reports);
+      const note = `${CANT_BE_CHECKED} (worker: no answer from the accent worker in 20 s; page: read failed: ${insecure})`;
+      expect(f.reports).toEqual(PAGE_STEPS.map((step) => [step, true, step === 'accents' ? note : '']));
     });
 
-    it('fails when the worker gives an empty list, though the page fails at canvas', async () => {
+    it('can’t be checked when the worker gives an empty list and the page fails at canvas', async () => {
       const f = fakes(() => ({
         accentsFromWorker: () => Promise.resolve([]),
         accentsOnPage: () => Promise.reject(atStage(insecure, 'canvas')),
       }));
       await run(f);
-      const why = `the accent worker found no accent in the built-in picture; on the page: canvas failed: ${insecure}`;
-      failedAt('accents', why)(f.reports);
+      const note =
+        `${CANT_BE_CHECKED} (worker: the accent worker found no accent in the built-in picture; ` +
+        `page: canvas failed: ${insecure})`;
+      expect(f.reports).toEqual(PAGE_STEPS.map((step) => [step, true, step === 'accents' ? note : '']));
+    });
+
+    it('can’t be checked when the worker’s error has no stage and the page fails at draw', async () => {
+      const f = fakes(() => ({
+        accentsFromWorker: () => Promise.reject(new Error(invalid)),
+        accentsOnPage: () => Promise.reject(atStage(insecure, 'draw')),
+      }));
+      await run(f);
+      const note = `${CANT_BE_CHECKED} (worker: no stage: ${invalid}; page: draw failed: ${insecure})`;
+      expect(f.reports).toEqual(PAGE_STEPS.map((step) => [step, true, step === 'accents' ? note : '']));
+    });
+
+    it('still fails when the page fails at decode, or gives no answer, whatever the worker did', async () => {
+      for (const [answer, words] of [
+        [() => Promise.reject(atStage(insecure, 'decode')), `decode failed: ${insecure}`],
+        [() => never<{ width: number; height: number; accents: number }>(), 'no answer in 10 s'],
+      ] as const) {
+        const f = fakes(() => ({ accentsFromWorker: () => Promise.resolve(null), accentsOnPage: answer }));
+        await run(f);
+        failedAt('accents', `the accent worker failed or took over 15 s; on the page: ${words}`)(f.reports);
+      }
     });
   });
 
@@ -816,7 +861,7 @@ describe('the launch check’s page steps (6.27l)', () => {
       const f = fakes((g) => ({
         accentsFromWorker: () => {
           new g.window.Worker(new URL(ACCENT_WORKER));
-          // After the last worker step, while no-violation waits.
+          // After the last worker step, while no-violation-after waits (accents runs last since Dec 6).
           setTimeout(() => {
             g.violations.push({ directive: 'img-src', blocked: 'data', disposition: 'report' });
           }, 100);
@@ -824,7 +869,27 @@ describe('the launch check’s page steps (6.27l)', () => {
         },
       }));
       await run(f);
-      failedAt('no-violation', 'another violation: img-src refused data (report)')(f.reports);
+      failedAt('no-violation-after', 'another violation: img-src refused data (report)')(f.reports);
+    });
+
+    it('fails at the first reading on a violation before accents, and asks nothing of the accent worker', async () => {
+      const worker = vi.fn(() => Promise.resolve(['#d02020']));
+      const f = fakes((g) => ({
+        accentsFromWorker: worker,
+        getFile: () => {
+          g.violations.push({ directive: 'connect-src', blocked: 'https://example.org', disposition: 'enforce' });
+          return Promise.resolve(goodScript());
+        },
+      }));
+      await run(f);
+      failedAt('no-violation', 'another violation: connect-src refused https://example.org (enforce)')(f.reports);
+      expect(worker).not.toHaveBeenCalled();
+    });
+
+    it('the reading after accents passes with only the deliberate refusal seen', async () => {
+      const ok = fakes();
+      await run(ok);
+      expect(ok.reports.at(-1)).toEqual(['no-violation-after', true, '']);
     });
 
     it('fails on a violation already there when the page started', async () => {
@@ -834,6 +899,158 @@ describe('the launch check’s page steps (6.27l)', () => {
       // The one already there is never taken for the deliberate one: only entries after the canary's append are.
       failedAt('no-violation', 'another violation: script-src-elem refused inline (enforce)')(f.reports);
     });
+  });
+
+  describe('the order: everything needing no canvas first (Kevin, Dec 6)', () => {
+    it('reports every no-canvas step ok before the accent worker or the page is asked for accents', async () => {
+      const seenAtWorker: string[][] = [];
+      const f = fakes((g) => ({
+        accentsFromWorker: () => {
+          seenAtWorker.push(g.reports.map(([step, ok]) => `${step} ${String(ok)}`));
+          new g.window.Worker(new URL(ACCENT_WORKER), { type: 'module' });
+          return Promise.resolve(['#d02020']);
+        },
+      }));
+      await run(f);
+      expect(seenAtWorker).toEqual([
+        ['page true', 'policy-watch true', 'pdf-text true', 'worker-policy true', 'no-violation true'],
+      ]);
+      expect(f.reports).toEqual(allOk());
+    });
+
+    it('learns the accent worker’s address from the reader’s own start, with no worker started', async () => {
+      const constructed: string[] = [];
+      const probes: Blob[] = [];
+      const f = fakes((g) => {
+        // A Worker that notes each one really started.
+        g.window.Worker = class {
+          constructor(url: string | URL) {
+            constructed.push(String(url));
+          }
+          terminate(): void {}
+        } as unknown as WorkerStart;
+        g.originalWorker = g.window.Worker;
+        return {
+          window: g.window,
+          startAccentWorker: (picture) => {
+            probes.push(picture);
+            try {
+              new g.window.Worker(new URL(ACCENT_WORKER), { type: 'module' });
+            } catch {
+              return Promise.resolve(null);
+            }
+            return Promise.resolve(['#d02020']);
+          },
+        };
+      });
+      await run(f);
+      expect(f.reports).toEqual(allOk());
+      expect(probes).toEqual([f.deps.picture]);
+      // The PDF worker and the accents step's own worker started; the probe's never did.
+      expect(constructed).toEqual([PDF_WORKER, ACCENT_WORKER]);
+      expect(f.fetched).toEqual([`http://tauri.localhost${PDF_WORKER}`, ACCENT_WORKER]);
+      expect(f.window.Worker).toBe(f.originalWorker);
+    });
+
+    it('takes the address when the reader throws or never answers, within its 1 s, and puts window.Worker back', async () => {
+      for (const [after, waited] of [
+        ['throws', 0],
+        ['never answers', 1_000],
+      ] as const) {
+        const times: Record<string, number> = {};
+        const f = fakes((g) => ({
+          startAccentWorker: () => {
+            try {
+              new g.window.Worker(new URL(ACCENT_WORKER), { type: 'module' });
+            } catch (error) {
+              if (after === 'throws') throw error;
+            }
+            return never();
+          },
+          report: (step, ok, detail) => {
+            times[step] = Date.now();
+            g.reports.push([step, ok, detail]);
+            return Promise.resolve();
+          },
+        }));
+        await run(f);
+        expect(f.reports, after).toEqual(allOk());
+        expect(f.window.Worker).toBe(f.originalWorker);
+        // From pdf-text's report to worker-policy's: the probe's own second at most (the fetches answer at once).
+        expect((times['worker-policy'] ?? NaN) - (times['pdf-text'] ?? NaN), after).toBe(waited);
+      }
+    });
+
+    it('fails worker-policy when the reader starts no worker, and asks nothing of the accent worker', async () => {
+      const worker = vi.fn(() => Promise.resolve(['#d02020']));
+      const f = fakes(() => ({ startAccentWorker: () => Promise.resolve(null), accentsFromWorker: worker }));
+      await run(f);
+      failedAt('worker-policy', `1 worker scripts were started, not 2: ${PDF_NAME}`)(f.reports);
+      expect(worker).not.toHaveBeenCalled();
+      expect(f.window.Worker).toBe(f.originalWorker);
+    });
+
+    it('fails accents when its worker starts from a script worker-policy didn’t read', async () => {
+      const f = fakes((g) => ({
+        accentsFromWorker: () => {
+          new g.window.Worker('/assets/other-9999.js', { type: 'module' });
+          return Promise.resolve(['#d02020']);
+        },
+      }));
+      await run(f);
+      failedAt('accents', 'a worker started from other-9999.js, not a script worker-policy read')(f.reports);
+      expect(f.window.Worker).toBe(f.originalWorker);
+    });
+
+    // A failure at each step stops there: no later step is reported, and the accent worker is asked only from accents.
+    const failing: [PageStep, (g: Fakes) => Partial<LaunchCheckDeps>][] = [
+      ['page', () => ({ drawScreen: () => Promise.reject(new Error('x')) })],
+      ['policy-watch', (g) => appending(g, () => undefined)],
+      ['pdf-text', () => ({ readPdfText: () => Promise.reject(new Error('x')) })],
+      ['worker-policy', () => ({ getFile: () => Promise.resolve(scriptAnswer({})) })],
+      [
+        'no-violation',
+        (g) => ({
+          getFile: () => {
+            g.violations.push({ directive: 'img-src', blocked: 'data', disposition: 'enforce' });
+            return Promise.resolve(goodScript());
+          },
+        }),
+      ],
+      ['accents', () => ({ accentsFromWorker: () => Promise.resolve(null), accentsOnPage: () => never() })],
+      [
+        'no-violation-after',
+        (g) => ({
+          accentsFromWorker: () => {
+            g.violations.push({ directive: 'img-src', blocked: 'data', disposition: 'enforce' });
+            return Promise.resolve(['#d02020']);
+          },
+        }),
+      ],
+    ];
+    for (const [name, change] of failing) {
+      it(`stops at a failure of ${name}`, async () => {
+        const asked = vi.fn();
+        const f = fakes((g) => {
+          const changed = change(g);
+          const fromWorker = changed.accentsFromWorker ?? g.deps.accentsFromWorker;
+          return {
+            ...changed,
+            accentsFromWorker: (picture: Blob) => {
+              asked();
+              return fromWorker(picture);
+            },
+          };
+        });
+        await run(f);
+        const index = PAGE_STEPS.indexOf(name);
+        expect(f.reports.map(([step, ok]) => [step, ok])).toEqual(
+          PAGE_STEPS.slice(0, index + 1).map((step, i) => [step, i < index]),
+        );
+        expect(asked).toHaveBeenCalledTimes(index >= PAGE_STEPS.indexOf('accents') ? 1 : 0);
+        expect(f.window.Worker).toBe(f.originalWorker);
+      });
+    }
   });
 
   it('stops when a report fails', async () => {
@@ -863,7 +1080,7 @@ describe('what the check reads', () => {
     expect(WORKER_POLICY).toBe(policy);
   });
 
-  it('the page’s six steps are Rust’s list after window and loaded (src-tauri/src/launch_check.rs)', () => {
+  it('the page’s seven steps are Rust’s list after window and loaded (src-tauri/src/launch_check.rs)', () => {
     const rust = readFileSync(join(root, 'src-tauri/src/launch_check.rs'), 'utf8');
     const list = /pub\(crate\) const STEPS: \[&str; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1];
     expect(list, 'STEPS in launch_check.rs').toBeDefined();
@@ -889,10 +1106,12 @@ describe('what the check reads', () => {
     expect(script).toContain(`launch check: accents ok (${BY_THE_PAGE}`);
   });
 
-  it('scripts/launchCheck.sh looks for the same words a canvas that can’t be read back begins with (Nov 20)', () => {
+  it('scripts/launchCheck.sh looks for the same words a canvas that can’t be read back begins with (Dec 6)', () => {
     const script = readFileSync(join(root, 'scripts/launchCheck.sh'), 'utf8');
-    expect(NO_CANVAS_READ).toBe("this machine can't read a canvas back");
-    expect(script).toContain(`"^launch check: accents ok (${NO_CANVAS_READ}"`);
+    expect(CANT_BE_CHECKED).toBe("can't be checked on this machine");
+    expect(script).toContain(`"^launch check: accents ok (${CANT_BE_CHECKED}"`);
+    // The fixed line each report counts.
+    expect(script).toContain(`count_line="launch check: canvas: ${CANT_BE_CHECKED}"`);
   });
 
   it('names a file by its name alone', () => {
