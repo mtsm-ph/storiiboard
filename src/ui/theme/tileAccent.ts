@@ -1,7 +1,7 @@
 import type { MessageKey } from '../../core/i18n';
 import { deltaE, parseHex, rgbToLab } from './generator/color';
-import { FAMILIES, PAPER, type Family } from './generator/families';
-import { fitAccent } from './generator/generate';
+import { FAMILIES, PAPER, type Family, type Surfaces } from './generator/families';
+import { fitAccent, type ModeTokens } from './generator/generate';
 import type { ResolvedTheme } from './theme';
 
 // The tile accent (Kevin, Dec 6): a colour of each tile's own, a 3 px strip along the top of its title bar and its
@@ -59,23 +59,58 @@ export interface FittedTileAccent {
   contrast: string;
 }
 
-const fitted = new Map<string, FittedTileAccent>();
+const fitted = new Map<string, FittedTileAccent | null>();
 
 /**
- * A colour fitted to a family and mode: 3:1 against the background and the tile (the title bar is the tile's own
- * surface, which fitAccent already checks, so nothing is added for it), ink on it at 4.5:1. Cached per colour, family
- * and mode; the same inputs always give the same value.
+ * A colour fitted to the surfaces on screen: 3:1 against the background and the tile (the title bar is the tile's own
+ * surface, which fitAccent already checks, so nothing is added for it), `ink` on it at 4.5:1. Cached by the values it
+ * was fitted against; the same values always give the same colour. Null when nothing passes, which only surfaces typed
+ * into a file by hand can cause: fitAccent passes every family's (generate.test.ts sweeps them).
  */
-export function fitTileAccent(id: TileAccentId, familyId: string, mode: ResolvedTheme): FittedTileAccent {
-  const key = `${id}:${familyId}:${mode}`;
+export function fitTileAccentOn(id: TileAccentId, surfaces: Surfaces, ink: string): FittedTileAccent | null {
+  const key = `${id}:${surfaces.bg}:${surfaces.surface}:${surfaces.text}:${ink}`;
   const known = fitted.get(key);
-  if (known) return known;
-  const family = familyById(familyId);
-  // The text on the accent is the light mode's ink in both modes, as a project theme's is (themeFor).
-  const { accent, accentContrast } = fitAccent(TILE_ACCENTS[id].base, family[mode], family.light.text);
-  const value = { accent, contrast: accentContrast };
+  if (known !== undefined) return known;
+  let value: FittedTileAccent | null;
+  try {
+    const { accent, accentContrast } = fitAccent(TILE_ACCENTS[id].base, surfaces, ink);
+    value = { accent, contrast: accentContrast };
+  } catch {
+    value = null;
+  }
   fitted.set(key, value);
   return value;
+}
+
+/** A colour fitted to a family's surfaces in a mode, as the kit and a theme straight from the generator show them. */
+export function fitTileAccent(id: TileAccentId, familyId: string, mode: ResolvedTheme): FittedTileAccent {
+  const family = familyById(familyId);
+  // The text on the accent is the light mode's ink in both modes, as a project theme's is (themeFor). Every family
+  // passes (the tests sweep them), so the base value is only a formality here.
+  return fitTileAccentOn(id, family[mode], family.light.text) ?? { accent: TILE_ACCENTS[id].base, contrast: family.light.text };
+}
+
+/** What a tile needs to draw its accent: the colour Automatic picks, and each colour fitted to the theme on screen. */
+export interface TileAccentTheme {
+  automatic: TileAccentId;
+  fit: (id: TileAccentId) => FittedTileAccent;
+}
+
+/** The stored tokens of a project's theme, both modes, as readProjectTheme reads them; null for the kit's. */
+type ShownTokens = Readonly<Record<ResolvedTheme, ModeTokens>> | null;
+
+/**
+ * The tile accents for the theme on screen: fitted against the surfaces actually shown (a project's stored tokens, or
+ * the kit's), never against the family its prop names, since stored tokens are what the page paints. Automatic reads
+ * the accent picked, else the stored light accent when that can't be read.
+ */
+export function tileAccentTheme(base: TileAccentBase, tokens: ShownTokens, mode: ResolvedTheme): TileAccentTheme {
+  const automatic = automaticTileAccent(base.accent ?? tokens?.light.accent ?? null);
+  const shown = tokens?.[mode];
+  if (!shown) return { automatic, fit: (id) => fitTileAccent(id, PAPER.id, mode) };
+  // Surfaces nothing passes on (a hand-edited file) draw the theme's own accent, which is what they show already.
+  const own = { accent: shown.accent, contrast: shown.accentContrast };
+  return { automatic, fit: (id) => fitTileAccentOn(id, shown, shown.accentContrast) ?? own };
 }
 
 /**

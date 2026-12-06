@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { cx } from './cx';
 import { useScrollLane } from './scrollLane';
 import { keepBrowserMenuOut } from './menuKey';
+import { placePanel, swallowRestOfGesture } from './menuPlace';
 
 // A button that opens a panel of commands: the Layout menu, the project menu and the project switcher. It's a
 // disclosure (aria-expanded on the button), not an ARIA menu, so Tab moves through the commands as through any
@@ -17,20 +18,40 @@ interface MenuProps {
   buttonTitle?: string;
   /** Added to the menu's own box (the button's and the panel's), so a row can let it shrink (min-w-0). */
   className?: string;
+  /** Added to the panel's box. A width here replaces the default (w-64). */
   panelClassName?: string;
+  /** The panel takes its button's width (the project switcher, as wide as the sidebar). */
+  matchButton?: boolean;
   /**
-   * For a menu inside a box that scrolls or resizes with the window (a tile's title bar): every panel is placed in
-   * window coordinates under its button, and anything that moves this one's button (a scroll, a resize) closes it, as a
-   * colour panel's does.
+   * For a menu inside a box that scrolls (a tile's title bar): every panel is placed in window coordinates by its
+   * button, and anything that moves this one's button (a scroll) closes it, as a colour panel's does. A resize closes
+   * every menu.
    */
   floating?: boolean;
   /** The commands. `close` shuts the panel and returns focus to the button; call it from event handlers. */
   children: (close: () => void) => ReactNode;
 }
 
-export function Menu({ label, align = 'left', buttonClassName, buttonTitle, className, panelClassName, floating = false, children }: MenuProps) {
+/** The status bar's height from the kit's token, which a panel never covers. */
+function statusBarHeight(): number {
+  const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sb-statusbar'));
+  return Number.isFinite(value) ? value : 24;
+}
+
+export function Menu({
+  label,
+  align = 'left',
+  buttonClassName,
+  buttonTitle,
+  className,
+  panelClassName,
+  matchButton = false,
+  floating = false,
+  children,
+}: MenuProps) {
   const [open, setOpen] = useState(false);
-  // Where the panel sits, worked out from the button as it opens.
+  // The button's box as the panel opens; the panel is placed from it and its own size before it is painted.
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [place, setPlace] = useState<CSSProperties | undefined>(undefined);
   const panelId = useId();
   const triggerId = useId();
@@ -39,6 +60,22 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
   useScrollLane(panel);
   // By id rather than a ref: close is handed to the commands while they render.
   const focusTrigger = () => document.getElementById(triggerId)?.focus();
+
+  // Measured once it is in the page, before the first paint, so it never shows anywhere but where it fits.
+  useLayoutEffect(() => {
+    const element = panel.current;
+    if (!open || !anchor || !element) return;
+    const frame = element.offsetHeight - element.clientHeight;
+    const at = placePanel({
+      button: anchor,
+      panel: { width: element.offsetWidth, height: element.scrollHeight + frame },
+      align,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      statusBar: statusBarHeight(),
+      matchButton,
+    });
+    setPlace({ position: 'fixed', ...at });
+  }, [open, anchor, align, matchButton]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,16 +99,15 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
     const onFocusIn = (event: FocusEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
-    // A floating panel stays where its button was, so anything that moves the button closes it.
+    // A panel stays where its button was, so anything that moves the button closes it: a resize for every menu (a
+    // scroll can't reach the page under the layer), a scroll inside the box a floating one sits in.
     const onMoved = () => {
       setOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focusin', onFocusIn);
-    if (floating) {
-      window.addEventListener('scroll', onMoved, true);
-      window.addEventListener('resize', onMoved);
-    }
+    window.addEventListener('resize', onMoved);
+    if (floating) window.addEventListener('scroll', onMoved, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focusin', onFocusIn);
@@ -97,11 +133,9 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
         aria-controls={panelId}
         onClick={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
-          setPlace(
-            align === 'right'
-              ? { position: 'fixed', top: box.bottom, right: Math.max(0, window.innerWidth - box.right) }
-              : { position: 'fixed', top: box.bottom, left: Math.max(0, box.left) },
-          );
+          setAnchor(box);
+          // Where it starts, to be measured: placed for good before it is painted (above).
+          setPlace({ position: 'fixed', top: box.bottom, left: Math.max(0, box.left), ...(matchButton ? { width: box.width } : {}) });
           setOpen((value) => !value);
         }}
         // Above the layer while open, so a press on it closes the menu as a menu bar's title does.
@@ -120,9 +154,11 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
           className="fixed inset-0 z-[49]"
           onPointerDown={(event) => {
             // No focus moves to the window on the way (it goes back to the button), and nothing the menu sits in (a
-            // tile's title bar that drags, a canvas) takes the press as its own.
+            // tile's title bar that drags, a canvas) takes the press as its own; nor does the rest of the gesture, the
+            // click or a right button's menu, land on what is beneath once the layer is gone.
             event.preventDefault();
             event.stopPropagation();
+            swallowRestOfGesture(event.pointerId);
             close();
           }}
           onContextMenu={keepBrowserMenuOut}
@@ -137,13 +173,13 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
           // The menu key on a focused command opens no browser menu over the app's.
           onContextMenu={keepBrowserMenuOut}
           // In window coordinates, as the layer is: it lies over the layer, which takes every press around it (and
-          // axe weighs a target against what overlaps it only within one kind, fixed or not).
+          // axe weighs a target against what overlaps it only within one kind, fixed or not). Its height is capped by
+          // the room it has (placePanel), so a long list (Open tile) scrolls rather than covering the status bar.
           style={place}
           className={cx(
-            // Never past the status bar: a long list (Open tile) scrolls rather than covering its controls.
-            'absolute top-full z-50 max-h-[calc(100dvh_-_var(--sb-topbar)_-_var(--sb-statusbar)_-_8px)] w-64 overflow-y-auto',
-            'border border-border-top bg-surface focus-visible:outline-offset-0',
-            align === 'right' ? 'right-0' : 'left-0',
+            'fixed z-50 overflow-y-auto border border-border-top bg-surface focus-visible:outline-offset-0',
+            // A width of the caller's own replaces the default rather than fighting it in the stylesheet's order.
+            !matchButton && !/(^|\s)w-/.test(panelClassName ?? '') && 'w-64',
             panelClassName,
           )}
         >

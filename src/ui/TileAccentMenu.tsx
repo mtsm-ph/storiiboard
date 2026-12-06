@@ -3,13 +3,14 @@ import { t } from '../core/i18n';
 import { cx } from './cx';
 import { PaletteGlyph } from './glyphs';
 import { Menu } from './Menu';
-import { rovingIndex } from './roving';
-import { fitTileAccent, TILE_ACCENT_IDS, tileAccentNameKey, type TileAccentChoice } from './theme/tileAccent';
+import { swatchGridIndex } from './roving';
+import { TILE_ACCENT_IDS, tileAccentNameKey, type TileAccentChoice } from './theme/tileAccent';
 import { useTileAccentTheme } from './theme/tileAccentContext';
 
 // A tile's palette button and its swatches (Kevin, Dec 6): Automatic, then the nine colours, each in its value fitted
 // to the theme on screen. A choice changes this tile only and closes the list. Built on the app's Menu, floating, since
-// the tile clips what overflows it. The arrows move through the choices (one Tab stop, so Tab leaves the list), Enter
+// the tile clips what overflows it. Left and Right move one choice, Up and Down a row of the grid (one Tab stop, so Tab
+// leaves the list), Enter
 // or Space chooses, Escape closes and returns focus to the button.
 
 interface TileAccentMenuProps {
@@ -26,6 +27,9 @@ const BUTTON =
   'focus-visible:bg-tile-accent focus-visible:text-tile-accent-contrast focus-visible:-outline-offset-2 focus-visible:outline-tile-accent-contrast ' +
   'aria-expanded:bg-tile-accent aria-expanded:text-tile-accent-contrast';
 
+/** The swatches' columns (grid-cols-5 below). */
+const COLUMNS = 5;
+
 export function TileAccentMenu({ title, choice, onChange }: TileAccentMenuProps) {
   const theme = useTileAccentTheme();
   const choices: TileAccentChoice[] = [null, ...TILE_ACCENT_IDS];
@@ -37,7 +41,7 @@ export function TileAccentMenu({ title, choice, onChange }: TileAccentMenuProps)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-tile-accent-choice]')];
     const at = items.findIndex((item) => item === document.activeElement);
-    const next = rovingIndex(event.key, Math.max(0, at), items.length);
+    const next = swatchGridIndex(event.key, Math.max(0, at), items.length, COLUMNS);
     if (next === null) return;
     event.preventDefault();
     items[next]?.focus();
@@ -79,7 +83,7 @@ export function TileAccentMenu({ title, choice, onChange }: TileAccentMenuProps)
         }
       >
         {(close) => {
-          const automatic = fitTileAccent(theme.automatic, theme.family, theme.mode);
+          const automatic = theme.fit(theme.automatic);
           const { onClickChoice: chooseAutomatic, ...automaticProps } = choiceProps(null, 0);
           return (
             // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the arrows move between the buttons inside, which are the controls
@@ -104,7 +108,7 @@ export function TileAccentMenu({ title, choice, onChange }: TileAccentMenuProps)
               </button>
               <div className="grid grid-cols-5 gap-2">
                 {TILE_ACCENT_IDS.map((id, n) => {
-                  const { accent, contrast } = fitTileAccent(id, theme.family, theme.mode);
+                  const { accent, contrast } = theme.fit(id);
                   const { onClickChoice, ...props } = choiceProps(id, n + 1);
                   const picked = n + 1 === current;
                   return (
@@ -117,10 +121,11 @@ export function TileAccentMenu({ title, choice, onChange }: TileAccentMenuProps)
                         close();
                         onClickChoice();
                       }}
-                      // The chosen one has an ink ring and a tick: a second cue besides the colour.
+                      // The chosen one has a tick and a thicker ink border inside its square: a second cue besides
+                      // the colour, and never the ring outside it that keyboard focus draws (the kit's ink ring).
                       className={cx(
-                        'flex size-7 items-center justify-center border border-text text-[13px] font-bold focus-visible:outline-offset-2',
-                        picked && 'outline-2 outline-offset-2 outline-text',
+                        'flex size-7 items-center justify-center border-text text-[13px] font-bold focus-visible:outline-offset-2',
+                        picked ? 'border-[3px]' : 'border',
                       )}
                       style={{ background: accent, color: contrast }}
                     >

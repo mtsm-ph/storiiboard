@@ -12,7 +12,7 @@ import { loadSettings, saveSettings, type ThemePreference } from '../../core/sto
 import { startScrollbarProbe } from '../scrollLane';
 import { applyTokens, type ProjectTheme } from './projectTheme';
 import { applyTheme, DARK_QUERY, resolveTheme, type ResolvedTheme } from './theme';
-import { automaticTileAccent, KIT_TILE_ACCENT_BASE, type TileAccentBase } from './tileAccent';
+import { KIT_TILE_ACCENT_BASE, tileAccentTheme, type TileAccentBase } from './tileAccent';
 import { TileAccentThemeContext } from './tileAccentContext';
 
 interface ThemeState {
@@ -71,12 +71,11 @@ export function ThemeProvider({ children, projectTheme = null, onBackground, til
   }, []);
 
   const value = useMemo(() => ({ preference, resolved, setPreference }), [preference, resolved, setPreference]);
-  // The kit's colours show while a project's tokens can't be read, and the tiles' accents follow what shows.
-  const base = tokens ? tileAccentBase : KIT_TILE_ACCENT_BASE;
-  const tileAccent = useMemo(
-    () => ({ family: base.family, mode: resolved, automatic: automaticTileAccent(base.accent) }),
-    [base.family, base.accent, resolved],
-  );
+  // The kit's colours show while a project's tokens can't be read, and the tiles' accents follow what shows: fitted
+  // against the stored tokens on screen, not the family the prop names.
+  const shownTokens = tokens ? (projectTheme?.tokens ?? null) : null;
+  const base = shownTokens ? tileAccentBase : KIT_TILE_ACCENT_BASE;
+  const tileAccent = useMemo(() => tileAccentTheme(base, shownTokens, resolved), [base, shownTokens, resolved]);
   return (
     <ThemeContext value={value}>
       <TileAccentThemeContext value={tileAccent}>{children}</TileAccentThemeContext>

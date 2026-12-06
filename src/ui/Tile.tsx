@@ -94,8 +94,11 @@ export function Tile({
           if (drag && (!button || button.dataset.grip !== undefined)) drag.onPointerDown(event);
         }}
       >
-        {/* The tile's colour: 3 px along the top of the title bar, inside the tile's outline. */}
-        <span aria-hidden="true" data-tile-accent-strip="" className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-tile-accent" />
+        {/* The tile's colour: 3 px along the top of the title bar, inside the tile's outline. Only on the tiles whose
+            colour can be chosen (the dock's); the Projects screen and the Catalogue draw none. */}
+        {onAccentChange && (
+          <span aria-hidden="true" data-tile-accent-strip="" className="pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-tile-accent" />
+        )}
         {drag ? (
           <button
             type="button"
@@ -119,8 +122,13 @@ export function Tile({
         {meta !== undefined && <span className="sb-label shrink-0 text-text-muted">{meta}</span>}
 
         {hasTabs && (
-          // Stretched to the title bar's content box, so the open tab stops at the rule instead of covering it.
-          <div role="tablist" aria-label={t('tile.tabs', { title })} className="ml-1.5 flex min-w-0 self-stretch overflow-hidden">
+          // Stretched to the title bar's content box, so the open tab stops at the rule instead of covering it, and
+          // starting under the colour strip, so the open tab's oatmeal never crosses it.
+          <div
+            role="tablist"
+            aria-label={t('tile.tabs', { title })}
+            className={cx('ml-1.5 flex min-w-0 self-stretch overflow-hidden', onAccentChange && 'mt-[3px]')}
+          >
             {tabs.map((tab, i) => {
               const open = tab.id === activeTab;
               return (
@@ -157,9 +165,9 @@ export function Tile({
         )}
 
         {/* In a narrow tile the buttons give way one by one, so the title keeps room for its number and a letter or two
-            (48 px, about "01 / S…"): the palette first, below a 148 px title bar content box (a tile 163 px wide
-            with its padding and outline), then maximize, below 124 px (139 px); close never. Each width is the grip,
-            the minimum title, the gaps and the buttons still shown: 12 + 8 + 48 + 8 + 24 per button. */}
+            (48 px, about "01 / S…"): the palette first, below a 148 px title bar content box (a tile 161 px wide or
+            less, with its padding and outline), then maximize, below 124 px (137 px or less); close never. Each width
+            is the grip, the minimum title, the gaps and the buttons still shown: 12 + 8 + 48 + 8 + 24 per button. */}
         <div className="ml-auto flex shrink-0">
           {onAccentChange && (
             <div className="flex @max-[148px]:hidden">

@@ -6,12 +6,14 @@ import { themeFor } from './generator/generate';
 import {
   automaticTileAccent,
   fitTileAccent,
+  fitTileAccentOn,
   KIT_TILE_ACCENT_BASE,
   readTileAccentBase,
   TILE_ACCENT_IDS,
   TILE_ACCENTS,
   tileAccentNameKey,
   tileAccentsOf,
+  tileAccentTheme,
 } from './tileAccent';
 
 // The tile accent (Kevin, Dec 6): nine bright colours by name, fitted to every family and mode as a project's own
@@ -60,14 +62,12 @@ describe('fitting a tile accent', () => {
     for (const family of FAMILIES) {
       for (const mode of ['light', 'dark'] as const) {
         const surfaces = family[mode];
-        // The title bar has no fill of its own: it is the tile's surface.
-        const titleBar = surfaces.surface;
         for (const id of TILE_ACCENT_IDS) {
           const where = `${id} on ${family.name} ${mode}`;
           const { accent, contrast: ink } = fitTileAccent(id, family.id, mode);
           expect(ratio(accent, surfaces.bg), `${where}: background`).toBeGreaterThanOrEqual(3);
-          expect(ratio(accent, surfaces.surface), `${where}: tile`).toBeGreaterThanOrEqual(3);
-          expect(ratio(accent, titleBar), `${where}: title bar`).toBeGreaterThanOrEqual(3);
+          // Title bar = surface: the title bar has no fill of its own (Tile.tsx), so one check covers the tile and it.
+          expect(ratio(accent, surfaces.surface), `${where}: tile and title bar`).toBeGreaterThanOrEqual(3);
           expect(ink, `${where}: ink`).toBe(family.light.text);
           expect(ratio(ink, accent), `${where}: ink on it`).toBeGreaterThanOrEqual(4.5);
         }
@@ -169,6 +169,47 @@ describe('Automatic', () => {
 
   it('reads an accent it can’t parse as none', () => {
     expect(automaticTileAccent('not a colour')).toBe('orange');
+  });
+});
+
+describe('the tile accents for the theme on screen', () => {
+  const navy = themeFor('#1E6BD6');
+  const tokens = { light: navy.light, dark: navy.dark };
+
+  it('fit against the stored tokens shown, not the family the prop names', () => {
+    // Tokens a file stores need not be their family's: these have a white tile on a black background.
+    const shown = { light: { ...navy.light, bg: '#000000', surface: '#FFFFFF', text: '#16150F' }, dark: navy.dark };
+    const theme = tileAccentTheme({ family: 'navy', accent: '#1E6BD6' }, shown, 'light');
+    for (const id of TILE_ACCENT_IDS) {
+      const { accent, contrast: ink } = theme.fit(id);
+      expect(ratio(accent, '#000000'), `${id}: background`).toBeGreaterThanOrEqual(3);
+      expect(ratio(accent, '#FFFFFF'), `${id}: tile`).toBeGreaterThanOrEqual(3);
+      expect(ink, id).toBe(navy.light.accentContrast);
+      expect(theme.fit(id)).toEqual(fitTileAccentOn(id, shown.light, navy.light.accentContrast));
+    }
+    // Straight from the generator, they are the family's own surfaces, so the values are the family's.
+    const generated = tileAccentTheme({ family: 'navy', accent: '#1E6BD6' }, tokens, 'dark');
+    expect(generated.fit('green')).toEqual(fitTileAccent('green', 'navy', 'dark'));
+  });
+
+  it('are the kit’s, in the mode shown, with no tokens', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const theme = tileAccentTheme(KIT_TILE_ACCENT_BASE, null, mode);
+      expect(theme.automatic).toBe('orange');
+      expect(theme.fit('blue')).toEqual(fitTileAccent('blue', 'paper', mode));
+    }
+  });
+
+  it('pick Automatic from the accent picked, else from the stored accent when that can’t be read', () => {
+    expect(tileAccentTheme({ family: 'navy', accent: '#3F8F55' }, tokens, 'light').automatic).toBe('green');
+    expect(tileAccentTheme({ family: 'navy', accent: null }, tokens, 'light').automatic).toBe('blue');
+  });
+
+  it('draw the theme’s own accent on hand-edited surfaces nothing passes on, never throwing', () => {
+    const odd = { ...navy.light, bg: '#000000', surface: '#FFFFFF', accent: '#123456', accentContrast: '#808080' };
+    const theme = tileAccentTheme({ family: 'navy', accent: null }, { light: odd, dark: navy.dark }, 'light');
+    expect(fitTileAccentOn('red', odd, '#808080')).toBeNull();
+    expect(theme.fit('red')).toEqual({ accent: '#123456', contrast: '#808080' });
   });
 });
 

@@ -334,7 +334,8 @@ export function createLayoutStore(
       save: (workspace) => {
         const layouts = get().layouts;
         const entry = layoutsOf(layouts, workspace);
-        set({ layouts: { ...layouts, [workspace]: { ...entry, saved: entry.current } } });        persist();
+        set({ layouts: { ...layouts, [workspace]: { ...entry, saved: entry.current } } });
+        persist();
       },
       resetToSaved: (workspace) => {
         get().change(workspace, layoutsOf(get().layouts, workspace).saved);
