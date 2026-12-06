@@ -71,6 +71,21 @@ describe('a line', () => {
     }
   });
 
+  it('has no joiner at either end, and is never joiners alone; the same with or without joiners (round 4)', () => {
+    const zwnj = String.fromCharCode(0x200c);
+    const zwj = String.fromCharCode(0x200d);
+    expect(cleanLine(`${zwj} Rope coil ${zwnj}`)).toBe('Rope coil');
+    expect(cleanLine(`${zwj}${zwnj} ${zwj}`)).toBe('');
+    expect(cleanLine(`Rope${zwj}${String.fromCharCode(0x200b)}`)).toBe('Rope');
+    expect(lineWithinRule(`${zwj}Rope`)).toBe(false);
+    expect(lineWithinRule(`Rope${zwnj}`)).toBe(false);
+    expect(lineWithinRule(`${zwj}${zwnj}`)).toBe(false);
+    expect(lineWithinRule('')).toBe(false);
+    expect(lineWithinRule(`Ro${zwj}pe`)).toBe(true);
+    expect(sameLine('Rope coil', `Rope${zwnj} coil`)).toBe(true);
+    expect(withLines(['Rope coil'], [`rope ${zwj}coil`, `${zwj}Oar`, `Oar${zwnj}`, zwj])).toEqual(['Rope coil', 'Oar']);
+  });
+
   it('is the same as another ignoring case and the spaces around it', () => {
     expect(sameLine('Brass Lantern', ' brass lantern ')).toBe(true);
     expect(sameLine('Brass lantern', 'Brass lanterns')).toBe(false);

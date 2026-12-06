@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react';
-import { BREAKDOWN_LABEL, BREAKDOWN_LISTS, MAX_LINE, type BreakdownList, type StoredLines } from '../../core/model/breakdown';
+import { BREAKDOWN_LABEL, BREAKDOWN_LISTS, cleanLine, MAX_LINE, type BreakdownList, type StoredLines } from '../../core/model/breakdown';
 import type { BreakdownEdit } from '../../core/ops/breakdownEdits';
 import { t } from '../../core/i18n';
 import { Button, IconButton } from '../../ui/Button';
@@ -36,6 +36,9 @@ export function BreakdownSection({ lists, onEdit }: BreakdownSectionProps) {
 /** Where the focus goes once a changed line lands, when it fell to the page as its row was drawn again. */
 type FocusAfter = 'field' | 'remove';
 
+/** A row's key: its place and its line, so a row whose line changed is drawn anew. */
+const rowKey = (index: number, line: string) => `${String(index)}:${line}`;
+
 /** Whether the focus has fallen to the page: nothing else holds it. */
 const focusFell = () => document.activeElement === null || document.activeElement === document.body;
 
@@ -49,6 +52,12 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
   const lines = useRef<HTMLUListElement>(null);
   /** Set while Enter blurs a line's field, so its blur knows the person stayed on it. */
   const savedByEnter = useRef(false);
+  /**
+   * The changes still landing, by row (its key), each with the line as it will be written (round 4): a Remove pressed on
+   * that row meanwhile (Tab from the field, then Enter) names that line, so it lands after the change instead of finding
+   * another line in its place and writing nothing.
+   */
+  const pending = useRef(new Map<string, string>());
   /**
    * After a change lands its row is drawn anew (a row's key is its line), so the focus that was in it falls to the page:
    * it goes to the same row's field (left with Enter) or its Remove (left with Tab), else the new-line field. Once the
@@ -64,7 +73,10 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
   };
   /** A line's change: refused, the field shows the stored line again. */
   const change = (input: HTMLInputElement, index: number, line: string, value: string, after: FocusAfter | null) => {
+    const row = rowKey(index, line);
+    pending.current.set(row, cleanLine(value));
     void onEdit(list, { kind: 'change', index, line, text: value }).then((outcome) => {
+      pending.current.delete(row);
       setError(outcomeWords(outcome));
       if (putsBack(outcome) && input.isConnected) input.value = line;
       if (after !== null) refocus(index, after);
@@ -97,7 +109,7 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
       {stored.lines.length > 0 && (
         <ul ref={lines} className="flex flex-col gap-1">
           {stored.lines.map((line, index) => (
-            <li key={`${String(index)}:${line}`} data-breakdown-line="" className="flex items-center gap-2">
+            <li key={rowKey(index, line)} data-breakdown-line="" className="flex items-center gap-2">
               <input
                 className={INPUT}
                 aria-label={t('breakdown.line', { list: name, n: index + 1 })}
@@ -115,7 +127,8 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
                   change(event.currentTarget, index, line, value, after);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
+                  // Enter on a line left as it was keeps the person on it: there's nothing to save.
+                  if (event.key === 'Enter' && event.currentTarget.value !== line) {
                     savedByEnter.current = true;
                     event.currentTarget.blur();
                     savedByEnter.current = false;
@@ -135,10 +148,15 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
                   event.preventDefault();
                 }}
                 onClick={(event) => {
+                  const row = event.currentTarget.closest('li');
+                  // A line being edited in another row (the press didn't take its focus) is left first, so its change is
+                  // on its way before the removal and is never lost to it (round 4).
+                  const editing = document.activeElement;
+                  if (editing instanceof HTMLInputElement && row && !row.contains(editing) && lines.current?.contains(editing)) editing.blur();
                   // The row's field drops what was typed in it, so moving the focus away saves nothing.
-                  const field = event.currentTarget.closest('li')?.querySelector('input');
+                  const field = row?.querySelector('input');
                   if (field) field.value = line;
-                  remove(index, line);
+                  remove(index, pending.current.get(rowKey(index, line)) ?? line);
                   // The focus goes to the new line's field rather than falling to the page.
                   newLine.current?.focus();
                 }}

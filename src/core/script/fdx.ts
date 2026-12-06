@@ -61,29 +61,37 @@ function scan(xml: string, titlePage: boolean): Scanned {
   const titlePages: Span[] = [];
   const open: Paragraph[] = [];
   let inContent = false;
-  // The title page has a <Content> of its own, which isn't the script.
-  let inTitlePage = false;
+  // The title page has a <Content> of its own, which isn't the script. Counted by depth (round 4): a title page inside
+  // another ends only where the outer one closes, so nothing between the two closing tags reads as the script.
+  let titleDepth = 0;
   let inText = 0;
   // A tag's attributes may hold a quoted > (`Title="A > B"`).
   const tags = /<(\/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*?)(\/?)>|([^<]+)|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>/g;
   for (const match of xml.matchAll(tags)) {
     const [, closing, name, attributes = '', selfClosing, text, cdata] = match;
     const paragraph = open.at(-1);
+    const inTitlePage = titleDepth > 0;
     if (text !== undefined || cdata !== undefined) {
-      if (paragraph && inText > 0) paragraph.text += cdata ?? decode(text ?? '');
+      if (paragraph && inText > 0 && inTitlePage === titlePage) paragraph.text += cdata ?? decode(text ?? '');
       continue;
     }
     if (name === 'TitlePage') {
       const end = match.index + match[0].length;
       if (closing === '/') {
         const last = titlePages.at(-1);
-        if (inTitlePage && last) last.to = end;
-      } else if (selfClosing === '/') titlePages.push({ from: match.index, to: end });
-      else if (!inTitlePage) titlePages.push({ from: match.index, to: xml.length });
-      inTitlePage = closing !== '/' && selfClosing !== '/';
+        if (titleDepth > 0) titleDepth -= 1;
+        if (inTitlePage && titleDepth === 0 && last) last.to = end;
+      } else if (selfClosing === '/') {
+        if (!inTitlePage) titlePages.push({ from: match.index, to: end });
+      } else {
+        if (!inTitlePage) titlePages.push({ from: match.index, to: xml.length });
+        titleDepth += 1;
+      }
       continue;
     }
-    if (name === 'Content' && inTitlePage === titlePage) {
+    // Inside a title page at any depth (or, reading the title page, outside every one), nothing else is read.
+    if (inTitlePage !== titlePage) continue;
+    if (name === 'Content') {
       const opens = closing !== '/' && selfClosing !== '/';
       if (opens && !inContent) contents.push({ from: match.index + match[0].length, to: xml.length });
       else if (!opens && inContent) {

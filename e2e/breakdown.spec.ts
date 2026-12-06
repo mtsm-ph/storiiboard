@@ -80,3 +80,53 @@ test('Remove after editing a line removes the stored line, and a changed line ke
   await expect(props(page).getByRole('textbox', { name: 'Props, line 1' })).toHaveValue('Ticket stubs');
   await expect(props(page).getByRole('textbox', { name: 'Props, line 1' })).toBeFocused();
 });
+
+/** Three props typed into the first scene's details. */
+async function threeProps(page: Page) {
+  await frames(page).nth(0).click();
+  const newLine = props(page).getByRole('textbox', { name: 'New line for Props' });
+  for (const line of ['Brass lantern', 'Ticket stub', 'Rope coil']) {
+    await newLine.fill(line);
+    await newLine.press('Enter');
+  }
+  await expect(props(page).locator('[data-breakdown-line]')).toHaveCount(3);
+}
+
+const lineValues = (page: Page) => props(page).locator('[data-breakdown-line] input').evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
+
+test('Remove on one line keeps an edit typed in another (round 4)', async ({ page }) => {
+  await threeProps(page);
+  await props(page).getByRole('textbox', { name: 'Props, line 3' }).fill('Rope coil, wet');
+  await props(page).getByRole('button', { name: 'Remove “Brass lantern” from Props' }).click();
+  await expect(props(page).locator('[data-breakdown-line]')).toHaveCount(2);
+  await expect.poll(() => lineValues(page)).toEqual(['Ticket stub', 'Rope coil, wet']);
+  await expect(props(page).getByRole('alert')).toHaveCount(0);
+});
+
+test('Remove pressed while its own line’s change is landing removes that line (round 4)', async ({ page }) => {
+  await threeProps(page);
+  // Left for its Remove and pressed in the same turn, before the change can land: the removal names the line as the
+  // change writes it, so it lands after it.
+  await props(page)
+    .getByRole('textbox', { name: 'Props, line 2' })
+    .evaluate((input) => {
+      const field = input as HTMLInputElement;
+      field.focus();
+      field.value = 'Ticket stubs';
+      const remove = field.closest('li')?.querySelector('button');
+      remove?.focus();
+      remove?.click();
+    });
+  await expect(props(page).locator('[data-breakdown-line]')).toHaveCount(2);
+  await expect.poll(() => lineValues(page)).toEqual(['Brass lantern', 'Rope coil']);
+  await expect(props(page).getByRole('alert')).toHaveCount(0);
+});
+
+test('Enter on a line left as it was keeps the focus on it (round 4)', async ({ page }) => {
+  await threeProps(page);
+  const second = props(page).getByRole('textbox', { name: 'Props, line 2' });
+  await second.focus();
+  await second.press('Enter');
+  await expect(second).toBeFocused();
+  await expect(second).toHaveValue('Ticket stub');
+});

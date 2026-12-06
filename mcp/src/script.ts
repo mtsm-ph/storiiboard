@@ -1,7 +1,7 @@
 import { withoutContacts } from '../../src/core/model/assistantView';
 import { keptScriptFields, projectScript } from '../../src/core/model/keptScript';
 import type { JsonValue } from '../../src/core/model/record';
-import { keptScriptBody, type KeptFormat } from '../../src/core/script/keptText';
+import { keptScriptBody, type KeptFormat, type SceneAt } from '../../src/core/script/keptText';
 import { isFdxText } from '../../src/core/script/parse';
 import { guardText } from './guard';
 import { read, type ToolContext } from './tools';
@@ -16,10 +16,11 @@ import { read, type ToolContext } from './tools';
 // this tool (SCRIPT_GUARDED_WHOLE), since doing so on a part is what could depend on where the cut falls.
 //
 // What is given starts at the first scene heading (keptScriptBody, round 2: decision 14, no street address in any read
-// tool): a title page is never given. Offsets, the total, the size and the scenes are all of that text: what the
-// assistant reads is what they count. Nothing here compares anything the assistant sent with the project: `offset` and
-// `limit` only cut the text, and the work done is the same whatever they are (the whole text is scrubbed and parsed
-// every call).
+// tool): a title page is never given. Round 4: where the body starts, and the scenes, are found on the stored text as
+// the import reads it; the free-text rule and the guard then run on that body, as one text, before any part is cut.
+// Offsets, the total, the size and the scenes are all of the text given: what the assistant reads is what they count.
+// Nothing here compares anything the assistant sent with the project: `offset` and `limit` only cut the text, and the
+// work done is the same whatever they are (the whole body is parsed and scrubbed every call).
 
 type Obj = { [key: string]: JsonValue };
 
@@ -40,6 +41,46 @@ const NO_TEXT = "The project names a script, but its text isn't in the project f
 /** The text with every contact the free-text rule finds, and every stored one the guard holds, taken out. */
 function scrubbed(context: ToolContext, text: string): string {
   return guardText(context.data.records, withoutContacts(text));
+}
+
+/**
+ * A body found on the stored text, scrubbed and guarded as one text, with its scenes' places counted in what is given.
+ * When nothing was taken out the places stand. Else each is found again by a mark: a private-use character the text
+ * doesn't hold, put at each place before the same scrub and taken out after. The marked result is used only when,
+ * marks taken out, it is exactly the unmarked one and holds every mark; otherwise the places can't be told and are
+ * null. A scene's number and heading go through the same rules.
+ */
+function scrubbedBody(context: ToolContext, body: { text: string; scenes: SceneAt[] }): { text: string; scenes: SceneAt[] } {
+  const text = scrubbed(context, body.text);
+  const named = (scene: SceneAt) => ({ number: scene.number === null ? null : scrubbed(context, scene.number), heading: scrubbed(context, scene.heading) });
+  if (text === body.text) return { text, scenes: body.scenes.map((scene) => ({ ...named(scene), at: scene.at })) };
+  const places = [...new Set(body.scenes.flatMap((scene) => (scene.at === null ? [] : [scene.at])))].sort((a, b) => a - b);
+  const moved = placesAfterScrub(context, body.text, text, places);
+  return { text, scenes: body.scenes.map((scene) => ({ ...named(scene), at: scene.at === null ? null : (moved?.get(scene.at) ?? null) })) };
+}
+
+/** Each place in `raw`, where it falls in `out` (raw scrubbed), found by marks; null when they can't be told. */
+function placesAfterScrub(context: ToolContext, raw: string, out: string, places: readonly number[]): Map<number, number> | null {
+  if (places.length === 0) return new Map();
+  let code = 0xe000;
+  while (code <= 0xf8ff && raw.includes(String.fromCharCode(code))) code += 1;
+  if (code > 0xf8ff) return null;
+  const mark = String.fromCharCode(code);
+  let marked = '';
+  let from = 0;
+  for (const place of places) {
+    marked += raw.slice(from, place) + mark;
+    from = place;
+  }
+  const parts = scrubbed(context, marked + raw.slice(from)).split(mark);
+  if (parts.length !== places.length + 1 || parts.join('') !== out) return null;
+  const moved = new Map<number, number>();
+  let at = 0;
+  places.forEach((place, i) => {
+    at += parts[i]?.length ?? 0;
+    moved.set(place, at);
+  });
+  return moved;
 }
 
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
@@ -68,9 +109,11 @@ export function readScript(context: ToolContext, args: { offset?: number; limit?
   const fields = keptScriptFields(record.props);
   const stored = fields ? (context.data.scriptTexts?.get(fields.file) ?? null) : null;
   if (!fields || stored === null) return { kept: false, note: NO_TEXT };
-  const whole = scrubbed(context, stored);
-  const format: KeptFormat = fields.format ?? (isFdxText(whole) ? 'fdx' : 'fountain');
-  const { text, scenes } = keptScriptBody(whole, format);
+  const format: KeptFormat = fields.format ?? (isFdxText(stored) ? 'fdx' : 'fountain');
+  // Round 4: the body and its scenes are found on the text as stored, exactly as the import reads it, since scrubbing
+  // first could change where a title page ends (a line of a zero-width space, or a full-width boneyard, that the
+  // normalising makes blank); only then is the body scrubbed and guarded, as one text.
+  const { text, scenes } = scrubbedBody(context, keptScriptBody(stored, format));
   const limit = Math.min(Math.max(1, Math.trunc(args.limit ?? DEFAULT_SCRIPT_CHARS)), MAX_SCRIPT_CHARS);
   const { offset, end } = cutText(text, args.offset ?? 0, limit);
   return {
