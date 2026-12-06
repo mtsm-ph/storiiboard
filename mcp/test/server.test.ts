@@ -28,7 +28,7 @@ const project = folder.path('Harbor Lights.sbd');
 const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions', 'read_script'];
 /** 7.6's seven: the check tool, read-only, and the six propose tools, which each write one change file. */
 const CHECK_TOOLS = ['run_checks'];
-const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash'];
+const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash', 'suggest_breakdown'];
 
 /** One call of every tool, as an assistant would make them. */
 const EVERY_CALL: { name: string; arguments: Record<string, unknown> }[] = [

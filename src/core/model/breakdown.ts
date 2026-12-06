@@ -1,0 +1,104 @@
+import type { MessageKey } from '../i18n';
+import type { JsonValue, Props } from './record';
+
+// A scene's breakdown (7.7, Phase 7 decision 9): five lists of plain lines on the scene record (props, wardrobe,
+// vehicles, stunts, VFX), shown and edited in the scene's details, and suggested by an assistant (`suggest_breakdown`).
+// A line is text, not a record: "a record per item would be a new record type: not now". docs/SBD_FORMAT.md, Scene
+// breakdown, has the rule; this is its one reader.
+
+export const BREAKDOWN_LISTS = ['props', 'wardrobe', 'vehicles', 'stunts', 'vfx'] as const;
+export type BreakdownList = (typeof BREAKDOWN_LISTS)[number];
+
+/** Each list's prop on the scene record. */
+export const BREAKDOWN_PROP: Readonly<Record<BreakdownList, string>> = {
+  props: 'breakdown_props',
+  wardrobe: 'breakdown_wardrobe',
+  vehicles: 'breakdown_vehicles',
+  stunts: 'breakdown_stunts',
+  vfx: 'breakdown_vfx',
+};
+
+/** Each list's name, as its heading in the scene's details. */
+export const BREAKDOWN_LABEL: Readonly<Record<BreakdownList, MessageKey>> = {
+  props: 'breakdown.list.props',
+  wardrobe: 'breakdown.list.wardrobe',
+  vehicles: 'breakdown.list.vehicles',
+  stunts: 'breakdown.list.stunts',
+  vfx: 'breakdown.list.vfx',
+};
+
+/** Longest line, in UTF-16 units (what `.length` counts, and what a change file's reader counts). */
+export const MAX_LINE = 200;
+/** Most lines one list holds. */
+export const MAX_LINES = 200;
+
+/** The list a scene prop is, or null for any other prop. */
+export function breakdownListOf(prop: string): BreakdownList | null {
+  return BREAKDOWN_LISTS.find((list) => BREAKDOWN_PROP[list] === prop) ?? null;
+}
+
+/** A line break of any kind: CR, LF, and the line and paragraph separators U+2028 and U+2029, in a run. */
+export const LINE_BREAK = /[\r\n\u{2028}\u{2029}]+/u;
+
+// A lone surrogate (half of a pair with no other half): JSON writes it as `\udxxx`, and it shows as nothing readable.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** Whether a stored or sent line is within the rule as written: text of at most MAX_LINE units, one line, no control character, no lone surrogate. */
+export function lineWithinRule(value: JsonValue | undefined): value is string {
+  return typeof value === 'string' && value.length <= MAX_LINE && !/\p{Cc}/u.test(value) && !LINE_BREAK.test(value) && !new RegExp(LONE_SURROGATE.source).test(value);
+}
+
+/**
+ * A line as kept: line breaks become spaces, other control and format characters and lone surrogates go, trimmed, at
+ * most MAX_LINE units (never cutting a surrogate pair in two). '' for nothing left.
+ */
+export function cleanLine(text: string): string {
+  const kept = text
+    .replace(new RegExp(LINE_BREAK.source, 'gu'), ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(LONE_SURROGATE, '')
+    .trim();
+  let out = '';
+  for (const char of kept) {
+    if (out.length + char.length > MAX_LINE) break;
+    out += char;
+  }
+  return out.trim();
+}
+
+/** Two lines are the same when they read the same ignoring case and the spaces around them. */
+export const sameLine = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** One list as stored: its lines (only the text ones), and whether it can be written (absent, or a list). */
+export interface StoredLines {
+  lines: string[];
+  /** False when the prop holds something other than a list (a newer version's): never written over. */
+  writable: boolean;
+}
+
+/** A list of a scene's props, as the details show it. Absent is empty. */
+export function breakdownLines(props: Props, list: BreakdownList): StoredLines {
+  const stored = props[BREAKDOWN_PROP[list]];
+  if (stored === undefined || stored === null) return { lines: [], writable: true };
+  if (!Array.isArray(stored)) return { lines: [], writable: false };
+  return { lines: stored.filter((line): line is string => typeof line === 'string'), writable: true };
+}
+
+/** All five lists of a scene, by list. */
+export function sceneBreakdown(props: Props): Record<BreakdownList, StoredLines> {
+  return Object.fromEntries(BREAKDOWN_LISTS.map((list) => [list, breakdownLines(props, list)])) as Record<BreakdownList, StoredLines>;
+}
+
+/**
+ * `lines` with `adds` after them: each add cleaned, left out when empty or already there (ignoring case, in the list or
+ * earlier in the adds), and only while the list has room (MAX_LINES).
+ */
+export function withLines(lines: readonly string[], adds: readonly string[]): string[] {
+  const out = [...lines];
+  for (const add of adds) {
+    const line = cleanLine(add);
+    if (line === '' || out.length >= MAX_LINES || out.some((kept) => sameLine(kept, line))) continue;
+    out.push(line);
+  }
+  return out;
+}

@@ -1249,6 +1249,25 @@ older version keeps the record as it is (its Assets tile lists only PDFs and lin
   deleted for good (its ops' `before` and `after` are emptied with it) and nothing else names it. A PDF attachment is
   cleaned up as before.
 
+## Scene breakdown (7.7)
+
+A scene keeps five breakdown lists as plain lines of text (Phase 7 decision 9: a record per item would be a new record
+type, not now), shown and edited in the scene's details and suggested by an assistant (`suggest_breakdown`,
+docs/MCP.md). Additive (no table change, no schema number): an older version keeps the props as they are, and changing
+a record's type never drops them.
+
+- Props on the `scene` record, each an array of strings, absent for an empty list: `breakdown_props`,
+  `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts` and `breakdown_vfx`. Absent reads as empty.
+- A line is trimmed text of at most 200 characters (UTF-16 units), on one line: no line break (CR, LF, U+2028, U+2029),
+  no other control character, no format character, no lone surrogate. A list holds at most 200 lines, in the order the
+  person keeps them. A line that reads the same as one already on the list, ignoring case, isn't added twice.
+- Edited in the scene's details: Enter adds a line at the end, a line changes in place (emptied, it goes), and each has
+  its own Remove. Each is one update of the scene (src/core/ops/breakdownEdits.ts), so one undo, and History shows the
+  list before and after. A list stored as anything but an array (a newer version's) is shown as empty and never written
+  over; an entry that isn't text is left out when the list is next written.
+- JSON export and import carry the props as they are.
+- A suggestion may `update` the five lists (What a suggestion may touch, below).
+
 ## Gear props (3.9a)
 
 A `gear_item` record (under the project) is one item in the project's gear catalogue: a package, a lens set, a
@@ -1631,6 +1650,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | scene | location_id | record id | A `location` record (1.12, script import). Set from the board's "/" menu, by name |
 | scene | page_eighths | integer | Script length in eighths of a page (1.17); shown as "1 3/8 pg" |
 | scene | character_ids | array of text | Speaking characters, as the ids of the project's `character` records, in the script's order (schema 12; `characters`, an array of names, before it) |
+| scene | breakdown_props, breakdown_wardrobe, breakdown_vehicles, breakdown_stunts, breakdown_vfx | array of text | 7.7: the scene's five breakdown lists, plain lines (see Scene breakdown). Missing for an empty list |
 | scene | palette | `{ size, colors: [{ hex, locked? }] }` | Polish PP (approved Nov 5; a prop, no table change). The scene's colours from its frames' pictures: `hex` is sRGB `#RRGGBB` as shown on screen (a Display P3 picture is converted colour-managed), `locked` keeps a colour in place when the rest are generated again, `size` (1 to 16, default 8) is how many Generate makes. Missing for a scene without one, as in every older file. With no colours it keeps only its `size`. Fields this version doesn't know are kept |
 | location | name | text | 1.12. As typed in the "/" menu, or as the script writes the place (`DINER - BACK ROOM`) |
 | character | name | text | 1.17. A speaking character from script import, without extensions such as (V.O.). One per name, whatever its case |
@@ -1840,7 +1860,7 @@ field's values. The assistant's row (Phase 7) allows:
 | Record | Kinds | Fields |
 |---|---|---|
 | `shot` (a frame) | `trash`, `update`, `create`, `reorder` | `title`, `size`, `lens_mm`, `t_stop`, `support`, `height`, `move`, `status`, `action`, `dialogue`, `location_id`, `shoot_day_id`, `gear_ids` |
-| `scene` | `trash`, `update`, `create` | `name`, `int_ext`, `day_night`, `location_id`, `page_eighths` |
+| `scene` | `trash`, `update`, `create` | `name`, `int_ext`, `day_night`, `location_id`, `page_eighths`; `breakdown_props`, `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts`, `breakdown_vfx` (7.7) |
 | `note` | `trash`, `update`, `create`, `reorder` | `text` |
 | `shoot_day` | `update` | `gear_ids` (the day's gear list), `call_time` and `wrap_time` (its crew call and wrap, the call sheet's calls) |
 | `callsheet` | `update` | `notes`, `safety_notes`, `department_calls`, `person_times` |
@@ -1897,6 +1917,15 @@ calls and times), one after another, folded into that one op.
   read is the one it has after Apply (so a suggestion that sets Need to shoot too may). Any other is flagged *can't be
   applied*. A frame already on a live day moves to another whatever its status, as the Days tile's Move to does, and
   taking a frame off a day always can be.
+- A scene's breakdown list (7.7, Scene breakdown above) is a list of lines: at most 200, each at most 200 characters on
+  one line with no control character; `null` or `[]` takes it off. A suggestion that adds lines has the list as it was
+  when suggested in `before` and that list plus the new lines in `props` (a line already there not repeated). Applied,
+  it is the details' own edit: the lines in `before` and not in `props` come off, then the lines in `props` and not in
+  `before` go on at the end, each only if the list doesn't hold it already (ignoring case) and has room; a line a person
+  added since stays. It is *changed since* when the list isn't what `before` holds, and then, like every flagged
+  suggestion, never taken by "Apply the rest", which otherwise takes an update that only adds lines to the lists. A line
+  repeated in `props` isn't refused: Apply adds it once. The review screen shows it as the lines it adds (and any it
+  takes off), list by list, with the list as it is now.
 - A field whose stored value isn't even the right shape (a list, an object) is never written over.
 
 ```json
@@ -2345,3 +2374,5 @@ additive, no table change, no migration and no schema_version change; an older v
 7.1 brings change files in (Importing, and the `<Project> Suggestions/` folder and its marker; `project_name` and an
 optional `review_copy` in the file): it writes only `suggestion` records with 7.0's props, so no table change, no
 migration and no schema_version change.
+7.7 adds the scene's five breakdown lists (Scene breakdown) and lets a suggestion update them: additive, no table
+change, no migration and no schema_version change.

@@ -10,7 +10,7 @@ import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
 import { readProject } from './project';
-import { suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
+import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
 import { MAX_SCRIPT_CHARS, readScript } from './script';
 import { getCallSheet, getPlan, getSchedule, listGear, listLocations, listPeople, listScenes, listShots, listSuggestions, projectSummary, ToolError, type ToolContext } from './tools';
@@ -123,6 +123,11 @@ const frameNumber = z.string().min(1).max(20);
 const gearNames = z.array(z.string().min(1).max(200)).max(500);
 const timeArg = z.string().max(5).nullable().optional();
 const dayArg = dayName.describe('The day: its date (YYYY-MM-DD) or its number ("3").');
+/**
+ * A breakdown list's lines (7.7), loosely bounded here so the tool itself says what's wrong with a line (its length, a
+ * line break, how many) in its own words; the call's 256 KB bounds the rest.
+ */
+const breakdownLines = z.array(z.string().max(10_000)).max(10_000).describe('Lines to add, each at most 200 characters on one line; at most 200 a list.');
 
 /** Each argument's rule in words: what a wrong one is told, in place of zod's own list (round 2). */
 const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
@@ -149,6 +154,8 @@ const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
   department_calls: 'department_calls maps a department id (camera, sound…) to a time as HH:MM, or null',
   person_times: 'person_times maps a person (name or id) to { call, hmu_ready, on_set }, each HH:MM or null, or null for all three',
   items: 'items is a list of { frame: "12A" }, { scene: "12" } or { scene: "12", note: 1 }, at most 200',
+  scenes:
+    'scenes is a list of { scene: "12" (or its id), props?, wardrobe?, vehicles?, stunts?, vfx? }, each list a list of lines as text, at most 200 scenes',
   offset: 'offset is a whole number of characters from the start of the text, 0 or more',
   limit: 'limit is a whole number of characters, from 1 to 200,000',
 };
@@ -160,7 +167,7 @@ const DESCRIPTIONS = {
     'and its shoot days. Says what these tools never return.',
   list_scenes:
     'Every scene in board order: its number as on the slate, heading, INT/EXT, DAY/NIGHT, location, pages, ' +
-    'characters, frames and setups.',
+    'characters, frames, setups and its breakdown lists (props, wardrobe, vehicles, stunts, vfx).',
   list_shots:
     'The frames (shots) in board order with their slate numbers, size, lens, T-stop, support, height, move, status, ' +
     'action, dialogue, location, shoot day, setup, gear and department status. Narrow by scene number or shoot day.',
@@ -216,6 +223,10 @@ const DESCRIPTIONS = {
     "Suggests a day's call sheet notes and safety notes, crew call and wrap, department calls and people's call, HMU " +
     'ready and on-set times. Writes one change file for a person to review.',
   suggest_trash: 'Suggests moving frames, scenes or notes to the Trash (never a deletion). Writes one change file for a person to review.',
+  suggest_breakdown:
+    "Suggests lines for scenes' breakdown lists (props, wardrobe, vehicles, stunts, vfx), a scene by its number or id: " +
+    'each line at most 200 characters on one line, at most 200 lines a list. A line already on the list (as list_scenes ' +
+    'shows it) is left out. Writes one change file for a person to review.',
 } as const satisfies Record<AssistantToolName, string>;
 
 type ToolName = keyof typeof DESCRIPTIONS;
@@ -350,6 +361,26 @@ const TOOLS = {
       note: noteArg,
     },
     (c, a) => writeProposal(c, suggestTrash(c, a)),
+  ),
+  suggest_breakdown: tool(
+    {
+      project,
+      scenes: z
+        .array(
+          z.object({
+            scene: z.string().min(1).max(100).describe('The scene: its number as on the slate ("12", "4A") or its id.'),
+            props: breakdownLines.optional(),
+            wardrobe: breakdownLines.optional(),
+            vehicles: breakdownLines.optional(),
+            stunts: breakdownLines.optional(),
+            vfx: breakdownLines.optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+      note: noteArg,
+    },
+    (c, a) => writeProposal(c, suggestBreakdown(c, a)),
   ),
 } satisfies Record<ToolName, Tool>;
 

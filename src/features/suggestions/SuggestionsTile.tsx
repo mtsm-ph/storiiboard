@@ -584,7 +584,15 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
         <Values
           rows={updateRows(records, review).map((row) => ({
             label: row.label,
-            parts: row.then
+            // A breakdown list (7.7) by the lines it adds (and any it takes off), then the list as it is now.
+            parts: row.lines
+              ? [
+                  { head: t('review.linesAdded'), value: row.lines.added },
+                  ...(row.lines.removed === null ? [] : [{ head: t('review.linesRemoved'), value: row.lines.removed }]),
+                  ...(row.then ? [{ head: t('review.then'), value: row.then }] : []),
+                  { head: t('review.now'), value: row.now },
+                ]
+              : row.then
               ? [
                   { head: t('review.then'), value: row.then },
                   { head: t('review.suggested'), value: row.suggested },

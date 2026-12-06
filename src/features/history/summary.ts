@@ -89,6 +89,12 @@ const FIELD: Readonly<Record<string, string>> = labels({
   location_id: 'history.field.locationId',
   cast_id: 'history.field.castId',
   page_eighths: 'history.field.pageEighths',
+  // A scene's breakdown lists (7.7): each line as typed, the list joined.
+  breakdown_props: 'history.field.breakdownProps',
+  breakdown_wardrobe: 'history.field.breakdownWardrobe',
+  breakdown_vehicles: 'history.field.breakdownVehicles',
+  breakdown_stunts: 'history.field.breakdownStunts',
+  breakdown_vfx: 'history.field.breakdownVfx',
   numbers_locked: 'history.field.numbersLocked',
   shoot_day_id: 'history.field.shootDay',
   setup_id: 'history.field.setup',

@@ -18,7 +18,12 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     leftOut: ['client:contact theme:look watermark:look'],
   },
   scene: {
-    given: ['number name heading int_ext day_night location_id page_eighths character_ids characters numbers_locked', 'room_id'],
+    given: [
+      'number name heading int_ext day_night location_id page_eighths character_ids characters numbers_locked',
+      'room_id',
+      // 7.7: the breakdown lists, as free text.
+      'breakdown_props breakdown_wardrobe breakdown_vehicles breakdown_stunts breakdown_vfx',
+    ],
     leftOut: ['department_approvals:bookkeeping palette:look'],
   },
   shot: {

@@ -1,0 +1,125 @@
+import { useId, useRef, useState } from 'react';
+import { BREAKDOWN_LABEL, BREAKDOWN_LISTS, MAX_LINE, type BreakdownList, type StoredLines } from '../../core/model/breakdown';
+import type { BreakdownEdit, BreakdownProblem } from '../../core/ops/breakdownEdits';
+import { t } from '../../core/i18n';
+import { Button, IconButton } from '../../ui/Button';
+import { CloseGlyph } from '../../ui/glyphs';
+
+// A scene's breakdown in its details (7.7, Phase 7 decision 9): five lists of plain lines (props, wardrobe, vehicles,
+// stunts, VFX). A line is added with Enter (or Add), changed in place (saved when left or on Enter, Escape puts it back),
+// and removed with its own button; each is one edit, so one ⌘Z. This part only draws: the edit is worked out from the
+// records when it lands (breakdownEdits.ts), and says when a line was there already or the list is full.
+
+const PROBLEM = { duplicate: 'breakdown.duplicate', full: 'breakdown.full' } as const satisfies Record<BreakdownProblem, string>;
+
+const INPUT = 'h-8 w-full min-w-0 border border-text bg-surface-raised px-2.5 text-[13px] text-text placeholder:text-text/70';
+
+export interface BreakdownSectionProps {
+  lists: Readonly<Record<BreakdownList, StoredLines>>;
+  /** One edit of one list; settles with why it wrote nothing (null when it was written, or there was nothing to write). */
+  onEdit: (list: BreakdownList, edit: BreakdownEdit) => Promise<BreakdownProblem | null>;
+}
+
+export function BreakdownSection({ lists, onEdit }: BreakdownSectionProps) {
+  return (
+    <div data-breakdown="" className="flex flex-col gap-4">
+      {BREAKDOWN_LISTS.map((list) => (
+        <BreakdownLines key={list} list={list} stored={lists[list]} onEdit={onEdit} />
+      ))}
+    </div>
+  );
+}
+
+function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored: StoredLines; onEdit: BreakdownSectionProps['onEdit'] }) {
+  const name = t(BREAKDOWN_LABEL[list]);
+  const headingId = useId();
+  const errorId = useId();
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const newLine = useRef<HTMLInputElement>(null);
+  const run = (edit: BreakdownEdit) => {
+    void onEdit(list, edit).then((problem) => {
+      setError(problem === null ? null : t(PROBLEM[problem]));
+    });
+  };
+  const add = () => {
+    if (text.trim() === '') return;
+    const line = text;
+    setText('');
+    void onEdit(list, { kind: 'add', text: line }).then((problem) => {
+      setError(problem === null ? null : t(PROBLEM[problem]));
+      // Refused, the line comes back so nothing typed is lost.
+      if (problem !== null) setText(line);
+    });
+  };
+  return (
+    <section data-breakdown-list={list} aria-labelledby={headingId} className="flex flex-col gap-1.5">
+      <h4 id={headingId} className="sb-label">
+        {name}
+      </h4>
+      {stored.lines.length === 0 ? (
+        <p className="text-[12px] text-text-muted">{t('breakdown.empty')}</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {stored.lines.map((line, index) => (
+            <li key={`${String(index)}:${line}`} data-breakdown-line="" className="flex items-center gap-2">
+              <input
+                className={INPUT}
+                aria-label={t('breakdown.line', { list: name, n: index + 1 })}
+                defaultValue={line}
+                maxLength={MAX_LINE}
+                disabled={!stored.writable}
+                onBlur={(event) => {
+                  const value = event.currentTarget.value;
+                  if (value !== line) run({ kind: 'change', index, text: value });
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.currentTarget.blur();
+                  else if (event.key === 'Escape') event.currentTarget.value = line;
+                }}
+              />
+              <IconButton
+                label={t('breakdown.remove', { line, list: name })}
+                disabled={!stored.writable}
+                onClick={() => {
+                  run({ kind: 'remove', index });
+                  // The focus goes to the new line's field rather than falling to the page.
+                  newLine.current?.focus();
+                }}
+              >
+                <CloseGlyph />
+              </IconButton>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-center gap-2">
+        <input
+          ref={newLine}
+          className={INPUT}
+          aria-label={t('breakdown.addTo', { list: name })}
+          placeholder={t('breakdown.newLine')}
+          value={text}
+          maxLength={MAX_LINE}
+          disabled={!stored.writable}
+          aria-invalid={error !== null}
+          aria-describedby={error ? errorId : undefined}
+          onChange={(event) => {
+            setText(event.currentTarget.value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') add();
+          }}
+        />
+        <Button disabled={!stored.writable || text.trim() === ''} onClick={add}>
+          {t('breakdown.add')}
+        </Button>
+      </div>
+      {error && (
+        <p id={errorId} role="alert" className="text-[12px] text-warning dark:text-text">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}

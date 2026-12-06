@@ -34,6 +34,8 @@ export const ASSISTANT_TOOLS = [
   { name: 'suggest_gear_for_day', kind: 'propose', words: 'assistant.tool.suggest_gear_for_day' },
   { name: 'suggest_call_sheet_notes', kind: 'propose', words: 'assistant.tool.suggest_call_sheet_notes' },
   { name: 'suggest_trash', kind: 'propose', words: 'assistant.tool.suggest_trash' },
+  // 7.7 (Phase 7 decisions 9 and 16): lines for a scene's breakdown lists (breakdown.ts).
+  { name: 'suggest_breakdown', kind: 'propose', words: 'assistant.tool.suggest_breakdown' },
 ] as const satisfies readonly AssistantTool[];
 
 export type AssistantToolName = (typeof ASSISTANT_TOOLS)[number]['name'];

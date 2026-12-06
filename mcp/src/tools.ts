@@ -1,4 +1,5 @@
 import { assistantView, knownProp, suggestionFieldsLeftOut, suggestionType, NO_DEPARTMENT_FLAGS, viewText, withoutContacts, type DepartmentAccess } from '../../src/core/model/assistantView';
+import { BREAKDOWN_LISTS, breakdownLines } from '../../src/core/model/breakdown';
 import { callSheet, callSheetIssues } from '../../src/core/model/callsheet';
 import { bodyFields, frameLens, gearKind, lensFields } from '../../src/core/model/cameraGear';
 import { departmentStates, departmentStatuses } from '../../src/core/model/departmentStatus';
@@ -250,6 +251,8 @@ export function listScenes(context: ToolContext, args: { include_trashed?: boole
         characters: sceneCharacters(r.scoped, scene).map((c) => ({ id: c.id, name: text(givenOf(r, c.id), 'name').trim() })),
         frames: frames.length,
         setups: sceneSetups(r.scoped, scene.id).map((s) => ({ id: s.record.id, number: s.number, name: text(givenOf(r, s.record.id), 'name').trim() })),
+        // 7.7: the five breakdown lists, as given (free text), each line as typed.
+        breakdown: Object.fromEntries(BREAKDOWN_LISTS.map((list) => [list, breakdownLines(given, list).lines])),
         ...trashed(scene),
       };
     }),

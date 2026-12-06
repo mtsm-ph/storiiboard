@@ -118,6 +118,8 @@ const PROPOSE_CALLS: { name: string; arguments: Record<string, unknown>; count: 
     count: 2,
   },
   { name: 'suggest_trash', arguments: { items: [{ frame: '12B' }, { scene: '12', note: 1 }] }, count: 2 },
+  // 7.7: one update a list that gains a line.
+  { name: 'suggest_breakdown', arguments: { scenes: [{ scene: '12', props: ['Brass lantern', 'Ticket stub'], vfx: ['Sky replacement'] }] }, count: 2 },
 ];
 
 beforeAll(async () => {
@@ -1552,7 +1554,8 @@ describe('the propose tools, round 9', () => {
       for (const field of Object.values(entry.fields)) bounds.push(field.stored);
     }
     const kinds = new Set(bounds.map((bound) => bound.kind));
-    expect([...kinds].sort()).toEqual(['by_key', 'ids', 'short', 'text']);
+    // 7.7 added `lines`, a scene's breakdown list.
+    expect([...kinds].sort()).toEqual(['by_key', 'ids', 'lines', 'short', 'text']);
     const values = ['', 'x', 'x'.repeat(999), 0, null, true, ['a'], { a: '07:00', b: { c: '08:00' } }, { d: { e: '06:30', f: '07:15' } }];
     for (const bound of bounds) {
       for (const value of values) {

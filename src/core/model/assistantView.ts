@@ -97,6 +97,12 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       characters: tx,
       numbers_locked: v,
       room_id: v,
+      // 7.7: the breakdown lists (decision 9), lines people type: as free text, contacts taken out.
+      breakdown_props: tx,
+      breakdown_wardrobe: tx,
+      breakdown_vehicles: tx,
+      breakdown_stunts: tx,
+      breakdown_vfx: tx,
     },
     leftOut: { department_approvals: 'bookkeeping', palette: 'look' },
   },

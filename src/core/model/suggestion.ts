@@ -1,4 +1,5 @@
 import { t, type MessageKey } from '../i18n';
+import { breakdownChange } from '../ops/breakdownEdits';
 import { callsheetNoteChange, departmentCallChange, personTimeChange } from '../ops/callsheetEdits';
 import { dayChange, scheduleFrames } from '../ops/dayEdits';
 import { gearListChange } from '../ops/gearEdits';
@@ -15,6 +16,7 @@ import {
   trashScene,
   trashShot,
 } from '../ops/storyboardEdits';
+import { breakdownListOf, sameLine } from './breakdown';
 import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
 import { isClockTime } from './shootDay';
@@ -422,6 +424,22 @@ function checkFields(
   }
 }
 
+/**
+ * Whether an update only adds lines to a scene's breakdown lists (7.7, Phase 7 decision 5: "Apply the rest" only for
+ * kinds that add): every field one of the five lists, and every line the suggester saw still in what it suggests.
+ */
+export function onlyAddsLines(suggestion: Suggestion): boolean {
+  const { data } = suggestion;
+  if (suggestion.kind !== 'update' || data?.kind !== 'update' || suggestion.targetType !== 'scene' || data.props.size === 0) return false;
+  for (const [field, value] of data.props) {
+    if (breakdownListOf(field) === null || !Array.isArray(value)) return false;
+    const saw = data.before.get(field);
+    const sawLines = Array.isArray(saw) ? saw : [];
+    if (sawLines.some((line) => typeof line !== 'string' || !value.some((kept) => typeof kept === 'string' && sameLine(kept, line)))) return false;
+  }
+  return true;
+}
+
 /** A time as a call sheet reads it: "HH:MM", else none. */
 const sheetTime = (value: JsonValue | undefined): JsonValue => (typeof value === 'string' && isClockTime(value) ? value : null);
 
@@ -527,7 +545,7 @@ const define = (props: Record<string, JsonValue>, field: string, value: JsonValu
  * diffed into what a person would tick on and off), a day's crew call and wrap as the Days tile sets them (dayChange),
  * and every other field as the Inspector sets it, in one update. Fields already as suggested are left out.
  */
-function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, records: Records, target: SbdRecord): Step[] {
+function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, records: Records, target: SbdRecord, before: ReadonlyMap<string, JsonValue>): Step[] {
   const steps: Step[] = [];
   const set: Record<string, JsonValue> = {};
   const unset: string[] = [];
@@ -536,7 +554,18 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
     if (!rule) continue;
     const stored = target.props[field];
     const off = rule.takesOff(value);
-    if (field === 'shoot_day_id' && target.type === 'shot') {
+    const list = target.type === 'scene' && rule.stored.kind === 'lines' ? breakdownListOf(field) : null;
+    if (list !== null) {
+      // A breakdown list (7.7) by the details' own edit: the lines the suggestion takes off (in what the suggester saw,
+      // not in what it suggests) come off, then its new lines go on at the end, each once. A line a person added since
+      // stays, so applying over "changed since" never drops their work.
+      const suggested = off || !Array.isArray(value) ? [] : value.filter((line): line is string => typeof line === 'string');
+      const sawValue = before.get(field);
+      const saw = Array.isArray(sawValue) ? sawValue.filter((line): line is string => typeof line === 'string') : [];
+      const add = suggested.filter((line) => !saw.some((was) => sameLine(was, line)));
+      const remove = saw.filter((line) => !suggested.some((kept) => sameLine(kept, line)));
+      if (add.length > 0 || remove.length > 0) steps.push((now) => breakdownChange(now, target.id, list, { kind: 'lines', add, remove }).changes);
+    } else if (field === 'shoot_day_id' && target.type === 'shot') {
       const day = off || typeof value !== 'string' ? null : value;
       steps.push((now) => scheduleFrames(now, [target.id], day));
     } else if (field === 'gear_ids') {
@@ -730,7 +759,7 @@ export function proposedChange(
     }
     if (changed.length > 0) flags.push({ kind: 'changed_since', fields: changed });
     if (!open(flags) || mode === 'flags') return none();
-    const writes = foldEdits(records, isSheet ? sheetSteps(data.props, target.id) : updateSteps(entry, data.props, records, target));
+    const writes = foldEdits(records, isSheet ? sheetSteps(data.props, target.id) : updateSteps(entry, data.props, records, target, data.before));
     if (writes.length === 0) flags.push({ kind: 'no_change' });
     return { flags, writes, createdId: null };
   }
