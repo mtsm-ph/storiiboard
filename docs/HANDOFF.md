@@ -387,12 +387,20 @@ windowSun's place, OSV-Scanner); (6) the web page export. Checkpoints the sessio
 - **Open, waiting for Kevin:** #281 the tile accent (all four rounds, all 60 screenshots for its one reason, the 20
   Settings ones also with 7.6's AI assistant tab; checks green; his pictures). #279 file identity (rounds 1 to 5 at
   9e9b1c9, four break-it reviews, nothing above low open; merges cleanly with v2; checks green): he reads it on GitHub.
-- **Open, merge on the next checkpoint:** #282 (windowSun's tests in Chicago), #283 (the call sheet's "Times in" zone:
-  first typed zone, else first from a pin, else this computer's; fingerprint recipe 1 reads the first zone itself so
-  its output is unchanged).
-- **Building:** `fix/file-swapped-words` from #279 at 9e9b1c9 (`private/briefs/file-swapped-words.md`). Then the lock
-  per file (`file-locks.md`), then Phase 7 from 7.7; small ones left: the stall-timer tests on a test clock,
-  OSV-Scanner, the three approved props (SBD_FORMAT.md first).
+- **Merged on `checkpoint/dec06-b`** (run 47661766253): #282 (windowSun's tests in Chicago) and #283 (the call
+  sheet's "Times in" zone: first typed zone, else first from a pin, else this computer's; fingerprint recipe 1 reads
+  the first zone itself so its output is unchanged), each on its own green checks. Linux 704 passed, Mac WebKit 701,
+  smoke 26, Windows installer green; the Mac installer red only in 10 `playback::tests` ("The video encoder stopped
+  responding") on GitHub's Mac, in Rust neither PR touches, so both merged past it by the rule; `v2`'s tree equals
+  dec06-b's. That job is being rerun; the stall-timer tests on a test clock are the real fix (Kevin: "a rerun isn't a
+  fix").
+- **Open, waiting for Kevin:** #286 (a replaced project's words, on #279; rounds 1 to 3) and #287 (a lock per file,
+  on #286; rounds 1 to 3): two break-it reviews each, all findings addressed; he reads them on GitHub with #279.
+- **Open, in review:** #288, 7.7 (the kept script and `read_script`; the five breakdown lists and `suggest_breakdown`).
+  Its review found one high (a revision changing text under the same headings was never kept) and four mediums
+  (`read_script`'s cut, the title page's address, non-text list entries, created scenes' lines); round 2
+  (`private/briefs/7.7-round2.md`) is building. Then 7.8 (`private/briefs/7.8-coverage.md`, ready), 7.9 to 7.11; small
+  ones left: the stall-timer tests on a test clock, OSV-Scanner, the three approved props (SBD_FORMAT.md first).
 - **For Kevin's report:** Fort Tryon Park's coordinates are also the app's own coordinate-paste example (en, es), the
   mcp fixtures, about 13 other tests and docs; only windowSun's were in his ask. Probe for the alpha: Google Drive for
   desktop's streaming drive (`fsutil fsinfo volumeinfo G:`, and whether a file's id survives an upload).
