@@ -71,6 +71,19 @@ export function imageStatements(image: PreparedImage, now: Date): Statement[] {
   ];
 }
 
+/**
+ * The statement that stores a kept script's text (7.7), by the SHA-256 of its UTF-8 bytes, in the same transaction as
+ * its record: the picture row's own statement, with no width, height or colour, which only pictures have.
+ */
+export function textFileStatement(sha256: string, bytes: Uint8Array, mime: string, now: Date): Statement {
+  const at = now.toISOString();
+  return {
+    sql: `INSERT OR IGNORE INTO media_files (id, sha256, bytes, mime, width, height, byte_size, color_space,
+        created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [crypto.randomUUID(), sha256, bytes, mime, 0, 0, bytes.length, '', at, at],
+  };
+}
+
 /** `/Films/Bey County/refs/still.jpg` from `/Films/Bey County/Bey County.sbd` → `refs/still.jpg`. */
 export function relativeToProject(path: string, projectPath: string): string {
   const split = (p: string) => p.split(/[/\\]/);

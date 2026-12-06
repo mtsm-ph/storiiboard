@@ -2,14 +2,16 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useLocale } from '../../ui/useLocale';
 import { useScrollLane } from '../../ui/scrollLane';
 import { isMac } from '../../app/shell/undoShortcuts';
-import { showInfo } from '../../app/notice';
+import { showInfo, showNotice } from '../../app/notice';
 import { projectStore, useProject } from '../../app/projectStore';
+import { sizeLabel } from '../../core/model/attachment';
 import { pageLabel } from '../../core/model/storyboard';
 import { Button } from '../../ui/Button';
 import { headingOf } from '../storyboard/ScenesView';
 import { selectionStore } from '../storyboard/selection';
 import { closeImport, usePendingImport, type PendingImport } from './importStore';
-import { importChanges, planImport, type PlannedStatus } from './importScript';
+import { planImport, type PlannedStatus } from './importScript';
+import { writeImport } from './keepScript';
 import { labels, t, tn } from '../../core/i18n';
 
 // The script import preview (1.17): every scene the script has, with its number, heading, length and speaking
@@ -58,21 +60,17 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
 
   const run = () => {
     setImporting(true);
-    let made: string[] = [];
-    void projectStore
-      .getState()
-      // Planned again from the records as they are when it lands, so an edit made meanwhile is never undone by it.
-      .applyWith((now) => {
-        const changes = importChanges(now, projectId, planImport(now, projectId, pending.script));
-        made = changes.flatMap((c) => (c.kind === 'create' && c.record.type === 'scene' && c.record.id ? [c.record.id] : []));
-        return { changes };
-      })
-      .then((written) => {
+    // Planned again from the records as they are when it lands, so an edit made meanwhile is never undone by it; the
+    // script's text is kept in the same op group as its scenes (7.7), so one undo takes both.
+    void writeImport(projectStore, projectId, pending)
+      .then(({ written, made, tooBig }) => {
         closeImport();
         if (!written || made.length === 0) return;
         selectionStore.getState().selectScene(made[0] ?? null);
-        showInfo(t('script.imported', { scenes: tn('count.scenes', made.length), name: pending.fileName, undo: undoKey }), { step: true });
+        const words = { scenes: tn('count.scenes', made.length), name: pending.fileName, undo: undoKey };
+        showInfo(tooBig === null ? t('script.imported', words) : t('script.importedNotKept', { ...words, size: sizeLabel(tooBig) }), { step: true });
       })
+      .catch(showNotice)
       .finally(() => {
         setImporting(false);
       });

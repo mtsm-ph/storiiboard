@@ -16,6 +16,10 @@ use tauri_plugin_dialog::DialogExt;
 /// What an export may write: the file extensions of its formats.
 const EXTENSIONS: &[&str] = &["csv", "png", "pdf", "mp4", "json", "ase"];
 
+/// What else the Save dialog may write, one file the person names: a copy of the kept script (7.7), its text as a
+/// Fountain file, a Final Draft file or plain text. Never into a folder of files (plain_name keeps to EXTENSIONS).
+const COPY_EXTENSIONS: &[&str] = &["txt", "fountain", "spmd", "fdx"];
+
 /// The places chosen this session: whole files from the Save dialog, and folders made for a set of files.
 #[derive(Default)]
 pub struct Chosen {
@@ -83,6 +87,16 @@ fn plain_name(name: &str) -> bool {
     plain_part(name) && extension.is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
 }
 
+/// A plain file name the Save dialog may suggest: an export's, or a kept script's copy (COPY_EXTENSIONS).
+fn plain_save_name(name: &str) -> bool {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    plain_name(name)
+        || (plain_part(name) && extension.is_some_and(|e| COPY_EXTENSIONS.contains(&e.as_str())))
+}
+
 /// `folder/name`, only when that lands right inside `folder`: the name check and the path agree, or nothing.
 fn inside(folder: &Path, name: &str) -> Option<PathBuf> {
     let joined = folder.join(name);
@@ -111,7 +125,7 @@ pub async fn export_choose_file<R: Runtime>(
     app: AppHandle<R>,
     name: String,
 ) -> Result<Option<String>, String> {
-    if !plain_name(&name) {
+    if !plain_save_name(&name) {
         return Err("That isn't a name an export can have.".into());
     }
     let extension = Path::new(&name)
@@ -940,6 +954,20 @@ mod tests {
         assert!(!plain_name("Bey County.sbd"));
         assert!(!plain_name("Bey County.sbd.lock"));
         assert!(!plain_name("evil.exe"));
+    }
+
+    #[test]
+    fn a_kept_scripts_copy_is_a_save_dialog_name_only() {
+        // 7.7: the Save dialog takes a script's copy; a folder of files never does.
+        for name in ["Harbor Lights.fountain", "Harbor Lights.spmd", "Harbor Lights.fdx", "Harbor Lights.txt"] {
+            assert!(plain_save_name(name), "{name}");
+            assert!(!plain_name(name), "{name}");
+        }
+        assert!(plain_save_name("Bey County shot list.csv"));
+        assert!(!plain_save_name("Bey County.sbd"));
+        assert!(!plain_save_name("../Harbor Lights.txt"));
+        assert!(!plain_save_name(".hidden.txt"));
+        assert!(!plain_save_name("evil.exe"));
     }
 
     #[test]

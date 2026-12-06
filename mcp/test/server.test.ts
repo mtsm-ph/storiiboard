@@ -25,7 +25,7 @@ const fromMcp = pathToFileURL(join(import.meta.dirname, 'fromMcp.mjs')).href;
 const folder = makeTestFolder();
 const project = folder.path('Harbor Lights.sbd');
 
-const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions'];
+const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions', 'read_script'];
 /** 7.6's seven: the check tool, read-only, and the six propose tools, which each write one change file. */
 const CHECK_TOOLS = ['run_checks'];
 const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash'];
@@ -52,6 +52,8 @@ const EVERY_CALL: { name: string; arguments: Record<string, unknown> }[] = [
   { name: 'get_plan', arguments: { scene: '12', setup: '1' } },
   { name: 'list_suggestions', arguments: {} },
   { name: 'list_suggestions', arguments: { status: 'all', include_trashed: true } },
+  { name: 'read_script', arguments: {} },
+  { name: 'read_script', arguments: { offset: 10, limit: 50, include_trashed: true } },
 ];
 
 let client: Client;
@@ -107,7 +109,7 @@ afterAll(async () => {
 });
 
 describe('the MCP server over stdio', () => {
-  it('lists the ten read tools and 7.6’s seven: the read tools and run_checks read-only, the propose tools not, each closed to the world', async () => {
+  it('lists the eleven read tools and 7.6’s seven: the read tools and run_checks read-only, the propose tools not, each closed to the world', async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS, ...CHECK_TOOLS, ...PROPOSE_TOOLS].sort());
     for (const tool of tools) {
@@ -307,6 +309,16 @@ describe('the MCP server over stdio', () => {
     expect(elsewhere).toEqual({ isError: true, text: 'This server reads only Harbor Lights.' });
     const byName = await call(client, 'project_summary', { project: 'Harbor Lights' });
     expect(byName.isError).toBe(false);
+  });
+
+  it('reads the script in parts within the cap, and says so when none is kept (7.7)', async () => {
+    expect(await call(client, 'read_script', { limit: 200_001 })).toEqual({ isError: true, text: 'read_script: limit is a whole number of characters, from 1 to 200,000.' });
+    expect(await call(client, 'read_script', { offset: -1 })).toEqual({
+      isError: true,
+      text: 'read_script: offset is a whole number of characters from the start of the text, 0 or more.',
+    });
+    // This fixture imported no script: an answer, not an error.
+    expect(await json('read_script')).toMatchObject({ kept: false });
   });
 
   it('scrubs a refusal’s words, which can repeat what the assistant asked for (round 3)', async () => {

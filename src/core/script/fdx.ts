@@ -12,6 +12,8 @@ interface Paragraph {
   /** SceneProperties' Length on a heading, as Final Draft writes it: `1 3/8`. */
   length: string | null;
   text: string;
+  /** Where its <Paragraph> tag starts in the file's text. */
+  at: number;
 }
 
 const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -65,7 +67,7 @@ function paragraphs(xml: string, titlePage = false): Paragraph[] {
         const done = open.pop();
         if (done) out.push(done);
       } else if (selfClosing !== '/') {
-        open.push({ type: attribute(attributes, 'Type') ?? '', number: attribute(attributes, 'Number'), length: null, text: '' });
+        open.push({ type: attribute(attributes, 'Type') ?? '', number: attribute(attributes, 'Number'), length: null, text: '', at: match.index });
       }
     } else if (name === 'SceneProperties' && paragraph && closing !== '/') {
       paragraph.length = attribute(attributes, 'Length');
@@ -79,6 +81,16 @@ function paragraphs(xml: string, titlePage = false): Paragraph[] {
 
 /** Print widths in characters for Courier 12, as in fountain.ts. */
 const WIDTH: Readonly<Record<string, number>> = { Action: 61, Dialogue: 35, Parenthetical: 25 };
+
+/**
+ * Where each of parseFdx's scenes starts in the file's text (7.7, read_script): its heading's <Paragraph> tag, in the
+ * same order, by the same rule (a Scene Heading paragraph with text).
+ */
+export function fdxHeadingOffsets(xml: string): number[] {
+  return paragraphs(xml)
+    .filter((p) => p.type === 'Scene Heading' && p.text.replace(/\s+/g, ' ').trim() !== '')
+    .map((p) => p.at);
+}
 
 /** A Final Draft script's scenes, in order. */
 export function parseFdx(xml: string): Script {

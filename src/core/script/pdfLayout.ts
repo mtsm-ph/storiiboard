@@ -14,6 +14,8 @@ export interface PdfText {
   /** Its width in points, to tell a word gap from a split word. */
   width: number;
   text: string;
+  /** Where it starts in a kept script's text (7.7), when it was read from one (pdfItemsOfText). */
+  at?: number;
 }
 
 interface Row {
@@ -33,6 +35,8 @@ interface Line {
   number: string | null;
   /** One of two columns side by side on its row: dual dialogue. */
   column: boolean;
+  /** Its first run's place in a kept script's text, when read from one. */
+  at: number | null;
 }
 
 /** Courier 12: 12 points a line, 7.2 points a character; 72 points an inch. */
@@ -116,7 +120,7 @@ function linesOf(row: Row, margin: number): Line[] {
     const text = joined(items);
     const first = items[0];
     if (!first || text === '' || FURNITURE.test(text)) return [];
-    return [{ page: row.page, y: row.y, x: first.x, indent: first.x - margin, text, number, column: split }];
+    return [{ page: row.page, y: row.y, x: first.x, indent: first.x - margin, text, number, column: split, at: first.at ?? null }];
   });
 }
 
@@ -145,6 +149,19 @@ const TITLE_PAGE_LINES = 15;
 
 /** A screenplay PDF's scenes, from its positioned text. The title is the first line of a title page, if it has one. */
 export function parseScreenplayPdf(items: readonly PdfText[]): Script {
+  return readScreenplay(items).script;
+}
+
+/**
+ * The scenes, and where each heading starts in a kept script's text (7.7, read_script): its first run's `at`, null when
+ * the runs weren't read from one.
+ */
+export function screenplayPdfScenes(items: readonly PdfText[]): { script: Script; at: (number | null)[] } {
+  return readScreenplay(items);
+}
+
+function readScreenplay(items: readonly PdfText[]): { script: Script; at: (number | null)[] } {
+  const at: (number | null)[] = [];
   const rows = rowsOf(items);
   // One margin for the whole script: a page of dialogue alone has few lines at the action margin.
   const margin = marginOf(rows);
@@ -170,6 +187,7 @@ export function parseScreenplayPdf(items: readonly PdfText[]): Script {
     if (line.indent < 0.5 * INCH && !line.column && looksLikeHeading(line.text)) {
       close();
       current = { ...parseHeading(line.text), number: line.number, characters: [], eighths: 1, lines: 1 };
+      at.push(line.at);
       return;
     }
     if (!current) return;
@@ -187,5 +205,72 @@ export function parseScreenplayPdf(items: readonly PdfText[]): Script {
     }
   });
   close();
-  return { title, scenes };
+  return { script: { title, scenes }, at };
+}
+
+// ---- The kept text (7.7) ---------------------------------------------------------------------------------------------
+//
+// A PDF's text as the project keeps it: each row on a line of its own, each run at its column in Courier 12's 7.2-point
+// characters from the page's left edge, as many blank lines between rows as the page leaves, and a line holding only a
+// form feed between pages. Read back (pdfItemsOfText), it gives the layout reader runs where the page had them, so the
+// import's own rules find the same scenes in the kept text as in the PDF.
+
+/** The line between two pages. */
+const PAGE_BREAK = '\f';
+/** A page's height for runs read back from the kept text: US Letter, in points. */
+const PAGE_HEIGHT = 792;
+
+/** A PDF's positioned text as the kept text. */
+export function pdfLayoutText(items: readonly PdfText[]): string {
+  const out: string[] = [];
+  let page: number | null = null;
+  let lastY = 0;
+  for (const row of rowsOf(items)) {
+    if (row.page !== page) {
+      if (page !== null) out.push(PAGE_BREAK);
+      page = row.page;
+    } else {
+      // Rows apart by their gap in lines; never on the same line, as rowsOf found them apart.
+      const gap = Math.max(1, Math.round((lastY - row.y) / LINE));
+      for (let i = 1; i < gap; i += 1) out.push('');
+    }
+    lastY = row.y;
+    let line = '';
+    let end = -Infinity;
+    for (const item of row.items) {
+      const text = item.text.replace(/\s+/g, ' ');
+      const column = Math.max(0, Math.round(item.x / CHAR));
+      if (line === '') line = ' '.repeat(column) + text.trimStart();
+      // A gap the layout reader reads as a space (joined) is at least one; one it doesn't is none.
+      else if (item.x - end > CHAR / 2 && !line.endsWith(' ') && !text.startsWith(' ')) line = line.padEnd(Math.max(column, line.length + 1)) + text;
+      else line += text;
+      end = item.x + item.width;
+    }
+    out.push(line.trimEnd());
+  }
+  return out.join('\n');
+}
+
+/**
+ * The kept text read back as runs for the layout reader: on each line, each stretch of text with no two spaces in it is
+ * a run at its column, carrying where it starts in the text (`at`).
+ */
+export function pdfItemsOfText(text: string): PdfText[] {
+  const items: PdfText[] = [];
+  let page = 1;
+  let row = 0;
+  let start = 0;
+  for (const line of text.split('\n')) {
+    if (line === PAGE_BREAK) {
+      page += 1;
+      row = 0;
+    } else {
+      row += 1;
+      for (const run of line.matchAll(/\S+(?: \S+)*/g)) {
+        items.push({ page, x: run.index * CHAR, y: PAGE_HEIGHT - row * LINE, width: run[0].length * CHAR, text: run[0], at: start + run.index });
+      }
+    }
+    start += line.length + 1;
+  }
+  return items;
 }

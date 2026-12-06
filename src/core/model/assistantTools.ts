@@ -25,6 +25,8 @@ export const ASSISTANT_TOOLS = [
   { name: 'list_locations', kind: 'read', words: 'assistant.tool.list_locations' },
   { name: 'get_plan', kind: 'read', words: 'assistant.tool.get_plan' },
   { name: 'list_suggestions', kind: 'read', words: 'assistant.tool.list_suggestions' },
+  // 7.7 (Phase 7 decision 16): the kept script's text (keptScript.ts), a part at a time.
+  { name: 'read_script', kind: 'read', words: 'assistant.tool.read_script' },
   { name: 'run_checks', kind: 'check', words: 'assistant.tool.run_checks' },
   { name: 'suggest_shot_changes', kind: 'propose', words: 'assistant.tool.suggest_shot_changes' },
   { name: 'suggest_new_shots', kind: 'propose', words: 'assistant.tool.suggest_new_shots' },

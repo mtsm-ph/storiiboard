@@ -1,3 +1,4 @@
+import { projectScript, type ScriptFormat } from '../../core/model/keptScript';
 import type { Props, SbdRecord } from '../../core/model/record';
 import { sceneNumberBetween } from '../../core/model/shotNumbers';
 import { isSceneNumber, sceneFields } from '../../core/model/storyboard';
@@ -170,6 +171,36 @@ function sceneName(scene: ScriptScene): string {
 function characterIdsOf(names: readonly string[], ids: ReadonlyMap<string, string>): Props {
   const list = [...new Set(names.flatMap((name) => ids.get(key(name)) ?? []))];
   return list.length > 0 ? { character_ids: list } : {};
+}
+
+/** A script's text as the project keeps it (7.7), ready for its record: stored by the SHA-256 of its UTF-8 bytes. */
+export interface KeptScriptText {
+  sha256: string;
+  byteSize: number;
+  sourceName: string;
+  format: ScriptFormat;
+  importedAt: string;
+}
+
+/**
+ * The kept script's part of an import's op group (7.7, docs/SBD_FORMAT.md "The kept script"): the project's live script
+ * updated in place to this text, so History keeps the one it replaces, or one made when the project has none. Nothing
+ * when the live one is this text already.
+ */
+export function keptScriptChanges(records: Records, projectId: string, kept: KeptScriptText): Change[] {
+  const props: Props = {
+    file: kept.sha256,
+    source_name: kept.sourceName,
+    format: kept.format,
+    byte_size: kept.byteSize,
+    imported_at: kept.importedAt,
+  };
+  const live = projectScript(records, projectId);
+  if (live) return live.props.file === kept.sha256 ? [] : [{ kind: 'update', id: live.id, set: props }];
+  const siblings = Object.values(records)
+    .filter((r) => r.parentId === projectId)
+    .map((r) => r.sortKey);
+  return [{ kind: 'create', record: { id: crypto.randomUUID(), type: 'media', parentId: projectId, sortKey: keyAfterKeys(siblings), props: { kind: 'script', ...props } } }];
 }
 
 /** The one op group an import writes: new locations and characters, then the scenes after the board's last. */

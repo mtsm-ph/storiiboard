@@ -184,8 +184,8 @@ and after each edit, never copies a picture.
   record pointing at nothing. Only the person deleting them on purpose can (below).
 - Bytes stay when the record using them is undone, trashed or given another picture, so undo, a History restore or a
   named version can bring an old picture back. They're deleted only by Empty Trash (bytes nothing left in the file
-  refers to) and Clean up old pictures (bytes only History refers to, and no named version shows), both after a
-  confirm (1.21). A frame or step that then names a deleted picture shows "Picture missing".
+  refers to) and Clean up old pictures (bytes only History refers to, and no named version shows; never a kept
+  script's text, 7.7), both after a confirm (1.21). A frame or step that then names a deleted picture shows "Picture missing".
 - The original file isn't copied in. The media record keeps its path as a pointer, so a later full-resolution export
   can use it if it's still there.
 
@@ -1218,6 +1218,37 @@ picture is. Additive (approved Nov 7 and 9): no schema number.
 - `kind: "link"`: `url` (http or https), `title` ('' for none).
 - A location's photos are its other `media` records; attachments aren't among them.
 
+## The kept script (7.7)
+
+The script a person imports (Fountain, Final Draft or PDF) is kept in the project as a `media` record of kind `script`
+under the project record (Phase 7 decision 8), so an assistant can read it (`read_script`, docs/MCP.md) and a revision
+can be compared with the last. Additive (no table change, no schema number): `media` was already a record type, and an
+older version keeps the record as it is (its Assets tile lists only PDFs and links).
+
+- Props: `kind: "script"`; `file` (the SHA-256, hex, of the text's UTF-8 bytes, which are in `media_files` with `mime`
+  `text/plain`, `width` and `height` 0, `color_space` ''); `source_name` (the imported file's name, as picked);
+  `format` (`fountain`, `fdx` or `pdf`); `byte_size` (the text's UTF-8 bytes); `imported_at` (ISO time of the import).
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML, each decoded as
+  UTF-8; for a PDF, the text the import extracted, laid out as the page sets it (each line at its column in Courier
+  12's 7.2-point characters, a blank line for each empty line, a line holding only a form feed between pages), so the
+  import's own layout reader finds the same scenes in it. At most 5 MB of UTF-8; a script with more imports its scenes
+  and isn't kept, and the import says so.
+- At most one live: an import writes it in the same op group as the scenes it makes, creating the record when the
+  project has no live one, else updating that one in place (`file`, `source_name`, `format`, `byte_size`,
+  `imported_at`), so one undo takes both, and History keeps the earlier text's hash in the update's `before`. An import
+  of the same text as the one kept (the same hash) leaves the record as it is. If two are live (one restored from the
+  Trash, a merged file), the project's script is the one imported last (`imported_at`, then sort key, then id); the
+  Assets tile lists both.
+- Trash and restore as an attachment's; exports leave it out, as they leave out attachments; the JSON export carries
+  it, its bytes in `media_files`.
+- Its bytes stay as long as History names them. Clean up old pictures (`historyOnlyPictures` and `cleanUpPictures`,
+  src/core/ops/ops.ts) never takes a hash that a `media` record of kind `script` names, live, in the Trash, or in any
+  op's `before` or `after`, so an undone revision, an import undone and then overtaken by a new edit, and the text a
+  revision replaced all keep their bytes, whatever Empty Trash did to the undo stack; and Settings → Storage never
+  counts or lists a script's text as an old picture. Empty Trash deletes the text when the script record itself is
+  deleted for good (its ops' `before` and `after` are emptied with it) and nothing else names it. A PDF attachment is
+  cleaned up as before.
+
 ## Gear props (3.9a)
 
 A `gear_item` record (under the project) is one item in the project's gear catalogue: a package, a lens set, a
@@ -1374,7 +1405,8 @@ The Trash holds deleted items until they're restored or the Trash is emptied. It
   sat under a deleted parent at that point stays where it is.
 - Clean up old pictures (1.21, Settings → Storage, after a confirm) deletes stored pictures no record uses, live or
   in the Trash, though older ops may (a picture added and undone), and no named version's step shows (1.23). The log
-  is unchanged; a step that brings such a record back shows its picture as removed.
+  is unchanged; a step that brings such a record back shows its picture as removed. A kept script's text is never one
+  of them (7.7, "The kept script").
 
 ## Boards (5.0)
 

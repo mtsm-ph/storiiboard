@@ -346,7 +346,8 @@ decided before an assistant can read it.
   field only when it is a known prop, and counts the rest ("2 unknown fields"); its `type` only as text of at most 100
   characters, or null, and its `parent_id` and `after_id` only as UUIDs, or null. Its kind, target type and source are
   scrubbed and kept to 64 characters.
-- **Files**: no picture, video, PDF, link or script, and no file path. A frame says only whether it has a picture.
+- **Files**: no picture, video, PDF or link, and no file path. A frame says only whether it has a picture. The one
+  exception is the kept script's text (7.7), and only through `read_script`, scrubbed as any text (below).
 - **The Trash**, unless a call asks with `include_trashed: true`; each trashed item is then marked `trashed`.
 - **Board items, sketches, settings presets and availability**: no tool returns them (run_checks reads availability
   for its own check, and says only who is called while away).
@@ -539,6 +540,36 @@ what a hidden value is, and Apply stays open either way. Round 5: such a suggest
 work done (and so the time taken) never depends on whether a value it sent is the one stored; `can_apply` is whether
 it is pending with every flag one a person may apply over, as the full review gives it.
 
+### read_script
+
+`{ project, offset?, limit?, include_trashed? }` (7.7, Phase 7 decisions 8 and 16): the script the project keeps
+(docs/SBD_FORMAT.md "The kept script"), a part at a time. `offset` and `limit` are in characters (UTF-16 code units,
+as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left out and at most 200,000. →
+
+```
+{ kept: true, source_name, format, imported_at, byte_size, total_chars, offset, limit, next_offset, text,
+  scenes: [{ number, heading, at }], trashed?, trashed_at? }
+```
+
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML (`format: "fdx"`), or
+  a PDF's text laid out as the page sets it (`format: "pdf"`: each line at its column, a form feed alone on a line
+  between pages). `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the kept text's
+  UTF-8 bytes.
+- `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
+  keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
+  written, `at` the offset where it starts (null when it can't be placed), so a part can start at a scene.
+  `next_offset` is where the next part starts, null after the last.
+- The whole text goes through the free-text rule and the guard's stored contacts before any part is cut from it, so a
+  part's edge can never split a phone number and let its halves through; `total_chars`, the offsets and `at` all count
+  the scrubbed text. An offset past the end gives `text: ""`.
+- A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed`, when no live one is
+  there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
+  names a script whose text the file doesn't hold, or holds at more than 5 MB.
+- Nothing in the answer, its refusals or its timing depends on comparing what the call sent with the project: `offset`
+  and `limit` only cut the text, and every call scrubs and parses the whole text.
+- Left out: the text's hash (`file`) and anything not above; the text itself goes nowhere else (no other tool returns
+  it).
+
 ### run_checks
 
 `{ project }` → every check over the project, from the function the app's Project checks tile runs (`allChecks`,
@@ -624,7 +655,7 @@ a deletion; applied, it is the board's own move to the Trash.
 
 ## Later
 
-- 7.7: `read_script` and `suggest_breakdown` (it needs the scene's breakdown lists, decision 9).
+- 7.7: `suggest_breakdown` (it needs the scene's breakdown lists, decision 9). `read_script` is built (above).
 - With the room review: `suggest_room` (plan items join the assistant's scope row then).
 - Settings → AI assistant's switch "Let the assistant read contact details" (decision 14) waits for a project prop
   Kevin hasn't approved; until it is built, these tools never send contact details.

@@ -12,6 +12,7 @@ import { guardedAnswer } from './guard';
 import { readProject } from './project';
 import { suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
+import { MAX_SCRIPT_CHARS, readScript } from './script';
 import { getCallSheet, getPlan, getSchedule, listGear, listLocations, listPeople, listScenes, listShots, listSuggestions, projectSummary, ToolError, type ToolContext } from './tools';
 import { writeProposal } from './write';
 
@@ -93,9 +94,9 @@ type Answer = { content: { type: 'text'; text: string }[]; isError?: boolean };
 // A refusal's words go through the free-text rule (round 3): they can repeat what the assistant asked for.
 const refused = (text: string): Answer => ({ content: [{ type: 'text', text: withoutContacts(text) }], isError: true });
 
-async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown): Promise<Answer> {
+async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
-    const data = await readProject(chosen(projects, asked));
+    const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
     return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }))) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
@@ -148,6 +149,8 @@ const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
   department_calls: 'department_calls maps a department id (camera, sound…) to a time as HH:MM, or null',
   person_times: 'person_times maps a person (name or id) to { call, hmu_ready, on_set }, each HH:MM or null, or null for all three',
   items: 'items is a list of { frame: "12A" }, { scene: "12" } or { scene: "12", note: 1 }, at most 200',
+  offset: 'offset is a whole number of characters from the start of the text, 0 or more',
+  limit: 'limit is a whole number of characters, from 1 to 200,000',
 };
 
 /** What each tool says it does, for the assistant (docs/MCP.md has each one's answer). */
@@ -185,6 +188,11 @@ const DESCRIPTIONS = {
   list_suggestions:
     'The suggestions waiting in the project (from change files and assistants), each with what it would change, its ' +
     'flags in words and whether it can still be applied. A person applies each one in the app.',
+  read_script:
+    'The script the project keeps (the one last imported: Fountain, Final Draft XML, or a PDF\'s text laid out as on the page), ' +
+    'a part at a time: offset and limit in characters (100,000 when left out, at most 200,000), the total, where the next ' +
+    "part starts, and every scene heading the app's own parser finds with the offset where it starts. Contact details are " +
+    'taken out of the text as from any text.',
   run_checks:
     "Every check over the project, as the app's Project checks tile runs them: called while unavailable, gear not on the " +
     "day's list, golden hour missed, rain on an exterior, location details missing, a department missing, HMU too short, " +
@@ -220,12 +228,15 @@ interface Tool {
   shape: z.ZodRawShape;
   /** Runs on arguments its own shape has parsed (callTool). */
   run: (context: ToolContext, args: Record<string, unknown>) => unknown;
+  /** What it reads beyond the records: the kept script's text (7.7), read only for the tool that returns it. */
+  reads?: { scripts?: boolean };
 }
 
 /** A tool's shape and what it does, its arguments typed by the shape. */
-const tool = <S extends z.ZodRawShape>(shape: S, run: (context: ToolContext, args: z.infer<z.ZodObject<S>>) => unknown): Tool => ({
+const tool = <S extends z.ZodRawShape>(shape: S, run: (context: ToolContext, args: z.infer<z.ZodObject<S>>) => unknown, reads?: Tool['reads']): Tool => ({
   shape,
   run: (context, args) => run(context, args as z.infer<z.ZodObject<S>>),
+  ...(reads ? { reads } : {}),
 });
 
 const TOOLS = {
@@ -260,6 +271,16 @@ const TOOLS = {
       include_trashed: includeTrashed,
     },
     (c, a) => listSuggestions(c, given({ status: a.status, include_trashed: a.include_trashed })),
+  ),
+  read_script: tool(
+    {
+      project,
+      offset: z.number().int().min(0).max(100_000_000).optional().describe('Where to start, in characters from the start of the text; 0 when left out.'),
+      limit: z.number().int().min(1).max(MAX_SCRIPT_CHARS).optional().describe('How many characters to return: 100,000 when left out, at most 200,000.'),
+      include_trashed: z.boolean().optional().describe('Also read the kept script when it is in the Trash, marked trashed.'),
+    },
+    (c, a) => readScript(c, given({ offset: a.offset, limit: a.limit, include_trashed: a.include_trashed })),
+    { scripts: true },
   ),
   run_checks: tool({ project }, (c) => runChecks(c)),
   suggest_shot_changes: tool(
@@ -367,7 +388,7 @@ async function callTool(projects: readonly string[], client: string, name: strin
   const parsed = z.object(entry.shape).safeParse(raw ?? {});
   if (!parsed.success) return refused(argumentWords(name, args, parsed.error.issues));
   const values = parsed.data as { project?: string };
-  return answer(projects, values.project, client, (context) => entry.run(context, parsed.data));
+  return answer(projects, values.project, client, (context) => entry.run(context, parsed.data), entry.reads);
 }
 
 export function makeServer(projects: readonly string[]): McpServer {
