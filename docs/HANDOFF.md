@@ -10,6 +10,11 @@ What only Kevin can do or answer, one line each, with what it unblocks. Nothing 
 Kevin's Nov 21 morning note (`private/NOV21_NOTE.md`, complete) answered the morning report and set the day's work:
 the small ones, then Phase 7 from 7.0. Still his:
 
+- **#271 round 6, medium 1** (a full non-Latin frame edit with gear is refused past 256 KB): (a) refuse in the server's
+  words and document it (recommended), (b) raise the reader's per-suggestion 256 KB (format change), or (c) lower gear
+  lists' 2,000. Unblocks: round 7.
+- **#271 round 6, medium 2**: accept the changed assertion (a stored gear list's non-id entry left out of `before` and
+  written, no longer refused)? Recommended: yes. Unblocks: round 7.
 - **The tile accent: option 1 (by kind) or option 2 (by section)**, in `private/pictures/TILE_ACCENT_OPTIONS.md`.
   Unblocks: the tile accent.
 - **The Rust file-locks brief** (`private/briefs/rust-file-locks.md`): he is reading it, no build. Unblocks: the build.
@@ -22,7 +27,7 @@ the small ones, then Phase 7 from 7.0. Still his:
   checked on this machine", said in the log and not red; Windows and a real Mac stay strict. Until he answers, PRs that
   touch nothing the step runs merge past it (nov21-g did). Unblocks: green Mac installer jobs.
 - **A full checkpoint by name** (Nov 21's `nov21-e` to `-j` are used). Unblocks: #271 (7.6, rounds 5 and 6 untested by
-  a checkpoint).
+  a checkpoint; best after round 7).
 - **The assistant reading contact details**: decision 14's switch needs a project prop he hasn't approved (recommended:
   `assistant_contact_details: true` on the project, absent = off). Unblocks: the switch in Settings → AI assistant.
 - **His rule on departments' files**: storing a department's "the assistant may not read" needs a format addition
@@ -379,7 +384,66 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Nov 23: Kevin continues from his phone)
+### Next session: start here (Dec 6: back on the PC; #271's round 6 reviewed, two mediums wait for Kevin)
+
+**Nothing new is merged since Nov 23.** `v2` is at #274 plus this note. Open: only #271 (7.6, branch
+`feat/7.6-mcp-propose` at 3f0be5f, v2 merged in). Its own checks are green (Checks (Linux), Advisories); locally under
+`TZ=UTC` on Nov 28: `mcp` typecheck, lint and 98 tests, root `tsc`, and 713 tests in `src/core/model` and
+`src/features/suggestions`, all passed. Still no checkpoint after rounds 5 and 6.
+
+**Round 6 reviewed (Nov 28, cloud session).** The diff `git diff 4393b04e 6b0edf87`, reviewed on the reviewer's
+instructions. **No high, and no new contact oracle.** Round 6's bounds agree with each other and with 7.1's reader
+(`src/core/storage/changeFile.ts`): the stand-in name (100 lone surrogates, 6 bytes each as JSON, the reader's 100-unit
+bound; 6 bytes a unit is the true worst case); titles to 1,000 at 6 bytes; gear lists to 2,000 ids; `waitingAtReserve`
+counts a waiting file from what was sent.
+
+- **Medium 1, confirmed by a probe: a full frame edit in a non-Latin script with gear named is refused.** Frame 12B with
+  `title: '漢'.repeat(200)`, `action` and `dialogue` each `'漢'.repeat(10000)` and `gear: [IDS.body]`: round 5
+  (4393b04e) answers `written`; round 6 answers "Nothing was written. This change file wasn’t brought in: suggestion 1
+  is larger than 256 KB." Without gear, round 6 writes it. Cause: the gear reserve grew from about 19.5 KB to about
+  78 KB (compact JSON) and the title's from 1.2 KB to 6 KB, so the file comes to about 267 KB, past the reader's
+  `MAX_SUGGESTION_BYTES` (262,144). Not an oracle (it depends only on what was sent), but 7.1's promise "two full
+  10,000-character fields with their before" no longer holds once gear is named. The probe, as a test in
+  `mcp/test/propose.test.ts` just before "refuses a stored value past its own bound in fixed words, whatever was sent":
+
+  ```ts
+  it('PROBE full CJK frame edit with gear', async () => {
+    const data = await readProject(original);
+    const context = { data, client: CLIENT };
+    const fields = { title: '漢'.repeat(200), action: '漢'.repeat(10000), dialogue: '漢'.repeat(10000) };
+    console.log('with gear:', answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { ...fields, gear: [IDS.body] } }] })));
+    console.log('without gear:', answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields }] })));
+  });
+  ```
+
+  Run from `mcp/`: `TZ=UTC npx vitest run --config vitest.config.ts test/propose.test.ts -t PROBE`. Not committed.
+  Options (Kevin's): **(a, recommended)** refuse in the server's own words that the gear list can't go with full action
+  and dialogue in one change, documented in `docs/MCP.md` (no format change); (b) raise the reader's 256 KB per
+  suggestion (a format change); (c) lower the gear list's 2,000.
+- **Medium 2: a changed assertion the brief doesn't cover.** `mcp/test/propose.test.ts:1062-1069`, in "refuses a stored
+  value past its own bound in fixed words, whatever was sent": a stored gear list `[IDS.body, { not: 'an id' }]` was
+  refused in fixed words ("…what the project holds in gear_ids is more than a suggestion can carry…"); round 6 leaves the
+  non-id out of `before` (`storedIds`) and expects `written`; the refusal now tests 2,001 ids. The behaviour looks safe
+  (7.0 keeps non-live entries where they are; *changed since* compares live ones). Recommended: accept. Kevin's call
+  (Nov 14 rule). The other changed assertion, `suggestionScope.test.ts:106` (500 to 2000), follows from the brief.
+- **Lows:** (3) `changeFolder.ts:398-404`: server-named files now share the 50 MB read budget with brought-in files of
+  other names, so with about 45 MB of those, a waiting server-written file goes unread and counts at its real size
+  (stored `before` values); fix: count an unread server-written file at `MAX_CHANGE_FILE_BYTES`, or separate budgets.
+  (4) `propose.ts:694-713`: `waitingAtReserve` leaves `project_name` and `target.updated_at` at their real length, against
+  MCP.md's "never of what the project held then"; no oracle (the name is visible, app times are 24 characters); fix:
+  both at their reserves. (5) `propose.ts:676-677`: the 5 MB words say "about 80 changes to a frame's action"; a gear
+  change reserves about 104 KB indented, so about 50 fit, and "what each frame already holds" reads wrongly for call
+  sheet and day suggestions. (6) waiting files are parsed whole, so parse time grows with stored values; tiny, and round
+  5's id read already had it.
+- **Test gaps:** a stored title of 1,000 worst-case characters (control characters) at the reserve's edge; a brought-in
+  server-named file still skipped; medium 1's case.
+
+**Next, on the PC:** Kevin answers mediums 1 and 2 (in "Only Kevin"); round 7 on `feat/7.6-mcp-propose` makes the fix
+with medium 1's probe as a test, takes the lows (3 and 4 at least) and the test gaps, then a review of round 7, then
+Kevin's full checkpoint by name (`nov21-*` are used; for example `dec06-a`), then merge on its own checks. After #271:
+7.7 (the script kept and the breakdown), briefs in `private/briefs/`.
+
+### Earlier: start here (Nov 23: Kevin continues from his phone)
 
 **Everything committed is on GitHub**; `v2` is current to #273 plus this note. Open: only #271 (7.6, branch
 `feat/7.6-mcp-propose`), which waits for a full checkpoint Kevin names. After the Nov 21 night its own Checks (Linux) was
