@@ -22,7 +22,7 @@ import { askWhenLocked, pickBackupToOpen, pickNewProjectPath, pickProjectToOpen 
 import { createRecentStore } from './recentStore';
 import { projectsFolderForNew } from './synced';
 import { localizeError, t, tn } from '../../core/i18n';
-import { changedReopenedNotice, keepReplacedVersion, withKept } from './changedNotice';
+import { changedNotReopenedNotice, changedReopenedNotice, keepReplacedVersion, withKept } from './changedNotice';
 
 // What the Projects screen and the switcher do: in the desktop app, or in the end-to-end tests' memory build
 // (src/app/fileAccess.ts). The plain browser build has no files to open, and says so instead of failing.
@@ -72,9 +72,10 @@ export async function reopenChangedProject(): Promise<void> {
         if (!(await reopenProjectFile(path, files, { flush: false }))) {
           // Not opened (Cancel at "open on another computer"): the one open is on a replaced file and can't be saved
           // to, so it closes rather than refuse every edit without a word. No queued backup is made of a file that's
-          // no longer the project.
+          // no longer the project. The changes refused are counted first: the close forgets them.
+          const lost = await projectStore.getState().takeLost(old);
           await projectStore.getState().close({ flush: false });
-          showNotice(withKept(t('open.changedNotReopened'), kept));
+          showNotice(changedNotReopenedNotice(lost, kept));
           return;
         }
         // In the queue behind every edit made in the old project, so those dropped as the newer one came in count too.
@@ -83,14 +84,17 @@ export async function reopenChangedProject(): Promise<void> {
         showNotice(reopened ? await changedReopenedNotice(reopened.file, lost, kept) : withKept(tn('open.changedReopened', 1), kept));
       } catch (error) {
         // The open project is on a file that's been replaced, so it can't be saved to: it closes, and the notice says
-        // why. No queued backup of it, as above.
+        // why, and where the version being edited was kept. No queued backup of it, as above.
         await projectStore.getState().close({ flush: false });
-        showNotice(error);
+        showNotice(withKept(localizeError(error instanceof Error ? error.message : String(error)), kept));
       }
     });
   } finally {
     reopening = false;
     await recentStore.getState().refresh();
+    // A write refused in the reopened project while this ran found the reopen busy and was let go: it reopens now,
+    // rather than leave a project that refuses every edit with nothing to reopen it.
+    if (projectStore.getState().changedOnDisk) await reopenChangedProject();
   }
 }
 

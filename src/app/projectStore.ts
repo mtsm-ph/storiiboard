@@ -173,17 +173,25 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
   let stopHearingBackups: () => void = noop;
   // The last slate number row the store has read, for the open project.
   let slateRead = 0;
-  // Edits a sync replacing the file kept from being saved (takeLost), for the one project they were made in.
-  let lost: { project: Project; groups: (string | null)[]; dropped: number } | null = null;
+  // Edits a sync replacing the file kept from being saved (takeLost), per project they were made in: a refusal in the
+  // reopened project before the old one's are taken neither takes nor clears them.
+  const lost = new Map<Project, { groups: (string | null)[]; dropped: number }>();
   const lostIn = (project: Project) => {
-    if (lost?.project !== project) lost = { project, groups: [], dropped: 0 };
-    return lost;
+    let entry = lost.get(project);
+    if (!entry) {
+      entry = { groups: [], dropped: 0 };
+      lost.set(project, entry);
+    }
+    return entry;
   };
-  // An edit made in `madeIn` that won't be written because `now` took its place: counted only when `now` is the same
-  // file opened again, which only the reopen after a sync replaced it does (a switch the person made drops edits they
-  // made in the project they left, and a project never reopens itself otherwise).
+  // An edit made in `madeIn` that won't be written because another project took its place: counted only when a write
+  // in `madeIn` was refused as changed on disk, so what replaced it is the reopen that follows (the newer version, or a
+  // copy of it the person chose to open at the lock question). A switch the person made with nothing refused drops edits
+  // they made in the project they left, and counts none.
   const droppedFrom = (madeIn: Project | null, now: Project | null) => {
-    if (madeIn !== null && now !== null && now !== madeIn && now.file.path === madeIn.file.path) lostIn(madeIn).dropped += 1;
+    if (madeIn === null || now === madeIn) return;
+    const entry = lost.get(madeIn);
+    if (entry) entry.dropped += 1;
   };
 
   return createStore<ProjectState>()((set, get) => {
@@ -348,7 +356,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           } finally {
             // Closed or not, it's no longer the open project.
             slateRead = 0;
-            lost = null;
+            lost.clear();
             stopHearingBackups();
             stopHearingBackups = noop;
             set({
@@ -429,8 +437,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       },
       takeLost: (project) =>
         enqueue(() => {
-          const taken = lost?.project === project ? lost : null;
-          if (taken) lost = null;
+          const taken = lost.get(project);
+          lost.delete(project);
           return Promise.resolve({ groups: taken?.groups ?? [], dropped: taken?.dropped ?? 0 });
         }),
       writeAside: (statements) => {
