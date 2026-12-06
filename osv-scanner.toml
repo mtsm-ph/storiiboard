@@ -9,3 +9,20 @@
 id = "GHSA-hq66-cqwq-w95j"
 ignoreUntil = 2027-02-01
 reason = "The flaw needs PDF scripting switched on and no script policy. readPdf.ts only reads text, builds no annotation layer and loads nothing from pdfjs-dist/web, and the app's policy allows no inline script and no eval."
+
+# Kevin, Dec 6: cross-spawn 7.0.6 in mcp/ (the MCP SDK pulls it in); fixed in 7.1.0 and 7.1.1 (Nov 28 and 29), not yet two
+# weeks old. mcp/test/noProcess.test.ts keeps the reason true. On or after Dec 13: 7.1.2 in both lockfiles, these removed.
+[[IgnoredVulns]]
+id = "GHSA-ghv9-86vm-4v8m"
+ignoreUntil = 2026-12-15
+reason = "The server never starts a process: cross-spawn is used only by the SDK's client transport, which the server doesn't import. 7.1.2 replaces it once it is two weeks old (Dec 13)."
+
+[[IgnoredVulns]]
+id = "GHSA-m6qr-m48x-3xhh"
+ignoreUntil = 2026-12-15
+reason = "The server never starts a process: cross-spawn is used only by the SDK's client transport, which the server doesn't import. 7.1.2 replaces it once it is two weeks old (Dec 13)."
+
+[[IgnoredVulns]]
+id = "GHSA-w3gc-668g-rf8f"
+ignoreUntil = 2026-12-15
+reason = "The server never starts a process: cross-spawn is used only by the SDK's client transport, which the server doesn't import. 7.1.2 replaces it once it is two weeks old (Dec 13)."
