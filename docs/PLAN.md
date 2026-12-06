@@ -2063,6 +2063,8 @@ Not built now. Storiiboard never generates images itself.
   background (docs/DESKTOP_GAPS.md, A2; Kevin, Nov 14).
 - [ ] Attach the FFmpeg source tarball (`ffmpeg-<version>.tar.xz`, in each ffmpeg CI artifact) to every release beside
   the installers, as the LGPL asks of whoever hands out the binaries (2.1).
+- [ ] The MCP probe (`mcp/probe/`, docs/MCP.md "The probe") in Claude Desktop on the Mac and on Windows, from Kevin's
+  alpha test (docs/ALPHA_TEST.md): it decides whether the bundle can use Claude Desktop's own Node (Kevin, Dec 6).
 
 ### Windows 10
 
