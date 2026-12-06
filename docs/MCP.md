@@ -156,8 +156,11 @@ existing file.
   too large is decided by what was sent and the reserves alone. Only then is the real file built; it can only be
   smaller, and the server asserts that the same reader passes it. A suggestion naming many long fields is counted at
   their reserves, so a call of more than about 80 changes to a frame's action is refused: "Counted with room for what
-  each frame already holds, this is more than one change file carries: suggest fewer at a time (about 80 changes to a
-  frame's action)." Then every suggestion is read by the
+  each item already holds, this is more than one change file carries: suggest fewer changes at a time." A change to a
+  frame's text fields at their full length (title, action and dialogue) can't carry a gear list in the same change
+  (round 7): room is kept for what the frame already holds (a gear list at 2,000 ids, each text at its stored bound), and
+  that passes one suggestion's 256 KB; the call is refused naming the frame, saying to send the gear list in a change of
+  its own. Then every suggestion is read by the
   app's own reader (`reviewSuggestion`, 7.0) under the assistant's scope row, beside the others of its file, against
   the project as it is, for its flags alone (round 5: no edit worked out, so the work never depends on whether a value
   equals the stored one): one with a flag (a value its field doesn't take, a focal length outside the lens picked, a frame that can't
@@ -223,8 +226,11 @@ existing file.
   when old ones fill what one pass reads. The new file counts at its reserve (round 5), never its real size, which holds
   the stored `before` values; and a waiting file of a name the server wrote is read (within the same 50 MB) and counted
   with each `before` value at its reserve in place of the stored one, at the same indent (round 6, `waitingAtReserve`),
-  so the room's answer is a function of what earlier calls sent, never of what the project held then. A file of any
-  other name, which the server didn't write, counts at its real size.
+  so the room's answer is a function of what earlier calls sent, never of what the project held then; its project name
+  and each target's time count at their reserves too (round 7). A file of a name the server wrote that isn't read (the
+  50 MB read budget spent, or it can't be read) counts at 5 MB, the most one change file can be, whatever it holds. The
+  folder is read in name order on every system. A file of any other name, which the server didn't write, counts at its
+  real size.
 - **A late failure leaves nothing** (round 2): when the marker or the file can't be written after this call made the
   folder, the call takes that folder away again with the marker it wrote (only a folder it made, only once empty), and
   answers in words.
@@ -259,7 +265,11 @@ existing file.
   project's name at its stand-in (two names, one of 100 emoji, counted alike, the long one cut and read); the server's
   own waiting files counted alike whatever their `before` values held, and so in the room check; a frame whose stored
   title is 201 or 999 characters given a short title; a day whose gear list holds 600 entries, 450 of them deleted,
-  taking a gear suggestion; and the words for a call too large for one file.
+  taking a gear suggestion; and the words for a call too large for one file. Round 7 adds a full frame edit with gear
+  refused in the server's words and taken split (in one call or two); a waiting file's name and target times counted
+  alike whatever they were; a waiting server-written file counted at 5 MB when the read budget is spent, whatever its
+  `before` held; a brought-in server-written file still skipped; and a stored title of 1,000 control characters taking a
+  short title.
 
 ## What is never returned, and why
 

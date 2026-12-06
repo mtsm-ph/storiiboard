@@ -56,6 +56,10 @@ import { boardScenes, dayOf, read, sceneByNumber, ToolError, type Read, type Too
 // name's length; the room check counts the server's own waiting files with their `before` values at the reserve
 // (waitingAtReserve); and a stored title or scene name (1,000 characters) and gear list (2,000 entries, a deleted id
 // kept) are bounded by what a person can store, not by what a suggestion sends.
+//
+// Round 7: a suggestion past 256 KB at its reserve is refused in the server's own words, named by its label, with what
+// to do (a gear list in a change of its own); waitingAtReserve counts a waiting file's project name and target times at
+// their reserves too, so the room's count depends only on what was sent.
 
 type Obj = { [key: string]: JsonValue };
 
@@ -576,6 +580,12 @@ function withinBound(bound: StoredBound, value: JsonValue): boolean {
 const WORST = '\u0001';
 
 /**
+ * A target's time as the reserve counts it (round 7): 7.1's reader takes any text of at most SUGGESTION_BOUNDS.time
+ * characters there, not only an ISO time (24 characters), so the reserve is that many at their worst, as atReserve uses.
+ */
+const RESERVE_TIME = WORST.repeat(SUGGESTION_BOUNDS.time);
+
+/**
  * The value a `before` is counted at (round 5): the largest its bound lets it be, as UTF-8 JSON at its worst, so the
  * stand-in is never smaller than any value within the bound, in compact or indented JSON. A call sheet's map keeps the
  * keys sent and counts each time at its worst.
@@ -653,7 +663,7 @@ function storedProblems(suggestions: readonly FileSuggestion[]): string[] {
 /** The suggestions with every `before` value and target time at its reserve: what the size checks read (round 5). */
 function atReserve(suggestions: readonly FileSuggestion[]): FileSuggestion[] {
   return suggestions.map((s) => {
-    const target = s.target.updated_at === undefined ? s.target : { ...s.target, updated_at: WORST.repeat(SUGGESTION_BOUNDS.time) };
+    const target = s.target.updated_at === undefined ? s.target : { ...s.target, updated_at: RESERVE_TIME };
     if (s.data.before === undefined) return { ...s, target };
     const before: Obj = {};
     for (const [field, value] of beforeIn(s)) {
@@ -672,9 +682,21 @@ function atReserve(suggestions: readonly FileSuggestion[]): FileSuggestion[] {
  */
 export const RESERVE_NAME = '\uDFFF'.repeat(SUGGESTION_BOUNDS.name);
 
-/** The 5 MB refusal (round 6): counted at the reserves, a call of many long fields is refused well before 5 MB of text. */
+/**
+ * The 5 MB refusal (rounds 6 and 7): counted at the reserves, a call of many long fields is refused well before 5 MB of
+ * text. Round 7: no number of changes, which differs by field (a gear list's reserve is not an action's), and "item",
+ * since call sheets and days are counted so too.
+ */
 export const TOO_LARGE =
-  "Counted with room for what each frame already holds, this is more than one change file carries: suggest fewer at a time (about 80 changes to a frame's action).";
+  'Counted with room for what each item already holds, this is more than one change file carries: suggest fewer changes at a time.';
+
+/**
+ * The 256 KB-a-suggestion refusal in the server's own words (round 7), after the suggestion's label: counted at its
+ * reserves (a gear list at 2,000 ids, a text at its stored bound), so a frame's text fields at their full length leave no
+ * room for a gear list in the same change. Decided from what was sent and the reserves alone, as before.
+ */
+export const SUGGESTION_TOO_LARGE =
+  'counted with room for what the item already holds, this change is more than one suggestion carries (256 KB): send a gear list in a change of its own, and split long fields over two changes.';
 
 /** How deep a `before` field's value sits in the file as buildChangeFile writes it: file, suggestions, a suggestion, data, before. */
 const BEFORE_DEPTH = 5;
@@ -685,11 +707,15 @@ const writtenSize = (value: JsonValue, depth: number): number => {
   return new TextEncoder().encode(text).byteLength + 2 * depth * (text.split('\n').length - 1);
 };
 
+/** A string's UTF-8 size as JSON writes it, quotes and escapes included. */
+const jsonBytes = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).byteLength;
+
 /**
  * A change file the server wrote, still waiting in the folder, counted as the room check counts it (round 6): its real
  * size, with each `before` value counted at its reserve in place of what the project held then, at the same indent. So
- * the count is a function of what was sent then, never of the stored values it holds. A file that can't be read as one
- * counts at its real size; a value past its reserve (an edited file) is never counted at less than it is.
+ * the count is a function of what was sent then, never of the stored values it holds. Round 7: the project's name and
+ * each target's time likewise, at RESERVE_NAME and RESERVE_TIME. A file that can't be read as one counts at its real
+ * size; a value past its reserve (an edited file) is never counted at less than it is.
  */
 export function waitingAtReserve(bytes: Uint8Array): number {
   let parsed: unknown;
@@ -699,8 +725,12 @@ export function waitingAtReserve(bytes: Uint8Array): number {
     return bytes.byteLength;
   }
   let size = bytes.byteLength;
+  // Round 7: the project's name at the stand-in, and each target's time at its reserve, as the new file is counted.
+  const atLeast = (reserve: string, value: unknown) => (typeof value === 'string' ? Math.max(0, jsonBytes(reserve) - jsonBytes(value)) : 0);
+  if (isObject(parsed)) size += atLeast(RESERVE_NAME, parsed.project_name);
   const list = isObject(parsed) && Array.isArray(parsed.suggestions) ? (parsed.suggestions as unknown[]) : [];
   for (const s of list) {
+    if (isObject(s) && isObject(s.target)) size += atLeast(RESERVE_TIME, s.target.updated_at);
     if (!isObject(s) || !isObject(s.data) || !isObject(s.data.before) || !isObject(s.target) || typeof s.target.type !== 'string') continue;
     const entry = scopeType(scopeRowFor(), s.target.type);
     for (const [field, value] of Object.entries(s.data.before as Obj)) {
@@ -733,7 +763,15 @@ function reviewed(context: ToolContext, suggestions: readonly FileSuggestion[], 
   const counted = { ...reserve, reserveBytes: reserve.bytes.byteLength };
   if (reserve.bytes.byteLength > MAX_CHANGE_FILE_BYTES) return { built: counted, problems: [TOO_LARGE] };
   const atMost = readChangeFile(reserve.bytes, data.projectId);
-  if (!atMost.ok) return { built: counted, problems: [refusalWords(atMost.refusal)] };
+  if (!atMost.ok) {
+    const { refusal } = atMost;
+    // Round 7: a suggestion past 256 KB at its reserve is named by its label, with what to do, in the server's words.
+    if (refusal.kind === 'suggestion_too_large') {
+      const label = suggestions[refusal.position - 1]?.target.label ?? `Suggestion ${String(refusal.position)}`;
+      return { built: counted, problems: [`${label}: ${SUGGESTION_TOO_LARGE}`] };
+    }
+    return { built: counted, problems: [refusalWords(refusal)] };
+  }
 
   const real = buildChangeFile({ ...input, suggestions });
   const built = { ...real, reserveBytes: reserve.bytes.byteLength };

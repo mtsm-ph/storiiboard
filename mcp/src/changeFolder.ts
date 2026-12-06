@@ -378,7 +378,8 @@ export interface RoomFolder extends CheckedFolder {
  *
  * Round 6: a waiting file of a name the server wrote is read too (within the same budget) and counted by `atReserve`
  * (propose.ts' waitingAtReserve: each `before` value at its reserve), so its count holds what was sent then, never the
- * stored values; any other file, or one past the budget, counts at its real size.
+ * stored values; any other file counts at its real size. Round 7: a file of a name the server wrote that isn't read
+ * (past the budget, or unreadable) counts at MAX_CHANGE_FILE_BYTES, the most one change file can be, whatever it holds.
  */
 export function checkRoom(folder: RoomFolder, broughtIn: ReadonlySet<string>, adding: number, atReserve: (bytes: Uint8Array) => number = (b) => b.byteLength): void {
   const prefixes = new Set([...broughtIn].map((id) => id.slice(0, 8).toLowerCase()));
@@ -386,7 +387,8 @@ export function checkRoom(folder: RoomFolder, broughtIn: ReadonlySet<string>, ad
   let bytes = adding;
   let readBytes = 0;
   const full = () => files > MAX_FOLDER_FILES || bytes > MAX_FOLDER_BYTES;
-  for (const name of readdirSync(folder.path)) {
+  // In name order on every system (round 7), so which files the read budget reaches never turns on the file system's.
+  for (const name of readdirSync(folder.path).sort()) {
     if (!/\.sbdchanges$/i.test(name)) continue;
     const path = join(folder.path, name);
     try {
@@ -394,7 +396,9 @@ export function checkRoom(folder: RoomFolder, broughtIn: ReadonlySet<string>, ad
       if (!stat.isFile()) continue;
       const hex = SERVER_NAME.exec(name)?.[1];
       if (hex !== undefined && prefixes.has(hex)) continue;
-      let counted = stat.size;
+      // Round 7: a file of a name the server wrote that isn't read (the budget spent, or it can't be) counts at the most
+      // one change file can be, never at its real size, which holds the stored `before` values.
+      let counted = hex === undefined ? stat.size : Math.max(stat.size, MAX_CHANGE_FILE_BYTES);
       if (readBytes + stat.size <= MAX_FOLDER_BYTES) {
         readBytes += stat.size;
         const content = fileBytes(path, stat.size);

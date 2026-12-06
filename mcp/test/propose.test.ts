@@ -10,12 +10,12 @@ import type { SbdRecord } from '../../src/core/model/record';
 import { readSuggestion, reviewSuggestion } from '../../src/core/model/suggestion';
 import { apply, type Change } from '../../src/core/ops/ops';
 import { bringInChangeFile } from '../../src/core/ops/suggestions';
-import { MAX_SUGGESTION_BYTES, readChangeFile, refusalWords } from '../../src/core/storage/changeFile';
+import { MAX_CHANGE_FILE_BYTES, MAX_SUGGESTION_BYTES, readChangeFile } from '../../src/core/storage/changeFile';
 import { nodeDriver } from '../../src/core/storage/nodeDriver';
 import { openProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { buildChangeFile, nameText } from '../src/changeFile';
-import { FolderRefused, MARKER_FORMAT, MARKER_NAME, MAX_FOLDER_BYTES } from '../src/changeFolder';
+import { checkRoom, FolderRefused, MARKER_FORMAT, MARKER_NAME, MAX_FOLDER_BYTES, suggestionsFolder } from '../src/changeFolder';
 import { readProject, type ProjectData } from '../src/project';
 import {
   checkedChangeFile,
@@ -26,6 +26,7 @@ import {
   suggestReorder,
   suggestShotChanges,
   suggestTrash,
+  SUGGESTION_TOO_LARGE,
   TOO_LARGE,
   waitingAtReserve,
   type Proposal,
@@ -1035,7 +1036,7 @@ describe('the propose tools, round 5', () => {
     expect(realSize(second, action)).toBe(MAX_SUGGESTION_BYTES + 1);
     // Counted at the reserves, both are past it, in the same words.
     const one = answerOf(first, proposalOf(first, action));
-    expect(one).toBe(`Nothing was written. ${refusalWords({ kind: 'suggestion_too_large', position: 1 })}`);
+    expect(one).toBe(`Nothing was written. SC 12 · 12B: ${SUGGESTION_TOO_LARGE}`);
     expect(answerOf(second, proposalOf(second, action))).toBe(one);
   });
 
@@ -1051,6 +1052,28 @@ describe('the propose tools, round 5', () => {
       written += 1;
     }
     expect(written).toBeGreaterThanOrEqual(9);
+  });
+
+  it('names a full frame edit with gear past 256 KB at its reserve in the server’s own words, and takes it split (round 7)', async () => {
+    const data = await readProject(original);
+    const context = { data, client: CLIENT };
+    const text = { title: '漢'.repeat(200), action: '漢'.repeat(10_000), dialogue: '漢'.repeat(10_000) };
+    const words = `Nothing was written. SC 12 · 12B: ${SUGGESTION_TOO_LARGE}`;
+    expect(SUGGESTION_TOO_LARGE).toBe(
+      'counted with room for what the item already holds, this change is more than one suggestion carries (256 KB): send a gear list in a change of its own, and split long fields over two changes.',
+    );
+    // With gear: the gear list's reserve (2,000 ids) and the texts' take it past 256 KB, so refused, the frame named.
+    expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { ...text, gear: [IDS.body] } }] }))).toBe(words);
+    // Nothing written: no folder beside a fresh project.
+    const { dir, path } = freshProject();
+    const fresh = { data: await readProject(path), client: CLIENT };
+    expect(() => writeProposal(fresh, suggestShotChanges(fresh, { changes: [{ frame: '12B', fields: { ...text, gear: [IDS.body] } }] }))).toThrow(words);
+    expect(existsSync(join(dir, SUGGESTIONS))).toBe(false);
+    // Without gear: written.
+    expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: text }] }))).toBe('written');
+    // Split: the texts in one change and the gear in another, in one call or in two, each written.
+    expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: text }, { frame: '12B', fields: { gear: [IDS.body] } }] }))).toBe('written');
+    expect(answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { gear: [IDS.body] } }] }))).toBe('written');
   });
 
   it('refuses a stored value past its own bound in fixed words, whatever was sent', async () => {
@@ -1268,7 +1291,103 @@ describe('the propose tools, round 6', () => {
     const changes = Array.from({ length: 100 }, () => ({ frame: '12B', fields: { action: 'Closer.' } }));
     expect(answerOf(context, suggestShotChanges(context, { changes }))).toBe(`Nothing was written. ${TOO_LARGE}`);
     expect(TOO_LARGE).toBe(
-      "Counted with room for what each frame already holds, this is more than one change file carries: suggest fewer at a time (about 80 changes to a frame's action).",
+      'Counted with room for what each item already holds, this is more than one change file carries: suggest fewer changes at a time.',
     );
+  });
+});
+
+// Round 7: round 6's lows. A waiting file's name and times at their reserves, an unread server-named file at the most a
+// change file can be, and the edges of the reserves.
+
+describe('the propose tools, round 7', () => {
+  it('counts a waiting file’s project name and target times at their reserves: what was sent then, whatever was stored', async () => {
+    const data = await readProject(original);
+    const shot = data.records[IDS.shotB] as SbdRecord;
+    const sizes = [
+      { name: 'H', time: '2026-11-21' },
+      { name: 'Harbor Lights at the long pier, night unit', time: '2026-11-21T10:00:00.000Z' },
+    ].map(({ name, time }) => {
+      const context: Context = { data: { ...data, name, records: { ...data.records, [IDS.shotB]: { ...shot, updatedAt: time } } }, client: CLIENT };
+      const change = suggestShotChanges(context, { changes: [{ frame: '12B', fields: { action: 'Closer.' } }] });
+      const trash = suggestTrash(context, { items: [{ frame: '12B' }] });
+      const checked = checkedChangeFile(context, { suggestions: [...change.suggestions, ...trash.suggestions], lines: [...change.lines, ...trash.lines] });
+      return { real: checked.bytes.byteLength, counted: waitingAtReserve(checked.bytes), reserve: checked.reserveBytes };
+    });
+    const [short, long] = sizes;
+    if (!short || !long) throw new Error('no sizes');
+    expect(long.real).toBeGreaterThan(short.real);
+    expect(long.counted).toBe(short.counted);
+    expect(short.counted).toBeLessThanOrEqual(short.reserve);
+  });
+
+  it('counts a waiting file the server wrote at 5 MB when the read budget is spent, whatever it holds', async () => {
+    const { dir, path } = freshProject();
+    const data = await readProject(path);
+    const suggestionsDir = join(dir, SUGGESTIONS);
+    mkdirSync(suggestionsDir);
+    writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
+    // Ten files of other names, 5 MB each and already brought in: read, so the 50 MB read budget is spent, and not counted.
+    const broughtIn = new Set<string>();
+    for (let i = 0; i < 10; i += 1) {
+      const id = crypto.randomUUID();
+      broughtIn.add(id);
+      const bytes = Buffer.alloc(MAX_CHANGE_FILE_BYTES, ' ');
+      bytes.write(JSON.stringify({ id }));
+      writeFileSync(join(suggestionsDir, `0 elsewhere ${String(i).padStart(2, '0')}.sbdchanges`), bytes);
+    }
+    // Two waiting files the server wrote, alike but for a stored action in their before.
+    const files = ['x', 'x'.repeat(5000)].map((action) => {
+      const context = withRecords(data, changedProps(data, IDS.shotB, { action }));
+      return checkedChangeFile(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { action: 'Closer.' } }] }));
+    });
+    const [few, many] = files;
+    if (!few || !many) throw new Error('no files');
+    expect(many.bytes.byteLength).toBeGreaterThan(few.bytes.byteLength);
+    const folder = suggestionsFolder(path, data.projectId, data.name);
+    const answers = files.map((file) => {
+      writeFileSync(join(suggestionsDir, file.name), file.bytes);
+      const at = (adding: number) => {
+        try {
+          checkRoom(folder, broughtIn, adding, waitingAtReserve);
+          return 'room';
+        } catch (error) {
+          return (error as Error).message;
+        }
+      };
+      const answer = [at(MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES), at(MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES + 1)];
+      unlinkSync(join(suggestionsDir, file.name));
+      return answer;
+    });
+    // Counted at 5 MB in both: room for the new file up to the last byte, none past it.
+    expect(answers[0]).toEqual(['room', `50 MB of change files are waiting in ${SUGGESTIONS}: bring them in (Bring in, in the status line) or move some out of the folder.`]);
+    expect(answers[1]).toEqual(answers[0]);
+  });
+
+  it('still skips a file the server wrote that is already brought in', async () => {
+    const { dir, path } = freshProject();
+    const data = await readProject(path);
+    const context = { data, client: CLIENT };
+    const suggestionsDir = join(dir, SUGGESTIONS);
+    mkdirSync(suggestionsDir);
+    writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
+    const earlier = checkedChangeFile(context, suggestTrash(context, { items: [{ frame: '12B' }] }));
+    writeFileSync(join(suggestionsDir, earlier.name), earlier.bytes);
+    const folder = suggestionsFolder(path, data.projectId, data.name);
+    // The new file takes the whole 50 MB: room only when the earlier one isn't counted.
+    expect(() => {
+      checkRoom(folder, new Set([earlier.id]), MAX_FOLDER_BYTES, waitingAtReserve);
+    }).not.toThrow();
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES, waitingAtReserve);
+    }).toThrow(FolderRefused);
+  });
+
+  it('gives a short title to a frame whose stored title is 1,000 control characters, at the reserve’s edge', async () => {
+    const data = await readProject(original);
+    const context = withRecords(data, changedProps(data, IDS.shotB, { title: WORST.repeat(1000) }));
+    const proposal = suggestShotChanges(context, { changes: [{ frame: '12B', fields: { title: 'Closer' } }] });
+    expect(answerOf(context, proposal)).toBe('written');
+    // The title's before is as large as its reserve: 1,000 characters written \u0001 each.
+    expect(JSON.stringify(proposal.suggestions[0]?.data.before)).toContain(JSON.stringify(WORST.repeat(1000)));
   });
 });
