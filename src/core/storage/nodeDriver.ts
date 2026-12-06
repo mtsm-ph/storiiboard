@@ -97,6 +97,11 @@ export interface NodeMachine {
   /** Tests only: runs inside a transaction after its first statement, once SQLite's journal is open (sbd.rs's `mid_tx`). */
   midTx?: (path: string) => void;
   /**
+   * Tests only: runs just before a transaction begins (a write's, or the one a compaction compares data_version in), as
+   * sbd.rs's `before_begin` does, so a test can commit from another connection at the last moment it could.
+   */
+  beforeBegin?: (path: string) => void;
+  /**
    * Tests only: runs when a project is opened, after SQLite opened the file and before its identity is taken, as
    * sbd.rs's `MID_OPEN` does.
    */
@@ -109,8 +114,9 @@ export interface NodeMachine {
   /** Tests only: runs before each read of `data_version` after a compaction; true makes that read fail. */
   failVersionRead?: () => boolean;
   /**
-   * Tests only: leaves out the check after a transaction (settleAfterWrite), so a test can see that SQLite's own
-   * refusal of a moved file is told in the app's words by itself, with nothing after it to hide a wrong mapping.
+   * Tests only: leaves out the identity check after a transaction (settleAfterWrite), so a test can see that SQLite's
+   * own refusal of a moved file is told in the app's words by itself, with nothing after it to hide a wrong mapping. The
+   * file as the write left it is still recorded, so the handle's own writes before that pass their check.
    */
   skipSettle?: boolean;
 }
@@ -203,6 +209,7 @@ function nodeFile(
   path: string,
   ownIdentity: string | null,
   opening: BigIntStats,
+  openingVersion: number,
   machine: NodeMachine,
   drafts: Drafts,
   open: Map<string, number>,
@@ -236,9 +243,10 @@ function nodeFile(
   };
 
   let lastWrite = fingerprintOf(opening);
-  // Null when it couldn't be read again after a compaction: then taken afresh at the next check whose fingerprint
-  // matches, as in sbd.rs.
-  let lastVersion: number | null = dataVersion(db);
+  // Null when it couldn't be read again after a compaction, or a transaction failed once begun: then taken afresh at
+  // the next check whose fingerprint matches, as in sbd.rs. Read at open before the file's snapshot (openFile), in the
+  // same order as sbd.rs's configure.
+  let lastVersion: number | null = openingVersion;
   // Set once this handle has refused a write because the file changed, as in sbd.rs: from then on it writes nothing,
   // its lock included, so it can't overwrite the lock of the handle the page reopens with and then delete it on close.
   let replaced = false;
@@ -253,17 +261,6 @@ function nodeFile(
       poison();
       throw new Error(CHANGED_ON_DISK);
     }
-  };
-  // As sbd.rs's check_unwritten_elsewhere, before a compaction: another connection or program committed to the file
-  // since this driver's last write, which a rewrite in place can do without changing its size or time. A transaction
-  // makes the same check inside itself.
-  const checkUnwrittenElsewhere = () => {
-    const now = dataVersion(db);
-    if (lastVersion !== null && now !== lastVersion) {
-      poison();
-      throw new Error(CHANGED_ON_DISK);
-    }
-    lastVersion = now;
   };
   /** data_version read again after a compaction, as sbd.rs's `version_after_compact`: null when the read fails. */
   const versionAfterCompact = (): number | null => {
@@ -288,6 +285,48 @@ function nodeFile(
       poison();
       throw new Error(CHANGED_ON_DISK, { cause: error });
     }
+  };
+  // Tests only (skipSettle): the file as the write left it, with no identity check, so only SQLite's own refusal can
+  // refuse a moved file. Still recorded, or the handle's next write would fail its check on its own last write.
+  const recordUnchecked = () => {
+    const now = fingerprintNow();
+    if (now !== null) lastWrite = now;
+  };
+  // As sbd.rs's unlock_after_compact: normal locking again, and the lock given up at a read of the file. Best effort.
+  const unlockAfterCompact = () => {
+    try {
+      if (db.isTransaction) db.exec('ROLLBACK');
+    } catch {
+      // Nothing open to roll back.
+    }
+    try {
+      db.exec('PRAGMA locking_mode = NORMAL');
+      db.prepare('SELECT count(*) FROM sqlite_master').get();
+    } catch {
+      // Left until the connection closes, which refuses nothing of this driver's.
+    }
+  };
+  // As sbd.rs's lock_unwritten_elsewhere, before a compaction: data_version compared under the write lock, which
+  // exclusive locking mode keeps after the COMMIT and into the VACUUM, so no commit can slip in between. Normal mode is
+  // set again before the VACUUM, with no read in between (the lock held carries into it), or its commit would keep its
+  // journal beside the project. Whatever it does, unlockAfterCompact must follow.
+  const lockUnwrittenElsewhere = () => {
+    db.exec('PRAGMA locking_mode = EXCLUSIVE');
+    machine.beforeBegin?.(path);
+    db.exec('BEGIN IMMEDIATE');
+    let now: number;
+    try {
+      now = dataVersion(db);
+    } finally {
+      // Nothing was written: the commit ends the transaction and keeps its lock.
+      db.exec('COMMIT');
+    }
+    if (lastVersion !== null && now !== lastVersion) {
+      poison();
+      throw new Error(CHANGED_ON_DISK);
+    }
+    lastVersion = now;
+    db.exec('PRAGMA locking_mode = NORMAL');
   };
 
   // The lock file, written as lock.rs writes it; a folder that can't be written to gets none.
@@ -317,13 +356,18 @@ function nodeFile(
         machine.midWrite?.(path);
         let moved = false;
         try {
+          machine.beforeBegin?.(path);
           // IMMEDIATE takes the write lock up front, as rusqlite's Immediate behaviour does.
           db.exec('BEGIN IMMEDIATE');
+          let writtenElsewhere = false;
           try {
             // As sbd.rs's run_tx: data_version is compared inside the transaction, where nobody else can commit until
             // it ends, and stored just before the commit, which doesn't move it. Unknown since a failed re-read, it's
             // taken as it is now, the fingerprint having just matched.
-            if (lastVersion !== null && dataVersion(db) !== lastVersion) throw new Error(CHANGED_ON_DISK);
+            if (lastVersion !== null && dataVersion(db) !== lastVersion) {
+              writtenElsewhere = true;
+              throw new Error(CHANGED_ON_DISK);
+            }
             statements.forEach(({ sql, params }, i) => {
               db.prepare(sql).run(...(params ?? []));
               if (i === 0) machine.midTx?.(path);
@@ -332,6 +376,10 @@ function nodeFile(
             db.exec('COMMIT');
             lastVersion = stored;
           } catch (error) {
+            // A write that failed once begun (an I/O error, a full disk, a journal that can't be deleted) resets
+            // SQLite's pager, which moves data_version though nobody else committed: left unknown, as in sbd.rs, and
+            // taken inside the next transaction once its fingerprint has matched, or that edit would be refused.
+            if (!writtenElsewhere) lastVersion = null;
             // SQLite may have rolled back itself (a full disk, out of memory): the error that did it is the one said.
             try {
               db.exec('ROLLBACK');
@@ -352,7 +400,8 @@ function nodeFile(
           throw new Error(CHANGED_ON_DISK, { cause: error });
         } finally {
           // Committed or not: a replaced file's refusal comes first, as in sbd.rs.
-          if (machine.skipSettle !== true) settleAfterWrite();
+          if (machine.skipSettle === true) recordUnchecked();
+          else settleAfterWrite();
           if (moved) poison();
         }
       }),
@@ -368,7 +417,12 @@ function nodeFile(
     compact: () =>
       settle(() => {
         checkUnchanged();
-        checkUnwrittenElsewhere();
+        try {
+          lockUnwrittenElsewhere();
+        } catch (error) {
+          unlockAfterCompact();
+          throw error;
+        }
         machine.midWrite?.(path);
         // As sbd.rs does (1.27's low): a file renamed over the project while it was rewritten has another identity, and
         // is never taken for the one this driver wrote; every write after refuses.
@@ -377,9 +431,14 @@ function nodeFile(
           db.exec('VACUUM');
         } catch (error) {
           // node:sqlite throws Errors; anything else isn't one of its failures and goes straight up.
-          if (!(error instanceof Error)) throw error;
+          if (!(error instanceof Error)) {
+            unlockAfterCompact();
+            throw error;
+          }
           failed = error;
         }
+        // A VACUUM that failed before its own transaction may have left the lock held.
+        unlockAfterCompact();
         // A replaced file comes first, failed VACUUM or not, as in sbd.rs.
         settleAfterWrite();
         // Our own VACUUM can move data_version, so it's read again, once more if that fails; failed twice, it's left
@@ -470,13 +529,14 @@ function openFile(path: string, isNew: boolean, machine: NodeMachine, drafts: Dr
     if (isNew) {
       const db = new DatabaseSync(path);
       configure(db);
+      const version = dataVersion(db);
       const made = openSnapshot(path, machine);
       if (made === null) {
         db.close();
         throw new Error(CHANGED_ON_DISK);
       }
       open.set(path, (open.get(path) ?? 0) + 1);
-      return nodeFile(db, path, made.identity, made.stat, machine, drafts, open);
+      return nodeFile(db, path, made.identity, made.stat, version, machine, drafts, open);
     }
     // As sbd.rs's open: the identity taken after SQLite opened the file must be the file it opened. A sync that renamed
     // a newer version over the project in between would otherwise have every edit of the session go into the old one.
@@ -488,10 +548,12 @@ function openFile(path: string, isNew: boolean, machine: NodeMachine, drafts: Dr
       const db = new DatabaseSync(path);
       machine.midOpen?.(path);
       configure(db);
+      // Before the snapshot, as sbd.rs's configure reads it.
+      const version = dataVersion(db);
       const after = openSnapshot(path, machine);
       if (after !== null && after.identity === before) {
         open.set(path, (open.get(path) ?? 0) + 1);
-        return nodeFile(db, path, after.identity, after.stat, machine, drafts, open);
+        return nodeFile(db, path, after.identity, after.stat, version, machine, drafts, open);
       }
       db.close();
     }

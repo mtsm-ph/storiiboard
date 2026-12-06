@@ -34,8 +34,9 @@ struct Fingerprint {
     len: u64,
     modified: Option<SystemTime>,
     /// Which file this is, which changes when a file is replaced by a rename: device and inode on macOS and Linux,
-    /// volume serial and file index on Windows (`file_snapshot`). None where the file's own identity can't be trusted
-    /// (`stable_identity`, `trusted_fs`), and then size and time are the whole check.
+    /// volume serial and file index on Windows (`file_snapshot`). Left out (None) of every fingerprint a handle compares
+    /// when the file's own identity couldn't be trusted as it opened (`stable_identity`, `trusted_fs`), and then size
+    /// and time are the whole check.
     id: Option<(u64, u64)>,
 }
 
@@ -67,6 +68,8 @@ fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
 /// The file systems whose file index stays with a file for as long as it exists, so a new index means another file.
 /// A virtual cloud drive (Google Drive streaming, Box Drive, pCloud) may give the same file a new index after a sync,
 /// which would refuse every write after each one; there the identity is None, and size and time remain the check.
+/// synced.rs can't tell a streaming drive from a mirrored folder (both carry the cloud files attributes), so the file
+/// system's name is the whole test.
 /// Only Windows asks; its unit test runs everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn trusted_fs(name: &str) -> bool {
@@ -78,27 +81,97 @@ fn trusted_fs(name: &str) -> bool {
 /// The identity of the file at the path, taken twice and kept only when both agree and the file index isn't zero. A
 /// network redirector on Windows may report 0, or a fresh number for every handle, and comparing such a number would
 /// refuse every edit; then this is None, and size and time remain the check, as they always were on Windows.
+/// Whether the file system is one that keeps an identity is decided here, once per handle as it opens (on Windows,
+/// `volume_keeps_ids`), never at a later check, where a failed query could read as another file.
 fn stable_identity(path: &Path) -> Option<(u64, u64)> {
     let first = fingerprint(path).ok()?.id?;
     let second = fingerprint(path).ok()?.id?;
-    (first == second && first.1 != 0).then_some(first)
+    (first == second && first.1 != 0 && volume_keeps_ids(path)).then_some(first)
+}
+
+/// Device and inode stay with a file on macOS and Linux.
+#[cfg(not(windows))]
+fn volume_keeps_ids(_path: &Path) -> bool {
+    true
+}
+
+/// A handle that reads only the file's attributes and shares everything, so it never stands in a sync's way.
+#[cfg(windows)]
+fn attributes_handle(path: &Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
+        .open(path)
+        .ok()
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    /// Tests only: makes the volume query fail, as a network redirector's or a busy volume's might.
+    static FAIL_VOLUME_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the file's volume names a file system that keeps a file's index for as long as it exists (`trusted_fs`).
+/// Asked only as a project opens (`stable_identity`): a failure then means no identity for that handle, size and time
+/// remaining the check; a failure later can never be taken for another file.
+#[cfg(windows)]
+fn volume_keeps_ids(path: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    /// MAX_PATH + 1, the size the call asks for a file system's name.
+    const NAME_SIZE: usize = 261;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetVolumeInformationByHandleW(
+            file: *mut std::ffi::c_void,
+            volume_name: *mut u16,
+            volume_name_size: u32,
+            serial: *mut u32,
+            max_component: *mut u32,
+            flags: *mut u32,
+            fs_name: *mut u16,
+            fs_name_size: u32,
+        ) -> i32;
+    }
+    #[cfg(test)]
+    if FAIL_VOLUME_QUERY.with(|fail| fail.get()) {
+        return false;
+    }
+    let Some(file) = attributes_handle(path) else {
+        return false;
+    };
+    let mut fs_name = [0u16; NAME_SIZE];
+    // SAFETY: the handle is open for the whole call; every output it isn't asked for is null, and the name buffer is
+    // NAME_SIZE u16s long, as the size passed says.
+    let named = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            NAME_SIZE as u32,
+        )
+    } != 0;
+    let fs_name_len = fs_name.iter().position(|&c| c == 0).unwrap_or(NAME_SIZE);
+    named && trusted_fs(&String::from_utf16_lossy(&fs_name[..fs_name_len]))
 }
 
 /// The file at the path as Windows describes it through one handle: its size, its last write time and its identity,
 /// the volume's serial number and the file index, which change when a sync replaces the file. Windows SQLite doesn't
 /// share the open project for deleting, so a local sync can't rename over it, but a sync on a NAS can (Samba doesn't
 /// enforce the Windows client's share mode), and Windows SQLite, unlike Unix SQLite, never checks whether its file
-/// moved. The identity is kept only on a file system known to keep the index (`trusted_fs`). The calls are kernel32's,
-/// which every Windows program links already, rather than a crate's. The handle reads attributes only and shares
-/// everything, so it never stands in a sync's way. None when the file can't be opened or read so.
+/// moved. The identity here is the raw index: whether the file system keeps it was decided once, as the project opened
+/// (`stable_identity`), and a handle without an identity leaves it out of every comparison (`fingerprint_now`). The
+/// calls are kernel32's, which every Windows program links already, rather than a crate's. None when the file can't be
+/// opened or read so.
 #[cfg(windows)]
 fn file_snapshot(path: &Path) -> Option<Fingerprint> {
-    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
-    /// MAX_PATH + 1, the size the call asks for a file system's name.
-    const NAME_SIZE: usize = 261;
     /// BY_HANDLE_FILE_INFORMATION, with each FILETIME as its two halves.
     #[repr(C)]
     #[derive(Default)]
@@ -120,48 +193,17 @@ fn file_snapshot(path: &Path) -> Option<Fingerprint> {
             file: *mut std::ffi::c_void,
             information: *mut FileInformation,
         ) -> i32;
-        fn GetVolumeInformationByHandleW(
-            file: *mut std::ffi::c_void,
-            volume_name: *mut u16,
-            volume_name_size: u32,
-            serial: *mut u32,
-            max_component: *mut u32,
-            flags: *mut u32,
-            fs_name: *mut u16,
-            fs_name_size: u32,
-        ) -> i32;
     }
-    let file = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
-        .open(path)
-        .ok()?;
+    let file = attributes_handle(path)?;
     let mut information = FileInformation::default();
     // SAFETY: the handle is open for the whole call, and `information` is a BY_HANDLE_FILE_INFORMATION it only writes.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
         return None;
     }
-    let mut fs_name = [0u16; NAME_SIZE];
-    // SAFETY: the same handle; every output it isn't asked for is null, and the name buffer is NAME_SIZE u16s long, as
-    // the size passed says.
-    let named = unsafe {
-        GetVolumeInformationByHandleW(
-            file.as_raw_handle(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            fs_name.as_mut_ptr(),
-            NAME_SIZE as u32,
-        )
-    } != 0;
-    let fs_name_len = fs_name.iter().position(|&c| c == 0).unwrap_or(NAME_SIZE);
-    let trusted = named && trusted_fs(&String::from_utf16_lossy(&fs_name[..fs_name_len]));
     Some(Fingerprint {
         len: (u64::from(information.size_high) << 32) | u64::from(information.size_low),
         modified: system_time(information.written),
-        id: trusted.then_some((
+        id: Some((
             u64::from(information.volume_serial),
             (u64::from(information.index_high) << 32) | u64::from(information.index_low),
         )),
@@ -252,7 +294,8 @@ type BetweenReads = Box<dyn FnMut(&Path) -> bool + Send>;
 fn open_snapshot(path: &Path) -> Option<(Option<(u64, u64)>, Fingerprint)> {
     let identity = stable_identity(path);
     #[cfg(test)]
-    let failed = BETWEEN_OPEN_READS.with(|hook| hook.borrow_mut().as_mut().is_some_and(|hook| hook(path)));
+    let failed =
+        BETWEEN_OPEN_READS.with(|hook| hook.borrow_mut().as_mut().is_some_and(|hook| hook(path)));
     #[cfg(not(test))]
     let failed = false;
     let mut taken = if failed { None } else { fingerprint(path).ok() }?;
@@ -291,6 +334,9 @@ pub struct SbdFile {
     /// Tests only: runs once, inside the next transaction after its first statement, once SQLite's journal is open.
     #[cfg(test)]
     mid_tx: Option<MidWrite>,
+    /// Tests only: runs just before each transaction begins (`before_begin`).
+    #[cfg(test)]
+    before_begin: Option<MidWrite>,
     /// Tests only: how many of the next reads of `data_version` after a compaction fail.
     #[cfg(test)]
     failing_version_reads: u32,
@@ -442,6 +488,8 @@ impl SbdFile {
             #[cfg(test)]
             mid_tx: None,
             #[cfg(test)]
+            before_begin: None,
+            #[cfg(test)]
             failing_version_reads: 0,
             conn,
             path: path.to_path_buf(),
@@ -522,24 +570,65 @@ impl SbdFile {
     /// Before a compaction, besides `check_unchanged`: SQLite's `data_version` moves when another connection or program
     /// committed to the file since this app's last write, which a rewrite in place can do without changing its size or
     /// (within the clock's step) its time. Kept out of `check_unchanged`, which a backup step runs without waiting on
-    /// another program's lock, since reading the pragma waits on one. A transaction makes the same check inside itself
-    /// (`run_tx`). Unknown since a failed re-read (`version_after_compact`), it's taken here, the fingerprint having
-    /// just matched.
-    fn check_unwritten_elsewhere(&mut self) -> Result<(), String> {
-        let now: i64 = self
-            .conn
-            .query_row("PRAGMA data_version", [], |row| row.get(0))
+    /// another program's lock, since reading the pragma waits on one. As a transaction does (`run_tx`), it compares
+    /// under the write lock, so no commit can slip in between the comparison and the VACUUM: in exclusive locking mode
+    /// the lock `BEGIN IMMEDIATE` takes is kept after its `COMMIT`, and it stays held into the VACUUM. Unknown since a
+    /// failed re-read (`version_after_compact`), it's taken here, the fingerprint having just matched. Whatever it
+    /// returns, `unlock_after_compact` must follow.
+    fn lock_unwritten_elsewhere(&mut self) -> Result<(), String> {
+        self.conn
+            .pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |row| {
+                row.get::<_, String>(0)
+            })
             .map_err(sql_error)?;
+        self.before_begin();
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(sql_error)?;
+        let now = self
+            .conn
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .map_err(sql_error);
+        // Nothing was written: the commit ends the transaction and keeps its lock.
+        let ended = self.conn.execute_batch("COMMIT").map_err(sql_error);
+        let now = now?;
+        ended?;
         match self.data_version {
             Some(version) if version != now => {
                 self.poison();
-                Err(CHANGED_ON_DISK.into())
+                return Err(CHANGED_ON_DISK.into());
             }
-            _ => {
-                self.data_version = Some(now);
-                Ok(())
-            }
+            _ => self.data_version = Some(now),
         }
+        // Back to normal locking now, with no read in between: the lock already held carries into the VACUUM, and is
+        // given up when it ends. Left in exclusive mode, the VACUUM's commit would keep its journal beside the project
+        // (zeroed, not deleted), where a sync could carry it off and a backup take it for an unfinished write.
+        self.conn
+            .pragma_update_and_check(None, "locking_mode", "NORMAL", |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(sql_error)?;
+        Ok(())
+    }
+
+    /// Normal locking after a compaction or a failure on the way to it, and the lock given up at a read of the file,
+    /// made here, so other programs (the MCP server, a second computer's check) can write it again. Best effort: a
+    /// failure here leaves the lock until the connection closes, which refuses nothing of this app's.
+    fn unlock_after_compact(&mut self) {
+        // A transaction left open by a failure in `lock_unwritten_elsewhere`.
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        let _ = self
+            .conn
+            .pragma_update_and_check(None, "locking_mode", "NORMAL", |row| {
+                row.get::<_, String>(0)
+            });
+        let _ = self
+            .conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+                row.get::<_, i64>(0)
+            });
     }
 
     /// `data_version` read again after a compaction (a VACUUM resets the page cache, which can move it): None when the
@@ -602,6 +691,18 @@ impl SbdFile {
     #[cfg(not(test))]
     fn mid_write(&mut self) {}
 
+    /// Tests only: just before a transaction begins (a write's, or the one compact reads data_version in), so a test can
+    /// commit from another connection at the last moment it could.
+    #[cfg(test)]
+    fn before_begin(&mut self) {
+        if let Some(hook) = self.before_begin.as_mut() {
+            hook(&self.path);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn before_begin(&mut self) {}
+
     /// Runs every statement in one transaction: all of them land, or none do. First it checks that the file is still
     /// the one this app last wrote; afterwards it records the file as this write left it, even after a rollback, since
     /// SQLite may have touched the file either way.
@@ -622,7 +723,10 @@ impl SbdFile {
             return Err("A backup of this project is being made. Try again when it's done.".into());
         }
         self.check_unchanged()?;
-        self.check_unwritten_elsewhere()?;
+        if let Err(error) = self.lock_unwritten_elsewhere() {
+            self.unlock_after_compact();
+            return Err(error);
+        }
         // Fresh, and kept fresh every minute while VACUUM holds this thread (1.27's low), so the lock never reads as
         // stale to another computer while the file is half rewritten, however long it takes.
         let _ = self.refresh_lock();
@@ -637,16 +741,19 @@ impl SbdFile {
         self.mid_write();
         let result = self.conn.execute_batch("VACUUM").map_err(sql_error);
         drop(heartbeat);
+        // A VACUUM that failed before its own transaction may have left the lock held.
+        self.unlock_after_compact();
+        // Our own VACUUM can move data_version, so it's read again, once more if that fails. Failed twice, it's left
+        // unknown and taken at the next check whose fingerprint matches, rather than refusing a file nobody else wrote.
+        let version = match self.version_after_compact() {
+            Some(version) => Some(version),
+            None => self.version_after_compact(),
+        };
         // A sync that renamed another file over the project while it was rewritten (seconds, on a large one) must not
         // be taken for the file this app wrote: every write after refuses, and this says so now, so the app reopens the
         // newer file rather than report a compaction of one it no longer has.
         self.settle_after_write()?;
-        // Our own VACUUM can move data_version, so it's read again, once more if that fails. Failed twice, it's left
-        // unknown and taken at the next check whose fingerprint matches, rather than refusing a file nobody else wrote.
-        self.data_version = match self.version_after_compact() {
-            Some(version) => Some(version),
-            None => self.version_after_compact(),
-        };
+        self.data_version = version;
         self.refuse_if_moved(result)
     }
 
@@ -684,6 +791,7 @@ impl SbdFile {
         #[cfg(test)]
         let path = self.path.clone();
         let expected = self.data_version;
+        self.before_begin();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -697,29 +805,51 @@ impl SbdFile {
             tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
                 .map_err(sql_error)
         };
-        if let Some(expected) = expected {
-            if version(&tx)? != expected {
-                return Err(CHANGED_ON_DISK.into());
+        let mut written_elsewhere = false;
+        let written = (|| -> Result<(Vec<usize>, i64), String> {
+            if let Some(expected) = expected {
+                if version(&tx)? != expected {
+                    written_elsewhere = true;
+                    return Err(CHANGED_ON_DISK.into());
+                }
+            }
+            let mut changes = Vec::with_capacity(statements.len());
+            for (sql, params) in statements {
+                changes.push(
+                    tx.execute(sql, params_from_iter(params.iter()))
+                        .map_err(sql_error)?,
+                );
+                // Once, after the first statement: the journal is open, and SQLite's own check is behind it.
+                #[cfg(test)]
+                if let Some(mut hook) = mid_tx.take() {
+                    hook(&path);
+                }
+            }
+            // Stored just before the commit, which doesn't move it: only other connections' commits do.
+            Ok((changes, version(&tx)?))
+        })();
+        // Dropping an uncommitted transaction rolls it back, which is what an error above relies on.
+        let committed = written.and_then(|(changes, stored)| {
+            tx.commit().map_err(sql_error)?;
+            Ok((changes, stored))
+        });
+        match committed {
+            Ok((changes, stored)) => {
+                self.data_version = Some(stored);
+                Ok(changes)
+            }
+            Err(error) => {
+                // A write that failed once begun (an I/O error, a full disk, a journal a sync tool or antivirus keeps
+                // from being deleted, a failed rollback) resets SQLite's pager, which moves data_version though nobody
+                // else committed. Kept, it would refuse the next edit as written elsewhere and lose it. So it's left
+                // unknown and taken inside the next transaction, once its fingerprint has matched. Only the refusal
+                // above, a commit seen from elsewhere, keeps what it compared against.
+                if !written_elsewhere {
+                    self.data_version = None;
+                }
+                Err(error)
             }
         }
-        let mut changes = Vec::with_capacity(statements.len());
-        for (sql, params) in statements {
-            changes.push(
-                tx.execute(sql, params_from_iter(params.iter()))
-                    .map_err(sql_error)?,
-            );
-            // Once, after the first statement: the journal is open, and SQLite's own check is behind it.
-            #[cfg(test)]
-            if let Some(mut hook) = mid_tx.take() {
-                hook(&path);
-            }
-        }
-        // Stored just before the commit, which doesn't move it: only other connections' commits do.
-        let stored = version(&tx)?;
-        // Dropping an uncommitted transaction rolls it back, which is what an early return above relies on.
-        tx.commit().map_err(sql_error)?;
-        self.data_version = Some(stored);
-        Ok(changes)
     }
 
     /// The bytes in the first column of the first row, for an image or thumbnail; None when there's no such row.
@@ -3335,7 +3465,17 @@ mod tests {
             assert!(trusted_fs(name), "{name}");
         }
         // Virtual cloud drives and network redirectors name their own, or none.
-        for name in ["", "CSC-CACHE", "GoogleDriveFS", "FAT64", "NTFS ", "Box", "pCloudFS", "CDFS", "UDF"] {
+        for name in [
+            "",
+            "CSC-CACHE",
+            "GoogleDriveFS",
+            "FAT64",
+            "NTFS ",
+            "Box",
+            "pCloudFS",
+            "CDFS",
+            "UDF",
+        ] {
             assert!(!trusted_fs(name), "{name}");
         }
     }
@@ -3411,7 +3551,9 @@ mod tests {
         drop(new_file(&dir, "Pilot.sbd"));
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = calls.clone();
-        let once = between_open_reads(move |_: &Path| counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0);
+        let once = between_open_reads(move |_: &Path| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        });
         let mut file = SbdFile::open(&path).unwrap();
         drop(once);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -3433,9 +3575,10 @@ mod tests {
         let mut file = new_file(&dir, "Pilot.sbd");
         file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
             .unwrap();
-        // After the check of size, time and identity, before the transaction begins: only data_version, read once the
-        // transaction holds the write lock, can tell.
-        file.mid_write = Some(Box::new(|path: &Path| {
+        // After the check of size, time and identity, at the last moment before the transaction begins: only
+        // data_version, read once the transaction holds the write lock, can tell. A comparison moved back out of the
+        // transaction would run before this commit and pass.
+        file.before_begin = Some(Box::new(|path: &Path| {
             let other = Connection::open(path).unwrap();
             other
                 .execute("UPDATE shots SET lens = 35 WHERE id = '1A'", [])
@@ -3447,7 +3590,7 @@ mod tests {
                 .unwrap(),
             CHANGED_ON_DISK
         );
-        file.mid_write = None;
+        file.before_begin = None;
         assert_eq!(
             file.tx(&[statement("INSERT INTO shots VALUES ('1C', 85)", vec![])])
                 .err()
@@ -3479,7 +3622,10 @@ mod tests {
                     "INSERT INTO shots VALUES (?1, ?2)",
                     vec![Json::from(format!("{n}A")), Json::from(n)],
                 ),
-                statement("UPDATE shots SET lens = lens + 1 WHERE id = ?1", vec![Json::from(format!("{n}A"))]),
+                statement(
+                    "UPDATE shots SET lens = lens + 1 WHERE id = ?1",
+                    vec![Json::from(format!("{n}A"))],
+                ),
             ])
             .unwrap();
             if n % 100 == 50 {
@@ -3487,10 +3633,215 @@ mod tests {
                 assert!(file
                     .tx(&[statement("INSERT INTO nowhere VALUES (1)", vec![])])
                     .is_err());
+                // One that works, then one that fails: the whole batch rolls back, and nothing after is refused.
+                assert!(file
+                    .tx(&[
+                        statement(
+                            "INSERT INTO shots VALUES (?1, 0)",
+                            vec![Json::from(format!("{n}X"))]
+                        ),
+                        statement("INSERT INTO nowhere VALUES (1)", vec![]),
+                    ])
+                    .is_err());
             }
         }
         let rows = file.query("SELECT count(*) AS n FROM shots", &[]).unwrap();
         assert_eq!(rows[0].get("n"), Some(&Json::from(300)));
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The rows in the project file as another connection reads them.
+    fn shot_ids_in(path: &Path) -> Vec<String> {
+        let conn = Connection::open(path).unwrap();
+        let mut statement = conn.prepare("SELECT id FROM shots ORDER BY id").unwrap();
+        let ids = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap();
+        drop(statement);
+        ids
+    }
+
+    // A failed write (here a journal that can't be deleted at commit, as when a sync tool or antivirus holds it) resets
+    // SQLite's pager, which moves data_version though nobody else committed: the next edit must not take that for
+    // another program's commit. Unix: the project's folder made read-only once the journal is open.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_never_makes_the_next_edit_look_written_elsewhere() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("failed-commit");
+        let path = dir.join("Pilot.sbd");
+        let mut file = new_file(&dir, "Pilot.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
+            .unwrap();
+        // Root can delete in a read-only folder, so the failure can't be made: nothing to prove there.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let root = fs::write(dir.join("probe"), b"").is_ok();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if root {
+            eprintln!("skipped: running as root, a read-only folder doesn't stop a delete");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        let folder = dir.clone();
+        file.mid_tx = Some(Box::new(move |_: &Path| {
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        }));
+        let failed = file
+            .tx(&[
+                statement("INSERT INTO shots VALUES ('1B', 85)", vec![]),
+                statement("INSERT INTO shots VALUES ('1C', 85)", vec![]),
+            ])
+            .err()
+            .unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(failed, CHANGED_ON_DISK);
+        file.tx(&[statement("INSERT INTO shots VALUES ('1D', 35)", vec![])])
+            .unwrap();
+        drop(file);
+        assert_eq!(shot_ids_in(&path), vec!["1A".to_string(), "1D".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The same on Windows: the journal held open without sharing it for deletion across the commit, as a sync tool or
+    // antivirus scanning it does, so SQLite can't delete it.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_write_never_makes_the_next_edit_look_written_elsewhere() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        let dir = temp_dir("failed-commit");
+        let path = dir.join("Pilot.sbd");
+        let mut file = new_file(&dir, "Pilot.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
+            .unwrap();
+        let held = std::sync::Arc::new(Mutex::new(None::<fs::File>));
+        let holder = held.clone();
+        file.mid_tx = Some(Box::new(move |path: &Path| {
+            let journal = PathBuf::from(format!("{}-journal", path.display()));
+            let open = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ_WRITE)
+                .open(journal)
+                .unwrap();
+            *holder.lock().unwrap() = Some(open);
+        }));
+        let failed = file
+            .tx(&[
+                statement("INSERT INTO shots VALUES ('1B', 85)", vec![]),
+                statement("INSERT INTO shots VALUES ('1C', 85)", vec![]),
+            ])
+            .err()
+            .unwrap();
+        assert!(held.lock().unwrap().take().is_some());
+        assert_ne!(failed, CHANGED_ON_DISK);
+        file.tx(&[statement("INSERT INTO shots VALUES ('1D', 35)", vec![])])
+            .unwrap();
+        drop(file);
+        assert_eq!(shot_ids_in(&path), vec!["1A".to_string(), "1D".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_a_compaction_when_another_program_commits_just_before_its_lock() {
+        let dir = temp_dir("committed-before-compact");
+        let path = dir.join("Pilot.sbd");
+        let mut file = new_file(&dir, "Pilot.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
+            .unwrap();
+        // After the check of size, time and identity, just before compact takes the write lock it compares
+        // data_version under.
+        file.before_begin = Some(Box::new(|path: &Path| {
+            let other = Connection::open(path).unwrap();
+            other
+                .execute("UPDATE shots SET lens = 35 WHERE id = '1A'", [])
+                .unwrap();
+        }));
+        assert_eq!(file.compact().err().unwrap(), CHANGED_ON_DISK);
+        file.before_begin = None;
+        assert_eq!(
+            file.tx(&[statement("INSERT INTO shots VALUES ('1B', 85)", vec![])])
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        // The lock is given back: another program reads and writes the file again.
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute("UPDATE shots SET lens = 24 WHERE id = '1A'", [])
+            .unwrap();
+        drop(other);
+        drop(file);
+        assert_eq!(shot_ids_in(&path), vec!["1A".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn holds_the_lock_from_its_check_to_its_vacuum_and_gives_it_back() {
+        let dir = temp_dir("compact-unlocks");
+        let path = dir.join("Pilot.sbd");
+        let journal = dir.join("Pilot.sbd-journal");
+        let mut file = new_file(&dir, "Pilot.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
+            .unwrap();
+        // Just before the VACUUM, after data_version was compared: another program can't commit.
+        let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = refused.clone();
+        file.mid_write = Some(Box::new(move |path: &Path| {
+            let other = Connection::open(path).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let busy = other
+                .execute("UPDATE shots SET lens = 35 WHERE id = '1A'", [])
+                .is_err();
+            seen.store(busy, std::sync::atomic::Ordering::SeqCst);
+        }));
+        file.compact().unwrap();
+        file.mid_write = None;
+        assert!(refused.load(std::sync::atomic::Ordering::SeqCst));
+        // No journal left beside the project, as exclusive mode would leave one.
+        assert!(!journal.exists());
+        // Another connection, waiting on no lock, writes the file; this one then goes on writing.
+        let other = Connection::open(&path).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        other
+            .execute("UPDATE shots SET lens = 24 WHERE id = '1A'", [])
+            .unwrap();
+        drop(other);
+        assert_eq!(
+            file.tx(&[statement("INSERT INTO shots VALUES ('1C', 85)", vec![])])
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        drop(file);
+        let mut file = SbdFile::open(&path).unwrap();
+        file.tx(&[statement("INSERT INTO shots VALUES ('1B', 85)", vec![])])
+            .unwrap();
+        drop(file);
+        assert_eq!(shot_ids_in(&path), vec!["1A".to_string(), "1B".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Windows only: whether the volume keeps file ids is asked there, and only as the project opens.
+    #[cfg(windows)]
+    #[test]
+    fn a_volume_query_that_fails_after_open_refuses_nothing() {
+        let dir = temp_dir("volume-query");
+        let mut file = new_file(&dir, "Pilot.sbd");
+        let identity = file.identity;
+        assert!(identity.is_some());
+        FAIL_VOLUME_QUERY.with(|fail| fail.set(true));
+        let written = file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])]);
+        let compacted = file.compact();
+        let again = file.tx(&[statement("INSERT INTO shots VALUES ('1B', 85)", vec![])]);
+        FAIL_VOLUME_QUERY.with(|fail| fail.set(false));
+        written.unwrap();
+        compacted.unwrap();
+        again.unwrap();
+        assert_eq!(file.identity, identity);
+        assert!(!file.replaced);
         drop(file);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3555,7 +3906,9 @@ mod tests {
         second.take_lock(&laptop);
         let lock_file = dir.join(".Bey County.sbd.lock");
         let held = fs::read(&lock_file).unwrap();
-        // The old handle's compaction neither runs nor keeps a heartbeat that would write its lock over the new one's.
+        // What this proves: a replaced handle's compaction is refused (by `check_unchanged`, before anything else) and
+        // leaves the new handle's lock as it was. It can't reach the heartbeat, whose own guard for a replaced handle
+        // stays as defence in depth.
         assert_eq!(first.compact().err().unwrap(), CHANGED_ON_DISK);
         assert_eq!(fs::read(&lock_file).unwrap(), held);
         drop(first);

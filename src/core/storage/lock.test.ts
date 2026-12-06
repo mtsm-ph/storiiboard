@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CHANGED_ON_DISK } from './driver';
@@ -406,6 +406,8 @@ describe('the file’s identity after every write', () => {
       if (n % 25 === 12) {
         await file.compact();
         await expect(file.tx([{ sql: 'INSERT INTO nowhere VALUES (1)' }])).rejects.toThrow();
+        // One that works, then one that fails: the whole batch rolls back, and nothing after is refused.
+        await expect(file.tx([insert(`kx${String(n)}`), { sql: 'INSERT INTO nowhere VALUES (1)' }])).rejects.toThrow();
       }
     }
     await file.close();
@@ -441,6 +443,141 @@ describe('the file’s identity after every write', () => {
     await file.tx([insert('k4')]);
     await file.close();
     expect(await keysAt(path)).toEqual(['k1', 'k2', 'k3', 'k4']);
+  });
+
+  // A failed write (here a journal that can't be deleted at commit, as when a sync tool or antivirus holds it) resets
+  // SQLite's pager, which moves data_version though nobody else committed. As sbd.rs's twin
+  // (a_failed_write_never_makes_the_next_edit_look_written_elsewhere), the project's folder is made read-only once the
+  // journal is open. Not on Windows, where the Rust twin holds the journal open without sharing it for deletion: Node
+  // opens every file sharing it for deletion, and its exclusive open (UV_FS_O_EXLOCK) can't open a journal SQLite has
+  // open. Not as root, who can delete in a read-only folder.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'never makes the next edit look written elsewhere after a write that failed',
+    async () => {
+      const path = folder.path('Pilot.sbd');
+      let failing = false;
+      const driver = nodeDriverFor({
+        id: 'studio',
+        name: 'Studio iMac',
+        midTx: () => {
+          if (failing) chmodSync(folder.dir, 0o555);
+        },
+      });
+      const file = await driver.create(path);
+      await migrate(file, { isNew: true });
+      await file.tx([insert('k1')]);
+      failing = true;
+      const failed = await file.tx([insert('k2'), insert('k3')]).then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+      chmodSync(folder.dir, 0o755);
+      failing = false;
+      expect(failed).not.toBeNull();
+      expect(failed?.message).not.toBe(CHANGED_ON_DISK);
+      await file.tx([insert('k4')]);
+      await file.close();
+      expect(await keysAt(path)).toEqual(['k1', 'k4']);
+    },
+  );
+
+  it('refuses a write when another program commits just before its transaction begins', async () => {
+    const path = folder.path('Pilot.sbd');
+    let another = false;
+    // At the last moment before BEGIN, after the check of size, time and identity: a comparison moved back out of the
+    // transaction would run before this commit and pass.
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      beforeBegin: (at) => {
+        if (!another) return;
+        another = false;
+        const other = new DatabaseSync(at);
+        other.prepare("UPDATE meta SET value = 'w' WHERE key = 'k1'").run();
+        other.close();
+      },
+    });
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+
+    another = true;
+    await expect(file.tx([insert('k2')])).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.tx([insert('k3')])).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1']);
+  });
+
+  it('refuses a compaction when another program commits just before its lock', async () => {
+    const path = folder.path('Pilot.sbd');
+    let another = false;
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      beforeBegin: (at) => {
+        if (!another) return;
+        another = false;
+        const other = new DatabaseSync(at);
+        other.prepare("UPDATE meta SET value = 'w' WHERE key = 'k1'").run();
+        other.close();
+      },
+    });
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+
+    another = true;
+    await expect(file.compact()).rejects.toThrow(CHANGED_ON_DISK);
+    await expect(file.tx([insert('k2')])).rejects.toThrow(CHANGED_ON_DISK);
+    // The lock is given back: another program writes the file again, waiting on nothing.
+    const other = new DatabaseSync(path, { timeout: 0 });
+    other.prepare("UPDATE meta SET value = 'x' WHERE key = 'k1'").run();
+    other.close();
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1']);
+  });
+
+  it('holds the lock from its check to its VACUUM, and gives it back with no journal left', async () => {
+    const path = folder.path('Pilot.sbd');
+    let checking = false;
+    let refused: boolean | null = null;
+    // Just before the VACUUM, after data_version was compared: another program can't commit.
+    const driver = nodeDriverFor({
+      id: 'studio',
+      name: 'Studio iMac',
+      midWrite: (at) => {
+        if (!checking) return;
+        checking = false;
+        const other = new DatabaseSync(at, { timeout: 0 });
+        try {
+          other.prepare("UPDATE meta SET value = 'w' WHERE key = 'k1'").run();
+          refused = false;
+        } catch {
+          refused = true;
+        } finally {
+          other.close();
+        }
+      },
+    });
+    const file = await driver.create(path);
+    await migrate(file, { isNew: true });
+    await file.tx([insert('k1')]);
+    checking = true;
+    await file.compact();
+    expect(refused).toBe(true);
+    expect(existsSync(`${path}-journal`)).toBe(false);
+    // Given back while the project is still open: another program writes the file, waiting on nothing, and this
+    // driver's next write sees it.
+    const other = new DatabaseSync(path, { timeout: 0 });
+    other.prepare("UPDATE meta SET value = 'x' WHERE key = 'k1'").run();
+    other.close();
+    await expect(file.tx([insert('k2')])).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    // Reopened, it writes on.
+    const again = await driver.open(path);
+    await again.tx([insert('k3')]);
+    await again.close();
+    expect(await keysAt(path)).toEqual(['k1', 'k3']);
   });
 
   // SQLite checks that its file hasn't moved only on macOS and Linux, as sbd.rs's twin
