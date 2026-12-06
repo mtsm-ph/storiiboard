@@ -13,8 +13,12 @@ dec06-a, the tile accent, data safety, then Phase 7 from 7.7. Still his:
 - **The tile accent's pictures** (`private/pictures/tile-accent-v2-*.png`): it doesn't merge until he has seen them.
   Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
   cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
-- **The two data-safety PRs** (file identity after a write; a lock per file): neither merges until he has read it on
-  GitHub.
+- **The data-safety PRs** #279 (file identity after a write), #286 (a replaced project's words, on #279) and #287 (a
+  lock per file, on #286): none merges until he has read it on GitHub.
+- **#290's new stored value** `source: 'app'` on suggestions made in the app (7.8, decision 11): additive (older versions
+  show "a change file"), or a format change for him? Recommended: additive. Frames have no characters field, so 7.8's
+  frames name characters in the action line; storing ids on frames would be a schema change (recommended: not now).
+  Unblocks: merging #290 (and #291 on it).
 - **His Mac, the HDR HEIF, the two folders** he will delete himself (the Nov 19 scratch folder, `private/samples/.probe`),
   and `mcp/.away` (the session's delete was refused).
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
@@ -364,7 +368,80 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 6, day: Kevin's Dec 6 note under way)
+### Next session: start here (Dec 6, evening: paused by Kevin, his PC was slow)
+
+Kevin paused the work because his PC was very slow. Nothing of the session's is running on the PC, and the checkout is clean
+on `feat/7.9-image-prompt` at 6966d32. Kevin's Dec 6 note (`private/DEC06_NOTE.md`) still sets the order and the rules.
+Read it, then this section.
+
+**Where each PR stands**
+- **#288, 7.7** (`feat/7.7-script-breakdown`, 06d4bcf). The kept script and `read_script`; the five breakdown lists and
+  `suggest_breakdown`. Four review rounds are done (`private/briefs/7.7-round2..4.md`), and round 4 had no high or medium
+  open. 06d4bcf is a cargo fmt fix. Readings Kevin can overrule:
+  - a one-page PDF with no heading reads as a cover, so `read_script` gives no text;
+  - an fdx that isn't Final Draft gives no text;
+  - the joiners U+200C/U+200D are allowed inside a line, never at its ends;
+  - a PDF cover titled like a slug at the action margin reads as a scene (in the import too).
+- **#290, 7.8** (`feat/7.8-coverage`, 380ffc3, stacked on #288). Suggest coverage by rule; round 2 is done
+  (`private/briefs/7.8-round2.md`). Waits for Kevin on `source: 'app'` (Only Kevin). Its e2e specs never loaded on the
+  PC, so they are checked only by checkpoints.
+- **#291, 7.9** (`feat/7.9-image-prompt`, 6966d32, stacked on #290). Copy image prompt, the project's `look`, and
+  `picture_ai`. Not reviewed yet: the session stopped the reviewer for the pause. Next: rerun the review on the frozen
+  copy `test-results/review/7.9/tree` with diff `test-results/review/7.9/diff.patch` (prompt as in the brief
+  `private/briefs/7.9-image-prompt.md`). Points for it:
+  - the builder flagged that History's "restore to a point" can keep an old `picture_ai` on the current picture;
+  - the CSV's AI column appears only when a frame is marked;
+  - the frame menu gained an item, so setups, liveCards, macWebKit and coverage specs need a run.
+  Its e2e (`e2e/imagePrompt.spec.ts`) has never run.
+- **#279, #286, #287** (data safety): wait for Kevin's read on GitHub.
+- **#281** (tile accent): waits for Kevin's pictures.
+
+**`checkpoint/dec06-c`** (run 47690294878, tree = v2 + #290, which contains #288) is **red, not yet diagnosed**:
+- e2e Linux: 711 passed, 1 failed;
+- e2e Mac WebKit: 708 passed, 1 failed;
+- Windows installer: Rust 474 passed, 1 failed.
+
+Smoke, Mac installer, advisories and ffmpeg passed. First step: name the failing tests
+(`gh run view 47690294878 --log-failed`, or the e2e-test-report artifacts). Decide whether 7.7 or 7.8 caused them;
+fix through a builder, or rerun if GitHub's machine was the cause. The PRs' own Checks (Linux) were red only on the
+cargo fmt now fixed: check them again. dec06-d to -f remain for Kevin's note.
+
+**Merged today since the last start-here**
+#282 and #283 merged on dec06-b (run 47661766253). Its Mac installer was red only in 10 `playback::tests` ("The video
+encoder stopped responding") on GitHub's Mac; a rerun was green. #289 is HANDOFF.
+
+**Next, in order (Kevin's note)**
+1. dec06-c's failures.
+2. 7.9's review.
+3. 7.10, local HTTP (decision 15), with a break-it review.
+4. 7.11, a revised script (decision 17).
+5. A checkpoint every two or three milestones.
+6. ALPHA_TEST lines for each milestone.
+7. Small ones:
+   - the video stall-timer tests on a clock the test controls (Kevin: "a rerun isn't a fix"; dec06-b's flake is the
+     case);
+   - OSV-Scanner to its newest release at least two weeks old;
+   - the two approved props, written into SBD_FORMAT.md first: `assistant_contact_details`, and the departments'
+     files prop plus a person's switch;
+   - the settingsPreset walk skipping `mcp/dist`.
+8. After 7.11: the web page export brief.
+9. On or after Dec 13: cross-spawn 7.1.2.
+
+**For Kevin's report**
+- Mac runs that couldn't read a canvas so far: 1 (launch-dec06-1).
+- Notes not built:
+  - a per-file cap on waiting calls;
+  - replaced copies never pruned, outside the 5 GB cap;
+  - History restoring a kept script's `source_name` or `imported_at` alone;
+  - Fort Tryon Park's coordinates in the app's example and tests (recommend one PR moving them).
+- PC behaviour: while the PC was slow, mcp and Vitest tests timed out at 5 s and passed when rerun. Page loads failed
+  (`ERR_ABORTED`, "Page crashed"). Builders' e2e on this PC were unreliable today, so heavy runs go to GitHub.
+- New words (en/es) are in each PR body and in the builders' reports. Among them:
+  - Desglose, Utilería, Vehículos, Acrobacias;
+  - Cobertura, Plano general, Plano medio, Plano individual, Inserto;
+  - "Look para prompts de imagen", Imagen IA.
+
+### Earlier: start here (Dec 6, day: Kevin's Dec 6 note under way)
 
 **Kevin's Dec 6 note** (`private/DEC06_NOTE.md`) confirmed #271's two answers, answered the rest of the list and set
 the order: (1) cross-spawn, then #271 on dec06-a; (2) the tile accent, people choosing each tile's colour; (3) data
