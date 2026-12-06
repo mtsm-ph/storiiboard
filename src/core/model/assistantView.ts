@@ -81,6 +81,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       currency: v,
       // The production company's name only: its address, phone, email and website are its contact.
       company: { keys: ['name'] },
+      // 7.9: the look line for image prompts (film stock, references, what to avoid), typed by a person: free text.
+      look: tx,
     },
     leftOut: { client: 'contact', theme: 'look', watermark: 'look' },
   },
@@ -127,6 +129,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       setup_id: v,
       location_id: v,
       gear_ids: v,
+      // 7.9: whether the frame's picture is marked AI-generated (true or absent); the picture itself is never given.
+      picture_ai: v,
     },
     // A frame's own fields are left out as a person's and a location's are (round 2, failing closed): a custom field
     // may hold a contact ("Owner's cell"). Kevin can loosen it.

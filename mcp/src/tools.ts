@@ -196,6 +196,8 @@ export function projectSummary(context: ToolContext): Obj {
       notes: text(project, 'notes'),
       company: typeof company === 'object' && company !== null && !Array.isArray(company) && typeof company.name === 'string' ? company.name : null,
       aspect_ratio: storyboard.aspectRatio,
+      // 7.9: the look line for image prompts, as given (free text).
+      look: text(project, 'look'),
       currency: projectCurrency(r.scoped[r.projectId]?.props),
       minutes_per_setup: setupMinutes(r.scoped[r.projectId]?.props),
       deliverables: Array.isArray(project.deliverables)
@@ -308,6 +310,8 @@ export function listShots(context: ToolContext, args: { scene?: string; shoot_da
           }),
           departments: departmentStates(departmentStatuses(shot.props), r.data.seen[shot.id] ?? []).map((d) => ({ department: d.department, states: d.states })),
           has_picture: fields.mediaId !== null && r.scoped[fields.mediaId] !== undefined,
+          // 7.9: whether that picture is marked AI-generated; never the picture itself.
+          picture_ai: fields.mediaId !== null && r.scoped[fields.mediaId] !== undefined && given.picture_ai === true,
           ...trashed(shot),
           // A frame still on the board's list but in a scene that is in the Trash (only listed with include_trashed).
           ...(shot.trashedAt === null && scene.trashedAt !== null ? { scene_trashed: true } : {}),

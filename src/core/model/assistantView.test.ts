@@ -14,6 +14,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     given: [
       'title name notes state stage logline format runtime deliverables aspect_ratio shot_letters_allow_io',
       'setup_minutes hmu_minutes currency company',
+      // 7.9: the look line for image prompts, as free text.
+      'look',
     ],
     leftOut: ['client:contact theme:look watermark:look'],
   },
@@ -30,6 +32,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     given: [
       'number title size lens_mm lens_id t_stop support height move status action dialogue department_status',
       'departments media_id shoot_day_id setup_id location_id gear_ids',
+      // 7.9: the picture's AI-generated mark.
+      'picture_ai',
     ],
     // Round 2: a frame's own fields are left out, as a person's and a location's are.
     leftOut: ['crop:look clip:file custom:contact'],

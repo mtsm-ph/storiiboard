@@ -4,7 +4,7 @@ import { showInfo, showNotice } from '../../app/notice';
 import { choosePictures } from '../../app/pictures';
 import { projectStore, useProject } from '../../app/projectStore';
 import type { SbdRecord } from '../../core/model/record';
-import { aspectRatioValue, projectStoryboard, specLine } from '../../core/model/storyboard';
+import { aspectRatioValue, pictureIsAi, projectStoryboard, specLine } from '../../core/model/storyboard';
 import { sceneApprovalSummary } from '../../core/model/sceneApprovals';
 import { addPictures, usePicturesBusy } from './addPictures';
 import { readClip } from '../../core/media/video';
@@ -196,6 +196,8 @@ export function StoryboardTile() {
       custom: customFieldsOf(shot.record.props),
       seen: seen[shot.record.id] ?? NOTHING_SEEN,
       ...(clip ? { clip } : {}),
+      // 7.9: the picture marked AI-generated, shown as a tag on the card.
+      ...(pictureIsAi(shot.record.props) ? { ai: true } : {}),
     };
   };
 

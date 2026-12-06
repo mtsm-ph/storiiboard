@@ -207,6 +207,15 @@ export function shotFields(props: Props): ShotFields {
   };
 }
 
+/**
+ * Whether the frame's picture is marked AI-generated (7.9, Phase 7 decision 13): `picture_ai` true, and a picture to
+ * carry it. The mark belongs to the picture, so the edits that replace or remove one take it off (framePictures.ts);
+ * a frame with no picture never reads as marked, whatever an older file or a hand edit left on it.
+ */
+export function pictureIsAi(props: Props): boolean {
+  return props.picture_ai === true && typeof props.media_id === 'string' && props.media_id !== '';
+}
+
 /** "6/8 pg", "1 pg", "1 3/8 pg": how page counts read on a breakdown sheet. */
 export function pageLabel(eighths: number | null): string {
   if (eighths === null) return '—';

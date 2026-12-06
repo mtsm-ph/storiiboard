@@ -395,7 +395,8 @@ function restoreUnchecked(records: Records, projectId: string, id: string, slate
       return [
         ...(parent.trashedAt !== null ? withScene(parent.parentId ? records[parent.parentId] : undefined, parent.id) : []),
         { kind: 'restore', id },
-        { kind: 'update', id: parent.id, set: { media_id: id }, unset: ['crop'] },
+        // Another picture back in the frame: the AI mark (7.9) was the one it shows now, so it goes with it.
+        { kind: 'update', id: parent.id, set: { media_id: id }, unset: current === id ? ['crop'] : ['crop', 'picture_ai'] },
         ...(showing && showing.id !== id && showing.trashedAt === null ? [{ kind: 'trash' as const, id: showing.id }] : []),
       ];
     }
