@@ -60,6 +60,10 @@ const macTree = cargoTreeCrates(['storiiboard v0.1.0 (/Users/robin/storiiboard/s
 const PDFJS_REASON =
   "The flaw needs PDF scripting switched on and no script policy. readPdf.ts only reads text, builds no annotation layer and loads nothing from pdfjs-dist/web, and the app's policy allows no inline script and no eval.";
 
+// Kevin's word of Dec 6, for cross-spawn 7.0.6 in mcp/; mcp/test/noProcess.test.ts keeps it true.
+const CROSS_SPAWN_REASON =
+  "The server never starts a process: cross-spawn is used only by the SDK's client transport, which the server doesn't import. 7.1.2 replaces it once it is two weeks old (Dec 13).";
+
 const ignores = parseIgnores(`[[IgnoredVulns]]\nid = "GHSA-hq66-cqwq-w95j"\nignoreUntil = 2027-02-01\nreason = "${PDFJS_REASON.replace(/"/g, '\\"')}"\n`);
 
 const context = (overrides: Partial<Context> = {}): Context => ({
@@ -465,9 +469,15 @@ describe('npm’s version ranges', () => {
 });
 
 describe('osv-scanner.toml', () => {
-  it('holds Kevin’s one ignore (Nov 18), in his words, until 2027-02-01', () => {
+  it('holds only Kevin’s ignores, in his words: pdf.js (Nov 18) until 2027-02-01, cross-spawn’s three (Dec 6) until 2026-12-15', () => {
     const fromFile = parseIgnores(readFileSync(join(root, 'osv-scanner.toml'), 'utf8'));
-    expect(fromFile).toEqual([{ id: 'GHSA-hq66-cqwq-w95j', until: '2027-02-01', untilMs: Date.parse('2027-02-01T00:00:00Z'), reason: PDFJS_REASON }]);
+    const crossSpawn = (id: string) => ({ id, until: '2026-12-15', untilMs: Date.parse('2026-12-15T00:00:00Z'), reason: CROSS_SPAWN_REASON });
+    expect(fromFile).toEqual([
+      { id: 'GHSA-hq66-cqwq-w95j', until: '2027-02-01', untilMs: Date.parse('2027-02-01T00:00:00Z'), reason: PDFJS_REASON },
+      crossSpawn('GHSA-ghv9-86vm-4v8m'),
+      crossSpawn('GHSA-m6qr-m48x-3xhh'),
+      crossSpawn('GHSA-w3gc-668g-rf8f'),
+    ]);
   });
 
   it('refuses what it can’t read, and an ignore without its reason or its date', () => {

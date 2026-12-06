@@ -10,6 +10,9 @@ What only Kevin can do or answer, one line each, with what it unblocks. Nothing 
 Kevin's Nov 21 morning note (`private/NOV21_NOTE.md`, complete) answered the morning report and set the day's work:
 the small ones, then Phase 7 from 7.0. Still his:
 
+- **Confirm or overturn #271's two answers, taken overnight Dec 5 on his recommendations** ("continue the build"):
+  medium 1 as (a), a full frame edit with gear past 256 KB refused in the server's own words, no format change; medium 2
+  accepted (round 6's changed gear-list assertion stands). Unblocks: merging #271.
 - **The tile accent: option 1 (by kind) or option 2 (by section)**, in `private/pictures/TILE_ACCENT_OPTIONS.md`.
   Unblocks: the tile accent.
 - **The Rust file-locks brief** (`private/briefs/rust-file-locks.md`): he is reading it, no build. Unblocks: the build.
@@ -21,6 +24,17 @@ the small ones, then Phase 7 from 7.0. Still his:
   installer job only (the one given `--accents-by-page-ok`), a run where both reads fail at the canvas is "can't be
   checked on this machine", said in the log and not red; Windows and a real Mac stay strict. Until he answers, PRs that
   touch nothing the step runs merge past it (nov21-g did). Unblocks: green Mac installer jobs.
+- **A full checkpoint by name** (Nov 21's `nov21-e` to `-j` are used; for example `dec06-a`). Unblocks: #271 (7.6,
+  rounds 5 to 10 untested by a checkpoint; reviewed clean after round 9).
+- **The assistant reading contact details**: decision 14's switch needs a project prop he hasn't approved (recommended:
+  `assistant_contact_details: true` on the project, absent = off). Unblocks: the switch in Settings → AI assistant.
+- **His rule on departments' files**: storing a department's "the assistant may not read" needs a format addition
+  (recommended: a prop on the `department` record, absent = may read, and a person's switch beside Full view), and which
+  material counts (recommended: files and folders only). The server has the hook, empty until he answers.
+- **The probe** (`mcp/probe/`) in Claude Desktop on his Mac and on Windows. Unblocks: the Phase 8 bundle.
+- **A call sheet's times follow this computer's zone when its first location has none** (4.3's choice; found by #272).
+  Keep, or follow the first location that has a zone?
+- **An empty folder `mcp/.away`** a builder left (untracked); his to delete.
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -368,7 +382,124 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Nov 21, evening; written at 16:30 EST)
+### Next session: start here (Dec 6, night: #271 rounds 7 to 10 built and reviewed; it waits for a checkpoint)
+
+**Kevin said "continue the build" and went to bed (Dec 5, night)**, so the session took his two recommendations for
+round 6's mediums (in "Only Kevin" to confirm). #275 (the Dec 6 note below) merged into `v2` on a read.
+
+**#271 (7.6, branch `feat/7.6-mcp-propose`, at 0f2cb73, pushed):** four more rounds, briefs
+`private/briefs/7.6-mcp-propose-7.md` to `-10.md`; the first builder run recorded claude-opus-5-5.
+- Round 7 (71b5f72): medium 1 as (a), the probe as a test; lows 3 to 5 and the test gaps. Its review found a medium:
+  `checkRoom`'s shared read budget, charged with server files' real sizes, still let a stored value decide whether a later
+  file was read (an oracle needing brought-in files in the folder), and called ten small files "50 MB".
+- Round 8 (b9e3f07): two budgets; a server-named file is always read and counted at its reserve. Its review found a
+  medium the builder made: the name filter lost its backslash (`/.sbdchanges$/i`) through a scripted edit.
+- Round 9 (a6cdb86): the backslash back; reserve sizes cached per bound; a file of more than 2,000 entries counts at
+  5 MB unwalked. **Reviewed: nothing high or medium.**
+- Round 10 (0f2cb73): its three lows (`/^.+\.sbdchanges$/i` as Rust's `Path::extension()`, a walked file capped at 5 MB,
+  a docs word); read by the session, not reviewed again.
+- Changed assertions, each covered by a brief or following from it: round 5's straddle test now expects the gear words;
+  round 7's `TOO_LARGE` quote; round 7's 5 MB test renamed with its dead setup dropped (assertions unchanged).
+- Checks: mcp 110 of 110 in the local zone and in UTC (round 10); root tsc, eslint, build, Vitest 1,933 passed and 4
+  skipped, the six end-to-end specs 19 of 19 (round 9). No test failed or was flaky in any run.
+- Lesson: builders' scripted edits (sed, node scripts) silently drop a regex's backslash; briefs touching a regex say
+  "Edit tool only, quote the line".
+
+**Next:** Kevin's full checkpoint by name, then merge #271 on it and its own checks (read them: checkpoints run no unit
+tests). Then 7.7 (the script kept and the breakdown).
+
+### Earlier: start here (Dec 6: back on the PC; #271's round 6 reviewed, two mediums wait for Kevin)
+
+**Nothing new is merged since Nov 23.** `v2` is at #274 plus this note. Open: only #271 (7.6, branch
+`feat/7.6-mcp-propose` at 3f0be5f, v2 merged in). Its own checks are green (Checks (Linux), Advisories); locally under
+`TZ=UTC` on Nov 28: `mcp` typecheck, lint and 98 tests, root `tsc`, and 713 tests in `src/core/model` and
+`src/features/suggestions`, all passed. Still no checkpoint after rounds 5 and 6.
+
+**Round 6 reviewed (Nov 28, cloud session).** The diff `git diff 4393b04e 6b0edf87`, reviewed on the reviewer's
+instructions. **No high, and no new contact oracle.** Round 6's bounds agree with each other and with 7.1's reader
+(`src/core/storage/changeFile.ts`): the stand-in name (100 lone surrogates, 6 bytes each as JSON, the reader's 100-unit
+bound; 6 bytes a unit is the true worst case); titles to 1,000 at 6 bytes; gear lists to 2,000 ids; `waitingAtReserve`
+counts a waiting file from what was sent.
+
+- **Medium 1, confirmed by a probe: a full frame edit in a non-Latin script with gear named is refused.** Frame 12B with
+  `title: '漢'.repeat(200)`, `action` and `dialogue` each `'漢'.repeat(10000)` and `gear: [IDS.body]`: round 5
+  (4393b04e) answers `written`; round 6 answers "Nothing was written. This change file wasn’t brought in: suggestion 1
+  is larger than 256 KB." Without gear, round 6 writes it. Cause: the gear reserve grew from about 19.5 KB to about
+  78 KB (compact JSON) and the title's from 1.2 KB to 6 KB, so the file comes to about 267 KB, past the reader's
+  `MAX_SUGGESTION_BYTES` (262,144). Not an oracle (it depends only on what was sent), but 7.1's promise "two full
+  10,000-character fields with their before" no longer holds once gear is named. The probe, as a test in
+  `mcp/test/propose.test.ts` just before "refuses a stored value past its own bound in fixed words, whatever was sent":
+
+  ```ts
+  it('PROBE full CJK frame edit with gear', async () => {
+    const data = await readProject(original);
+    const context = { data, client: CLIENT };
+    const fields = { title: '漢'.repeat(200), action: '漢'.repeat(10000), dialogue: '漢'.repeat(10000) };
+    console.log('with gear:', answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { ...fields, gear: [IDS.body] } }] })));
+    console.log('without gear:', answerOf(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields }] })));
+  });
+  ```
+
+  Run from `mcp/`: `TZ=UTC npx vitest run --config vitest.config.ts test/propose.test.ts -t PROBE`. Not committed.
+  Options (Kevin's): **(a, recommended)** refuse in the server's own words that the gear list can't go with full action
+  and dialogue in one change, documented in `docs/MCP.md` (no format change); (b) raise the reader's 256 KB per
+  suggestion (a format change); (c) lower the gear list's 2,000.
+- **Medium 2: a changed assertion the brief doesn't cover.** `mcp/test/propose.test.ts:1062-1069`, in "refuses a stored
+  value past its own bound in fixed words, whatever was sent": a stored gear list `[IDS.body, { not: 'an id' }]` was
+  refused in fixed words ("…what the project holds in gear_ids is more than a suggestion can carry…"); round 6 leaves the
+  non-id out of `before` (`storedIds`) and expects `written`; the refusal now tests 2,001 ids. The behaviour looks safe
+  (7.0 keeps non-live entries where they are; *changed since* compares live ones). Recommended: accept. Kevin's call
+  (Nov 14 rule). The other changed assertion, `suggestionScope.test.ts:106` (500 to 2000), follows from the brief.
+- **Lows:** (3) `changeFolder.ts:398-404`: server-named files now share the 50 MB read budget with brought-in files of
+  other names, so with about 45 MB of those, a waiting server-written file goes unread and counts at its real size
+  (stored `before` values); fix: count an unread server-written file at `MAX_CHANGE_FILE_BYTES`, or separate budgets.
+  (4) `propose.ts:694-713`: `waitingAtReserve` leaves `project_name` and `target.updated_at` at their real length, against
+  MCP.md's "never of what the project held then"; no oracle (the name is visible, app times are 24 characters); fix:
+  both at their reserves. (5) `propose.ts:676-677`: the 5 MB words say "about 80 changes to a frame's action"; a gear
+  change reserves about 104 KB indented, so about 50 fit, and "what each frame already holds" reads wrongly for call
+  sheet and day suggestions. (6) waiting files are parsed whole, so parse time grows with stored values; tiny, and round
+  5's id read already had it.
+- **Test gaps:** a stored title of 1,000 worst-case characters (control characters) at the reserve's edge; a brought-in
+  server-named file still skipped; medium 1's case.
+
+**Next, on the PC:** Kevin answers mediums 1 and 2 (in "Only Kevin"); round 7 on `feat/7.6-mcp-propose` makes the fix
+with medium 1's probe as a test, takes the lows (3 and 4 at least) and the test gaps, then a review of round 7, then
+Kevin's full checkpoint by name (`nov21-*` are used; for example `dec06-a`), then merge on its own checks. After #271:
+7.7 (the script kept and the breakdown), briefs in `private/briefs/`.
+
+### Earlier: start here (Nov 23: Kevin continues from his phone)
+
+**Everything committed is on GitHub**; `v2` is current to #273 plus this note. Open: only #271 (7.6, branch
+`feat/7.6-mcp-propose`), which waits for a full checkpoint Kevin names. After the Nov 21 night its own Checks (Linux) was
+red on one test, `mcp/test/writeAndChecks.test.ts` "gives allChecks' own findings for a project tripping each kind…": the
+zone-less Boat Yard fixture again (#272's cause, in 7.6's own copy; UTC only). Fixed on the branch on Nov 23; read #271's
+checks before merging, since checkpoints run no unit tests. 7.6's round 6 has had no review after it.
+
+**A cloud session doesn't have `private/`** (git-ignored, on Kevin's PC only): the briefs, Kevin's notes, the Nov 21
+report, Phase 7's Nov 16 answers (the changes to decisions 1, 3, 4, 5 and 16) and questions 18 to 22, the departments
+plan. Build nothing that rests on them from memory: ask Kevin to paste the part needed, or work through Remote Control to
+the PC. The rest of "Nov 21, night" below still stands.
+
+### Earlier: start here (Nov 21, night; written at 19:40 EST)
+
+**Merged after nov21-i:** #269 7.5 the MCP server's read tools, on `checkpoint/nov21-j` (every job green first time:
+Linux 704, Mac WebKit 701) and its own checks, past one red in v2's own `allChecks.test.ts` fixture it doesn't touch;
+#272 that fixture's fix (it followed the computer's time zone and failed in UTC), merged on its own checks: one line of
+a unit test, and no checkpoint runs unit tests. All Nov 21 checkpoints are used.
+
+**Open:** #271 7.6 checking and proposing (branch `feat/7.6-mcp-propose`, v2 merged in). Six rounds: the reviews that
+tried to break it found contact oracles three times, then none; the rule now holds everywhere: nothing the assistant is
+told, nor any timing, depends on comparing what it sent with a value it can't see (no stored-value matching of what it
+sends; its own suggestions listed without values; sizes decided from what was sent with fixed reserves). Its Settings
+pictures (20, the AI assistant tab) are committed. It waits for Kevin's next full checkpoint.
+
+**Next:** 7.7 the script kept and the breakdown (decisions 8 and 9, approved), then 7.8 to 7.11. Briefs in
+`private/briefs/`. The checkpoints run no unit tests (only the PR checks do): read a PR's own checks before merging.
+
+**Fixed tonight in the plan:** a script of the session's had overwritten Phase 7 rows' scope text with PR numbers
+(7.2 to 7.6); restored from the morning's plan.
+
+### Earlier: start here (Nov 21, evening; written at 16:30 EST)
 
 **Merged on `checkpoint/nov21-i`** (run 44945317175, every job green first time: Linux 698, Mac WebKit 695, nothing
 failed or flaky): #266 7.3 unavailable dates and the seventh check, #267 7.4 the Checks tile. `v2` equals nov21-i's tree.
