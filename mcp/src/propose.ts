@@ -9,7 +9,7 @@ import { sceneFields, sceneLabel, shotFields } from '../../src/core/model/storyb
 import { cleanText, lastWritten, MAX_FIELDS, reviewFlagWords, reviewSuggestion, scopeRowFor, seen, SUGGESTION_BOUNDS, type SuggestionFlag } from '../../src/core/model/suggestion';
 import { ID_CHARS, scopeField, scopeType, SHORT_VALUE, type StoredBound } from '../../src/core/model/suggestionScope';
 import { boardScene } from '../../src/core/ops/storyboardEdits';
-import { MAX_CHANGE_FILE_BYTES, readChangeFile, refusalWords } from '../../src/core/storage/changeFile';
+import { MAX_CHANGE_FILE_BYTES, MAX_SUGGESTIONS, readChangeFile, refusalWords } from '../../src/core/storage/changeFile';
 import { buildChangeFile, type BuiltChangeFile, type FileSuggestion } from './changeFile';
 import { boardScenes, dayOf, read, sceneByNumber, ToolError, type Read, type ToolContext } from './tools';
 
@@ -63,6 +63,9 @@ import { boardScenes, dayOf, read, sceneByNumber, ToolError, type Read, type Too
 //
 // Round 8: the 256 KB words give the gear advice only when the change carries a gear list (suggestionTooLarge), and the
 // room check reads every waiting server-named file, keeping the read budget for other-named files alone.
+//
+// Round 9: waitingAtReserve's work stays bounded by the bytes read: each reserve's size is kept per bound, and a file
+// with more entries than a change file may hold counts at 5 MB unwalked.
 
 type Obj = { [key: string]: JsonValue };
 
@@ -720,6 +723,28 @@ const writtenSize = (value: JsonValue, depth: number): number => {
   return new TextEncoder().encode(text).byteLength + 2 * depth * (text.split('\n').length - 1);
 };
 
+/** A `before` value's reserve as buildChangeFile writes it, worked out afresh: what reserveWrittenSize's cache holds. */
+export const reserveWrittenSizeUncached = (bound: StoredBound, value: JsonValue): number => writtenSize(reserveFor(bound, value), BEFORE_DEPTH);
+
+/** Reserve sizes by bound, for the bounds whose reserve doesn't turn on the value (round 9): a gear list's is ~80 KB. */
+const reserveSizes = new Map<string, number>();
+
+/**
+ * A `before` value's reserve as written, kept per bound (round 9) so a waiting file's count costs no more than its bytes
+ * read: text, short and ids reserves are the same whatever the value, so the cache changes no result; a call sheet's
+ * map (by_key) keeps the keys sent, so it is worked out each time.
+ */
+export function reserveWrittenSize(bound: StoredBound, value: JsonValue): number {
+  const key = bound.kind === 'text' ? `text:${String(bound.max)}` : bound.kind === 'ids' ? `ids:${String(bound.most)}` : bound.kind === 'short' ? 'short' : null;
+  if (key === null) return reserveWrittenSizeUncached(bound, value);
+  let size = reserveSizes.get(key);
+  if (size === undefined) {
+    size = reserveWrittenSizeUncached(bound, value);
+    reserveSizes.set(key, size);
+  }
+  return size;
+}
+
 /** A string's UTF-8 size as JSON writes it, quotes and escapes included. */
 const jsonBytes = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).byteLength;
 
@@ -728,7 +753,9 @@ const jsonBytes = (text: string): number => new TextEncoder().encode(JSON.string
  * size, with each `before` value counted at its reserve in place of what the project held then, at the same indent. So
  * the count is a function of what was sent then, never of the stored values it holds. Round 7: the project's name and
  * each target's time likewise, at RESERVE_NAME and RESERVE_TIME. A file that can't be read as one counts at its real
- * size; a value past its reserve (an edited file) is never counted at less than it is.
+ * size; a value past its reserve (an edited file) is never counted at less than it is. Round 9: one holding more than
+ * MAX_SUGGESTIONS entries counts at the larger of its size and MAX_CHANGE_FILE_BYTES, unwalked; each reserve's size is
+ * kept per bound (reserveWrittenSize).
  */
 export function waitingAtReserve(bytes: Uint8Array): number {
   let parsed: unknown;
@@ -742,6 +769,9 @@ export function waitingAtReserve(bytes: Uint8Array): number {
   const atLeast = (reserve: string, value: unknown) => (typeof value === 'string' ? Math.max(0, jsonBytes(reserve) - jsonBytes(value)) : 0);
   if (isObject(parsed)) size += atLeast(RESERVE_NAME, parsed.project_name);
   const list = isObject(parsed) && Array.isArray(parsed.suggestions) ? (parsed.suggestions as unknown[]) : [];
+  // Round 9: more entries than a change file may hold, and the app refuses it whole: counted at the most one can be,
+  // without walking them, so the work stays bounded by the bytes read whatever was edited into it.
+  if (list.length > MAX_SUGGESTIONS) return Math.max(bytes.byteLength, MAX_CHANGE_FILE_BYTES);
   for (const s of list) {
     if (isObject(s) && isObject(s.target)) size += atLeast(RESERVE_TIME, s.target.updated_at);
     if (!isObject(s) || !isObject(s.data) || !isObject(s.data.before) || !isObject(s.target) || typeof s.target.type !== 'string') continue;
@@ -749,7 +779,7 @@ export function waitingAtReserve(bytes: Uint8Array): number {
     for (const [field, value] of Object.entries(s.data.before as Obj)) {
       const bound = (entry ? scopeField(entry, field) : null)?.stored;
       if (!bound) continue;
-      size += Math.max(0, writtenSize(reserveFor(bound, value), BEFORE_DEPTH) - writtenSize(value, BEFORE_DEPTH));
+      size += Math.max(0, reserveWrittenSize(bound, value) - writtenSize(value, BEFORE_DEPTH));
     }
   }
   return size;

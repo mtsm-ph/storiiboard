@@ -373,8 +373,8 @@ export interface RoomFolder extends CheckedFolder {
  * Refused in words when the change files waiting in the folder, with the one about to be written (`adding` bytes),
  * would be more files or more bytes than the app reads in a pass (round 3). Only files not yet brought in count: a file
  * is known as brought in by the 8 hex of a name the server wrote, or else by its own `id` (read within the app's bound
- * for one file, and at most the folder's byte budget read in all), against the ids the project's log names
- * (`broughtIn`). A file that can't be read counts as waiting.
+ * for one file; other-named files at most the folder's byte budget read in all, round 8), against the ids the project's
+ * log names (`broughtIn`). A file that can't be read counts as waiting.
  *
  * Round 6: a waiting file of a name the server wrote is read too and counted by `atReserve` (propose.ts'
  * waitingAtReserve: each `before` value at its reserve), so its count holds what was sent then, never the stored values;
@@ -395,7 +395,8 @@ export function checkRoom(folder: RoomFolder, broughtIn: ReadonlySet<string>, ad
   const full = () => files > MAX_FOLDER_FILES || bytes > MAX_FOLDER_BYTES;
   // In name order on every system (round 7), so which files the read budget reaches never turns on the file system's.
   for (const name of readdirSync(folder.path).sort()) {
-    if (!/.sbdchanges$/i.test(name)) continue;
+    // As the app's is_change_file_name (src-tauri/src/changes.rs): the dot is a dot (round 9).
+    if (!/\.sbdchanges$/i.test(name)) continue;
     const path = join(folder.path, name);
     try {
       const stat = lstatSync(path);

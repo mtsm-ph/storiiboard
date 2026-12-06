@@ -4,13 +4,14 @@ import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ASSISTANT_TOOLS } from '../../src/core/model/assistantTools';
 import type { SbdRecord } from '../../src/core/model/record';
-import { readSuggestion, reviewSuggestion } from '../../src/core/model/suggestion';
+import { readSuggestion, reviewSuggestion, scopeRowFor } from '../../src/core/model/suggestion';
 import { apply, type Change } from '../../src/core/ops/ops';
 import { bringInChangeFile } from '../../src/core/ops/suggestions';
-import { MAX_CHANGE_FILE_BYTES, MAX_SUGGESTION_BYTES, readChangeFile } from '../../src/core/storage/changeFile';
+import type { StoredBound } from '../../src/core/model/suggestionScope';
+import { MAX_CHANGE_FILE_BYTES, MAX_SUGGESTION_BYTES, MAX_SUGGESTIONS, readChangeFile } from '../../src/core/storage/changeFile';
 import { nodeDriver } from '../../src/core/storage/nodeDriver';
 import { openProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
@@ -20,6 +21,8 @@ import { readProject, type ProjectData } from '../src/project';
 import {
   checkedChangeFile,
   RESERVE_NAME,
+  reserveWrittenSize,
+  reserveWrittenSizeUncached,
   suggestCallSheetNotes,
   suggestGearForDay,
   suggestNewShots,
@@ -44,6 +47,10 @@ import { CONTACTS, IDS, writeHarborLights } from './fixture';
 // Round 8: a file can be made one the room check can't read (its name in UNREADABLE), as a volume or a permission might;
 // every other open is the real one.
 const { UNREADABLE } = vi.hoisted(() => ({ UNREADABLE: new Set<string>() }));
+// Round 9: cleared after every test, so a test that fails part way leaves no file unreadable for the next.
+afterEach(() => {
+  UNREADABLE.clear();
+});
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
@@ -1346,7 +1353,7 @@ describe('the propose tools, round 7', () => {
       const trash = suggestTrash(context, { items: [{ frame: '12B' }] });
       const checked = checkedChangeFile(context, { suggestions: [...change.suggestions, ...trash.suggestions], lines: [...change.lines, ...trash.lines] });
       const bytes = edited === undefined ? checked.bytes : new TextEncoder().encode(new TextDecoder().decode(checked.bytes).replaceAll(JSON.stringify(time), JSON.stringify(edited)));
-      return { real: bytes.byteLength, counted: waitingAtReserve(bytes), reserve: checked.reserveBytes };
+      return { real: bytes.byteLength, counted: waitingAtReserve(bytes), reserve: checked.reserveBytes, text: new TextDecoder().decode(bytes), editedTo: edited };
     });
     const [short, long, edited] = sizes;
     if (!short || !long || !edited) throw new Error('no sizes');
@@ -1354,25 +1361,18 @@ describe('the propose tools, round 7', () => {
     expect(long.counted).toBe(short.counted);
     expect(edited.real).toBeGreaterThan(short.real);
     expect(edited.counted).toBe(short.counted);
+    // Round 9: the edited time is in the bytes that were counted, so the case can't pass without the edit.
+    expect(edited.text).toContain(JSON.stringify(edited.editedTo));
     expect(short.counted).toBeLessThanOrEqual(short.reserve);
   });
 
-  it('counts a waiting file the server wrote at 5 MB when the read budget is spent, whatever it holds', async () => {
+  it('counts a waiting file the server wrote that can’t be read at 5 MB, whatever it holds', async () => {
     const { dir, path } = freshProject();
     const data = await readProject(path);
     const suggestionsDir = join(dir, SUGGESTIONS);
     mkdirSync(suggestionsDir);
     writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
-    // Ten files of other names, 5 MB each and already brought in: read, so the 50 MB read budget is spent, and not counted.
-    // Round 8: a server-named file is read whatever that budget holds, so the case this proves is one that can't be read.
     const broughtIn = new Set<string>();
-    for (let i = 0; i < 10; i += 1) {
-      const id = crypto.randomUUID();
-      broughtIn.add(id);
-      const bytes = Buffer.alloc(MAX_CHANGE_FILE_BYTES, ' ');
-      bytes.write(JSON.stringify({ id }));
-      writeFileSync(join(suggestionsDir, `0 elsewhere ${String(i).padStart(2, '0')}.sbdchanges`), bytes);
-    }
     // Two waiting files the server wrote, alike but for a stored action in their before.
     const files = ['x', 'x'.repeat(5000)].map((action) => {
       const context = withRecords(data, changedProps(data, IDS.shotB, { action }));
@@ -1505,5 +1505,73 @@ describe('the propose tools, round 7', () => {
     expect(answerOf(context, proposal)).toBe('written');
     // The title's before is as large as its reserve: 1,000 characters written \u0001 each.
     expect(JSON.stringify(proposal.suggestions[0]?.data.before)).toContain(JSON.stringify(WORST.repeat(1000)));
+  });
+});
+
+describe('the propose tools, round 9', () => {
+  /** A Suggestions folder beside a fresh project, with its marker, and the folder as the room check takes it. */
+  const roomFolder = async () => {
+    const { dir, path } = freshProject();
+    const data = await readProject(path);
+    const suggestionsDir = join(dir, SUGGESTIONS);
+    mkdirSync(suggestionsDir);
+    writeFileSync(join(suggestionsDir, MARKER_NAME), JSON.stringify({ format: MARKER_FORMAT, project_id: data.projectId, project_name: 'Harbor Lights' }));
+    return { data, suggestionsDir, folder: suggestionsFolder(path, data.projectId, data.name) };
+  };
+
+  it('counts only names that end in .sbdchanges, as the app reads them: not notes-sbdchanges', async () => {
+    const { suggestionsDir, folder } = await roomFolder();
+    const big = Buffer.alloc(MAX_CHANGE_FILE_BYTES, ' ');
+    writeFileSync(join(suggestionsDir, 'notes-sbdchanges'), big);
+    // The new file takes the whole 50 MB: room only while the 5 MB file isn't counted.
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES, waitingAtReserve);
+    }).not.toThrow();
+    unlinkSync(join(suggestionsDir, 'notes-sbdchanges'));
+    writeFileSync(join(suggestionsDir, 'notes.sbdchanges'), big);
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES, waitingAtReserve);
+    }).toThrow(FolderRefused);
+  });
+
+  it('keeps each reserve’s size per bound with the same result as working it out afresh, for every bounded field kind', () => {
+    const bounds: StoredBound[] = [];
+    for (const entry of Object.values(scopeRowFor().types)) {
+      for (const field of Object.values(entry.fields)) bounds.push(field.stored);
+    }
+    const kinds = new Set(bounds.map((bound) => bound.kind));
+    expect([...kinds].sort()).toEqual(['by_key', 'ids', 'short', 'text']);
+    const values = ['', 'x', 'x'.repeat(999), 0, null, true, ['a'], { a: '07:00', b: { c: '08:00' } }, { d: { e: '06:30', f: '07:15' } }];
+    for (const bound of bounds) {
+      for (const value of values) {
+        // Twice, so the second is read from the cache whatever value filled it.
+        expect(reserveWrittenSize(bound, value)).toBe(reserveWrittenSizeUncached(bound, value));
+        expect(reserveWrittenSize(bound, value)).toBe(reserveWrittenSizeUncached(bound, value));
+      }
+    }
+  });
+
+  it('counts a waiting file the server wrote with more entries than a change file may hold at 5 MB, quickly', async () => {
+    const { data, suggestionsDir, folder } = await roomFolder();
+    const entry = JSON.stringify({ target: { type: 'shot' }, data: { before: { gear_ids: 0 } } });
+    const count = 85_000;
+    expect(count).toBeGreaterThan(MAX_SUGGESTIONS);
+    const head = JSON.stringify({ format: 'storiiboard.changes', version: 1, project_id: data.projectId, id: crypto.randomUUID() }).slice(0, -1);
+    const bytes = new TextEncoder().encode(`${head},"suggestions":[${Array.from({ length: count }, () => entry).join(',')}]}`);
+    expect(bytes.byteLength).toBeGreaterThan(5_000_000);
+    expect(bytes.byteLength).toBeLessThanOrEqual(MAX_CHANGE_FILE_BYTES);
+    const started = performance.now();
+    const counted = waitingAtReserve(bytes);
+    // Generous, so it isn't flaky: walked, each entry would build and write a gear list's ~80 KB reserve.
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(counted).toBe(MAX_CHANGE_FILE_BYTES);
+    // And so in the room check, under a name of the server's shape.
+    writeFileSync(join(suggestionsDir, `2026-01-01 00-00-00Z ${CLIENT} 0123abcd.sbdchanges`), bytes);
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES, waitingAtReserve);
+    }).not.toThrow();
+    expect(() => {
+      checkRoom(folder, new Set(), MAX_FOLDER_BYTES - MAX_CHANGE_FILE_BYTES + 1, waitingAtReserve);
+    }).toThrow(FolderRefused);
   });
 });

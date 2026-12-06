@@ -223,16 +223,20 @@ existing file.
   ("1,000 change files are waiting in Harbor Lights Suggestions: bring them in (Bring in, in the status line) or move
   some out of the folder."). Only files not yet brought in count: the server reads the change-file ids the project's
   log names (the app's own `everBroughtIn`, and each suggestion's `change_file_id`) and knows a file by the 8 hex of a
-  name it wrote, or else by the file's own `id` (each read within the app's 5 MB, at most 50 MB read in all); a file it
-  can't read counts as waiting. The app reads the files it hasn't brought in newest first, so a new one comes in even
-  when old ones fill what one pass reads. The new file counts at its reserve (round 5), never its real size, which holds
-  the stored `before` values; and a waiting file of a name the server wrote is read (within the same 50 MB) and counted
-  with each `before` value at its reserve in place of the stored one, at the same indent (round 6, `waitingAtReserve`),
+  name it wrote, or else by the file's own `id` (each read within the app's 5 MB); a file it can't read counts as
+  waiting. Only files of other names share a 50 MB read budget (round 8), charged with their own sizes alone. The app
+  reads the files it hasn't brought in newest first, so a new one comes in even when old ones fill what one pass reads.
+  The new file counts at its reserve (round 5), never its real size, which holds the stored `before` values; and a
+  waiting file of a name the server wrote is read and counted with each `before` value at its reserve in place of the
+  stored one, at the same indent (round 6, `waitingAtReserve`),
   so the room's answer is a function of what earlier calls sent, never of what the project held then; its project name
-  and each target's time count at their reserves too (round 7). A file of a name the server wrote that isn't read (the
-  50 MB read budget spent, or it can't be read) counts at 5 MB, the most one change file can be, whatever it holds. The
-  folder is read in name order on every system. A file of any other name, which the server didn't write, counts at its
-  real size.
+  and each target's time count at their reserves too (round 7). A file of a name the server wrote that isn't brought in
+  is always read, whatever the read budget holds, and counted at its reserve (round 8); only one that can't be read, or
+  that holds more entries than a change file may (2,000, round 9), counts at 5 MB, the most one change file can be,
+  whatever it holds. Each kind of reserve's size is worked out once, so a count costs no more than the bytes read.
+  Reading stops once the count passes 50 MB or 1,000 files. The folder is read in name order on every system, and only
+  names that end in `.sbdchanges` count, as the app reads them. A file of any other name, which the server didn't
+  write, counts at its real size.
 - **A late failure leaves nothing** (round 2): when the marker or the file can't be written after this call made the
   folder, the call takes that folder away again with the marker it wrote (only a folder it made, only once empty), and
   answers in words.
@@ -269,9 +273,13 @@ existing file.
   title is 201 or 999 characters given a short title; a day whose gear list holds 600 entries, 450 of them deleted,
   taking a gear suggestion; and the words for a call too large for one file. Round 7 adds a full frame edit with gear
   refused in the server's words and taken split (in one call or two); a waiting file's name and target times counted
-  alike whatever they were; a waiting server-written file counted at 5 MB when the read budget is spent, whatever its
-  `before` held; a brought-in server-written file still skipped; and a stored title of 1,000 control characters taking a
-  short title.
+  alike whatever they were (an edited time of 38 characters too); a waiting server-written file that can't be read
+  counted at 5 MB, whatever its `before` held; a brought-in server-written file still skipped; and a stored title of
+  1,000 control characters taking a short title. Round 8 adds a change past 256 KB without a gear list named without the
+  gear advice; a waiting server-written file read and counted alike whatever stored action it held, after other files
+  took the read budget; and room beside ten small server-written files after 50 MB of other files. Round 9 adds a big
+  `notes-sbdchanges` (no dot) left uncounted; each reserve's size kept per bound agreeing with it worked out afresh,
+  for every bounded field kind; and a 5 MB server-written file of 85,000 entries counted at 5 MB well within 2 s.
 
 ## What is never returned, and why
 
