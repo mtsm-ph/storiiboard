@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAtt
 import { cx } from './cx';
 import { useScrollLane } from './scrollLane';
 import { keepBrowserMenuOut } from './menuKey';
-import { placePanel, swallowRestOfGesture } from './menuPlace';
+import { placePanel, swallowRestOfGesture, type PanelPlace } from './menuPlace';
 
 // A button that opens a panel of commands: the Layout menu, the project menu and the project switcher. It's a
 // disclosure (aria-expanded on the button), not an ARIA menu, so Tab moves through the commands as through any
@@ -38,6 +38,13 @@ function statusBarHeight(): number {
   return Number.isFinite(value) ? value : 24;
 }
 
+/** Whether a panel's style already holds this place. */
+function samePlace(style: CSSProperties | undefined, at: PanelPlace): boolean {
+  if (style?.position !== 'fixed') return false;
+  const keys = ['top', 'bottom', 'left', 'width', 'maxHeight'] as const;
+  return keys.every((key) => style[key] === at[key]);
+}
+
 export function Menu({
   label,
   align = 'left',
@@ -61,21 +68,40 @@ export function Menu({
   // By id rather than a ref: close is handed to the commands while they render.
   const focusTrigger = () => document.getElementById(triggerId)?.focus();
 
-  // Measured once it is in the page, before the first paint, so it never shows anywhere but where it fits.
+  // Measured once it is in the page, before the first paint, so it never shows anywhere but where it fits; and again
+  // whenever the panel's size changes (a font arriving, a row that appears), so it keeps fitting.
   useLayoutEffect(() => {
     const element = panel.current;
     if (!open || !anchor || !element) return;
-    const frame = element.offsetHeight - element.clientHeight;
-    const at = placePanel({
-      button: anchor,
-      panel: { width: element.offsetWidth, height: element.scrollHeight + frame },
-      align,
-      viewport: { width: window.innerWidth, height: window.innerHeight },
-      statusBar: statusBarHeight(),
-      matchButton,
-    });
-    setPlace({ position: 'fixed', ...at });
+    const placeNow = () => {
+      const frame = element.offsetHeight - element.clientHeight;
+      const at = placePanel({
+        button: anchor,
+        panel: { width: element.offsetWidth, height: element.scrollHeight + frame },
+        align,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        statusBar: statusBarHeight(),
+        matchButton,
+      });
+      // The same place again would only redraw, and a redraw that resizes nothing settles the observer.
+      setPlace((was) => (samePlace(was, at) ? was : { position: 'fixed', ...at }));
+    };
+    placeNow();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(placeNow);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
   }, [open, anchor, align, matchButton]);
+
+  // Once placed (and each time it moves), the command holding focus stays in sight: a panel capped by the room it has
+  // scrolls, and the focus may have landed before the cap did.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!open || !(active instanceof HTMLElement) || !panel.current?.contains(active) || active === panel.current) return;
+    active.scrollIntoView({ block: 'nearest' });
+  }, [open, place]);
 
   useEffect(() => {
     if (!open) return;
@@ -100,9 +126,12 @@ export function Menu({
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
     // A panel stays where its button was, so anything that moves the button closes it: a resize for every menu (a
-    // scroll can't reach the page under the layer), a scroll inside the box a floating one sits in.
+    // scroll can't reach the page under the layer), a scroll inside the box a floating one sits in. Focus inside the
+    // panel goes back to the button rather than to the page as the panel leaves.
     const onMoved = () => {
+      const hadFocus = panel?.contains(document.activeElement) ?? false;
       setOpen(false);
+      if (hadFocus) focusTrigger();
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focusin', onFocusIn);

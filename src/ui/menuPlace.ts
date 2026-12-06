@@ -42,32 +42,45 @@ export function placePanel({ button, panel, align, viewport, statusBar, matchBut
     : { top: button.bottom, left, maxHeight: Math.max(0, below), ...sizes };
 }
 
+/** How long the rest of a gesture is swallowed after its pointer comes up: the click and Windows' contextmenu follow at once. */
+export const GESTURE_TAIL_MS = 300;
+/** Only if the pointer never comes up (a press held, a lost pointerup): long, so a slow press still does nothing. */
+export const GESTURE_SAFETY_MS = 10_000;
+
+/** Keys that alone are no new action: held through a press (Shift, a modifier) they don't end the gesture. */
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'OS', 'CapsLock', 'Fn']);
+
 /**
  * After a press on an open menu's layer has closed it, the rest of that gesture does nothing either: the layer is gone
  * by the time the press ends, so the click (and a right button's contextmenu, at the press on a Mac and after it on
- * Windows) would land on what was beneath it. Both are swallowed until the gesture is over: the next press or key, one of
- * them swallowed, a moment after the pointer is up, or a short safety time if it never comes up.
+ * Windows), or a dblclick, would land on what was beneath it. All of them are swallowed, however many, until the
+ * gesture is over: the next press, a real key (not a modifier alone, not a key's repeat), a moment after the pointer is
+ * up, or a long safety time if it never comes up.
  */
 export function swallowRestOfGesture(pointerId: number): void {
   let timer = 0;
   const swallow = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
-    done();
   };
   const onUp = (event: PointerEvent) => {
     if (event.pointerId !== pointerId) return;
     window.clearTimeout(timer);
-    // The click and Windows' contextmenu follow the release at once; the moment covers them.
-    timer = window.setTimeout(done, 300);
+    timer = window.setTimeout(done, GESTURE_TAIL_MS);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.repeat || MODIFIER_KEYS.has(event.key)) return;
+    done();
   };
   const listeners: [string, EventListener][] = [
     ['click', swallow],
     ['contextmenu', swallow],
+    ['dblclick', swallow],
     ['pointerup', onUp as EventListener],
-    ['pointercancel', done],
+    // A cancelled pointer is a gesture over too, as a release is.
+    ['pointercancel', onUp as EventListener],
     ['pointerdown', done],
-    ['keydown', done],
+    ['keydown', onKey as EventListener],
   ];
   function done() {
     window.clearTimeout(timer);
@@ -75,5 +88,5 @@ export function swallowRestOfGesture(pointerId: number): void {
   }
   // Added while this gesture's pointerdown is already past the window, so its own capture never sees them.
   for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
-  timer = window.setTimeout(done, 3000);
+  timer = window.setTimeout(done, GESTURE_SAFETY_MS);
 }

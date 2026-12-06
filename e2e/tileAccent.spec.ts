@@ -225,9 +225,58 @@ test('a press outside an open menu only closes it: no click on what is beneath',
   // The Close button's own point, pressed through the layer (a locator click would wait for it to be uncovered).
   const close = await page.getByRole('button', { name: 'Close Frame inspector' }).boundingBox();
   if (!close) throw new Error('not on screen');
-  await page.mouse.click(close.x + close.width / 2, close.y + close.height / 2);
+  const x = close.x + close.width / 2;
+  const y = close.y + close.height / 2;
+  // The press lands on the layer, not on the button: the test proves where it goes.
+  expect(await page.evaluate(({ px, py }) => document.elementFromPoint(px, py)?.hasAttribute('data-menu-layer') ?? false, { px: x, py: y })).toBe(true);
+  await page.mouse.click(x, y);
   await expect(panel).toBeHidden();
   await expect(tile(page, 'Frame inspector')).toBeVisible();
+  await expect(layout).toBeFocused();
+});
+
+test('the rest of the gesture is swallowed with Shift held through it, and through a press held over 3 s', async ({ page }) => {
+  const layout = page.getByRole('button', { name: /^Layout/ });
+  const panel = page.getByRole('group', { name: 'Open tile' });
+  const closeBox = await page.getByRole('button', { name: 'Close Frame inspector' }).boundingBox();
+  if (!closeBox) throw new Error('not on screen');
+  const x = closeBox.x + closeBox.width / 2;
+  const y = closeBox.y + closeBox.height / 2;
+
+  // Shift goes down before the press and repeats while it is held: neither ends the swallow.
+  await layout.click();
+  await expect(panel).toBeVisible();
+  await page.keyboard.down('Shift');
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.keyboard.down('Shift');
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await expect(panel).toBeHidden();
+  await expect(tile(page, 'Frame inspector')).toBeVisible();
+
+  // A slow press: held 3.1 s on the same point, then released.
+  await layout.click();
+  await expect(panel).toBeVisible();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(3100);
+  await page.mouse.up();
+  await expect(panel).toBeHidden();
+  await expect(tile(page, 'Frame inspector')).toBeVisible();
+  await expect(layout).toBeFocused();
+});
+
+test('a resize with focus in the panel gives focus back to its button', async ({ page }) => {
+  const layout = page.getByRole('button', { name: /^Layout/ });
+  await layout.focus();
+  await page.keyboard.press('Enter');
+  const panel = page.getByRole('group', { name: 'Open tile' });
+  await expect(panel).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('BUTTON');
+  await expect(layout).not.toBeFocused();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(panel).toBeHidden();
   await expect(layout).toBeFocused();
 });
 
