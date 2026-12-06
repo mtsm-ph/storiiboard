@@ -723,8 +723,10 @@ function reserveFor(bound: StoredBound, value: JsonValue): JsonValue {
     case 'ids':
       return Array.from({ length: bound.most }, () => 'x'.repeat(ID_CHARS));
     case 'lines':
-      // 7.7: as many lines as the list holds (a count list_scenes shows), each at its longest and worst.
-      return Array.from({ length: Array.isArray(value) ? Math.min(value.length, bound.most) : 0 }, () => WORST_IN_LINE.repeat(bound.max));
+      // 7.7: as many lines as the list holds (a count list_scenes shows), each at its longest and worst. No list is
+      // written as `null`, 4 bytes, more than an empty list's 2: the reserve is that (round 2).
+      if (!Array.isArray(value)) return null;
+      return Array.from({ length: Math.min(value.length, bound.most) }, () => WORST_IN_LINE.repeat(bound.max));
     case 'by_key': {
       const leaf = WORST.repeat(5);
       const out: Obj = {};

@@ -1,5 +1,5 @@
 import { list, t, type MessageKey } from '../i18n';
-import { lineWithinRule, MAX_LINE, MAX_LINES } from './breakdown';
+import { lineWithinRule, MAX_LINE, MAX_LINES, unreadableLines } from './breakdown';
 import { frameLens } from './cameraGear';
 import { isDepartment } from './department';
 import type { JsonValue, RecordType, SbdRecord } from './record';
@@ -205,8 +205,8 @@ function idsOf(label: MessageKey, type: RecordType, prop: string, emptyOff: bool
 
 /**
  * A scene's breakdown list (7.7, Phase 7 decision 9): lines of text, each within the rule (breakdown.ts: at most
- * MAX_LINE characters, one line, no control character), at most MAX_LINES of them; null or [] takes it off. Something
- * other than a list where the scene keeps it (a newer version's) is never written over. A line repeated isn't refused:
+ * MAX_LINE characters, trimmed, one line, no control or format character), at most MAX_LINES of them; null or [] takes
+ * it off. Something other than a list of text where the scene keeps it (a newer version's) is never written over. A line repeated isn't refused:
  * Apply adds a line only once (the details' own edit), so no check here compares one line with another.
  */
 function lines(label: MessageKey, prop: string): ScopeField {
@@ -224,8 +224,8 @@ function lines(label: MessageKey, prop: string): ScopeField {
   return {
     label,
     check: (value, { record }) => {
-      const stored = record?.props[prop];
-      if (stored !== undefined && stored !== null && !Array.isArray(stored)) return 'unreadable';
+      // Something other than a list of text (a newer version's entries beside the lines) is never written over.
+      if (unreadableLines(record?.props[prop])) return 'unreadable';
       return shape(value);
     },
     shape,

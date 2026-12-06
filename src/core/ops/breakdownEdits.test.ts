@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_LINES } from '../model/breakdown';
+import { breakdownLines, MAX_LINES } from '../model/breakdown';
 import type { Props, SbdRecord } from '../model/record';
 import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
@@ -40,9 +40,9 @@ describe('a scene’s breakdown lists in its details (7.7)', () => {
     expect((await edit('props', { kind: 'add', text: '  Brass lantern ' })).problem).toBeNull();
     expect((await propsOf()).breakdown_props).toEqual(['Brass lantern']);
     await edit('props', { kind: 'add', text: 'Ticket stub' });
-    await edit('props', { kind: 'change', index: 0, text: 'Brass storm lantern' });
+    await edit('props', { kind: 'change', index: 0, line: 'Brass lantern', text: 'Brass storm lantern' });
     expect((await propsOf()).breakdown_props).toEqual(['Brass storm lantern', 'Ticket stub']);
-    await edit('props', { kind: 'remove', index: 1 });
+    await edit('props', { kind: 'remove', index: 1, line: 'Ticket stub' });
     expect((await propsOf()).breakdown_props).toEqual(['Brass storm lantern']);
     expect((await log(project.file)).length).toBe(groups + 4);
     // History holds each list before and after.
@@ -63,9 +63,9 @@ describe('a scene’s breakdown lists in its details (7.7)', () => {
   it('takes the list off when its last line goes, and an emptied line goes as Remove takes it', async () => {
     await edit('wardrobe', { kind: 'add', text: 'Yellow oilskin' });
     await edit('wardrobe', { kind: 'add', text: 'Wool cap' });
-    await edit('wardrobe', { kind: 'change', index: 1, text: '   ' });
+    await edit('wardrobe', { kind: 'change', index: 1, line: 'Wool cap', text: '   ' });
     expect((await propsOf()).breakdown_wardrobe).toEqual(['Yellow oilskin']);
-    await edit('wardrobe', { kind: 'remove', index: 0 });
+    await edit('wardrobe', { kind: 'remove', index: 0, line: 'Yellow oilskin' });
     expect(Object.hasOwn(await propsOf(), 'breakdown_wardrobe')).toBe(false);
   });
 
@@ -74,9 +74,9 @@ describe('a scene’s breakdown lists in its details (7.7)', () => {
     const groups = (await log(project.file)).length;
     expect(await edit('props', { kind: 'add', text: 'brass LANTERN' })).toEqual({ changes: [], problem: 'duplicate' });
     await edit('props', { kind: 'add', text: 'Rope' });
-    expect(await edit('props', { kind: 'change', index: 1, text: 'BRASS lantern' })).toEqual({ changes: [], problem: 'duplicate' });
+    expect(await edit('props', { kind: 'change', index: 1, line: 'Rope', text: 'BRASS lantern' })).toEqual({ changes: [], problem: 'duplicate' });
     // A line changed to itself in another case is a change of its own.
-    expect((await edit('props', { kind: 'change', index: 1, text: 'ROPE' })).problem).toBeNull();
+    expect((await edit('props', { kind: 'change', index: 1, line: 'Rope', text: 'ROPE' })).problem).toBeNull();
     expect((await propsOf()).breakdown_props).toEqual(['Brass lantern', 'ROPE']);
     expect((await log(project.file)).length).toBe(groups + 2);
     const full = Array.from({ length: MAX_LINES }, (_, i) => `Line ${String(i)}`);
@@ -87,11 +87,37 @@ describe('a scene’s breakdown lists in its details (7.7)', () => {
   it('writes nothing for nothing typed, a line out of range, a scene in the Trash or a list it can’t read', async () => {
     const records = await recordsNow();
     expect(breakdownChange(records, 'sc4', 'props', { kind: 'add', text: '  ' })).toEqual({ changes: [], problem: null });
-    expect(breakdownChange(records, 'sc4', 'props', { kind: 'remove', index: 0 })).toEqual({ changes: [], problem: null });
+    expect(breakdownChange(records, 'sc4', 'props', { kind: 'remove', index: 0, line: 'Rope' })).toEqual({ changes: [], problem: null });
     expect(breakdownChange(records, 'nope', 'props', { kind: 'add', text: 'Rope' })).toEqual({ changes: [], problem: null });
     const sc4 = records.sc4 as SbdRecord;
     expect(breakdownChange({ ...records, sc4: { ...sc4, trashedAt: '2026-12-06T10:00:00.000Z' } }, 'sc4', 'props', { kind: 'add', text: 'Rope' }).changes).toEqual([]);
     expect(breakdownChange({ ...records, sc4: { ...sc4, props: { breakdown_props: { newer: true } } } }, 'sc4', 'props', { kind: 'add', text: 'Rope' }).changes).toEqual([]);
+  });
+
+  it('writes nothing when the list changed between drawing and landing: a change or remove names its line', async () => {
+    await edit('props', { kind: 'add', text: 'Rope' });
+    await edit('props', { kind: 'add', text: 'Oar' });
+    // Drawn as ['Rope', 'Oar']; Rope went meanwhile, so place 0 holds Oar now.
+    const drawn = await recordsNow();
+    await edit('props', { kind: 'remove', index: 0, line: 'Rope' });
+    const groups = (await log(project.file)).length;
+    expect(breakdownChange(drawn, 'sc4', 'props', { kind: 'remove', index: 0, line: 'Rope' }).changes).toHaveLength(1);
+    expect(await edit('props', { kind: 'remove', index: 0, line: 'Rope' })).toEqual({ changes: [], problem: null });
+    expect(await edit('props', { kind: 'change', index: 0, line: 'Rope', text: 'Net' })).toEqual({ changes: [], problem: null });
+    expect(await edit('props', { kind: 'remove', index: 1, line: 'Oar' })).toEqual({ changes: [], problem: null });
+    expect((await propsOf()).breakdown_props).toEqual(['Oar']);
+    expect((await log(project.file)).length).toBe(groups);
+  });
+
+  it('never writes over a list with an entry that isn’t text: shown by its text lines, not editable', async () => {
+    const mixed = ['Rope', { text: 'Oar', done: true }];
+    await apply(project.file, [{ kind: 'update', id: 'sc4', set: { breakdown_props: mixed } }]);
+    const records = await recordsNow();
+    expect(breakdownLines((records.sc4 as SbdRecord).props, 'props')).toEqual({ lines: ['Rope'], writable: false });
+    expect(await edit('props', { kind: 'add', text: 'Net' })).toEqual({ changes: [], problem: null });
+    expect(await edit('props', { kind: 'remove', index: 0, line: 'Rope' })).toEqual({ changes: [], problem: null });
+    expect(breakdownChange(records, 'sc4', 'props', { kind: 'lines', add: ['Net'], remove: [] }).changes).toEqual([]);
+    expect((await propsOf()).breakdown_props).toEqual(mixed);
   });
 
   it('applies a suggestion’s lines: those it takes off, then its new ones at the end, each once', () => {

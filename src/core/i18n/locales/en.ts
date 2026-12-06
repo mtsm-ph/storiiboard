@@ -1192,6 +1192,8 @@ export const en = {
   'history.field.breakdownVehicles': 'vehicles',
   'history.field.breakdownStunts': 'stunts',
   'history.field.breakdownVfx': 'VFX',
+  'history.field.sourceName': 'File name',
+  'history.field.importedAt': 'Imported',
   'breakdown.title': 'Breakdown',
   'breakdown.list.props': 'Props',
   'breakdown.list.wardrobe': 'Wardrobe',
@@ -1199,6 +1201,7 @@ export const en = {
   'breakdown.list.stunts': 'Stunts',
   'breakdown.list.vfx': 'VFX',
   'breakdown.empty': 'None yet',
+  'breakdown.unreadable': 'Made by a newer version; it can’t be edited here.',
   'breakdown.line': '{list}, line {n}',
   'breakdown.addTo': 'New line for {list}',
   'breakdown.newLine': 'Type a line, then Enter',
@@ -1456,6 +1459,11 @@ export const en = {
   'script.imported': 'Imported {scenes} from “{name}”. {undo} takes the import back.',
   'script.importedNotKept':
     'Imported {scenes} from “{name}”. Its text is {size}, over the 5 MB a project keeps, so the script itself isn’t kept in the project. {undo} takes the import back.',
+  'script.importedNotKeptEarlierStays':
+    'Imported {scenes} from “{name}”. Its text is {size}, over the 5 MB a project keeps, so it isn’t kept in the project; the script kept before stays kept. {undo} takes the import back.',
+  'script.textOnly': 'No new scenes. The script’s text will be kept as the latest revision.',
+  'script.importText': 'Import the text',
+  'script.revisionKept': 'Kept the text of “{name}” as the script’s latest revision. {undo} takes it back.',
   'script.newScenes.one': '{count} new scene',
   'script.newScenes.other': '{count} new scenes',
   'script.newLocations.one': '{count} new location',

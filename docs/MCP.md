@@ -557,18 +557,27 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
 
 - The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML (`format: "fdx"`), or
   a PDF's text laid out as the page sets it (`format: "pdf"`: each line at its column, a form feed alone on a line
-  between pages). `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the kept text's
-  UTF-8 bytes.
+  between pages), from its first scene heading on (round 2, decision 14: no street address in any read tool). The
+  title page is never given: a Fountain file's key/value title block, a Final Draft file's `<TitlePage>` (taken out
+  wherever it sits) and a PDF's text before the first heading; the text starts at the start of the heading's line
+  (a Final Draft heading at its `<Paragraph>` tag). With no heading at all: the text after a Fountain title block,
+  else the whole text. `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8
+  bytes of the text returned (whole, scrubbed and guarded, not only this part).
 - `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
   keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
-  written, `at` the offset where it starts (null when it can't be placed), so a part can start at a scene.
-  `next_offset` is where the next part starts, null after the last.
-- The whole text goes through the free-text rule and the guard's stored contacts before any part is cut from it, so a
-  part's edge can never split a phone number and let its halves through; `total_chars`, the offsets and `at` all count
-  the scrubbed text. An offset past the end gives `text: ""`.
+  written, `at` the offset where it starts in the text returned (null when it can't be placed), so a part can start at
+  a scene. `next_offset` is where the next part starts, null after the last.
+- The whole text goes through the free-text rule and then the server's last guard (the stored contacts) once, before
+  any part is cut from it, and the server doesn't guard the part again: the redaction is decided on the whole text, so
+  a part is exactly that slice of the whole answer wherever it is cut, and its edge can never split a phone number,
+  or make a stored address match or miss. `total_chars`, the offsets and `at` all count the text returned. Parts are
+  cut on code points: an `offset` inside a character written as two code units (an emoji) moves back to it, an end
+  inside one moves back before it, or past it when that would give nothing, so `next_offset` always moves forward. An
+  offset past the end gives `text: ""`.
 - A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed`, when no live one is
   there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
-  names a script whose text the file doesn't hold, or holds at more than 5 MB.
+  names a script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say):
+  the type and the stored length are asked of the file before any byte is read.
 - Nothing in the answer, its refusals or its timing depends on comparing what the call sent with the project: `offset`
   and `limit` only cut the text, and every call scrubs and parses the whole text.
 - Left out: the text's hash (`file`) and anything not above; the text itself goes nowhere else (no other tool returns
@@ -617,7 +626,9 @@ Fields are named and valued as the app names and values them (the assistant's sc
 src/core/model/suggestionScope.ts; docs/SBD_FORMAT.md "What a suggestion may touch"): a frame's `title`, `size`
 (`EWS`, `WS`, `MS`, `MCU`, `CU`, `ECU`, `INSERT`), `lens_mm`, `t_stop`, `support`, `height`, `move`, `status`
 (`have`, `need`, `source`), `action`, `dialogue`, `location_id`, `shoot_day_id`, `gear_ids`; a scene's `name`,
-`int_ext`, `day_night`, `location_id`, `page_eighths` (and its breakdown lists, through `suggest_breakdown` alone). Plain values are taken where a person would use them:
+`int_ext`, `day_night`, `location_id`, `page_eighths` (and its breakdown lists: through `suggest_breakdown` for a
+scene the project has, and on `suggest_new_shots`' new scene too, under the same line rule, each line kept once
+ignoring case). Plain values are taken where a person would use them:
 `location` (or `location_id`) by the location's name, `shoot_day` by a date or a day number, `gear` by the items'
 names. Shot and scene numbers are never suggested: the project's own rule gives them.
 

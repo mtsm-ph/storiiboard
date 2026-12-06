@@ -301,13 +301,16 @@ export function InspectorTile() {
               onEdit={async (list, edit) => {
                 // Worked out from the records as the edit lands, so it says why it wrote nothing then. A holder, since
                 // the edit sets it inside a callback.
-                const outcome: { problem: BreakdownProblem | null } = { problem: null };
-                await applyWith((now) => {
+                const outcome: { problem: BreakdownProblem | null; writes: boolean } = { problem: null, writes: false };
+                const written = await applyWith((now) => {
                   const result = breakdownChange(now, scene.id, list, edit);
                   outcome.problem = result.problem;
+                  outcome.writes = result.changes.length > 0;
                   return { changes: result.changes };
                 });
-                return outcome.problem;
+                // Something to write that wasn't written (a refusal, which has said why, or the project switched):
+                // failed, so the details put back what was typed.
+                return outcome.writes && !written ? 'failed' : outcome.problem;
               }}
             />
           ) : undefined

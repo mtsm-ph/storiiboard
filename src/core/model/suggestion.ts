@@ -16,7 +16,7 @@ import {
   trashScene,
   trashShot,
 } from '../ops/storyboardEdits';
-import { breakdownListOf, sameLine } from './breakdown';
+import { breakdownListOf, sameLine, withLines } from './breakdown';
 import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
 import { isClockTime } from './shootDay';
@@ -625,12 +625,20 @@ function sheetSteps(props: ReadonlyMap<string, JsonValue>, dayId: string): Step[
   return steps;
 }
 
-/** The fields a `create` gives the new record: those it names, but none taken off or empty (the record has none yet). */
+/**
+ * The fields a `create` gives the new record: those it names, but none taken off or empty (the record has none yet). A
+ * breakdown list (7.7 round 2) goes through the details' own rule (withLines): each line cleaned, once ignoring case.
+ */
 function createdProps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>): Record<string, JsonValue> {
   const set: Record<string, JsonValue> = {};
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
     if (!rule || rule.takesOff(value) || same(value, undefined)) continue;
+    if (rule.stored.kind === 'lines') {
+      const lines = withLines([], Array.isArray(value) ? value.filter((line): line is string => typeof line === 'string') : []);
+      if (lines.length > 0) define(set, field, lines);
+      continue;
+    }
     define(set, field, value);
   }
   return set;

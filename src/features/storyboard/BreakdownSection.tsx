@@ -8,16 +8,23 @@ import { CloseGlyph } from '../../ui/glyphs';
 // A scene's breakdown in its details (7.7, Phase 7 decision 9): five lists of plain lines (props, wardrobe, vehicles,
 // stunts, VFX). A line is added with Enter (or Add), changed in place (saved when left or on Enter, Escape puts it back),
 // and removed with its own button; each is one edit, so one ⌘Z. This part only draws: the edit is worked out from the
-// records when it lands (breakdownEdits.ts), and says when a line was there already or the list is full.
+// records when it lands (breakdownEdits.ts), and says when a line was there already or the list is full. A write that
+// was refused puts back what was there: the typed line in the new-line field, the stored line in a changed one.
 
 const PROBLEM = { duplicate: 'breakdown.duplicate', full: 'breakdown.full' } as const satisfies Record<BreakdownProblem, string>;
 
 const INPUT = 'h-8 w-full min-w-0 border border-text bg-surface-raised px-2.5 text-[13px] text-text placeholder:text-text/70';
 
+/**
+ * How an edit settled: written or nothing to write (null), a reason it wrote nothing the person should hear about, or
+ * `failed`: there was something to write and it wasn't written (the refusal has said why already).
+ */
+export type BreakdownOutcome = BreakdownProblem | 'failed' | null;
+
 export interface BreakdownSectionProps {
   lists: Readonly<Record<BreakdownList, StoredLines>>;
-  /** One edit of one list; settles with why it wrote nothing (null when it was written, or there was nothing to write). */
-  onEdit: (list: BreakdownList, edit: BreakdownEdit) => Promise<BreakdownProblem | null>;
+  /** One edit of one list; settles with how it went. */
+  onEdit: (list: BreakdownList, edit: BreakdownEdit) => Promise<BreakdownOutcome>;
 }
 
 export function BreakdownSection({ lists, onEdit }: BreakdownSectionProps) {
@@ -30,6 +37,9 @@ export function BreakdownSection({ lists, onEdit }: BreakdownSectionProps) {
   );
 }
 
+/** The words for an outcome: a problem's, none for a failure (its refusal has said why) or a write. */
+const wordsFor = (outcome: BreakdownOutcome): string | null => (outcome === null || outcome === 'failed' ? null : t(PROBLEM[outcome]));
+
 function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored: StoredLines; onEdit: BreakdownSectionProps['onEdit'] }) {
   const name = t(BREAKDOWN_LABEL[list]);
   const headingId = useId();
@@ -37,19 +47,29 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const newLine = useRef<HTMLInputElement>(null);
-  const run = (edit: BreakdownEdit) => {
-    void onEdit(list, edit).then((problem) => {
-      setError(problem === null ? null : t(PROBLEM[problem]));
+  /** A line's change: refused, the field shows the stored line again. */
+  const change = (input: HTMLInputElement, index: number, line: string, value: string) => {
+    void onEdit(list, { kind: 'change', index, line, text: value }).then((outcome) => {
+      setError(wordsFor(outcome));
+      if (outcome !== null && input.isConnected) input.value = line;
+    });
+  };
+  const remove = (index: number, line: string) => {
+    void onEdit(list, { kind: 'remove', index, line }).then((outcome) => {
+      setError(wordsFor(outcome));
     });
   };
   const add = () => {
     if (text.trim() === '') return;
     const line = text;
     setText('');
-    void onEdit(list, { kind: 'add', text: line }).then((problem) => {
-      setError(problem === null ? null : t(PROBLEM[problem]));
-      // Refused, the line comes back so nothing typed is lost.
-      if (problem !== null) setText(line);
+    void onEdit(list, { kind: 'add', text: line }).then((outcome) => {
+      setError(wordsFor(outcome));
+      // Refused or failed, the line comes back so nothing typed is lost.
+      if (outcome !== null) setText(line);
+      // Enter keeps the person in the new-line field for the next line, unless they've gone elsewhere meanwhile.
+      const active = document.activeElement;
+      if (active === null || active === document.body) newLine.current?.focus();
     });
   };
   return (
@@ -57,8 +77,9 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
       <h4 id={headingId} className="sb-label">
         {name}
       </h4>
+      {!stored.writable && <p className="text-[12px] text-text-muted">{t('breakdown.unreadable')}</p>}
       {stored.lines.length === 0 ? (
-        <p className="text-[12px] text-text-muted">{t('breakdown.empty')}</p>
+        stored.writable && <p className="text-[12px] text-text-muted">{t('breakdown.empty')}</p>
       ) : (
         <ul className="flex flex-col gap-1">
           {stored.lines.map((line, index) => (
@@ -71,7 +92,7 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
                 disabled={!stored.writable}
                 onBlur={(event) => {
                   const value = event.currentTarget.value;
-                  if (value !== line) run({ kind: 'change', index, text: value });
+                  if (value !== line) change(event.currentTarget, index, line, value);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') event.currentTarget.blur();
@@ -82,7 +103,7 @@ function BreakdownLines({ list, stored, onEdit }: { list: BreakdownList; stored:
                 label={t('breakdown.remove', { line, list: name })}
                 disabled={!stored.writable}
                 onClick={() => {
-                  run({ kind: 'remove', index });
+                  remove(index, line);
                   // The focus goes to the new line's field rather than falling to the page.
                   newLine.current?.focus();
                 }}

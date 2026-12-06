@@ -32,6 +32,20 @@ function splitTitlePage(text: string): { title: string | null; body: string } {
   return { title: title === '' ? null : title, body: end === -1 ? '' : lines.slice(end + 1).join('\n') };
 }
 
+/**
+ * Where the text after a title page starts in a Fountain text as written (7.7, read_script): 0 when it has none, the
+ * text's length when the title page runs to its end. The same rule as splitTitlePage, counted in the text's own code
+ * units (a byte order mark and carriage returns included).
+ */
+export function fountainBodyStart(text: string): number {
+  const lines = text.split('\n');
+  // A byte order mark is whitespace to `\s`, so the first line reads as it does once parseFountain has taken it off.
+  if (!/^\s*[A-Za-z][A-Za-z ]*:/.test(lines[0] ?? '')) return 0;
+  const end = lines.findIndex((line) => line.trim() === '');
+  if (end === -1) return text.length;
+  return lines.slice(0, end + 1).reduce((n, line) => n + line.length + 1, 0);
+}
+
 /** A heading's scene number, written at its end between #s: `INT. HOUSE - DAY #4A#`. */
 function headingNumber(line: string): { text: string; number: string | null } {
   const match = /\s*#([^#\s][^#]*)#\s*$/.exec(line);

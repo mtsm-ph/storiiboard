@@ -1191,6 +1191,8 @@ export const es: Messages = {
   'history.field.breakdownVehicles': 'vehículos',
   'history.field.breakdownStunts': 'acrobacias',
   'history.field.breakdownVfx': 'VFX',
+  'history.field.sourceName': 'Nombre del archivo',
+  'history.field.importedAt': 'Importado',
   'breakdown.title': 'Desglose',
   'breakdown.list.props': 'Utilería',
   'breakdown.list.wardrobe': 'Vestuario',
@@ -1198,6 +1200,7 @@ export const es: Messages = {
   'breakdown.list.stunts': 'Acrobacias',
   'breakdown.list.vfx': 'VFX',
   'breakdown.empty': 'Nada aún',
+  'breakdown.unreadable': 'Hecha con una versión más nueva; no se puede editar aquí.',
   'breakdown.line': '{list}, línea {n}',
   'breakdown.addTo': 'Línea nueva para {list}',
   'breakdown.newLine': 'Escribe una línea y pulsa Enter',
@@ -1458,6 +1461,11 @@ export const es: Messages = {
   'script.imported': 'Importado de “{name}”: {scenes}. {undo} deshace la importación.',
   'script.importedNotKept':
     'Importado de “{name}”: {scenes}. Su texto pesa {size}, más de los 5 MB que guarda un proyecto, así que el guion en sí no se guarda en el proyecto. {undo} deshace la importación.',
+  'script.importedNotKeptEarlierStays':
+    'Importado de “{name}”: {scenes}. Su texto pesa {size}, más de los 5 MB que guarda un proyecto, así que no se guarda en el proyecto; el guion guardado antes se conserva. {undo} deshace la importación.',
+  'script.textOnly': 'No hay escenas nuevas. El texto del guion se guardará como la última revisión.',
+  'script.importText': 'Importar el texto',
+  'script.revisionKept': 'Se guardó el texto de “{name}” como la última revisión del guion. {undo} lo deshace.',
   'script.newScenes.one': '{count} escena nueva',
   'script.newScenes.other': '{count} escenas nuevas',
   'script.newLocations.one': '{count} locación nueva',

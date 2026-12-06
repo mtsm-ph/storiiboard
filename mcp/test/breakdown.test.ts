@@ -13,7 +13,7 @@ import { openProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { guardedAnswer } from '../src/guard';
 import { readProject } from '../src/project';
-import { checkedChangeFile, suggestBreakdown, type BreakdownArgs } from '../src/propose';
+import { checkedChangeFile, reserveWrittenSizeUncached, suggestBreakdown, type BreakdownArgs } from '../src/propose';
 import { listScenes, ToolError } from '../src/tools';
 import { writeProposal } from '../src/write';
 import { CONTACTS, IDS, writeHarborLights } from './fixture';
@@ -208,5 +208,11 @@ describe('suggest_breakdown (7.7)', () => {
     const built = (data: typeof short) => checkedChangeFile({ data, client: CLIENT }, suggestBreakdown({ data, client: CLIENT }, { scenes: [{ scene: '12', props: ['Rope'] }] }), at);
     expect(built(long).bytes.byteLength).toBeGreaterThan(built(short).bytes.byteLength);
     expect(built(long).bytes.byteLength).toBeLessThanOrEqual(built(long).reserveBytes);
+  });
+
+  it('reserves a list not there as the `null` it is written as: 4 bytes (round 2)', () => {
+    const bound = { kind: 'lines', most: 200, max: 200 } as const;
+    expect(reserveWrittenSizeUncached(bound, null)).toBe(4);
+    expect(reserveWrittenSizeUncached(bound, [])).toBe(2);
   });
 });

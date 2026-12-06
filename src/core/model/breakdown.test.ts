@@ -17,8 +17,9 @@ describe('the breakdown lists on a scene', () => {
     expect(breakdownLines({ breakdown_props: null }, 'props')).toEqual({ lines: [], writable: true });
   });
 
-  it('show only the text lines of a list, and never write over one that is not a list', () => {
-    expect(breakdownLines({ breakdown_props: ['Rope', 4, null, 'Oar'] }, 'props')).toEqual({ lines: ['Rope', 'Oar'], writable: true });
+  it('show only the text lines of a list, and never write over one that is not a list of text only', () => {
+    // 7.7 round 2: a list holding any entry that isn't text is a newer version's, never written over.
+    expect(breakdownLines({ breakdown_props: ['Rope', 4, null, 'Oar'] }, 'props')).toEqual({ lines: ['Rope', 'Oar'], writable: false });
     expect(breakdownLines({ breakdown_props: { newer: ['Rope'] } }, 'props')).toEqual({ lines: [], writable: false });
     expect(breakdownLines({ breakdown_props: 'Rope' }, 'props')).toEqual({ lines: [], writable: false });
   });

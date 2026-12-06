@@ -60,7 +60,19 @@ function guarded(guard: ContactGuard, value: unknown, at: At, depth: number): un
   );
 }
 
-/** The answer as it leaves: the project's stored contact values replaced wherever they were typed again. */
-export function guardedAnswer(records: Records, answer: unknown): unknown {
-  return guarded(contactGuard(records), answer, { key: null, untrusted: false, inSuggestions: false }, 0);
+/**
+ * The answer as it leaves: the project's stored contact values replaced wherever they were typed again. `guardedWhole`
+ * names top-level keys whose strings the tool has already put through this same check on a whole text before cutting a
+ * part from it (read_script's `text`, 7.7 round 2): they are left as they are, since checking only the part could
+ * redact differently by where the cut fell.
+ */
+export function guardedAnswer(records: Records, answer: unknown, guardedWhole: readonly string[] = []): unknown {
+  const guard = contactGuard(records);
+  const root: At = { key: null, untrusted: false, inSuggestions: false };
+  if (guardedWhole.length === 0 || typeof answer !== 'object' || answer === null || Array.isArray(answer)) return guarded(guard, answer, root, 0);
+  return Object.fromEntries(
+    Object.entries(answer).map(([key, inner]) =>
+      guardedWhole.includes(key) && typeof inner === 'string' ? [key, inner] : [key, guarded(guard, inner, { key, untrusted: false, inSuggestions: key === 'suggestions' }, 1)],
+    ),
+  );
 }

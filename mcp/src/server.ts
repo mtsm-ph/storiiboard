@@ -12,7 +12,7 @@ import { guardedAnswer } from './guard';
 import { readProject } from './project';
 import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
-import { MAX_SCRIPT_CHARS, readScript } from './script';
+import { MAX_SCRIPT_CHARS, readScript, SCRIPT_GUARDED_WHOLE } from './script';
 import { getCallSheet, getPlan, getSchedule, listGear, listLocations, listPeople, listScenes, listShots, listSuggestions, projectSummary, ToolError, type ToolContext } from './tools';
 import { writeProposal } from './write';
 
@@ -97,7 +97,7 @@ const refused = (text: string): Answer => ({ content: [{ type: 'text', text: wit
 async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
     const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
-    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }))) }] };
+    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }), reads?.guardedWhole)) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
     // Anything else is said plainly, never with its own message (it could name a path or a value).
@@ -239,8 +239,11 @@ interface Tool {
   shape: z.ZodRawShape;
   /** Runs on arguments its own shape has parsed (callTool). */
   run: (context: ToolContext, args: Record<string, unknown>) => unknown;
-  /** What it reads beyond the records: the kept script's text (7.7), read only for the tool that returns it. */
-  reads?: { scripts?: boolean };
+  /**
+   * What it reads beyond the records: the kept script's text (7.7), read only for the tool that returns it; and the
+   * answer's keys it has guarded on the whole text already (guard.ts's guardedAnswer).
+   */
+  reads?: { scripts?: boolean; guardedWhole?: readonly string[] };
 }
 
 /** A tool's shape and what it does, its arguments typed by the shape. */
@@ -291,7 +294,10 @@ const TOOLS = {
       include_trashed: z.boolean().optional().describe('Also read the kept script when it is in the Trash, marked trashed.'),
     },
     (c, a) => readScript(c, given({ offset: a.offset, limit: a.limit, include_trashed: a.include_trashed })),
-    { scripts: true },
+    // `text` isn't guarded again here: readScript put the whole text through the same guard before cutting the part, so
+    // the redaction is decided on the whole text, independent of offset and limit; guarding the part again is what
+    // could make it depend on where the cut falls (a stored address matched or missed at a part's edge).
+    { scripts: true, guardedWhole: SCRIPT_GUARDED_WHOLE },
   ),
   run_checks: tool({ project }, (c) => runChecks(c)),
   suggest_shot_changes: tool(

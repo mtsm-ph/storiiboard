@@ -1,5 +1,5 @@
 import { fdxHeadingOffsets, parseFdx } from './fdx';
-import { parseFountain } from './fountain';
+import { fountainBodyStart, parseFountain } from './fountain';
 import { withoutBom } from './parse';
 import { pdfItemsOfText, screenplayPdfScenes } from './pdfLayout';
 
@@ -53,6 +53,32 @@ function fountainScenes(text: string): SceneAt[] {
     return { number: scene.number, heading: scene.heading, at: lines[found]?.at ?? null };
   });
 }
+
+/**
+ * What an assistant is given of a kept script (7.7 round 2, Phase 7 decision 14: no street address in any read tool):
+ * the text from the first scene heading the format's parser finds (from its line's start, for a Fountain or a PDF's
+ * text), so a title page (Fountain's key/value block, the
+ * contact and address a writer puts there, a PDF's cover page) is never given; Final Draft's `<TitlePage>`, which the
+ * file writes after the script, taken out wherever it sits. With no heading at all: the text after a Fountain title
+ * block, else the whole text. The scenes' offsets count in the text returned.
+ */
+export function keptScriptBody(whole: string, format: KeptFormat): { text: string; scenes: SceneAt[] } {
+  const source = format === 'fdx' ? withoutFdxTitlePage(whole) : whole;
+  const found = keptScriptScenes(source, format);
+  const starts = found.flatMap((scene) => (scene.at === null ? [] : [scene.at]));
+  const first = starts.length > 0 ? Math.min(...starts) : null;
+  // From the start of the heading's line in a text laid out by lines (a PDF prints the scene number left of it); a
+  // Final Draft heading from its <Paragraph> tag, since the XML before it may share its line.
+  const cut =
+    first === null ? (format === 'fountain' ? fountainBodyStart(source) : 0) : format === 'fdx' ? first : source.lastIndexOf('\n', first - 1) + 1;
+  return {
+    text: source.slice(cut),
+    scenes: found.map((scene) => ({ ...scene, at: scene.at === null ? null : scene.at - cut })),
+  };
+}
+
+/** Final Draft's title page elements taken out, one left open to the end of the file included. */
+const withoutFdxTitlePage = (xml: string): string => xml.replace(/<TitlePage\b(?:[^>]*\/>|[\s\S]*?(?:<\/TitlePage\s*>|$))/g, '');
 
 /** The scenes of a kept script, by its format's parser, each with where its heading starts in the text. */
 export function keptScriptScenes(text: string, format: KeptFormat): SceneAt[] {

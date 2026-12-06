@@ -1232,7 +1232,9 @@ older version keeps the record as it is (its Assets tile lists only PDFs and lin
   UTF-8; for a PDF, the text the import extracted, laid out as the page sets it (each line at its column in Courier
   12's 7.2-point characters, a blank line for each empty line, a line holding only a form feed between pages), so the
   import's own layout reader finds the same scenes in it. At most 5 MB of UTF-8; a script with more imports its scenes
-  and isn't kept, and the import says so.
+  and isn't kept (an earlier kept script stays), and the import says so.
+- A revision under the same headings (other words, no new scene) is still kept as the latest revision: the import
+  writes only the script's update, in an op group of its own, and the dialog says so before Import.
 - At most one live: an import writes it in the same op group as the scenes it makes, creating the record when the
   project has no live one, else updating that one in place (`file`, `source_name`, `format`, `byte_size`,
   `imported_at`), so one undo takes both, and History keeps the earlier text's hash in the update's `before`. An import
@@ -1263,8 +1265,11 @@ a record's type never drops them.
   person keeps them. A line that reads the same as one already on the list, ignoring case, isn't added twice.
 - Edited in the scene's details: Enter adds a line at the end, a line changes in place (emptied, it goes), and each has
   its own Remove. Each is one update of the scene (src/core/ops/breakdownEdits.ts), so one undo, and History shows the
-  list before and after. A list stored as anything but an array (a newer version's) is shown as empty and never written
-  over; an entry that isn't text is left out when the list is next written.
+  list before and after. A list stored as anything but an array of strings (a newer version's: not an array, or an
+  array with any entry that isn't text, such as `{ "text": "Oar", "done": true }`) is never written over: it shows its
+  text lines (or none), says it was made by a newer version and can't be edited here, and a suggestion on it is
+  flagged unreadable. A change or a removal names the line it was made on, and writes nothing when that place holds
+  another line by the time it lands.
 - JSON export and import carry the props as they are.
 - A suggestion may `update` the five lists (What a suggestion may touch, below).
 
@@ -1917,8 +1922,9 @@ calls and times), one after another, folded into that one op.
   read is the one it has after Apply (so a suggestion that sets Need to shoot too may). Any other is flagged *can't be
   applied*. A frame already on a live day moves to another whatever its status, as the Days tile's Move to does, and
   taking a frame off a day always can be.
-- A scene's breakdown list (7.7, Scene breakdown above) is a list of lines: at most 200, each at most 200 characters on
-  one line with no control character; `null` or `[]` takes it off. A suggestion that adds lines has the list as it was
+- A scene's breakdown list (7.7, Scene breakdown above) is a list of lines: at most 200, each trimmed text of at most
+  200 characters on one line with no control or format character; `null` or `[]` takes it off. A `create` of a scene
+  may carry its lists under the same rule, each kept once ignoring case as the details add them. A suggestion that adds lines has the list as it was
   when suggested in `before` and that list plus the new lines in `props` (a line already there not repeated). Applied,
   it is the details' own edit: the lines in `before` and not in `props` come off, then the lines in `props` and not in
   `before` go on at the end, each only if the list doesn't hold it already (ignoring case) and has room; a line a person

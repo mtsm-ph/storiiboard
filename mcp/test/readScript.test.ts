@@ -95,7 +95,8 @@ describe('read_script', () => {
       source_name: 'Harbor Lights.fountain',
       format: 'fountain',
       imported_at: '2026-12-06T09:30:00.000Z',
-      byte_size: new TextEncoder().encode(DRAFT).length,
+      // 7.7 round 2: the size of the text given (title page left out, contacts scrubbed), never the stored text's.
+      byte_size: new TextEncoder().encode(String(read.text)).length,
       offset: 0,
       limit: DEFAULT_SCRIPT_CHARS,
       next_offset: null,

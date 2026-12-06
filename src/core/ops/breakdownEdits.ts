@@ -8,11 +8,15 @@ import type { Change } from './ops';
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
-/** What a person does to one list. */
+/**
+ * What a person does to one list. A change or a remove names the line as it was drawn (`line`) beside its place: when
+ * the list changed between drawing and landing (an undo, a suggestion applied) and that place holds another line now,
+ * nothing is written, so the edit never lands on a line the person didn't touch.
+ */
 export type BreakdownEdit =
   | { kind: 'add'; text: string }
-  | { kind: 'change'; index: number; text: string }
-  | { kind: 'remove'; index: number }
+  | { kind: 'change'; index: number; line: string; text: string }
+  | { kind: 'remove'; index: number; line: string }
   /** An applied suggestion's: the lines it takes off (by text, ignoring case), then those it adds at the end. */
   | { kind: 'lines'; add: readonly string[]; remove: readonly string[] };
 
@@ -36,7 +40,8 @@ function written(scene: SbdRecord, list: BreakdownList, was: readonly string[], 
 
 /**
  * One edit of a live scene's list, worked out from the records as they are when it lands. Nothing for a scene that
- * isn't live, a list that holds something other than lines (a newer version's), or a change that leaves it as it was;
+ * isn't live, a list that holds something other than lines (a newer version's: not a list, or any entry not text), a
+ * line no longer where it was drawn, or a change that leaves it as it was;
  * a line already there (ignoring case) or past MAX_LINES says why.
  */
 export function breakdownChange(records: Records, sceneId: string, list: BreakdownList, edit: BreakdownEdit): BreakdownResult {
@@ -54,7 +59,7 @@ export function breakdownChange(records: Records, sceneId: string, list: Breakdo
       return written(scene, list, was, [...was, line]);
     }
     case 'change': {
-      if (edit.index < 0 || edit.index >= was.length) return none();
+      if (edit.index < 0 || edit.index >= was.length || was[edit.index] !== edit.line) return none();
       const line = cleanLine(edit.text);
       // Emptied, it goes, as Remove takes it.
       if (line === '') return written(scene, list, was, was.filter((_, i) => i !== edit.index));
@@ -62,7 +67,7 @@ export function breakdownChange(records: Records, sceneId: string, list: Breakdo
       return written(scene, list, was, was.map((kept, i) => (i === edit.index ? line : kept)));
     }
     case 'remove': {
-      if (edit.index < 0 || edit.index >= was.length) return none();
+      if (edit.index < 0 || edit.index >= was.length || was[edit.index] !== edit.line) return none();
       return written(scene, list, was, was.filter((_, i) => i !== edit.index));
     }
     case 'lines': {

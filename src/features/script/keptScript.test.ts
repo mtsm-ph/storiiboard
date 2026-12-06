@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectStore } from '../../app/projectStore';
-import { t } from '../../core/i18n';
+import { setLocale, t } from '../../core/i18n';
+import { fieldChanges, fieldLabel } from '../history/summary';
 import { readOriginal } from '../../core/media/store';
 import { projectAttachments } from '../../core/model/attachment';
 import { keptScriptFields, MAX_SCRIPT_BYTES, projectScript, scriptCopyName } from '../../core/model/keptScript';
@@ -192,13 +193,61 @@ describe('an imported script, kept', () => {
     expect(words).toContain('isn’t kept');
   });
 
-  it('writes nothing, the script included, when the import makes no scene', async () => {
+  it('writes nothing for the same text again; changed text under the same headings replaces only the script', async () => {
     await writeImport(projectStore, project.projectId, fountain(DRAFT));
-    const groups = (await project.file.query('SELECT count(*) AS n FROM op_groups'))[0]?.n;
-    const again = await writeImport(projectStore, project.projectId, fountain(DRAFT.replace('Wind.', 'Rain.'), 'Other.fountain'));
-    expect(again.made).toEqual([]);
-    expect((await project.file.query('SELECT count(*) AS n FROM op_groups'))[0]?.n).toBe(groups);
+    const first = script();
+    const groupCount = async () => (await project.file.query('SELECT count(*) AS n FROM op_groups'))[0]?.n;
+    const groups = await groupCount();
+    // The same text again, under another name: no new scene, nothing written.
+    const same = await writeImport(projectStore, project.projectId, fountain(DRAFT, 'Other.fountain'));
+    expect(same).toMatchObject({ made: [], scriptKept: false });
+    expect(await groupCount()).toBe(groups);
     expect(script()?.props.source_name).toBe('Harbor Lights.fountain');
+
+    // Other words under the same headings: only the script, replaced in place, in one op group of its own.
+    const rain = DRAFT.replace('Wind.', 'Rain.');
+    const changed = await writeImport(projectStore, project.projectId, fountain(rain, 'Other.fountain'));
+    expect(changed).toMatchObject({ written: true, made: [], scriptKept: true });
+    expect(await groupCount()).toBe(Number(groups) + 1);
+    expect(script()?.id).toBe(first?.id);
+    expect(script()?.props).toMatchObject({ file: await sha256(rain), source_name: 'Other.fountain' });
+    expect(scenes()).toEqual(['TICKET OFFICE', 'DECK']);
+    const [last] = await project.file.query('SELECT group_id FROM ops ORDER BY seq DESC LIMIT 1');
+    const group = await project.file.query('SELECT record_id, kind, before FROM ops WHERE group_id = ?', [last?.group_id ?? '']);
+    expect(group.map((op) => [op.record_id, op.kind])).toEqual([[first?.id, 'update']]);
+    // The earlier hash is in History, and both texts are in the file.
+    expect((JSON.parse(String(group[0]?.before)) as { props: { file: string } }).props.file).toBe(await sha256(DRAFT));
+    expect((await textOf(await sha256(rain)))?.text).toBe(rain);
+    expect((await textOf(await sha256(DRAFT)))?.text).toBe(DRAFT);
+    // One undo takes the revision back.
+    await projectStore.getState().undo();
+    expect(script()?.props.file).toBe(await sha256(DRAFT));
+  });
+
+  it('shows a revision in History by its file name and when, never its hash or size', async () => {
+    await writeImport(projectStore, project.projectId, fountain(DRAFT), new Date('2026-12-06T09:30:00.000Z'));
+    const before = script();
+    await writeImport(projectStore, project.projectId, fountain(REVISED, 'Harbor Lights v2.fountain'), new Date('2026-12-06T10:30:00.000Z'));
+    const after = script();
+    if (!before || !after) throw new Error('no script');
+    const changes = fieldChanges(before, after);
+    expect(changes.map((c) => c.prop).sort()).toEqual(['imported_at', 'source_name']);
+    setLocale('en');
+    expect([fieldLabel('source_name'), fieldLabel('imported_at')]).toEqual(['File name', 'Imported']);
+    setLocale('es');
+    expect([fieldLabel('source_name'), fieldLabel('imported_at')]).toEqual(['Nombre del archivo', 'Importado']);
+    setLocale('en');
+  });
+
+  it('says the earlier script stays kept when a later import is over 5 MB', async () => {
+    await writeImport(projectStore, project.projectId, fountain(DRAFT));
+    const long = `${REVISED}\n${'The ferry rocks. '.repeat(Math.ceil(MAX_SCRIPT_BYTES / 17) + 10)}\n`;
+    const done = await writeImport(projectStore, project.projectId, fountain(long));
+    expect(done).toMatchObject({ written: true, hadScript: true, scriptKept: false });
+    expect(done.made).toHaveLength(1);
+    expect(script()?.props.file).toBe(await sha256(DRAFT));
+    const words = t('script.importedNotKeptEarlierStays', { scenes: '1 scene', name: 'Harbor Lights.fountain', size: '5.1 MB', undo: 'Ctrl+Z' });
+    expect(words).toContain('the script kept before stays kept');
   });
 
   it('is listed in the Assets tile as the project’s script, and Save a copy writes its text', async () => {

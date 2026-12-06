@@ -112,6 +112,34 @@ describe('a breakdown suggestion reviewed (7.7)', () => {
     expect(['s1', 's2', 's3', 's4'].map((id) => onlyAddsLines(reviews.get(id)?.suggestion ?? (null as never)))).toEqual([true, true, false, false]);
   });
 
+  it('is flagged unreadable on a list with an entry that isn’t text, and writes nothing over it', () => {
+    const records = { ...harbor({ breakdown_props: ['Rope', { text: 'Oar', done: true }] }), ...recordsOf(addsProps('s1', 'a1', ['Rope'], ['Net'])) };
+    const review = reviewSuggestion(records, 'p', 's1');
+    expect(review?.flags).toContainEqual({ kind: 'invalid', field: 'breakdown_props', problem: 'unreadable' });
+    expect(review?.canApply).toBe(false);
+    expect(review?.writes ?? []).toEqual([]);
+  });
+
+  it('gives a created scene its lines by the details’ rule; a line outside the rule refuses the create', () => {
+    const create = (id: string, lines: string[]) =>
+      suggestion(id, 'a1', { kind: 'create', target_type: 'scene', target_label: 'New scene', data: { type: 'scene', parent_id: 'p', after_id: 'sc4', props: { name: 'Pier', breakdown_props: lines } } });
+    // Repeats in another case are kept once.
+    const once = { ...harbor(), ...recordsOf(create('s1', ['Rope', 'rope', 'ROPE', 'Oar'])) };
+    const made = reviewSuggestion(once, 'p', 's1');
+    expect(made?.flags).toEqual([]);
+    expect(made?.writes.find((c) => c.kind === 'create')).toMatchObject({ record: { type: 'scene', props: { name: 'Pier', breakdown_props: ['Rope', 'Oar'] } } });
+    // Untrimmed text, or a bidi override, isn't within the rule: the create is flagged and can't be applied.
+    const bidi = `R${String.fromCharCode(0x202e)}epo`;
+    const refused = { ...harbor(), ...recordsOf(create('s2', ['Rope', 'rope', ' Rope ', bidi])) };
+    const review = reviewSuggestion(refused, 'p', 's2');
+    expect(review?.flags).toContainEqual({ kind: 'invalid', field: 'breakdown_props', problem: 'type' });
+    expect(review?.canApply).toBe(false);
+    for (const line of [' Rope ', bidi]) {
+      const alone = { ...harbor(), ...recordsOf(create('s3', ['Rope', line])) };
+      expect(reviewSuggestion(alone, 'p', 's3')?.canApply, JSON.stringify(line)).toBe(false);
+    }
+  });
+
   it('shows the lines it adds, list by list, with the list as it is now', () => {
     const records = { ...harbor({ breakdown_props: ['Rope', 'Oar'] }), ...recordsOf(addsProps('s1', 'a1', ['Rope'], ['Brass lantern', 'Ticket stub'])) };
     const review = reviewSuggestion(records, 'p', 's1');

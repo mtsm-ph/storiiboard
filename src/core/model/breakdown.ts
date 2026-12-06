@@ -43,9 +43,19 @@ export const LINE_BREAK = /[\r\n\u{2028}\u{2029}]+/u;
 // A lone surrogate (half of a pair with no other half): JSON writes it as `\udxxx`, and it shows as nothing readable.
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** Whether a stored or sent line is within the rule as written: text of at most MAX_LINE units, one line, no control character, no lone surrogate. */
+/**
+ * Whether a stored or sent line is within the rule as written (docs/SBD_FORMAT.md, Scene breakdown): trimmed text of at
+ * most MAX_LINE units, one line, no control or format character (a bidi override, a zero-width space), no lone surrogate.
+ */
 export function lineWithinRule(value: JsonValue | undefined): value is string {
-  return typeof value === 'string' && value.length <= MAX_LINE && !/\p{Cc}/u.test(value) && !LINE_BREAK.test(value) && !new RegExp(LONE_SURROGATE.source).test(value);
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_LINE &&
+    value === value.trim() &&
+    !/[\p{Cc}\p{Cf}]/u.test(value) &&
+    !LINE_BREAK.test(value) &&
+    !new RegExp(LONE_SURROGATE.source).test(value)
+  );
 }
 
 /**
@@ -69,10 +79,13 @@ export function cleanLine(text: string): string {
 /** Two lines are the same when they read the same ignoring case and the spaces around them. */
 export const sameLine = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** One list as stored: its lines (only the text ones), and whether it can be written (absent, or a list). */
+/** One list as stored: its lines (only the text ones), and whether it can be written (absent, or a list of text). */
 export interface StoredLines {
   lines: string[];
-  /** False when the prop holds something other than a list (a newer version's): never written over. */
+  /**
+   * False when the prop holds something other than a list, or a list with any entry that isn't text (a newer version's,
+   * `{ text, done }` say): never written over, since writing its text lines back would drop the rest.
+   */
   writable: boolean;
 }
 
@@ -81,8 +94,13 @@ export function breakdownLines(props: Props, list: BreakdownList): StoredLines {
   const stored = props[BREAKDOWN_PROP[list]];
   if (stored === undefined || stored === null) return { lines: [], writable: true };
   if (!Array.isArray(stored)) return { lines: [], writable: false };
-  return { lines: stored.filter((line): line is string => typeof line === 'string'), writable: true };
+  const lines = stored.filter((line): line is string => typeof line === 'string');
+  return { lines, writable: lines.length === stored.length };
 }
+
+/** Whether a stored list can't be read here: something other than a list, or a list with an entry that isn't text. */
+export const unreadableLines = (stored: JsonValue | undefined): boolean =>
+  stored !== undefined && stored !== null && (!Array.isArray(stored) || stored.some((line) => typeof line !== 'string'));
 
 /** All five lists of a scene, by list. */
 export function sceneBreakdown(props: Props): Record<BreakdownList, StoredLines> {
