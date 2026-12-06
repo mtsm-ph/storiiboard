@@ -295,6 +295,29 @@ describe('the file’s identity after every write', () => {
     expect(await keysAt(path)).toEqual(['k1', 'k2']);
   });
 
+  it('never lets a failed statement hide a later commit in place', async () => {
+    const path = folder.path('Pilot.sbd');
+    const made = await studio.create(path);
+    await migrate(made, { isNew: true });
+    await made.tx([insert('k1')]);
+    await made.close();
+    // A whole second for the file's time, so it can be put back exactly; the handle opened after takes it as it is.
+    const at = Math.floor(Date.now() / 1000) - 60;
+    utimesSync(path, at, at);
+    const file = await studio.open(path);
+
+    // An ordinary failure (a table that isn't there) rolls back without moving data_version.
+    await expect(file.tx([{ sql: 'INSERT INTO nowhere VALUES (1)', params: [] }])).rejects.toThrow();
+    // Another program writes in place, and the file's size and time read as this driver left them.
+    const other = new DatabaseSync(path);
+    other.prepare("UPDATE meta SET value = 'w' WHERE key = 'k1'").run();
+    other.close();
+    utimesSync(path, at, at);
+    await expect(file.tx([insert('k2')])).rejects.toThrow(CHANGED_ON_DISK);
+    await file.close();
+    expect(await keysAt(path)).toEqual(['k1']);
+  });
+
   it('leaves the lock of the handle the page reopens with alone, once its own file was replaced', async () => {
     const path = folder.path('Bey County.sbd');
     const first = await studio.create(path);
@@ -541,7 +564,11 @@ describe('the file’s identity after every write', () => {
     const path = folder.path('Pilot.sbd');
     let checking = false;
     let refused: boolean | null = null;
-    // Just before the VACUUM, after data_version was compared: another program can't commit.
+    let refusedCode: unknown = null;
+    let readable: boolean | null = null;
+    // Just before the VACUUM, after data_version was compared: another program can't commit, refused as busy, but it
+    // can still read. The lock held is a reserved one, not an exclusive one, so readers (the MCP server) aren't blocked
+    // between the comparison and the VACUUM.
     const driver = nodeDriverFor({
       id: 'studio',
       name: 'Studio iMac',
@@ -552,8 +579,15 @@ describe('the file’s identity after every write', () => {
         try {
           other.prepare("UPDATE meta SET value = 'w' WHERE key = 'k1'").run();
           refused = false;
-        } catch {
+        } catch (error) {
           refused = true;
+          refusedCode = (error as { errcode?: unknown }).errcode;
+        }
+        try {
+          other.prepare('SELECT count(*) FROM meta').get();
+          readable = true;
+        } catch {
+          readable = false;
         } finally {
           other.close();
         }
@@ -565,6 +599,8 @@ describe('the file’s identity after every write', () => {
     checking = true;
     await file.compact();
     expect(refused).toBe(true);
+    expect(refusedCode).toBe(5);
+    expect(readable).toBe(true);
     expect(existsSync(`${path}-journal`)).toBe(false);
     // Given back while the project is still open: another program writes the file, waiting on nothing, and this
     // driver's next write sees it.

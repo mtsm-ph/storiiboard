@@ -243,9 +243,9 @@ function nodeFile(
   };
 
   let lastWrite = fingerprintOf(opening);
-  // Null when it couldn't be read again after a compaction, or a transaction failed once begun: then taken afresh at
-  // the next check whose fingerprint matches, as in sbd.rs. Read at open before the file's snapshot (openFile), in the
-  // same order as sbd.rs's configure.
+  // Null when it couldn't be read again after a compaction, or after a failed transaction that moved it or left it
+  // unreadable: then taken afresh at the next check whose fingerprint matches, as in sbd.rs. Read at open before the
+  // file's snapshot (openFile), in the same order as sbd.rs's configure.
   let lastVersion: number | null = openingVersion;
   // Set once this handle has refused a write because the file changed, as in sbd.rs: from then on it writes nothing,
   // its lock included, so it can't overwrite the lock of the handle the page reopens with and then delete it on close.
@@ -306,27 +306,34 @@ function nodeFile(
       // Left until the connection closes, which refuses nothing of this driver's.
     }
   };
-  // As sbd.rs's lock_unwritten_elsewhere, before a compaction: data_version compared under the write lock, which
-  // exclusive locking mode keeps after the COMMIT and into the VACUUM, so no commit can slip in between. Normal mode is
-  // set again before the VACUUM, with no read in between (the lock held carries into it), or its commit would keep its
-  // journal beside the project. Whatever it does, unlockAfterCompact must follow.
+  // Sets SQLite's locking mode and requires the mode it reports back to be that one, as sbd.rs's set_locking_mode.
+  const setLockingMode = (mode: 'NORMAL' | 'EXCLUSIVE') => {
+    const row = db.prepare(`PRAGMA locking_mode = ${mode}`).get() as { locking_mode?: unknown } | undefined;
+    const now = typeof row?.locking_mode === 'string' ? row.locking_mode : '';
+    if (now.toUpperCase() !== mode) throw new Error(`Couldn't set the project's locking mode (got ${now}).`);
+  };
+  // As sbd.rs's lock_unwritten_elsewhere, before a compaction: data_version compared under the write lock, whose
+  // reserved lock exclusive locking mode keeps after the ROLLBACK and into the VACUUM, so no commit can slip in between
+  // while readers read on. Normal mode is set again before the VACUUM, with no read in between (the lock held carries
+  // into it), or its commit would keep its journal beside the project. Whatever it does, unlockAfterCompact must follow.
   const lockUnwrittenElsewhere = () => {
-    db.exec('PRAGMA locking_mode = EXCLUSIVE');
+    setLockingMode('EXCLUSIVE');
     machine.beforeBegin?.(path);
     db.exec('BEGIN IMMEDIATE');
     let now: number;
     try {
       now = dataVersion(db);
     } finally {
-      // Nothing was written: the commit ends the transaction and keeps its lock.
-      db.exec('COMMIT');
+      // Nothing was written: a rollback ends the transaction and keeps its reserved lock. A commit, in exclusive mode,
+      // would take the exclusive lock and block every reader until the VACUUM ends.
+      db.exec('ROLLBACK');
     }
     if (lastVersion !== null && now !== lastVersion) {
       poison();
       throw new Error(CHANGED_ON_DISK);
     }
     lastVersion = now;
-    db.exec('PRAGMA locking_mode = NORMAL');
+    setLockingMode('NORMAL');
   };
 
   // The lock file, written as lock.rs writes it; a folder that can't be written to gets none.
@@ -360,11 +367,13 @@ function nodeFile(
           // IMMEDIATE takes the write lock up front, as rusqlite's Immediate behaviour does.
           db.exec('BEGIN IMMEDIATE');
           let writtenElsewhere = false;
+          const expected = lastVersion;
           try {
             // As sbd.rs's run_tx: data_version is compared inside the transaction, where nobody else can commit until
-            // it ends, and stored just before the commit, which doesn't move it. Unknown since a failed re-read, it's
-            // taken as it is now, the fingerprint having just matched.
-            if (lastVersion !== null && dataVersion(db) !== lastVersion) {
+            // it ends, and stored just before the commit, which doesn't move it. Unknown since a failed re-read after a
+            // compaction, or since a failed transaction that moved it, it's taken as it is now, the fingerprint having
+            // just matched.
+            if (expected !== null && dataVersion(db) !== expected) {
               writtenElsewhere = true;
               throw new Error(CHANGED_ON_DISK);
             }
@@ -376,15 +385,25 @@ function nodeFile(
             db.exec('COMMIT');
             lastVersion = stored;
           } catch (error) {
-            // A write that failed once begun (an I/O error, a full disk, a journal that can't be deleted) resets
-            // SQLite's pager, which moves data_version though nobody else committed: left unknown, as in sbd.rs, and
-            // taken inside the next transaction once its fingerprint has matched, or that edit would be refused.
-            if (!writtenElsewhere) lastVersion = null;
             // SQLite may have rolled back itself (a full disk, out of memory): the error that did it is the one said.
             try {
               db.exec('ROLLBACK');
             } catch {
               // Nothing open to roll back.
+            }
+            // A write that failed once begun (an I/O error, a full disk, a journal that can't be deleted) can reset
+            // SQLite's pager, which moves data_version though nobody else committed. So it's read again after the
+            // rollback, as in sbd.rs: unchanged (a plain SQL error, a busy commit, an ordinary rollback), it's kept, so
+            // a later commit in place by another program is still seen; moved, or unreadable, it's left unknown and
+            // taken inside the next transaction once its fingerprint has matched, or that edit would be refused.
+            if (!writtenElsewhere) {
+              let after: number | null;
+              try {
+                after = dataVersion(db);
+              } catch {
+                after = null;
+              }
+              if (after === null || after !== expected) lastVersion = null;
             }
             throw error;
           }

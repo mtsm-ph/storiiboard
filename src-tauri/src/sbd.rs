@@ -321,7 +321,8 @@ pub struct SbdFile {
     identity: Option<(u64, u64)>,
     /// SQLite's `data_version` after this app's last write: it changes when another connection or program commits to
     /// the file, which size and time can miss (a rewrite in place within the clock's step). None when it couldn't be
-    /// read again after a compaction: then it's taken afresh at the next check whose fingerprint matches.
+    /// read again after a compaction, or after a failed transaction that moved it or left it unreadable (`run_tx`):
+    /// then it's taken afresh at the next check whose fingerprint matches.
     data_version: Option<i64>,
     /// Set once this handle has refused a write because the file changed on disk. The page then reopens the file with
     /// a new handle while this one is still open; from here on this one writes nothing, its lock included, so it can't
@@ -572,15 +573,11 @@ impl SbdFile {
     /// (within the clock's step) its time. Kept out of `check_unchanged`, which a backup step runs without waiting on
     /// another program's lock, since reading the pragma waits on one. As a transaction does (`run_tx`), it compares
     /// under the write lock, so no commit can slip in between the comparison and the VACUUM: in exclusive locking mode
-    /// the lock `BEGIN IMMEDIATE` takes is kept after its `COMMIT`, and it stays held into the VACUUM. Unknown since a
-    /// failed re-read (`version_after_compact`), it's taken here, the fingerprint having just matched. Whatever it
-    /// returns, `unlock_after_compact` must follow.
+    /// the reserved lock `BEGIN IMMEDIATE` takes is kept after its `ROLLBACK`, and it stays held into the VACUUM, while
+    /// readers read on. Unknown since a failed re-read (`version_after_compact`), it's taken here, the fingerprint
+    /// having just matched. Whatever it returns, `unlock_after_compact` must follow.
     fn lock_unwritten_elsewhere(&mut self) -> Result<(), String> {
-        self.conn
-            .pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(sql_error)?;
+        self.set_locking_mode("EXCLUSIVE")?;
         self.before_begin();
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
@@ -589,8 +586,10 @@ impl SbdFile {
             .conn
             .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
             .map_err(sql_error);
-        // Nothing was written: the commit ends the transaction and keeps its lock.
-        let ended = self.conn.execute_batch("COMMIT").map_err(sql_error);
+        // Nothing was written: a rollback ends the transaction and keeps its reserved lock, which lets readers (the MCP
+        // server) read on while no other writer can begin. A commit here, in exclusive mode, would take the exclusive
+        // lock and block every reader until the VACUUM ends.
+        let ended = self.conn.execute_batch("ROLLBACK").map_err(sql_error);
         let now = now?;
         ended?;
         match self.data_version {
@@ -603,12 +602,23 @@ impl SbdFile {
         // Back to normal locking now, with no read in between: the lock already held carries into the VACUUM, and is
         // given up when it ends. Left in exclusive mode, the VACUUM's commit would keep its journal beside the project
         // (zeroed, not deleted), where a sync could carry it off and a backup take it for an unfinished write.
-        self.conn
-            .pragma_update_and_check(None, "locking_mode", "NORMAL", |row| {
-                row.get::<_, String>(0)
-            })
+        self.set_locking_mode("NORMAL")
+    }
+
+    /// Sets SQLite's locking mode and requires the mode it reports back to be that one: SQLite answers with the mode
+    /// in force, and one it didn't take would leave the lock held, or not held, other than the compaction assumes.
+    fn set_locking_mode(&self, mode: &str) -> Result<(), String> {
+        let now = self
+            .conn
+            .pragma_update_and_check(None, "locking_mode", mode, |row| row.get::<_, String>(0))
             .map_err(sql_error)?;
-        Ok(())
+        if now.eq_ignore_ascii_case(mode) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Couldn't set the project's locking mode (got {now})."
+            ))
+        }
     }
 
     /// Normal locking after a compaction or a failure on the way to it, and the lock given up at a read of the file,
@@ -799,8 +809,8 @@ impl SbdFile {
         // data_version is compared here, inside the transaction: with the write lock held nobody else can commit until
         // this one ends, so no commit of another program's can slip in between the check and the write. A change means
         // one did since this app's last write (a rewrite in place, which size and time can miss); the caller poisons
-        // the handle on the refusal (`refuse_if_moved`). Unknown since a failed re-read, it's taken as it is now, the
-        // fingerprint having just matched.
+        // the handle on the refusal (`refuse_if_moved`). Unknown since a failed re-read after a compaction, or since a
+        // failed transaction that moved it, it's taken as it is now, the fingerprint having just matched.
         let version = |tx: &rusqlite::Transaction<'_>| {
             tx.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
                 .map_err(sql_error)
@@ -840,12 +850,20 @@ impl SbdFile {
             }
             Err(error) => {
                 // A write that failed once begun (an I/O error, a full disk, a journal a sync tool or antivirus keeps
-                // from being deleted, a failed rollback) resets SQLite's pager, which moves data_version though nobody
-                // else committed. Kept, it would refuse the next edit as written elsewhere and lose it. So it's left
-                // unknown and taken inside the next transaction, once its fingerprint has matched. Only the refusal
-                // above, a commit seen from elsewhere, keeps what it compared against.
+                // from being deleted, a failed rollback) can reset SQLite's pager, which moves data_version though
+                // nobody else committed. Kept, it would refuse the next edit as written elsewhere and lose it. So it's
+                // read again now the transaction has rolled back: unchanged (a plain SQL error, a busy commit, an
+                // ordinary rollback), it's kept, so a later commit in place by another program is still seen; moved,
+                // or unreadable, it's left unknown and taken inside the next transaction, once its fingerprint has
+                // matched. The refusal above, a commit seen from elsewhere, keeps what it compared against.
                 if !written_elsewhere {
-                    self.data_version = None;
+                    let now = self
+                        .conn
+                        .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+                        .ok();
+                    if now.is_none() || now != expected {
+                        self.data_version = None;
+                    }
                 }
                 Err(error)
             }
@@ -3375,6 +3393,44 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // A transaction that fails for an ordinary reason (here a table that isn't there) rolls back without moving
+    // data_version, so it must not leave it unknown: a later rewrite in place that keeps size and time would pass.
+    #[test]
+    fn a_failed_statement_never_hides_a_later_commit_in_place() {
+        let dir = temp_dir("failed-then-in-place");
+        let path = dir.join("Pilot.sbd");
+        let mut file = new_file(&dir, "Pilot.sbd");
+        file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
+            .unwrap();
+        assert!(file
+            .tx(&[statement("INSERT INTO nowhere VALUES (1)", vec![])])
+            .is_err());
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute("UPDATE shots SET lens = 35 WHERE id = '1A'", [])
+            .unwrap();
+        drop(other);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        // Size and time are as this app left them: only SQLite's data_version tells another program wrote.
+        assert_eq!(file.fingerprint_now().unwrap(), file.fingerprint);
+
+        assert_eq!(
+            file.tx(&[statement("INSERT INTO shots VALUES ('1B', 85)", vec![])])
+                .err()
+                .unwrap(),
+            CHANGED_ON_DISK
+        );
+        assert_eq!(file.compact().err().unwrap(), CHANGED_ON_DISK);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_replaced_handle_leaves_the_new_handles_lock_alone() {
         let dir = temp_dir("replaced-lock");
@@ -3487,7 +3543,9 @@ mod tests {
         let dir = temp_dir("windows-volume");
         let path = dir.join("Bey County.sbd");
         let file = new_file(&dir, "Bey County.sbd");
-        // The temp folder sits on NTFS (or ReFS): trusted, so the identity is there.
+        // The temp folder sits on NTFS (or ReFS): trusted, so the handle took the identity as it opened, and it is the
+        // raw index one snapshot reads.
+        assert!(volume_keeps_ids(&path));
         let snapshot = file_snapshot(&path).unwrap();
         assert!(snapshot.id.is_some());
         assert_eq!(file.identity, snapshot.id);
@@ -3786,20 +3844,31 @@ mod tests {
         let mut file = new_file(&dir, "Pilot.sbd");
         file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
             .unwrap();
-        // Just before the VACUUM, after data_version was compared: another program can't commit.
+        // Just before the VACUUM, after data_version was compared: another program can't commit, refused as busy, but
+        // it can still read. The lock held is a reserved one, not an exclusive one, so readers (the MCP server) aren't
+        // blocked between the comparison and the VACUUM.
         let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = refused.clone();
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_read = read.clone();
         file.mid_write = Some(Box::new(move |path: &Path| {
             let other = Connection::open(path).unwrap();
             other.busy_timeout(Duration::ZERO).unwrap();
             let busy = other
                 .execute("UPDATE shots SET lens = 35 WHERE id = '1A'", [])
-                .is_err();
+                .err()
+                .and_then(|error| error.sqlite_error_code())
+                == Some(rusqlite::ErrorCode::DatabaseBusy);
             seen.store(busy, std::sync::atomic::Ordering::SeqCst);
+            let counted = other
+                .query_row("SELECT count(*) FROM shots", [], |row| row.get::<_, i64>(0))
+                .is_ok();
+            seen_read.store(counted, std::sync::atomic::Ordering::SeqCst);
         }));
         file.compact().unwrap();
         file.mid_write = None;
         assert!(refused.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(read.load(std::sync::atomic::Ordering::SeqCst));
         // No journal left beside the project, as exclusive mode would leave one.
         assert!(!journal.exists());
         // Another connection, waiting on no lock, writes the file; this one then goes on writing.
@@ -3843,6 +3912,33 @@ mod tests {
         assert_eq!(file.identity, identity);
         assert!(!file.replaced);
         drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Windows only: a volume query that fails as the project opens leaves that handle without an identity for good, a
+    // later query that works included; size and time remain the check, and they refuse nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_volume_query_that_fails_at_open_leaves_the_handle_without_an_identity() {
+        let dir = temp_dir("volume-query-at-open");
+        let path = dir.join("Pilot.sbd");
+        drop(new_file(&dir, "Pilot.sbd"));
+        FAIL_VOLUME_QUERY.with(|fail| fail.set(true));
+        let opened = SbdFile::open(&path);
+        FAIL_VOLUME_QUERY.with(|fail| fail.set(false));
+        let mut file = opened.unwrap();
+        assert_eq!(file.identity, None);
+        assert_eq!(file.fingerprint.id, None);
+        file.tx(&[statement("INSERT INTO shots VALUES ('1A', 50)", vec![])])
+            .unwrap();
+        file.compact().unwrap();
+        file.tx(&[statement("INSERT INTO shots VALUES ('1B', 85)", vec![])])
+            .unwrap();
+        assert_eq!(file.identity, None);
+        assert_eq!(file.fingerprint.id, None);
+        assert!(!file.replaced);
+        drop(file);
+        assert_eq!(shot_ids_in(&path), vec!["1A".to_string(), "1B".to_string()]);
         let _ = fs::remove_dir_all(&dir);
     }
 
