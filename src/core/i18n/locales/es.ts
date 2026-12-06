@@ -411,6 +411,8 @@ export const es: Messages = {
   'open.changedFoundOne': 'Este proyecto cambió en el disco, así que Storiiboard abrió la versión más reciente. Tu último cambio está en ella.',
   'open.changedFoundAll': 'Este proyecto cambió en el disco, así que Storiiboard abrió la versión más reciente. Tus últimos cambios están en ella.',
   'open.replacedKept': 'La versión que estabas editando se guardó en Respaldos como {name}.',
+  'open.changesNotSaved.one': 'Tu último cambio no se guardó.',
+  'open.changesNotSaved.other': 'Tus últimos {count} cambios no se guardaron.',
   'versions.opened': 'Se abrió la versión “{version}” como un proyecto aparte, “{name}”. El original no cambió.',
   'versions.saved': 'Se guardó la versión “{version}” como un proyecto aparte, “{name}”, junto al original, sin abrirlo. El original no cambió.',
   'backups.openedCopy': 'Se abrió un respaldo como un proyecto aparte, “{name}”. El original no cambió.',

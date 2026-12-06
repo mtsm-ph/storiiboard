@@ -50,10 +50,49 @@ struct Fingerprint {
     id: Option<(u64, u64)>,
 }
 
-#[cfg(not(windows))]
+/// The file at the path as the checks compare it. A file that can't be read, gone or not, was replaced or deleted under
+/// us, or can't be told from one that was: the same refusal.
 fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
-    // A file that's gone was replaced or deleted under us: the same refusal.
-    let meta = fs::metadata(path).map_err(|_| CHANGED_ON_DISK.to_string())?;
+    read_fingerprint(path).map_err(|_| CHANGED_ON_DISK.to_string())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: makes every fingerprint read fail with this OS error code, as a stalled share's or a denied read's.
+    static FAIL_FINGERPRINT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The file at the path as a fingerprint, or why it couldn't be read, so `swapped_out` can tell a file that's gone
+/// (`is_not_found`) from one that couldn't be read just now.
+fn read_fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
+    #[cfg(test)]
+    if let Some(code) = FAIL_FINGERPRINT.with(|fail| fail.get()) {
+        return Err(std::io::Error::from_raw_os_error(code));
+    }
+    platform_fingerprint(path)
+}
+
+/// Whether the error says nothing is at the path: NotFound on macOS and Linux; on Windows only ERROR_FILE_NOT_FOUND and
+/// ERROR_PATH_NOT_FOUND, never the other codes std also reads as NotFound.
+fn is_not_found(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        const ERROR_FILE_NOT_FOUND: i32 = 2;
+        const ERROR_PATH_NOT_FOUND: i32 = 3;
+        matches!(
+            error.raw_os_error(),
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == std::io::ErrorKind::NotFound
+    }
+}
+
+#[cfg(not(windows))]
+fn platform_fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
+    let meta = fs::metadata(path)?;
     #[cfg(unix)]
     let id = {
         use std::os::unix::fs::MetadataExt;
@@ -69,10 +108,10 @@ fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
 }
 
 /// On Windows the size, the time and the identity come from one handle and one call (`file_snapshot`), so the three
-/// always describe the same file. A file that can't be read so was replaced or deleted under us: the same refusal.
+/// always describe the same file.
 #[cfg(windows)]
-fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
-    file_snapshot(path).ok_or_else(|| CHANGED_ON_DISK.to_string())
+fn platform_fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
+    read_file_snapshot(path)
 }
 
 /// The file systems whose file index stays with a file for as long as it exists, so a new index means another file.
@@ -107,7 +146,7 @@ fn volume_keeps_ids(_path: &Path) -> bool {
 
 /// A handle that reads only the file's attributes and shares everything, so it never stands in a sync's way.
 #[cfg(windows)]
-fn attributes_handle(path: &Path) -> Option<fs::File> {
+fn attributes_handle(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
@@ -115,7 +154,6 @@ fn attributes_handle(path: &Path) -> Option<fs::File> {
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ_WRITE_DELETE)
         .open(path)
-        .ok()
 }
 
 #[cfg(all(test, windows))]
@@ -149,7 +187,7 @@ fn volume_keeps_ids(path: &Path) -> bool {
     if FAIL_VOLUME_QUERY.with(|fail| fail.get()) {
         return false;
     }
-    let Some(file) = attributes_handle(path) else {
+    let Ok(file) = attributes_handle(path) else {
         return false;
     };
     let mut fs_name = [0u16; NAME_SIZE];
@@ -179,8 +217,15 @@ fn volume_keeps_ids(path: &Path) -> bool {
 /// (`stable_identity`), and a handle without an identity leaves it out of every comparison (`fingerprint_now`). The
 /// calls are kernel32's, which every Windows program links already, rather than a crate's. None when the file can't be
 /// opened or read so.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn file_snapshot(path: &Path) -> Option<Fingerprint> {
+    read_file_snapshot(path).ok()
+}
+
+/// `file_snapshot`, with the OS error when the file can't be opened or read so: `swapped_out` counts only "not found" as
+/// a file that's gone.
+#[cfg(windows)]
+fn read_file_snapshot(path: &Path) -> std::io::Result<Fingerprint> {
     use std::os::windows::io::AsRawHandle;
     /// BY_HANDLE_FILE_INFORMATION, with each FILETIME as its two halves.
     #[repr(C)]
@@ -208,9 +253,9 @@ fn file_snapshot(path: &Path) -> Option<Fingerprint> {
     let mut information = FileInformation::default();
     // SAFETY: the handle is open for the whole call, and `information` is a BY_HANDLE_FILE_INFORMATION it only writes.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
-        return None;
+        return Err(std::io::Error::last_os_error());
     }
-    Some(Fingerprint {
+    Ok(Fingerprint {
         len: (u64::from(information.size_high) << 32) | u64::from(information.size_low),
         modified: system_time(information.written),
         id: Some((
@@ -504,8 +549,9 @@ impl SbdFile {
     /// NOT_REPLACED and writes nothing.
     /// Written under `<name>.partial`, synced, then given its name without replacing anything (`backup::rename_new`),
     /// so a copy cut off by a crash never passes for the version; one an error cut off is deleted, and one a crash left
-    /// is deleted with the backups' leftovers (`remove_leftover_copies`). Only the Backups folder itself is made, in the
-    /// project's folder as it stands: a folder moved or deleted under the project is never made again.
+    /// is deleted with the backups' leftovers (`remove_leftover_copies`). Beside the project, only the Backups folder
+    /// itself is made, in the project's folder as it stands: a folder moved or deleted under the project is never made
+    /// again. A synced project's backups folder, in the app's own data (`place_backups`), is made whole.
     pub fn keep_replaced(&mut self, file_name: &str) -> Result<PathBuf, String> {
         if !is_replaced_name(self.stem()?, file_name) {
             return Err(format!(
@@ -515,15 +561,21 @@ impl SbdFile {
         if !self.swapped_out() {
             return Err(NOT_REPLACED.into());
         }
-        if !self.dir()?.is_dir() {
-            return Err("The project's folder isn't there any more.".into());
-        }
         let dir = self.backups_dir()?;
-        match fs::create_dir(&dir) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                return Err(text(error))
+        if self.local_backups.is_some() {
+            // A synced project's backups folder is in the app's own data, never the project's folder, and is made with
+            // every folder above it, as on a computer where no backup has been made yet.
+            fs::create_dir_all(&dir).map_err(text)?;
+        } else {
+            if !self.dir()?.is_dir() {
+                return Err("The project's folder isn't there any more.".into());
             }
-            _ => {}
+            match fs::create_dir(&dir) {
+                Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(text(error))
+                }
+                _ => {}
+            }
         }
         let dest = dir.join(file_name);
         if dest.exists() {
@@ -572,9 +624,14 @@ impl SbdFile {
     /// Whether the file at the path is another one than this connection reads: gone, or with another identity. False
     /// where the identity can't be trusted (None): size and time alone can't tell a file renamed over from one
     /// rewritten in place, and after a rewrite in place this connection reads the newer file.
+    /// Gone means "not found" only: a read that failed otherwise (a stalled share, a denied read) can't say whether the
+    /// file at the path is another, so nothing is kept.
     fn swapped_out(&self) -> bool {
         match self.identity {
-            Some(identity) => fingerprint(&self.path).map_or(true, |now| now.id != Some(identity)),
+            Some(identity) => match read_fingerprint(&self.path) {
+                Ok(now) => now.id != Some(identity),
+                Err(error) => is_not_found(&error),
+            },
             None => false,
         }
     }
@@ -3837,6 +3894,51 @@ mod tests {
         // Nor where the identity can't be trusted: size and time can't tell a rename from a rewrite in place.
         file.identity = None;
         assert_eq!(file.keep_replaced(name).err().unwrap(), NOT_REPLACED);
+        assert!(!dir.join("Backups").exists());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_nothing_when_the_file_cant_be_read_for_another_reason_than_not_found() {
+        // A stalled share or a denied read can't say whether another file took the project's place: only "not found"
+        // counts as gone. 5 is neither: ERROR_ACCESS_DENIED on Windows, EIO on macOS and Linux.
+        let dir = temp_dir("keep-unreadable");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        assert!(file.identity.is_some());
+        file.poison();
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        FAIL_FINGERPRINT.with(|fail| fail.set(Some(5)));
+        let kept = file.keep_replaced(name);
+        FAIL_FINGERPRINT.with(|fail| fail.set(None));
+        assert_eq!(kept.err().unwrap(), NOT_REPLACED);
+        assert!(!dir.join("Backups").exists());
+        // Not found is gone: the version this connection reads is kept. 2 is ERROR_FILE_NOT_FOUND on Windows, ENOENT on
+        // macOS and Linux.
+        FAIL_FINGERPRINT.with(|fail| fail.set(Some(2)));
+        let kept = file.keep_replaced(name);
+        FAIL_FINGERPRINT.with(|fail| fail.set(None));
+        kept.unwrap();
+        assert_eq!(files_in(&dir.join("Backups")), vec![name.to_string()]);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_a_synced_projects_replaced_version_in_a_local_backups_folder_not_made_yet() {
+        // On a new install no backup has been made, so neither the app's Backups folder nor the project's own folder
+        // in it exists: both are made, inside the app's data.
+        let dir = temp_dir("keep-local");
+        let mut file = new_file(&dir, "Bey County.sbd");
+        let root = dir.join("app").join("Backups");
+        assert!(!root.exists());
+        let backups = file.place_backups(Some(&root)).unwrap();
+        as_if_swapped(&mut file, &dir);
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        let kept = file.keep_replaced(name).unwrap();
+        assert!(kept.starts_with(&root));
+        assert_eq!(kept, backups.join(name));
+        assert!(kept.is_file());
         assert!(!dir.join("Backups").exists());
         drop(file);
         let _ = fs::remove_dir_all(&dir);

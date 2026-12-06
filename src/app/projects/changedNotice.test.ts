@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isBackupName, isReplacedName, replacedFileName } from '../../core/storage/backups';
 import { CHANGED_ON_DISK, NOT_REPLACED, type ProjectFile } from '../../core/storage/driver';
-import { nodeDriver } from '../../core/storage/nodeDriver';
+import { nodeDriver, nodeDriverFor } from '../../core/storage/nodeDriver';
 import { createProject, openProject, type Project } from '../../core/storage/project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { openProjectFile, reopenProjectFile } from '../openFiles';
@@ -201,6 +201,41 @@ describe('the notice after a sync replaced the open project', () => {
     const dropped = store.getState().apply([{ kind: 'update', id: projectId, set: { notes: 'Rain cover for 4B' } }]);
     await Promise.all([shown, dropped]);
     expect(await store.getState().takeLost(old)).toEqual({ groups: [expect.any(String)], dropped: 1 });
+  });
+
+  it('keeps nothing when the file can’t be read for another reason than not found', async () => {
+    // As sbd.rs: a stalled share or a denied read can't say whether another file took the project's place.
+    const swapRead: { code: string | undefined } = { code: 'EIO' };
+    const driver = nodeDriverFor({ id: 'laptop', name: 'Laptop', failSwapRead: () => swapRead.code });
+    const project = await createProject(folder.path('Bey County.sbd'), { driver, backups: false });
+    try {
+      const name = 'Bey County (replaced 2026-12-06 14-05).sbd';
+      await expect(project.file.keepReplaced?.(name)).rejects.toThrow(NOT_REPLACED);
+      expect(existsSync(folder.path('Backups'))).toBe(false);
+      // Not found is gone: the version this connection reads is kept.
+      swapRead.code = 'ENOENT';
+      await project.file.keepReplaced?.(name);
+      expect(readdirSync(folder.path('Backups'))).toEqual([name]);
+    } finally {
+      await project.close();
+    }
+  });
+
+  it('keeps a synced project’s replaced version in a local backups folder not made yet', async () => {
+    const local = folder.path('app', 'Backups');
+    const driver = nodeDriverFor({ id: 'laptop', name: 'Laptop', synced: () => true, localBackups: local, failSwapRead: () => 'ENOENT' });
+    const project = await createProject(folder.path('Bey County.sbd'), { driver, backups: false });
+    try {
+      const backups = await project.file.placeBackups(false);
+      expect(backups.startsWith(local)).toBe(true);
+      expect(existsSync(folder.path('app'))).toBe(false);
+      const name = 'Bey County (replaced 2026-12-06 14-05).sbd';
+      await project.file.keepReplaced?.(name);
+      expect(readdirSync(backups)).toEqual([name]);
+      expect(existsSync(folder.path('Backups'))).toBe(false);
+    } finally {
+      await project.close();
+    }
   });
 
   it('keeps nothing and says nothing of it where the driver has no file to keep', async () => {

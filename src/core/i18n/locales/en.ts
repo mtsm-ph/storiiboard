@@ -410,6 +410,8 @@ export const en = {
   'open.changedFoundOne': 'This project changed on disk, so Storiiboard opened the newest version. Your last change is in it.',
   'open.changedFoundAll': 'This project changed on disk, so Storiiboard opened the newest version. Your last changes are in it.',
   'open.replacedKept': 'The version you were editing was kept in Backups as {name}.',
+  'open.changesNotSaved.one': 'Your last change wasn’t saved.',
+  'open.changesNotSaved.other': 'Your last {count} changes weren’t saved.',
   'versions.opened': 'Opened version “{version}” as a separate project, “{name}”. The original is unchanged.',
   'versions.saved': 'Saved version “{version}” as a separate project, “{name}”, beside the original, without opening it. The original is unchanged.',
   'backups.openedCopy': 'Opened a backup as a separate project, “{name}”. The original is unchanged.',

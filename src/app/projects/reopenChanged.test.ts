@@ -6,7 +6,7 @@ import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { noticeStore } from '../notice';
 import { openProjectFile, type LockedChoice } from '../openFiles';
 import { projectStore } from '../projectStore';
-import { files, reopenChangedProject } from './actions';
+import { files, recentStore, reopenChangedProject } from './actions';
 
 // reopenChangedProject itself (file-swapped-words round 2), on the app's own store and options, with the Node driver in
 // place of the desktop one: what it says when nothing was counted, when the newer version isn't opened, when the reopen
@@ -155,12 +155,85 @@ describe('the reopen after a sync replaced the open project', () => {
       stop();
     }
     expect(refusedOnce).toBe(true);
-    // The first notice has the old project's two; the second reopen, its own one.
+    // The first notice has the old project's two; the second reopen, its own one added to the two it carries, since its
+    // notice replaces the first (file-swapped-words round 3).
     expect(notices).toEqual([
       `${REOPENED} Your last 2 changes weren’t saved; please make them again.`,
-      `${REOPENED} Your last change wasn’t saved; please make it again.`,
+      `${REOPENED} Your last 3 changes weren’t saved; please make them again.`,
     ]);
     expect(projectStore.getState().changedOnDisk).toBe(false);
     expect(projectStore.getState().project?.file.path).toBe(folder.path('Bey County.sbd'));
+    // The one notice left on screen says the whole of it.
+    expect(noticeStore.getState().message).toBe(`${REOPENED} Your last 3 changes weren’t saved; please make them again.`);
+  });
+
+  it('keeps the first round’s kept version in the rerun’s notice', async () => {
+    const old = await openBeyCounty();
+    // Kept, as on macOS and Linux after a rename over the project; the reopened one keeps nothing (nothing replaced it).
+    old.file.keepReplaced = () => Promise.resolve();
+    refuseWrites(old);
+    await edits(2);
+    let refusedOnce = false;
+    const stop = projectStore.subscribe((now, before) => {
+      const project = now.project;
+      if (refusedOnce || !project || project === before.project || project === old) return;
+      refusedOnce = true;
+      refuseWrites(project);
+      void projectStore.getState().apply([{ kind: 'update', id: project.projectId, set: { notes: 'Company move at noon' } }]);
+    });
+    try {
+      await reopenChangedProject();
+    } finally {
+      stop();
+    }
+    expect(refusedOnce).toBe(true);
+    expect(notices).toHaveLength(2);
+    const kept = / The version you were editing was kept in Backups as Bey County \(replaced \d{4}-\d{2}-\d{2} \d{2}-\d{2}\)\.sbd\.$/;
+    expect(notices[0]).toMatch(kept);
+    expect(noticeStore.getState().message).toMatch(kept);
+    expect(noticeStore.getState().message?.startsWith(`${REOPENED} Your last 3 changes weren’t saved; please make them again. `)).toBe(true);
+  });
+
+  it('counts the refused changes when the reopen fails', async () => {
+    const old = await openBeyCounty();
+    refuseWrites(old);
+    await edits(2);
+    gate.failOpen = true;
+    await reopenChangedProject();
+    expect(projectStore.getState().project).toBeNull();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/ Your last 2 changes weren’t saved\.$/);
+    expect(notices[0]).not.toContain('make them again');
+  });
+
+  it('reopens again after a refusal during the reopen even when Recent can’t be read', async () => {
+    const refresh = recentStore.getState().refresh;
+    recentStore.setState({ refresh: () => Promise.reject(new Error('Recent is unreadable')) });
+    try {
+      const old = await openBeyCounty();
+      refuseWrites(old);
+      await edits(1);
+      let refusedOnce = false;
+      const stop = projectStore.subscribe((now, before) => {
+        const project = now.project;
+        if (refusedOnce || !project || project === before.project || project === old) return;
+        refusedOnce = true;
+        refuseWrites(project);
+        void projectStore.getState().apply([{ kind: 'update', id: project.projectId, set: { notes: 'Company move at noon' } }]);
+      });
+      try {
+        await reopenChangedProject();
+      } finally {
+        stop();
+      }
+      expect(refusedOnce).toBe(true);
+      expect(notices).toEqual([
+        `${REOPENED} Your last change wasn’t saved; please make it again.`,
+        `${REOPENED} Your last 2 changes weren’t saved; please make them again.`,
+      ]);
+      expect(projectStore.getState().changedOnDisk).toBe(false);
+    } finally {
+      recentStore.setState({ refresh });
+    }
   });
 });
