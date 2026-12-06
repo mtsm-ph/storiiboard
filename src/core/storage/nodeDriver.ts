@@ -114,6 +114,11 @@ export interface NodeMachine {
   /** Tests only: runs before each read of `data_version` after a compaction; true makes that read fail. */
   failVersionRead?: () => boolean;
   /**
+   * Tests only: an error code (`EIO`, `ENOENT`) the identity read before keeping a replaced version fails with, as
+   * sbd.rs's `FAIL_FINGERPRINT` does; undefined reads the file.
+   */
+  failSwapRead?: () => string | undefined;
+  /**
    * Tests only: leaves out the identity check after a transaction (settleAfterWrite), so a test can see that SQLite's
    * own refusal of a moved file is told in the app's words by itself, with nothing after it to hide a wrong mapping. The
    * file as the write left it is still recorded, so the handle's own writes before that pass their check.
@@ -287,13 +292,17 @@ function nodeFile(
     }
   };
   // As sbd.rs's swapped_out: whether the file at the path is another than this connection reads (gone, or another
-  // identity). False without an identity: size and time can't tell a rename from a rewrite in place.
+  // identity). False without an identity: size and time can't tell a rename from a rewrite in place. Gone means "not
+  // found" only (ENOENT, which Node gives for Windows' file and path not found too): a read that failed otherwise (a
+  // stalled share, a denied read) can't say whether another file is there.
   const swappedOut = (): boolean => {
     if (ownIdentity === null) return false;
     try {
+      const failed = machine.failSwapRead?.();
+      if (failed !== undefined) throw Object.assign(new Error(failed), { code: failed });
       return idOf(statSync(path, { bigint: true })) !== ownIdentity;
-    } catch {
-      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
     }
   };
   // Tests only (skipSettle): the file as the write left it, with no identity check, so only SQLite's own refusal can
@@ -505,12 +514,18 @@ function nodeFile(
       settle(() => {
         if (!isReplacedName(stem, name)) throw new Error(`"${name}" isn't a name for a replaced version of this project.`);
         if (!swappedOut()) throw new Error(NOT_REPLACED);
-        if (!existsSync(dir)) throw new Error("The project's folder isn't there any more.");
-        // Only the Backups folder itself: a project folder moved or deleted is never made again.
-        try {
-          mkdirSync(backupsDir);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (backupsDir !== join(dir, 'Backups')) {
+          // A synced project's backups folder is in the app's own data, never the project's folder: made whole, as on a
+          // computer where no backup has been made yet.
+          mkdirSync(backupsDir, { recursive: true });
+        } else {
+          if (!existsSync(dir)) throw new Error("The project's folder isn't there any more.");
+          // Only the Backups folder itself: a project folder moved or deleted is never made again.
+          try {
+            mkdirSync(backupsDir);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
         }
         const dest = join(backupsDir, name);
         if (existsSync(dest)) throw new Error('A file already exists at that path.');
@@ -537,10 +552,16 @@ function nodeFile(
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file already exists at that path.', { cause: error });
             throw error;
           }
-          rmSync(draft, { force: true });
         } catch (error) {
           rmSync(draft, { force: true });
           throw error;
+        }
+        // Linked under its name, the copy is kept: the draft's name going is best effort, as sbd.rs's rename_new, and
+        // never makes a kept copy read as failed.
+        try {
+          rmSync(draft, { force: true });
+        } catch {
+          // The draft's name stays; the copy under its own name is whole.
         }
       }),
     listBackups: () =>
