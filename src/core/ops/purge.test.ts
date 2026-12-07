@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setLocale, tn } from '../i18n';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { emptyTrashConfirmed } from '../../app/deleteForGood';
 import { openVersionCopy } from '../../app/openVersion';
 import { createProjectStore } from '../../app/projectStore';
 import { addScene, addShot, moveItem, setSceneLocation, setSceneNumber, trashShot } from '../../features/storyboard/board';
-import { setPicture, type FramePicture } from '../../features/storyboard/framePictures';
+import { pictureView, setPicture, type FramePicture } from '../../features/storyboard/framePictures';
+import { emptyTrashMessage, trashItems } from '../../features/trash/trash';
 import { addStroke, eraseStrokes } from '../../features/storyboard/sketch/strokes';
 import { imageStatements, mediaProps, readOriginal, readThumbnail, type PreparedImage } from '../media/store';
 import { videoProps } from '../media/video';
@@ -705,5 +708,114 @@ describe('Clean up old pictures on a long project', () => {
     // Reading only the new writes and then through the indexes takes a few ms; joining every op after every point
     // took over a second, and reading the whole log each time about a tenth. Generous for a slow machine.
     expect(ms).toBeLessThan(40);
+  });
+});
+
+describe('Empty Trash and a picture a frame still shows (Kevin, Dec 7)', () => {
+  const mediaOf = (shotId: string) => {
+    const media = records()[shotId]?.props.media_id;
+    if (typeof media !== 'string') throw new Error(`no picture on ${shotId}`);
+    return media;
+  };
+  // A picture in the Trash while its frame, on the board, still names it (as a Bring back before Dec 7 could leave it).
+  const shownInTrash = async (seed: number) => {
+    const shot = await frame();
+    const sha = await withPicture(shot, seed);
+    const media = mediaOf(shot);
+    await store.getState().apply([{ kind: 'trash', id: media }]);
+    return { shot, sha, media };
+  };
+
+  it('brings the picture out of the Trash first, with its bytes, so the frame draws it; and deletes the rest', async () => {
+    const shown = await shownInTrash(21);
+    const gone = await frame();
+    const goneSha = await withPicture(gone, 22);
+    await trash(gone);
+    const steps = (await log(project.file)).length;
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(1);
+    expect(records()[gone]).toBeUndefined();
+    expect(await readOriginal(project.file, goneSha)).toBeNull();
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(mediaOf(shown.shot)).toBe(shown.media);
+    expect(pictureView(records(), shotFields(records()[shown.shot]?.props ?? {}))?.sha256).toBe(shown.sha);
+    expect(await readOriginal(project.file, shown.sha)).not.toBeNull();
+    expect(await readThumbnail(project.file, shown.sha)).not.toBeNull();
+    // Two steps: the restore, then Empty Trash's own.
+    expect((await log(project.file)).slice(steps).map((g) => g.kind)).toEqual(['edit', 'empty_trash']);
+    // Still there after a reopen, and Clean up old pictures doesn't take it either.
+    await reopen();
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(await readOriginal(project.file, shown.sha)).not.toBeNull();
+    expect((await cleanUpPictures(project.file)).pictures).not.toContain(shown.sha);
+  });
+
+  it('follows the same rule for the items the person confirmed (`only`)', async () => {
+    const shown = await shownInTrash(23);
+    const gone = await frame();
+    await trash(gone);
+    const done = await store.getState().emptyTrash(new Set(trashedRoots(Object.values(records()))));
+    expect(done?.broughtOut).toBe(1);
+    expect(records()[gone]).toBeUndefined();
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(await readOriginal(project.file, shown.sha)).not.toBeNull();
+  });
+
+  it('shows the Trash as empty when that picture is all it holds; Empty Trash then only brings it out, and says so', async () => {
+    const shown = await shownInTrash(24);
+    expect(trashItems(records(), project.projectId)).toEqual([]);
+    const steps = (await log(project.file)).length;
+    const done = await store.getState().emptyTrash();
+    expect(done).toEqual({ removed: 0, freed: 0, broughtOut: 1 });
+    // One step, the restore; nothing deleted.
+    expect((await log(project.file)).slice(steps).map((g) => g.kind)).toEqual(['edit']);
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(pictureView(records(), shotFields(records()[shown.shot]?.props ?? {}))?.sha256).toBe(shown.sha);
+    expect(store.getState().canUndo).toBe(true);
+    // Nothing left: a second press finds an empty Trash.
+    expect(await store.getState().emptyTrash()).toBeNull();
+    // The words the Trash and Settings → Storage add after emptying, the same an open says.
+    expect(tn('trash.mendedShown', 1)).toBe('Brought 1 picture out of the Trash: a frame still shows it.');
+    expect(tn('trash.mendedShown', 2)).toBe('Brought 2 pictures out of the Trash: frames still show them.');
+    setLocale('es');
+    expect(tn('trash.mendedShown', 1)).toBe('Se sacó 1 imagen de la Papelera: un cuadro todavía la muestra.');
+    expect(tn('trash.mendedShown', 2)).toBe('Se sacaron 2 imágenes de la Papelera: los cuadros todavía las muestran.');
+    setLocale('en');
+  });
+
+  it('leaves the picture out of the confirm’s count, and tells the Trash tile how many came out', async () => {
+    await shownInTrash(28);
+    const gone = await frame();
+    await trash(gone);
+    expect(trashItems(records(), project.projectId).map((i) => i.id)).toEqual([gone]);
+    const asked: string[] = [];
+    const done = await emptyTrashConfirmed(store, { current: false }, (text) => {
+      asked.push(text);
+      return Promise.resolve(true);
+    });
+    expect(asked).toEqual([emptyTrashMessage(records(), 1)]);
+    expect(asked[0]).toContain('1 item will be deleted for good');
+    expect(done).toEqual({ ran: true, result: { items: 1, freed: 0, broughtOut: 1 } });
+  });
+
+  it('still deletes a trashed frame’s picture, and one only a trashed frame names', async () => {
+    // A frame in the Trash with its picture under it.
+    const gone = await frame();
+    const goneSha = await withPicture(gone, 25);
+    await trash(gone);
+    // A picture in the Trash named only by a frame that's in the Trash too.
+    const named = await shownInTrash(26);
+    await trash(named.shot);
+    // A frame on the board in a scene in the Trash: not on the board, so its picture in the Trash goes too.
+    const inScene = await frame('sc5');
+    const inSceneSha = await withPicture(inScene, 27);
+    await store.getState().apply([{ kind: 'trash', id: mediaOf(inScene) }]);
+    await store.getState().apply([{ kind: 'trash', id: 'sc5' }]);
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(0);
+    expect(Object.values(records()).filter((r) => r.trashedAt !== null)).toEqual([]);
+    for (const sha of [goneSha, named.sha, inSceneSha]) expect(await readOriginal(project.file, sha)).toBeNull();
   });
 });

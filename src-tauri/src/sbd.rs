@@ -151,6 +151,14 @@ fn stable_identity(path: &Path) -> Option<(u64, u64)> {
     identity_on_volume(path).map(|(identity, _)| identity)
 }
 
+/// The file at the path as its trusted identity (`stable_identity`) and its size, read so both describe one file; None
+/// when the identity can't be trusted here, the file is gone or a read fails (`OpenFiles::create_admitted`).
+fn identity_and_size(path: &Path) -> Option<((u64, u64), u64)> {
+    let identity = stable_identity(path)?;
+    let taken = fingerprint(path).ok()?;
+    (taken.id == Some(identity)).then_some((identity, taken.len))
+}
+
 /// `stable_identity`, and whether the volume's file system keeps identities unique across names (`unique_ids`), from
 /// the same one ask of the volume.
 fn identity_on_volume(path: &Path) -> Option<((u64, u64), bool)> {
@@ -421,6 +429,9 @@ thread_local! {
     /// Tests only: runs at open between the identity and the fingerprint (`open_snapshot`), so a test can rename another
     /// file over the project there; true makes the fingerprint's read fail, as a one-off stat failure would.
     static BETWEEN_OPEN_READS: std::cell::RefCell<Option<BetweenReads>> = const { std::cell::RefCell::new(None) };
+    /// Tests only: runs in `OpenFiles::create_admitted` once the admit was refused and the new file closed, before what
+    /// is at the path is compared with what create left, so a test can put another file there or write to it.
+    static REFUSED_CREATE: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A file's identity (`Fingerprint::id`): device and inode, or volume serial and file index.
@@ -2496,9 +2507,23 @@ impl OpenFiles {
     /// it just made is removed again, so a refusal leaves nothing behind.
     fn create_admitted(&self, path: &Path, machine: &Machine) -> Result<u32, String> {
         let file = SbdFile::create(path)?;
+        // Taken before admit has the file, so it describes the file create made and nothing else.
+        let made = identity_and_size(path);
         self.admit(file, machine).inspect_err(|_| {
-            // `create` refuses a path that's there, so whatever is there now is the file it made.
-            let _ = fs::remove_file(path);
+            #[cfg(test)]
+            REFUSED_CREATE.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook(path);
+                }
+            });
+            // Between the create and the refusal another program (a sync, another computer, someone in Explorer or the
+            // Finder) may have put its own file at the path, or written to this one. So the path goes only when what is
+            // there is still the file create made: the same trusted identity, still the size create left it. An
+            // identity this file system can't vouch for, another file, a new size, nothing there or a read that fails:
+            // the path is left alone, as an empty file left behind costs less than someone's file deleted.
+            if made.is_some() && identity_and_size(path) == made {
+                let _ = fs::remove_file(path);
+            }
         })
     }
 
@@ -6784,6 +6809,73 @@ mod tests {
         // And New works there once the snapshot can be read.
         drop(SbdFile::create(&path).unwrap());
         assert!(path.exists());
+    }
+
+    /// Runs `hook` in `OpenFiles::create_admitted` on this thread, after a refused admit, until the guard is dropped.
+    fn refused_create(hook: impl FnMut(&Path) + Send + 'static) -> impl Drop {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                REFUSED_CREATE.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        REFUSED_CREATE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        Clear
+    }
+
+    #[test]
+    fn a_refused_create_leaves_another_file_put_at_its_path() {
+        let dir = temp_dir("create-refused-replaced");
+        let path = dir.join("Bey County.sbd");
+        let incoming = dir.join("incoming.sbd");
+        fs::write(&incoming, b"someone else's project").unwrap();
+        let files = OpenFiles::default();
+        // Quitting refuses the admit; between the create and the refusal a sync puts its own file at the path.
+        files.close_all();
+        let moved = incoming.clone();
+        let hook = refused_create(move |path: &Path| fs::rename(&moved, path).unwrap());
+        assert!(files.create_admitted(&path, &studio()).is_err());
+        drop(hook);
+        assert!(!incoming.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"someone else's project");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_create_leaves_its_file_once_someone_else_wrote_to_it() {
+        let dir = temp_dir("create-refused-grew");
+        let path = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        files.close_all();
+        let hook = refused_create(|path: &Path| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            file.write_all(b"written by another program").unwrap();
+        });
+        assert!(files.create_admitted(&path, &studio()).is_err());
+        drop(hook);
+        assert!(path.exists());
+        assert!(fs::read(&path)
+            .unwrap()
+            .ends_with(b"written by another program"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Windows only: only there can a volume say it keeps no file identity (`trusted_fs`); device and inode are always
+    // kept on macOS and Linux.
+    #[cfg(windows)]
+    #[test]
+    fn a_refused_create_leaves_its_file_where_the_volume_keeps_no_identity() {
+        let dir = temp_dir("create-refused-no-identity");
+        let path = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        files.close_all();
+        FAIL_VOLUME_QUERY.with(|fail| fail.set(true));
+        let refused = files.create_admitted(&path, &studio());
+        FAIL_VOLUME_QUERY.with(|fail| fail.set(false));
+        assert!(refused.is_err());
+        assert!(path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

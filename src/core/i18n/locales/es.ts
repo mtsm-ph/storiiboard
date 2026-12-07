@@ -917,6 +917,8 @@ export const es: Messages = {
   'time.dayAndTime': '{day} {time}',
   'trash.emptiedFreed': 'Papelera vaciada. Borrado para siempre: {items}, con {size} de imágenes.',
   'trash.emptiedCount': 'Papelera vaciada. Borrado para siempre: {items}.',
+  'trash.mendedShown.one': 'Se sacó {count} imagen de la Papelera: un cuadro todavía la muestra.',
+  'trash.mendedShown.other': 'Se sacaron {count} imágenes de la Papelera: los cuadros todavía las muestran.',
   'trash.restored': 'Se restauró {name}.',
   'trash.count': '{count} en la Papelera',
   'trash.item': 'Elemento',
@@ -1402,6 +1404,8 @@ export const es: Messages = {
   'history.notBack.holds': '{item} se queda: contiene {other}.',
   'history.notBack.picture': '{item} no pudo volver: su imagen se borró al limpiar imágenes antiguas.',
   'history.notBack.pictureField': 'En {item}, la imagen se queda como está: la que tenía se borró al limpiar imágenes antiguas.',
+  'history.notBack.shown': 'La imagen de {item} se queda fuera de la Papelera: {item} todavía la muestra.',
+  'history.notBack.shownOut': 'La imagen de {item} salió de la Papelera: {item} todavía la muestra.',
   'history.notBack.deleted.one': '{count} elemento no pudo volver: se borró para siempre.',
   'history.notBack.deleted.other': '{count} elementos no pudieron volver: se borraron para siempre.',
   // A field's article in a sentence (summary.ts, withArticle): "el" unless the table below names the label.

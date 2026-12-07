@@ -536,9 +536,10 @@ export interface ProjectFile {
    * After a sync replaced the file (file-swapped-words): a copy of the version this connection was editing, which on
    * macOS and Linux it can still read, written with SQLite's own copy into the backups folder under `fileName`, one of
    * this project's replaced-version names (backups.ts `replacedFileName`, never a backup's, so pruning leaves it alone).
-   * Unlike saveCopy it skips the check that the file is still the one open, since that is the point. Only when another
-   * file really is at the path (or none is), told by the file's identity; otherwise it refuses with NOT_REPLACED and
-   * writes nothing, so Windows, where a sync can only rewrite the open file in place, never keeps one. Written as a
+   * Unlike saveCopy it skips the check that the file is still the one open, since that is the point. Only when the
+   * project opened with a trusted identity and, on any system, the file at the path now has another identity or none is
+   * found there; otherwise (no trusted identity, the same one, a read that fails another way) it refuses with
+   * NOT_REPLACED and writes nothing, as after a rewrite in place the connection reads the newer file. Written as a
    * `.partial` draft, synced, then named without replacing anything. Refuses to overwrite. Absent where there is no file
    * on disk to keep (the page's dev driver), which keeps nothing.
    */

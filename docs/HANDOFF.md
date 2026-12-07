@@ -364,7 +364,37 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 7, afternoon: dec07-a merged)
+### Next session: start here (Dec 7, evening: dec07-b read; #294, #298 merged)
+
+`private/DEC07_NOTE.md` still sets the order and rules.
+
+**`checkpoint/dec07-b`** (run 47837562427; v2 + #295 r2 + #298 + #291 + #294, the 7.9/#294 `bringBack` conflict resolved
+on the checkpoint and recorded with `git rerere`, so merging v2 into 7.9 replays it):
+- e2e Linux 707 passed, Mac WebKit 704 passed: the only failures are 8 screenshots each (`board`, `settings`), all
+  7.9's new Copy image prompt button in the Frame Inspector; nothing flaky.
+- Windows installer green (Rust, build, launch check). Mac installer red at Rust: 15 playback tests "The video encoder
+  stopped responding" (GitHub's Mac VideoToolbox wedge, second checkpoint after dec06-b: Kevin's) and 2 from #295 r2's
+  one-minute guard starved by the wedged copy's turn (fixed in #295 r3, 240 s guard).
+- Smoke red on the same 16 screenshots.
+- **Merged on it:** #298 (`create_admitted`) and #294 (Bring back pictures), each own checks green, neither touching
+  the screenshots or the playback tests.
+
+**Open PRs**
+- **#291, 7.9:** Linux baselines committed (9df1cca) with a PR comment; Mac baselines blocked by GitHub ("503 Egress is
+  over the account limit"): download from run 47840490666 (`visual-baselines-macos`) when it lifts. Merges on Kevin's
+  word on the baselines. First merge v2 into it (rerere resolves `src/core/ops/ops.ts`).
+- **#295, video test clock** (r3, 47bed68): next checkpoint.
+- **#296, contact filter** (r4, 86c5fb2): v2's rule plus one exception; next checkpoint. Kevin's: the quoted spelled email.
+- **#299, Chicago coordinates** (8a49aaf): next checkpoint.
+- **#301, assistant props** (r4, c5bbc16): contact switch (fields opened, typed text always scrubbed), department flag
+  (files and folders only; nothing hidden yet), a person's switch. Four rounds, three reviews; r4's re-review running.
+  Kevin's: the `department` id prop, a confirmation before turning the switch on.
+- **#281** tile accent: Kevin's pictures.
+
+**Next:** #301's re-review; dec07-c with #295, #296, #299, #301 (and 7.9 if Kevin has said); OSV-Scanner; the key image
+and company logo holes (same guards as #294); cross-spawn 7.1.2 on or after Dec 13; 7.10, 7.11.
+
+### Earlier: start here (Dec 7, afternoon: dec07-a merged)
 
 Kevin's Dec 7 note and its two additions (`private/DEC07_NOTE.md`) still set the order and rules. New standing rules:
 full paths for what Kevin must open (in chat and private notes only; CLAUDE.md), and a refused command is reported

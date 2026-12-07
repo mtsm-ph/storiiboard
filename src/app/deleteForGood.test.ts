@@ -56,6 +56,27 @@ describe('Empty Trash, as the tiles run it', () => {
     expect(typeof store.getState().records[second]?.trashedAt).toBe('string');
   });
 
+  it('never deletes a picture the confirm didn’t count because its frame went to the Trash while it was up', async () => {
+    const [shown, other] = [await frame(), await frame()];
+    // The frame shows a picture that sits in the Trash (as a Bring back before Dec 7 could leave it), and another frame is
+    // in the Trash: the confirm counts only that frame.
+    await store.getState().apply([
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: shown, sortKey: 'V', props: { kind: 'image' } } },
+      { kind: 'update', id: shown, set: { media_id: 'pb' } },
+    ]);
+    await store.getState().apply([{ kind: 'trash', id: 'pb' }]);
+    await trash(other);
+    const done = await emptyTrashConfirmed(store, { current: false }, async (text) => {
+      expect(text).toContain('1 item will be deleted for good');
+      await trash(shown);
+      return true;
+    });
+    expect(done).toEqual({ ran: true, result: { items: 1, freed: 0 } });
+    expect(store.getState().records[other]).toBeUndefined();
+    expect(typeof store.getState().records[shown]?.trashedAt).toBe('string');
+    expect(store.getState().records.pb).toBeDefined();
+  });
+
   it('deletes nothing when another project opened while the confirm was up', async () => {
     const shot = await frame();
     await trash(shot);
