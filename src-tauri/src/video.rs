@@ -3532,6 +3532,30 @@ mod tests {
         )
     }
 
+    /// `watched_clip` with two encoders on a thread of its own, its answer (and `watch`, handed back) taken within a
+    /// minute. The tests' check clocks are held, so nothing would move a broken check on: a clip that never ends sets
+    /// its stop (so its thread can end) and fails the test with `what`, rather than spinning until CI's own limit.
+    fn watched_clip_within_a_minute(
+        take: &Path,
+        dest: &Path,
+        watch: ClipWatch,
+        what: &str,
+    ) -> (Result<(), String>, ClipWatch) {
+        let stop = watch.stop;
+        let (sent, outcome) = std::sync::mpsc::channel();
+        let (take, dest) = (take.to_path_buf(), dest.to_path_buf());
+        std::thread::spawn(move || {
+            let saved = watched_clip(&take, (0, 249), &dest, 2, &watch);
+            let _ = sent.send((saved, watch));
+        });
+        outcome
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                panic!("{what}");
+            })
+    }
+
     /// No unfinished clip file left in `dir`, once the ffmpegs given up on have ended (each removes its own).
     fn no_partials_in(dir: &Path) -> bool {
         let started = Instant::now();
@@ -3665,7 +3689,7 @@ mod tests {
                 Ok(Box::new(crate::playback::tests::Stuck) as Box<dyn Read + Send>)
             });
         }
-        std::thread::scope(|scope| {
+        let watch = std::thread::scope(|scope| {
             let cancelling = scope.spawn(|| {
                 let waited = Instant::now();
                 while !opened.load(Ordering::SeqCst) {
@@ -3679,19 +3703,27 @@ mod tests {
                 STOP.store(true, Ordering::SeqCst);
                 at
             });
-            let saved = watched_clip(&take, (0, 249), &dest, 2, &watch);
+            let (saved, watch) = watched_clip_within_a_minute(
+                &take,
+                &dest,
+                watch,
+                "a cancel during a clip's check never ended it",
+            );
             let ended = Instant::now();
             let cancelled_at = cancelling.join().unwrap();
             assert_eq!(saved.unwrap_err(), CLIP_CANCELLED);
-            assert!(
-                clock.since(checked) < watch.check.quiet,
-                "well inside the check's quiet time, on its clock"
+            // The clock never moved, so the Cancel, not time, ended it.
+            assert_eq!(
+                clock.since(checked),
+                Duration::ZERO,
+                "ended by the Cancel, on the check's clock"
             );
-            // And at once on the wall too (a hang guard).
+            // And at once on the wall too, checked once it has ended (the minute's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the check's quiet time"
             );
+            watch
         });
         assert_eq!(
             watch.attempts.load(Ordering::SeqCst),
@@ -3784,7 +3816,7 @@ mod tests {
                 never_answers()
             });
         }
-        std::thread::scope(|scope| {
+        let watch = std::thread::scope(|scope| {
             let cancelling = scope.spawn(|| {
                 let waited = Instant::now();
                 while !asked.load(Ordering::SeqCst) {
@@ -3798,19 +3830,27 @@ mod tests {
                 STOP.store(true, Ordering::SeqCst);
                 at
             });
-            let saved = watched_clip(&take, (0, 249), &dest, 2, &watch);
+            let (saved, watch) = watched_clip_within_a_minute(
+                &take,
+                &dest,
+                watch,
+                "a cancel while a clip's folder was asked never ended it",
+            );
             let ended = Instant::now();
             let cancelled_at = cancelling.join().unwrap();
             assert_eq!(saved.unwrap_err(), CLIP_CANCELLED);
-            assert!(
-                clock.since(checked) < watch.check.quiet,
-                "well inside the folder's quiet time, on its clock"
+            // The clock never moved, so the Cancel, not time, ended it.
+            assert_eq!(
+                clock.since(checked),
+                Duration::ZERO,
+                "ended by the Cancel, on the folder's clock"
             );
-            // And at once on the wall too (a hang guard).
+            // And at once on the wall too, checked once it has ended (the minute's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the folder's quiet time"
             );
+            watch
         });
         assert_eq!(
             watch.attempts.load(Ordering::SeqCst),
