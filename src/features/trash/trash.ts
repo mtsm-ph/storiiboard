@@ -4,7 +4,7 @@ import { videoFields } from '../../core/media/video';
 import type { SbdRecord } from '../../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
-import type { Change } from '../../core/ops/ops';
+import { picturesShownInTrash, type Change } from '../../core/ops/ops';
 import { restoredScene } from '../storyboard/board';
 import { boardTitle, restoreBoardChanges } from '../moodboards/boards';
 import { connectorsToRestore, trashedWithItem } from '../moodboards/connectors';
@@ -317,8 +317,11 @@ function doublesNorth(records: Records, changes: readonly Change[]): boolean {
  */
 export function trashItems(records: Records, projectId: string, unit: PlanUnit = planUnitNow()): TrashItem[] {
   const items: TrashItem[] = [];
+  // A picture a frame on the board still shows isn't listed (Kevin, Dec 7): it's never deleted, and Empty Trash or the
+  // next open brings it out of the Trash.
+  const shownPictures = new Set(picturesShownInTrash(Object.values(records)));
   for (const record of Object.values(records)) {
-    if (record.trashedAt === null) continue;
+    if (record.trashedAt === null || shownPictures.has(record.id)) continue;
     const kind = kindOf(record);
     if (!kind || (record.type !== 'scene' && record.type !== 'media' && trashedWithParent(records, record))) continue;
     // A company's replaced logo (3.2) belongs to the company's copy, which undo puts back: restored alone, it would be

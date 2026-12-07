@@ -1,8 +1,15 @@
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setLocale, t, tn } from '../core/i18n';
+import { apply, loadRecords, log } from '../core/ops/ops';
+import type { SqlDriver } from '../core/storage/driver';
 import { nodeDriver } from '../core/storage/nodeDriver';
+import { fileStem } from '../core/storage/paths';
 import { createProject } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
+import { listVersions, nameVersion } from '../core/storage/versions';
+import { openProjectFile } from './openFiles';
+import { openVersionCopy, versionCopyNote } from './openVersion';
 import { ProjectFields } from './project/ProjectHome';
 import { clearNotice, noticeStore, showInfo } from './notice';
 import { createProjectStore, projectStore } from './projectStore';
@@ -284,4 +291,169 @@ it('shows a failed edit beside the project fields, read out by the notice rather
   expect(html).toContain('>The disk is full.<');
   expect(html).not.toContain('role="alert"');
   await store.getState().close();
+});
+
+describe('opening a project with a frame showing a picture in the Trash (Kevin, Dec 7)', () => {
+  // A frame on the board naming a picture in the Trash, as a Bring back before Dec 7 could leave it.
+  const brokenProject = async () => {
+    const project = await open('Mend.sbd');
+    await apply(project.file, [
+      { kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4' } } },
+      { kind: 'create', record: { id: '4A', type: 'shot', parentId: 'sc4', sortKey: 'V', props: { number: '4A', media_id: 'pb' } } },
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: '4A', sortKey: 'V', props: { kind: 'image' } } },
+      { kind: 'create', record: { id: '4B', type: 'shot', parentId: 'sc4', sortKey: 'W', props: { number: '4B', media_id: 'pd' } } },
+      { kind: 'create', record: { id: 'pd', type: 'media', parentId: '4B', sortKey: 'V', props: { kind: 'image' } } },
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'pb' }, { kind: 'trash', id: 'pd' }]);
+    return project;
+  };
+
+  it('brings the pictures out of the Trash in one step, says so once, and one undo puts it back', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    const steps = (await log(project.file)).length;
+    await store.getState().open(project);
+    const trashed = (id: string) => store.getState().records[id]?.trashedAt ?? null;
+    expect(trashed('pb')).toBeNull();
+    expect(trashed('pd')).toBeNull();
+    const groups = await log(project.file);
+    expect(groups.length).toBe(steps + 1);
+    expect(groups.at(-1)?.kind).toBe('edit');
+    expect(groups.at(-1)?.opCount).toBe(2);
+    expect(noticeStore.getState().message).toBe('Brought 2 pictures out of the Trash: frames still show them.');
+    setLocale('es');
+    expect(tn('trash.mendedShown', 1)).toBe('Se sacó 1 imagen de la Papelera: un cuadro todavía la muestra.');
+    setLocale('en');
+    expect(store.getState().canUndo).toBe(true);
+
+    await store.getState().undo();
+    expect(trashed('pb')).not.toBeNull();
+    expect(trashed('pd')).not.toBeNull();
+    await store.getState().close();
+  });
+
+  it('writes nothing on a file opened anyway while another computer holds it; the next ordinary open mends it', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    const path = project.file.path;
+    const steps = (await log(project.file)).length;
+    await project.close();
+    // Another computer's lock sits beside it, and the person chooses Open anyway.
+    const held: SqlDriver = { ...nodeDriver, lockHolder: () => Promise.resolve({ computer: 'Studio iMac', openedAt: 0 }) };
+    expect(await openProjectFile(path, { store, driver: held, askWhenLocked: () => Promise.resolve('anyway') })).toBe(true);
+    const trashed = (id: string) => store.getState().records[id]?.trashedAt ?? null;
+    expect(trashed('pb')).not.toBeNull();
+    expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps);
+    expect(noticeStore.getState().message).toBeNull();
+    await store.getState().close();
+
+    expect(await openProjectFile(path, { store, driver: nodeDriver })).toBe(true);
+    expect(trashed('pb')).toBeNull();
+    expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps + 1);
+    await store.getState().close();
+  });
+
+  it('says so after Open version’s own words when the version’s copy opens in that state', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    await nameVersion(project.file, { name: 'Board sent to client', opGroupId: (await log(project.file)).at(-1)?.id ?? '' });
+    // The original is mended as it opens; the copy, restored to the version's point, is in that state again.
+    await store.getState().open(project);
+    const [version] = await listVersions(project.file);
+    if (!version) throw new Error('no version');
+    const copy = await openVersionCopy(version, { store, driver: nodeDriver });
+    expect(copy.opened).toBe(true);
+    expect(store.getState().project?.file.path).toBe(copy.path);
+    expect(store.getState().records.pb?.trashedAt).toBeNull();
+    const opened = t('versions.opened', { version: version.name, name: fileStem(copy.path) });
+    expect(versionCopyNote(version, copy)).toBe(`${opened} Brought 2 pictures out of the Trash: frames still show them.`);
+    // Joined once: a later notice carries nothing from this open.
+    expect(versionCopyNote(version, copy)).toBe(opened);
+    await store.getState().close();
+  });
+
+  it('opens a file that can’t be written as it would have: no error, no notice, nothing written', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    const path = project.file.path;
+    const steps = (await log(project.file)).length;
+    await project.close();
+    // A read-only file: every step written to it fails (what opening itself writes is let through, as this test is about
+    // the mend alone).
+    const readOnly: SqlDriver = {
+      ...nodeDriver,
+      open: async (at) => {
+        const file = await nodeDriver.open(at);
+        return {
+          ...file,
+          tx: (statements, options) =>
+            statements.some((s) => s.sql.includes('INSERT INTO op_groups'))
+              ? Promise.reject(new Error('attempt to write a readonly database'))
+              : file.tx(statements, options),
+        };
+      },
+    };
+    expect(await openProjectFile(path, { store, driver: readOnly })).toBe(true);
+    expect(store.getState().records.pb?.trashedAt).not.toBeNull();
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().changedOnDisk).toBe(false);
+    // Round 5: nor does the status bar say "Not saved" for a step the person never asked for.
+    expect(store.getState().saveFailed).toBeNull();
+    expect(noticeStore.getState().message).toBeNull();
+    expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps);
+    await store.getState().close();
+  });
+
+  it('Empty Trash whose purge fails leaves the store matching the file (the restore step lands with it or not at all)', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await open('Purge fails.sbd');
+    await store.getState().open(project);
+    await store.getState().apply([
+      { kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4' } } },
+      { kind: 'create', record: { id: '4A', type: 'shot', parentId: 'sc4', sortKey: 'V', props: { number: '4A', media_id: 'pb' } } },
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: '4A', sortKey: 'V', props: { kind: 'image' } } },
+      { kind: 'create', record: { id: '4B', type: 'shot', parentId: 'sc4', sortKey: 'W', props: { number: '4B' } } },
+    ]);
+    // 4A's picture in the Trash while 4A shows it, and 4B in the Trash for the purge.
+    await store.getState().apply([{ kind: 'trash', id: 'pb' }, { kind: 'trash', id: '4B' }]);
+    const steps = (await log(project.file)).length;
+    const tx = project.file.tx.bind(project.file);
+    Object.assign(project.file, {
+      tx: (statements: Parameters<typeof tx>[0], options?: Parameters<typeof tx>[1]) =>
+        statements.some((s) => s.sql.includes("'empty_trash'")) ? Promise.reject(new Error('The disk is full.')) : tx(statements, options),
+    });
+    expect(await store.getState().emptyTrash()).toBeNull();
+    const onDisk = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    expect(store.getState().records).toEqual(onDisk);
+    expect(onDisk.pb?.trashedAt).not.toBeNull();
+    expect(onDisk['4B']).toBeDefined();
+    expect((await log(project.file)).length).toBe(steps);
+    Object.assign(project.file, { tx });
+    await store.getState().close();
+  });
+
+  it('writes nothing on opening an ordinary project', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await open('Ordinary.sbd');
+    await apply(project.file, [
+      { kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4' } } },
+      { kind: 'create', record: { id: '4A', type: 'shot', parentId: 'sc4', sortKey: 'V', props: { number: '4A', media_id: 'pb' } } },
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: '4A', sortKey: 'V', props: { kind: 'image' } } },
+      // A picture in the Trash no frame on the board shows stays there.
+      { kind: 'create', record: { id: 'pc', type: 'media', parentId: '4A', sortKey: 'W', props: { kind: 'image' } } },
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'pc' }]);
+    const steps = (await log(project.file)).length;
+    await store.getState().open(project);
+    expect((await log(project.file)).length).toBe(steps);
+    expect(store.getState().records.pc?.trashedAt).not.toBeNull();
+    expect(noticeStore.getState().message).toBeNull();
+    await store.getState().close();
+  });
 });

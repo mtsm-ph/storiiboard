@@ -78,12 +78,15 @@ export function TrashTile() {
       return;
     }
     if (!done.result) return;
-    const { items, freed } = done.result;
-    showInfo(
+    const { items, freed, broughtOut = 0 } = done.result;
+    const emptied =
       freed > 0
         ? t('trash.emptiedFreed', { items: tn('count.items', items), size: sizeLabel(freed) })
-        : t('trash.emptiedCount', { items: tn('count.items', items) }),
-    );
+        : t('trash.emptiedCount', { items: tn('count.items', items) });
+    // A picture a frame still shows comes out of the Trash first (Kevin, Dec 7), and the line says so; alone when that
+    // was all there was.
+    const out = broughtOut > 0 ? tn('trash.mendedShown', broughtOut) : '';
+    showInfo(out === '' ? emptied : items === 0 && freed === 0 ? out : `${emptied} ${out}`);
     // The button turns off with nothing left; focus goes to the message that says so.
     requestAnimationFrame(() => {
       empty.current?.focus();

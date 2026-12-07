@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { settledThrough, settleUndone } from '../../app/undoSettle';
-import type { PreparedImage } from '../../core/media/store';
+import { readOriginal, type PreparedImage } from '../../core/media/store';
 import type { SbdRecord } from '../../core/model/record';
 import { apply, bringBack, cleanUpPictures, emptyTrash, getRecord, loadRecords, log, redo, restoreTo, stepBefore, undo, type Change, type KeptEdit, type OpGroup } from '../../core/ops/ops';
 import { nodeDriver } from '../../core/storage/nodeDriver';
@@ -13,7 +13,7 @@ import { setLocale } from '../../core/i18n';
 import { addShot, moveItem, setNumbersLocked, trashScene } from '../storyboard/board';
 import { setPicture, type FramePicture } from '../storyboard/framePictures';
 import { broughtBackNotice, itemOps } from './steps';
-import { frameRows } from './summary';
+import { frameRows, keptText } from './summary';
 import { shownRun, undoneFacts } from './undone';
 
 // Undoing from History, round 2 (#250): what Bring back what was undone leaves as it is now, and names, rather than
@@ -285,5 +285,414 @@ describe('pictures cleaned up since', () => {
     expect(done?.kept).toEqual([]);
     expect((await getRecord(project.file, '4A'))?.props.media_id).toBe(mediaId);
     expect(await getRecord(project.file, typeof mediaId === 'string' ? mediaId : '')).not.toBeNull();
+  });
+});
+
+describe('a frame on the board never shows a picture in the Trash (Kevin, Dec 7)', () => {
+  const mediaOf = async (id: string) => {
+    const media = (await getRecord(project.file, id))?.props.media_id;
+    if (typeof media !== 'string') throw new Error(`no picture on ${id}`);
+    return media;
+  };
+  const withPicture = async (shotId: string, seed: number) => {
+    const edit = setPicture(await records(), shotId, picture(seed), project.file.path);
+    await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+    return mediaOf(shotId);
+  };
+
+  it('the picture a frame keeps stays out of the Trash when the picture that replaced it was cleaned up, and Empty Trash leaves it', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    // Replaced with A (B to the Trash), and undone (B back).
+    const a = await withPicture('4A', 6);
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    const target = await newest();
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+
+    const done = await bringBack(project.file, target);
+    expect(done?.written).toBe(0);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(await getRecord(project.file, a)).toBeNull();
+    expect(why(done?.kept)).toContainEqual([b, null, 'shown']);
+    expect(done?.kept.find((k) => k.why === 'shown')?.other?.id).toBe('4A');
+    expect(notice(done)).toContain('4A’s picture stays out of the Trash: 4A still shows it.');
+    setLocale('es');
+    expect(notice(done)).toContain('La imagen de 4A se queda fuera de la Papelera: 4A todavía la muestra.');
+
+    // Nothing for Empty Trash to take: B stays, with its bytes.
+    await emptyTrash(project.file);
+    expect(await getRecord(project.file, b)).not.toBeNull();
+    expect(await mediaOf('4A')).toBe(b);
+  });
+
+  it('keeps out of the Trash a picture a frame shows when the undone step trashed it', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    // A step that trashed the picture alone, the frame still naming it (as an older version could leave it).
+    await apply(project.file, [{ kind: 'trash', id: b }]);
+    await undo(project.file);
+    const done = await bringBack(project.file, await newest());
+    expect(done?.written).toBe(0);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toEqual([[b, null, 'shown']]);
+  });
+
+  it('brings a picture out of the Trash that a frame the run makes again shows', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' }, 'V')]);
+    const b = await withPicture('4A', 5);
+    // A frame 4B naming 4A's picture, undone; then 4A lets go of it and it goes to the Trash, so only the frame the run
+    // makes again would show it.
+    await apply(project.file, [shot('4B', 'sc4', { number: '4B', media_id: b }, 'W')]);
+    await undo(project.file);
+    const target = await newest();
+    await apply(project.file, [{ kind: 'update', id: '4A', unset: ['media_id'] }, { kind: 'trash', id: b }]);
+
+    const done = await bringBack(project.file, target);
+    expect(done?.written).toBe(2);
+    expect((await getRecord(project.file, '4B'))?.trashedAt).toBeNull();
+    expect(await mediaOf('4B')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toEqual([[b, null, 'shown']]);
+    expect(done?.kept[0]?.other?.id).toBe('4B');
+  });
+
+  it('leaves a picture in the Trash when the frame that names it is in the Trash too', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A', lens_mm: 35 })]);
+    const b = await withPicture('4A', 5);
+    await apply(project.file, [{ kind: 'update', id: '4A', set: { lens_mm: 50 } }]);
+    await undo(project.file);
+    const target = await newest();
+    await apply(project.file, [{ kind: 'trash', id: b }, { kind: 'trash', id: '4A' }]);
+    const done = await bringBack(project.file, target);
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    expect(why(done?.kept).filter(([, , reason]) => reason === 'shown')).toEqual([]);
+  });
+
+  it('several frames in one step: only the frame still showing its picture keeps it', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' }, 'V'), shot('4B', 'sc4', { number: '4B' }, 'W')]);
+    const b = await withPicture('4A', 5);
+    const d = await withPicture('4B', 7);
+    // One step: 4B's picture taken off (unnamed, to the Trash), and 4A's trashed while 4A still names it.
+    await apply(project.file, [{ kind: 'update', id: '4B', unset: ['media_id'] }, { kind: 'trash', id: d }, { kind: 'trash', id: b }]);
+    await undo(project.file);
+    const done = await bringBack(project.file, await newest());
+    expect(done?.written).toBe(2);
+    expect((await getRecord(project.file, '4B'))?.props.media_id).toBeUndefined();
+    expect((await getRecord(project.file, d))?.trashedAt).not.toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toEqual([[b, null, 'shown']]);
+  });
+
+  it('a picture in the Trash now that the run doesn’t touch comes out of it, and is named', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A', lens_mm: 35 })]);
+    const b = await withPicture('4A', 5);
+    await apply(project.file, [{ kind: 'update', id: '4A', set: { lens_mm: 50 } }]);
+    await undo(project.file);
+    const target = await newest();
+    // Left in the Trash with 4A still naming it, as a Bring back before Dec 7 could leave it.
+    await apply(project.file, [{ kind: 'trash', id: b }]);
+    const done = await bringBack(project.file, target);
+    expect(done?.written).toBe(2);
+    expect((await getRecord(project.file, '4A'))?.props.lens_mm).toBe(50);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toEqual([[b, null, 'shown']]);
+    expect(notice(done)).toContain('4A’s picture came out of the Trash: 4A still shows it.');
+    setLocale('es');
+    expect(notice(done)).toContain('La imagen de 4A salió de la Papelera: 4A todavía la muestra.');
+  });
+
+  it('changes nothing for a run that doesn’t touch pictures', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A', lens_mm: 35 })]);
+    const b = await withPicture('4A', 5);
+    await apply(project.file, [{ kind: 'update', id: '4A', set: { lens_mm: 50 } }]);
+    await undo(project.file);
+    const done = await bringBack(project.file, await newest());
+    expect(done?.written).toBe(1);
+    expect(done?.kept).toEqual([]);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+  });
+
+  /**
+   * 4A's picture b named by frames the run makes again, undone; then 4A lets go of b, b goes to the Trash, and a new frame
+   * takes the number 4B, so the run's 4B can't come back (its number is taken).
+   */
+  const sharedThenTaken = async (frames: readonly string[]) => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' }, 'V')]);
+    const b = await withPicture('4A', 5);
+    await apply(project.file, frames.map((id, i) => shot(id, 'sc4', { number: id, media_id: b }, `W${String(i)}`)));
+    await undo(project.file);
+    const target = await newest();
+    await apply(project.file, [{ kind: 'update', id: '4A', unset: ['media_id'] }, { kind: 'trash', id: b }, shot('4X', 'sc4', { number: '4B' }, 'Y')]);
+    return { b, target };
+  };
+
+  it('two frames sharing a picture, one dropped for its number: the picture comes out for the other, named by it', async () => {
+    const { b, target } = await sharedThenTaken(['4B', '4C']);
+    const done = await bringBack(project.file, target);
+    expect(await getRecord(project.file, '4B')).toBeNull();
+    expect((await getRecord(project.file, '4C'))?.trashedAt).toBeNull();
+    expect(await mediaOf('4C')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toContainEqual([b, null, 'shown']);
+    expect(why(done?.kept)).toContainEqual(['4B', null, 'number']);
+    expect(done?.kept.find((k) => k.why === 'shown')?.other?.id).toBe('4C');
+    expect(notice(done)).toContain('4C’s picture came out of the Trash: 4C still shows it.');
+  });
+
+  it('a picture brought out only for a frame then dropped for its number stays in the Trash, and isn’t named', async () => {
+    const { b, target } = await sharedThenTaken(['4B']);
+    const done = await bringBack(project.file, target);
+    expect(done?.written).toBe(0);
+    expect(await getRecord(project.file, '4B')).toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    expect(why(done?.kept)).toEqual([['4B', null, 'number']]);
+  });
+
+  it('never writes a picture under a frame that can’t come back: the run began with it in the Trash, the frame’s number taken since', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' }, 'V')]);
+    // 4B and its picture m made, then m trashed while 4B still names it (as an older version could leave it); both undone.
+    await apply(project.file, [
+      shot('4B', 'sc4', { number: '4B', media_id: 'm' }, 'W'),
+      { kind: 'create', record: { id: 'm', type: 'media', parentId: '4B', sortKey: 'V', props: { kind: 'image' } } },
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'm' }]);
+    await undo(project.file);
+    await undo(project.file);
+    const target = await newest();
+    await apply(project.file, [shot('4X', 'sc4', { number: '4B' }, 'Y')]);
+
+    const done = await bringBack(project.file, target);
+    expect(await getRecord(project.file, '4B')).toBeNull();
+    expect(await getRecord(project.file, 'm')).toBeNull();
+    expect(done?.written).toBe(0);
+    expect(why(done?.kept)).toContainEqual(['4B', null, 'number']);
+    expect(why(done?.kept).filter(([, , reason]) => reason === 'shown')).toEqual([]);
+  });
+
+  it('names a picture brought out as `shown`, in place of an earlier line for it (a later step trashed it again)', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A', lens_mm: 35 })]);
+    const b = await withPicture('4A', 5);
+    // One step: a new lens, and the picture trashed while 4A still names it (as an older version could leave it).
+    await apply(project.file, [{ kind: 'update', id: '4A', set: { lens_mm: 50 } }, { kind: 'trash', id: b }]);
+    await undo(project.file);
+    const target = await newest();
+    // Trashed again since, at a later time: on its own, a line saying it kept that later edit.
+    await apply(project.file, [{ kind: 'trash', id: b }]);
+    const done = await bringBack(project.file, target);
+    expect(done?.written).toBe(2);
+    expect((await getRecord(project.file, '4A'))?.props.lens_mm).toBe(50);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toEqual([[b, null, 'shown']]);
+    expect(notice(done)).toContain('4A’s picture came out of the Trash: 4A still shows it.');
+  });
+});
+
+describe('redo after Clean up old pictures (Kevin, Dec 7)', () => {
+  const mediaOf = async (id: string) => {
+    const media = (await getRecord(project.file, id))?.props.media_id;
+    if (typeof media !== 'string') throw new Error(`no picture on ${id}`);
+    return media;
+  };
+  const withPicture = async (shotId: string, seed: number) => {
+    const edit = setPicture(await records(), shotId, picture(seed), project.file.path);
+    await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+    return mediaOf(shotId);
+  };
+  const fileOf = async (mediaId: string) => {
+    const sha = (await getRecord(project.file, mediaId))?.props.file;
+    if (typeof sha !== 'string') throw new Error(`no file on ${mediaId}`);
+    return sha;
+  };
+
+  it('keeps the frame’s old picture live when the redone picture’s bytes were cleaned up, and ⌘Z puts it back', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    const bFile = await fileOf(b);
+    // Replaced with A (B to the Trash), undone (B back), and A's bytes cleaned up: only the redo stack showed them.
+    const a = await withPicture('4A', 6);
+    const aFile = await fileOf(a);
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+
+    await redo(project.file);
+    const redone = await newest();
+    // The step comes back with A shown as removed, as before; B stays out of the Trash, under its frame.
+    expect(await mediaOf('4A')).toBe(a);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect((await getRecord(project.file, b))?.parentId).toBe('4A');
+
+    // Empty Trash can't take B.
+    await emptyTrash(project.file);
+    expect(await getRecord(project.file, b)).not.toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // ⌘Z puts 4A back on B, shown.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // The log stays true: right after the redo, B was live, so a restore to that point leaves it live.
+    await restoreTo(project.file, redone);
+    expect(await mediaOf('4A')).toBe(a);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+  });
+
+  it('keeps the old picture live when the redone step is a History restore (its writes are reverts)', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    const bFile = await fileOf(b);
+    // Replaced with A (B to the Trash) and undone; then History → Restore to here on that replace, which is undone too.
+    const a = await withPicture('4A', 6);
+    const aFile = await fileOf(a);
+    const replaced = await newest();
+    await undo(project.file);
+    await restoreTo(project.file, replaced);
+    expect(await mediaOf('4A')).toBe(a);
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+
+    await redo(project.file);
+    expect((await log(project.file)).at(-1)?.kind).toBe('redo');
+    expect(await mediaOf('4A')).toBe(a);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect((await getRecord(project.file, b))?.parentId).toBe('4A');
+
+    await emptyTrash(project.file);
+    expect(await getRecord(project.file, b)).not.toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // ⌘Z undoes the redo exactly: 4A on B, B shown, A gone as before.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(await getRecord(project.file, a)).toBeNull();
+  });
+
+  it('a step that writes the old picture twice leaves it live with its other change, and ⌘Z puts back both', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    const bBefore = await getRecord(project.file, b);
+    // One step: A replaces B, and B is trashed and then given a caption, so B's last write in the step is an update.
+    const edit = setPicture(await records(), '4A', picture(6), project.file.path);
+    await apply(project.file, [...edit.changes, { kind: 'trash', id: b }, { kind: 'update', id: b, set: { caption: 'Old take' } }], {
+      alsoWrite: edit.alsoWrite,
+    });
+    const a = await mediaOf('4A');
+    const aFile = await fileOf(a);
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    await undo(project.file);
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+
+    await redo(project.file);
+    expect(await mediaOf('4A')).toBe(a);
+    const kept = await getRecord(project.file, b);
+    expect(kept?.trashedAt).toBeNull();
+    expect(kept?.props.caption).toBe('Old take');
+
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    const back = await getRecord(project.file, b);
+    expect(back?.trashedAt).toBeNull();
+    expect(back?.props).toEqual(bBefore?.props);
+  });
+
+  it('keeps the picture live when the redone History restore deletes it (made after the restore’s point; round 5)', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    // G0: 4A gets A, undone; then a new edit gives 4A B, which didn't exist at G0.
+    const a = await withPicture('4A', 6);
+    const aFile = await fileOf(a);
+    const g0 = await newest();
+    await undo(project.file);
+    expect(await getRecord(project.file, a)).toBeNull();
+    const b = await withPicture('4A', 5);
+    const bFile = await fileOf(b);
+    const bBefore = await getRecord(project.file, b);
+    // History → Restore to here on G0: 4A back on A, and B deleted. Undone; then Clean up takes A's bytes.
+    expect(await restoreTo(project.file, g0)).not.toBeNull();
+    expect(await mediaOf('4A')).toBe(a);
+    expect(await getRecord(project.file, b)).toBeNull();
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+
+    // ⌘⇧Z: the restore comes back, A shown as removed, and B stays live under 4A.
+    await redo(project.file);
+    expect((await log(project.file)).at(-1)?.kind).toBe('redo');
+    expect(await mediaOf('4A')).toBe(a);
+    const kept = await getRecord(project.file, b);
+    expect(kept).not.toBeNull();
+    expect(kept?.trashedAt).toBeNull();
+    expect(kept?.parentId).toBe('4A');
+    await emptyTrash(project.file);
+    expect(await getRecord(project.file, b)).not.toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // ⌘Z undoes the redo exactly: 4A on B, B as it was, A gone as before.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    const back = await getRecord(project.file, b);
+    expect(back?.trashedAt).toBeNull();
+    expect(back?.props).toEqual(bBefore?.props);
+    expect(await getRecord(project.file, a)).toBeNull();
+  });
+
+  it('a redo whose new picture has its bytes trashes the old one as always', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    const a = await withPicture('4A', 6);
+    await undo(project.file);
+    await redo(project.file);
+    expect(await mediaOf('4A')).toBe(a);
+    expect(await readOriginal(project.file, await fileOf(a))).not.toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    // And ⌘Z brings it back out, as always.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+  });
+});
+
+describe('History’s lines for a picture brought out (Kevin, Dec 7)', () => {
+  const record = (id: string, props: Record<string, string>, type: SbdRecord['type'] = 'shot', trashedAt: string | null = null): SbdRecord => ({
+    id,
+    type,
+    parentId: 'sc4',
+    sortKey: 'V',
+    props,
+    trashedAt,
+    trashedBy: trashedAt === null ? null : 'local',
+    createdAt: '2026-12-07T09:00:00.000Z',
+    updatedAt: '2026-12-07T09:00:00.000Z',
+  });
+  const later = (number: string): KeptEdit => ({ record: record(number, { number }), prop: 'lens_mm', why: 'later' });
+
+  it('always says the brought-out picture’s line, never counting it among those that stayed', () => {
+    const shown: KeptEdit = { record: record('pb', { kind: 'image' }, 'media', '2026-12-07T09:00:00.000Z'), prop: null, why: 'shown', other: record('4E', { number: '4E' }) };
+    const text = keptText([later('4A'), later('4B'), later('4C'), later('4D'), shown]);
+    expect(text).toContain('4E’s picture came out of the Trash: 4E still shows it.');
+    expect(text).toContain('1 more kept its later edit.');
+    expect(text).not.toContain('stayed as');
+    expect(text).not.toContain('4D');
+  });
+
+  it('says it in its place when it comes first, and counts only the rest', () => {
+    const shown: KeptEdit = { record: record('pb', { kind: 'image' }), prop: null, why: 'shown', other: record('4E', { number: '4E' }) };
+    const text = keptText([shown, later('4A'), later('4B'), later('4C'), later('4D'), later('4F')]);
+    expect(text.startsWith('4E’s picture stays out of the Trash: 4E still shows it.')).toBe(true);
+    expect(text).toContain('2 more kept their later edits.');
+    setLocale('es');
+    expect(keptText([later('4A'), later('4B'), later('4C'), later('4D'), shown])).toContain('La imagen de 4E se queda fuera de la Papelera: 4E todavía la muestra.');
   });
 });
