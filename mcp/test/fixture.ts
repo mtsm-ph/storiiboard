@@ -69,6 +69,8 @@ export const IDS = {
   phoneSuggestion: '10000000-0000-4000-8000-00000000001b',
   photo: '10000000-0000-4000-8000-00000000001c',
   wallS: '10000000-0000-4000-8000-00000000001d',
+  /** Sound's department record, written only when a test asks for its flag. */
+  soundDepartment: '10000000-0000-4000-8000-00000000001e',
 } as const;
 
 let key = 0;
@@ -80,7 +82,7 @@ const nextKey = () => {
 const make = (id: string, type: RecordType, parentId: string, props: Props): Change => ({ kind: 'create', record: { id, type, parentId, sortKey: nextKey(), props } });
 
 /** Writes "Harbor Lights" at `path` as the app would (createProject, then ops), and closes it. */
-export async function writeHarborLights(path: string, options: { contacts?: boolean } = {}): Promise<void> {
+export async function writeHarborLights(path: string, options: { contacts?: boolean; soundMarkedNo?: boolean } = {}): Promise<void> {
   const project = await createProject(path, { driver: nodeDriver, backups: false });
   const p = project.projectId;
   const c = CONTACTS;
@@ -161,6 +163,8 @@ export async function writeHarborLights(path: string, options: { contacts?: bool
     make(IDS.panel, 'gear_item', p, { name: 'SkyPanel S60', department: 'grip-electric', watts: 450, source: 'rental', owner: 'Bayport Lighting', day_rate: 85 }),
     make(IDS.oldDolly, 'gear_item', p, { name: 'Doorway dolly', department: 'grip-electric' }),
     make(IDS.boom, 'gear_item', p, { name: 'Boom kit Sennheiser', department: 'sound' }),
+    // Sound's "the assistant may not read this department's files" (Kevin, Dec 6), only when a test asks for it.
+    ...(options.soundMarkedNo === true ? [make(IDS.soundDepartment, 'department', p, { department: 'sound', assistant_may_read: false })] : []),
     make(IDS.room, 'plan', p, { kind: 'room', name: 'Ticket office', location_id: IDS.pier, ceiling_height_m: 2.7 }),
     make(IDS.scene12, 'scene', p, { number: '12', name: 'Ticket office at dawn', int_ext: 'INT', day_night: 'DAWN', location_id: IDS.pier, character_ids: [IDS.mara], page_eighths: 11, room_id: IDS.room }),
     make(IDS.scene13, 'scene', p, { number: '13', name: 'Deck at night', int_ext: 'EXT', day_night: 'NIGHT', location_id: IDS.pier }),

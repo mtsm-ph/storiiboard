@@ -363,19 +363,20 @@ decided before an assistant can read it.
   read this department's files" in the department's own view), and so is a person's permission
   (`assistant_all_departments: true`, "May let the assistant read every department", beside Full view in Cast and
   crew); docs/SBD_FORMAT.md has both.
+  - **Built: stored and read.** The server reads the flags from the file it opened and passes them to every tool
+    (`toolContext` in mcp/src/server.ts, through `departmentFlagsOf` in assistantView.ts): `hidden` = every live
+    department record marked no.
   - **Who is asking.** The server opens the file read-only, and who is at the assistant (This is me) is this
-    computer's setting, not the file's, so it can't tell. A reader that can't tell builds the flags with `hidden` =
-    every department marked no and `exempt` empty (`departmentFlagsOf` in assistantView.ts): when it can't tell who
-    is asking, flagged files stay unread. A person's permission is kept for a reader that can tell (the in-app chat,
-    later); the server never reads it.
-  - **Files and folders only.** No record is a department's file or folder yet: they come with departments by file,
-    a later plan. So the hook stays empty, and nothing is hidden today, whatever a department's flag says.
-  - **Held (Dec 7):** the view's hiding today is broader than files and folders (`DepartmentAccess`: a hidden
-    department's material, a record carrying that `department` and everything under it, is left out of every tool,
-    and so is a suggestion whose target is hidden or whose data names the department), and existing tests assert
-    that broader hiding (assistantView.test.ts and mcp/test/tools.test.ts, "a department marked no"). Until the
-    narrowing to files and folders is decided, the server passes no flags at all, so a department's flag changes no
-    answer, which is what files-and-folders-only gives today too.
+    computer's setting, not the file's, so it can't tell. So `exempt` is empty: when it can't tell who is asking,
+    flagged files stay unread. A person's permission is kept for a reader that can tell (the in-app chat, later); the
+    server never reads it.
+  - **Files and folders only** (Kevin, Dec 6). A department marked no hides only its files and folders, what sits
+    under them, and a suggestion whose target is one of them. One function says which records those are
+    (`departmentFileOf` in assistantView.ts). A gear item, a frame, a note or a call sheet that carries a department,
+    and a suggestion that names one, are given whatever the flag.
+  - **Nothing to hide yet.** No record is a department's file or folder: they come with departments by file, a later
+    plan, which adds their record types to `departmentFileOf`. Until then it names none, so a department's flag
+    changes no answer (mcp/test/server.test.ts proves the flag is read and every answer is the same).
 - **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
   AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
   with History. The server reads it from the file it opened (read-only, as everything). On, the view gives the props
@@ -756,9 +757,9 @@ joiners alone is an empty line; and lines are the same (on the list or twice in 
 - With the room review: `suggest_room` (plan items join the assistant's scope row then).
 - With departments by file: `get_room_reference`, `list_files`, `read_file` and `suggest_file_organization`, each
   obeying a file's flag (Read, Details only, Never), and a department's own flag (`assistant_may_read`, stored since
-  Dec 6): files and folders are the records it hides, and the server then passes `departmentFlagsOf` (hidden = the
-  departments marked no, exempt empty, since it can't tell who is asking). Until then the hook stays empty: no record
-  is a department's file, so nothing is hidden, and the server passes no flags (see "Department flags" above for why).
+  Dec 6, and already passed to every tool, exempt empty since the server can't tell who is asking): their record types
+  join `departmentFileOf`, and from then a department marked no hides them. Until then nothing is a department's file,
+  so nothing is hidden (see "Department flags" above).
 - The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
   and the director's exemption; the MCP server never can.
 - 7.10: local HTTP. Phase 8: the Claude Desktop bundle.

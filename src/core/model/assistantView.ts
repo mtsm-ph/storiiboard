@@ -20,11 +20,11 @@ import { isRecordType, type JsonValue, type Props, type RecordType, type SbdReco
 // - Trashed records only when the caller asks (`includeTrashed`), as every MCP read (CLAUDE.md).
 // - A department's "no" (Kevin, Nov 21: each department says whether the assistant may read its files; what's marked
 //   no, the assistant can't touch, except for the director and people given permission): `DepartmentAccess`. The flag
-//   is stored (`assistant_may_read: false` on a `department` record, Kevin, Dec 6) and `departmentFlagsOf` reads it, but
-//   no record is a department's file yet (files come with departments by file), and what a hidden department hides
-//   here is still today's broader rule (a record carrying that `department`, and everything under it, and a suggestion
-//   naming it), which Kevin's Dec 6 words narrow to files and folders. Until that narrowing lands, the server passes no
-//   flags (docs/MCP.md, "Department flags").
+//   is stored (`assistant_may_read: false` on a `department` record, Kevin, Dec 6), `departmentFlagsOf` reads it and
+//   the server passes it to every tool. A hidden department hides its files and folders only (Kevin, Dec 6: "files and
+//   folders only"), what sits under them, and a suggestion whose target is one (`departmentFileOf`). No record is a
+//   department's file or folder yet (they come with departments by file), so nothing is hidden today: a gear item, a
+//   frame or a suggestion that carries or names a department is given as before (docs/MCP.md, "Department flags").
 //
 // Two readings come out. `given` holds the visible records with only the props given: what tools return fields from.
 // `scoped` holds the same visible records with all their props: only for the app's own readers that work a value out
@@ -404,22 +404,31 @@ export function contactDetailsAllowed(records: Records): boolean {
 }
 
 /**
- * A department's "no" (Kevin, Nov 21). Empty today: nothing stores the flag yet.
- *
- * Kevin's question, asked by the main session and not answered yet: whether a frame's per-department statuses
- * (`department_status`), a call sheet's department calls (`department_calls`) and a plan's layers count as "a
- * department's files". Until he says, they are given as before, and only a record carrying a hidden `department`
- * (and what sits under it) is hidden.
+ * A department's "no" (Kevin, Nov 21). What it covers (Kevin, Dec 6): "files and folders only", the records
+ * `departmentFileOf` names. A frame's per-department statuses (`department_status`), a call sheet's department calls
+ * (`department_calls`), a plan's layers, a gear item's `department` aren't files: they are given whatever the flag.
  */
 export interface DepartmentAccess {
-  /** Departments whose material the assistant may not read. */
+  /** Departments whose files and folders the assistant may not read. */
   readonly hidden: ReadonlySet<Department>;
   /**
    * The departments whose "no" doesn't hold for this reader: every department for the director, and each department
    * that gave this person permission.
    */
   readonly exempt: ReadonlySet<Department>;
+  /**
+   * Which department's file or folder a record is: `departmentFileOf` when not given. Only tests give another, standing
+   * in for the record types departments by file will add.
+   */
+  readonly fileOf?: (record: SbdRecord) => string | null;
 }
+
+/**
+ * The department whose file or folder a record is, or null: the one test of "a department's files and folders" (Kevin,
+ * Dec 6). No record type is one yet: files and folders come with the departments-by-file plan, which adds their record
+ * types here. Until then every record is null, so a department marked no hides nothing.
+ */
+export const departmentFileOf: (record: SbdRecord) => string | null = () => null;
 
 export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt: new Set() };
 
@@ -427,8 +436,8 @@ export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt
  * The department flags as a reader that can't tell who is asking builds them (Kevin, Dec 6): `hidden` is every
  * department whose live `department` record says `assistant_may_read: false`, and `exempt` is empty, so flagged files
  * stay unread. The MCP server is such a reader: it opens the file read-only, and who is at the assistant (This is me)
- * is this computer's setting, not the file's, so a person's `assistant_all_departments` can't count there. Not passed
- * to the server yet: what a hidden department hides is still the broader rule above, not files and folders only.
+ * is this computer's setting, not the file's, so a person's `assistant_all_departments` can't count there. The server
+ * passes them to every tool; they hide nothing until a record is a department's file (`departmentFileOf`).
  */
 export function departmentFlagsOf(records: Records): DepartmentAccess {
   const hidden = new Set<Department>();
@@ -445,30 +454,21 @@ function hiddenFor(access: DepartmentAccess): ReadonlySet<string> {
   return new Set([...access.hidden].filter((department) => !access.exempt.has(department)));
 }
 
-/** The department whose material a record is, by its own `department` (a gear item, a department's board), or null. */
-function ownDepartment(record: SbdRecord): string | null {
-  const department = record.props.department;
-  return typeof department === 'string' ? department : null;
+/** The departments still hidden from this reader, and how a record is told to be one's file or folder. */
+interface HiddenFiles {
+  readonly hidden: ReadonlySet<string>;
+  readonly fileOf: (record: SbdRecord) => string | null;
 }
 
-/** Whether a record is, or sits under, the material of a department the assistant may not read. */
-function hiddenByDepartment(records: Records, record: SbdRecord, hidden: ReadonlySet<string>): boolean {
+/** Whether a record is, or sits under, a file or folder of a department the assistant may not read. */
+function hiddenByDepartment(records: Records, record: SbdRecord, { hidden, fileOf }: HiddenFiles): boolean {
   if (hidden.size === 0) return false;
   let at: SbdRecord | undefined = record;
   for (let depth = 0; at && depth < 64; depth += 1) {
-    const department = ownDepartment(at);
+    const department = fileOf(at);
     if (department !== null && hidden.has(department)) return true;
     at = at.parentId ? records[at.parentId] : undefined;
   }
-  return false;
-}
-
-/** Whether a value names a hidden department anywhere in it: as a value (`department`, `departments`) or a key. */
-function namesDepartment(value: JsonValue | undefined, hidden: ReadonlySet<string>, depth = 0): boolean {
-  if (depth > 16 || value === undefined || value === null) return false;
-  if (typeof value === 'string') return hidden.has(value);
-  if (Array.isArray(value)) return value.some((inner) => namesDepartment(inner, hidden, depth + 1));
-  if (typeof value === 'object') return Object.entries(value).some(([key, inner]) => hidden.has(key) || namesDepartment(inner, hidden, depth + 1));
   return false;
 }
 
@@ -876,7 +876,7 @@ export interface AssistantViewOptions {
 export function assistantView(records: Records, options: AssistantViewOptions = {}): AssistantView {
   const { includeTrashed = false, departments = NO_DEPARTMENT_FLAGS } = options;
   const contacts = contactDetailsAllowed(records);
-  const hidden = hiddenFor(departments);
+  const hidden: HiddenFiles = { hidden: hiddenFor(departments), fileOf: departments.fileOf ?? departmentFileOf };
   const scoped: Record<string, SbdRecord> = {};
   const given: Record<string, SbdRecord> = {};
   for (const record of Object.values(records)) {
@@ -894,13 +894,15 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
   return { given, scoped, contacts };
 }
 
-/** A suggestion about a hidden department's material: its target is hidden, or its data names the department. */
-function hiddenSuggestion(records: Records, record: SbdRecord, hidden: ReadonlySet<string>): boolean {
-  if (hidden.size === 0) return false;
+/**
+ * A suggestion about a hidden department's file or folder: its target is one, or sits under one. A suggestion that only
+ * names a department in its data is given (Kevin, Dec 6: files and folders only).
+ */
+function hiddenSuggestion(records: Records, record: SbdRecord, hidden: HiddenFiles): boolean {
+  if (hidden.hidden.size === 0) return false;
   const targetId = record.props.target_id;
   const target = typeof targetId === 'string' ? records[targetId] : undefined;
-  if (target && hiddenByDepartment(records, target, hidden)) return true;
-  return namesDepartment(record.props.data, hidden);
+  return target !== undefined && hiddenByDepartment(records, target, hidden);
 }
 
 // ---- The server's last check -------------------------------------------------------------------------------------

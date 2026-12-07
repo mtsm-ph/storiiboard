@@ -7,8 +7,10 @@ import {
   CONTACT_SWITCH_GIVES,
   contactDetailsAllowed,
   contactGuard,
+  departmentFileOf,
   departmentFlagsOf,
   digitsOf,
+  type DepartmentAccess,
   givenProps,
   MEDIA_KIND_GIVEN,
   suggestionFieldsLeftOut,
@@ -625,15 +627,33 @@ describe('the assistant view', () => {
     expect(withoutStoredContacts(guard, 'Pier pier@example.com', { name: true })).toBe(`Pier ${TAKEN_OUT}`);
   });
 
-  it('hides a department’s material unless the reader is exempt from that department', () => {
+  // Changed Dec 6 (Kevin: "files and folders only"): a department marked no hides only its files and folders, and none
+  // exist yet, so the gear item carrying the department and the suggestions on it or naming it are all given now.
+  it('hides only a department’s files and folders, unless the reader is exempt from that department', () => {
     const gear = record('gear_item', { name: 'Boom kit', department: 'sound' });
     const onGear = { ...record('suggestion', { target_id: gear.id, target_type: 'gear_item', data: { props: { quantity: 2 } } }), id: 'suggestion-on-gear' };
     const naming = { ...record('suggestion', { target_id: 'x', target_type: 'gear_item', data: { props: { department: 'sound' } } }), id: 'suggestion-naming' };
     const records = { [gear.id]: gear, [onGear.id]: onGear, [naming.id]: naming };
-    const seen = (exempt: ReadonlySet<'sound' | 'camera'>) => Object.keys(assistantView(records, { departments: { hidden: new Set(['sound']), exempt } }).given).sort();
-    expect(seen(new Set())).toEqual([]);
-    expect(seen(new Set(['camera']))).toEqual([]);
-    expect(seen(new Set(['sound']))).toEqual([gear.id, naming.id, onGear.id].sort());
+    const all = [gear.id, naming.id, onGear.id].sort();
+    const seen = (exempt: ReadonlySet<'sound' | 'camera'>, fileOf?: DepartmentAccess['fileOf']) =>
+      Object.keys(assistantView(records, { departments: { hidden: new Set(['sound']), exempt, ...(fileOf ? { fileOf } : {}) } }).given).sort();
+    // Today: no record is a department's file, so nothing is hidden.
+    expect(departmentFileOf(gear)).toBeNull();
+    expect(seen(new Set())).toEqual(all);
+    expect(seen(new Set(['camera']))).toEqual(all);
+    expect(seen(new Set(['sound']))).toEqual(all);
+    // With a record standing in for a department's folder (departments by file): it, what sits under it and a
+    // suggestion on it are hidden unless the reader is exempt from that department; a suggestion only naming it isn't.
+    const folder = { ...record('board', { name: 'Sound folder' }), id: 'folder' };
+    const inFolder = { ...record('board_item', { kind: 'text', text: 'Boom notes' }), id: 'in-folder', parentId: folder.id };
+    const onFolder = { ...record('suggestion', { target_id: folder.id, target_type: 'board', data: { props: { name: 'Renamed' } } }), id: 'suggestion-on-folder' };
+    const withFolder = { ...records, folder, [inFolder.id]: inFolder, [onFolder.id]: onFolder };
+    const fileOf = (r: SbdRecord) => (r.id === folder.id ? 'sound' : null);
+    const seenWith = (exempt: ReadonlySet<'sound' | 'camera'>) =>
+      Object.keys(assistantView(withFolder, { departments: { hidden: new Set(['sound']), exempt, fileOf } }).given).sort();
+    expect(seenWith(new Set())).toEqual(all);
+    expect(seenWith(new Set(['camera']))).toEqual(all);
+    expect(seenWith(new Set(['sound']))).toEqual([...all, folder.id, inFolder.id, onFolder.id].sort());
   });
 });
 

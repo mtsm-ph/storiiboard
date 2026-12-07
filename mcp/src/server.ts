@@ -3,13 +3,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { withoutContacts } from '../../src/core/model/assistantView';
+import { departmentFlagsOf, withoutContacts } from '../../src/core/model/assistantView';
 import { ASSISTANT_TOOLS, type AssistantToolName } from '../../src/core/model/assistantTools';
 import { clientName } from './changeFile';
 import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
-import { readProject } from './project';
+import { readProject, type ProjectData } from './project';
 import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
 import { MAX_SCRIPT_CHARS, readScript, SCRIPT_GUARDED_WHOLE } from './script';
@@ -94,10 +94,19 @@ type Answer = { content: { type: 'text'; text: string }[]; isError?: boolean };
 // A refusal's words go through the free-text rule (round 3): they can repeat what the assistant asked for.
 const refused = (text: string): Answer => ({ content: [{ type: 'text', text: withoutContacts(text) }], isError: true });
 
+/**
+ * What every tool is given: the project as read, who called, and the department flags (Kevin, Dec 6) from the file. The
+ * server opens the file read-only and can't tell which person is at the assistant (This is me is this computer's
+ * setting, not the file's), so no one is exempt: a department's flagged files and folders stay unread.
+ */
+export function toolContext(data: ProjectData, client: string): ToolContext {
+  return { data, client, departments: departmentFlagsOf(data.records) };
+}
+
 async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
     const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
-    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }), reads?.guardedWhole)) }] };
+    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run(toolContext(data, client)), reads?.guardedWhole)) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
     // Anything else is said plainly, never with its own message (it could name a path or a value).

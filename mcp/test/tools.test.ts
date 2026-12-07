@@ -219,42 +219,62 @@ describe('suggestions as the assistant reads them', () => {
   });
 });
 
-describe('a department marked no (Kevin, Nov 21)', () => {
+// Changed Dec 6 (Kevin: "files and folders only"): a department marked no hides only its files and folders. None exist
+// yet (departments by file), so each test first shows that nothing is hidden today, then stands a record in for a
+// department's file or folder (`fileOf`) to show what will be.
+describe('a department marked no (Kevin, Nov 21; files and folders only, Dec 6)', () => {
   const none = new Set<never>();
+  /** The boom kit standing in for a sound file. */
+  const boomIsSoundFile = (record: SbdRecord) => (record.id === IDS.boom ? 'sound' : null);
 
-  it('hides its material from every tool, unless the reader is exempt from that department', () => {
+  it('hides only its files from every tool, unless the reader is exempt from that department', () => {
     expect(everyAnswer({ data })).toContain('Boom kit Sennheiser');
-    const hidden = everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: none } });
+    // Today: the boom kit carries the department but is no file of it, so it is given.
+    const today = everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: none } });
+    expect(today).toContain('Boom kit Sennheiser');
+    expect(today).toContain(IDS.boom);
+    const hidden = everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: none, fileOf: boomIsSoundFile } });
     expect(hidden).not.toContain('Boom kit Sennheiser');
     expect(hidden).not.toContain(IDS.boom);
     // Another department's material is still there.
     expect(hidden).toContain('SkyPanel S60');
     // Exempt from another department only: still hidden.
-    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['camera']) } })).not.toContain('Boom kit Sennheiser');
+    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['camera']), fileOf: boomIsSoundFile } })).not.toContain('Boom kit Sennheiser');
     // Given permission by sound, or the director (exempt from every department), still reads it.
-    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['sound']) } })).toContain('Boom kit Sennheiser');
-    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(DEPARTMENTS) } })).toContain('Boom kit Sennheiser');
+    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['sound']), fileOf: boomIsSoundFile } })).toContain('Boom kit Sennheiser');
+    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(DEPARTMENTS), fileOf: boomIsSoundFile } })).toContain('Boom kit Sennheiser');
   });
 
-  it('hides what sits under its material too, wherever a tool would show it', () => {
-    const hidden = everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: none } });
-    // The panel is grip and electric's: gone from the gear list, the day's gear and the plan's light.
-    expect(hidden).not.toContain('SkyPanel S60');
-    expect(hidden).not.toContain(IDS.panel);
+  it('hides what sits under its files and folders too, wherever a tool would show it', () => {
+    // Today: grip and electric's panel is given in the gear list, the day's gear and the plan's light.
+    const today = everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: none } });
+    expect(today).toContain('SkyPanel S60');
+    expect(today).toContain(IDS.panel);
+    expect(today).toContain(IDS.light);
+    // The setup's plan standing in for grip and electric's folder: the light and the camera under it are gone from the
+    // plan; the room's window, in no folder, stays.
+    const fileOf = (record: SbdRecord) => (record.id === IDS.setupPlan ? 'grip-electric' : null);
+    const hidden = everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: none, fileOf } });
+    expect(hidden).not.toContain(IDS.light);
+    expect(hidden).not.toContain(IDS.camera);
+    expect(hidden).toContain(IDS.window);
+    expect(everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: new Set(['grip-electric']), fileOf } })).toContain(IDS.light);
   });
 
-  it('hides a suggestion whose target is hidden, or whose data names the department', () => {
+  it('hides a suggestion whose target is its file, never one that only names the department', () => {
     const onBoom = suggestion('30000000-0000-4000-8000-000000000003', { target_id: IDS.boom, target_type: 'gear_item', data: { props: { quantity: 2 } } });
     const toSound = suggestion('30000000-0000-4000-8000-000000000004', { target_id: IDS.panel, target_type: 'gear_item', data: { props: { department: 'sound' } } });
     const odd = changed(onBoom, toSound);
     const ids = (departments: ToolContext['departments']) =>
       (listSuggestions({ data: odd, ...(departments ? { departments } : {}) }, { status: 'all' }) as { suggestions: { id: string }[] }).suggestions.map((s) => s.id);
     expect(ids(undefined)).toEqual(expect.arrayContaining([onBoom.id, toSound.id]));
-    const hidden = ids({ hidden: new Set(['sound']), exempt: none });
+    // Today: both given.
+    expect(ids({ hidden: new Set(['sound']), exempt: none })).toEqual(expect.arrayContaining([onBoom.id, toSound.id, IDS.lensSuggestion]));
+    const hidden = ids({ hidden: new Set(['sound']), exempt: none, fileOf: boomIsSoundFile });
     expect(hidden).not.toContain(onBoom.id);
-    expect(hidden).not.toContain(toSound.id);
+    expect(hidden).toContain(toSound.id);
     expect(hidden).toContain(IDS.lensSuggestion);
-    expect(ids({ hidden: new Set(['sound']), exempt: new Set(['sound']) })).toEqual(expect.arrayContaining([onBoom.id, toSound.id]));
+    expect(ids({ hidden: new Set(['sound']), exempt: new Set(['sound']), fileOf: boomIsSoundFile })).toEqual(expect.arrayContaining([onBoom.id, toSound.id]));
   });
 });
 

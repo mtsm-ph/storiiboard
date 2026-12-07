@@ -62,7 +62,10 @@ export class ToolError extends Error {
 
 export interface ToolContext {
   data: ProjectData;
-  /** Department flags (Kevin, Nov 21): empty until departments by file store them. */
+  /**
+   * Department flags (Kevin, Nov 21 and Dec 6): the server passes `departmentFlagsOf` the file (server.ts, `toolContext`).
+   * They hide a department's files and folders only, so nothing until departments by file add them.
+   */
   departments?: DepartmentAccess;
   /** The assistant's app by its own name from the MCP initialize request, cleaned (7.6): who a change file is from. */
   client?: string;
