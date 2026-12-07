@@ -1,7 +1,28 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutStoredContacts } from './assistantView';
+import {
+  ASSISTANT_PROPS,
+  assistantView,
+  CONTACT_SWITCH_GIVES,
+  contactDetailsAllowed,
+  contactGuard,
+  departmentFileOf,
+  departmentFlagsOf,
+  digitsOf,
+  type DepartmentAccess,
+  givenProps,
+  LEFT_OUT_WITH_CONTACTS_ON,
+  MEDIA_KIND_GIVEN,
+  openedContactValues,
+  suggestionFieldsLeftOut,
+  TAKEN_OUT,
+  withoutContacts,
+  withoutStoredContacts,
+} from './assistantView';
+import { en } from '../i18n/locales/en';
+import { es } from '../i18n/locales/es';
+import { assistantMayRead } from './departmentSettings';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an assistant may read (7.5): every prop of every record type, given or left out, listed here in full, so a change
@@ -15,7 +36,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'title name notes state stage logline format runtime deliverables aspect_ratio shot_letters_allow_io',
       'setup_minutes hmu_minutes currency company',
     ],
-    leftOut: ['client:contact theme:look watermark:look'],
+    leftOut: ['client:contact theme:look watermark:look', 'assistant_contact_details:access'],
   },
   scene: {
     given: [
@@ -64,9 +85,10 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
   },
   person: {
     given: ['name role departments title full_view'],
-    leftOut: ['phone:contact email:contact contact_on_sheet:contact notes:contact custom:contact'],
+    leftOut: ['phone:contact email:contact contact_on_sheet:contact notes:contact custom:contact', 'assistant_all_departments:access'],
   },
-  department: { given: [], leftOut: ['name:not_read'] },
+  // Dec 6: a department's record holds its id and its flag.
+  department: { given: [], leftOut: ['name:not_read', 'department:not_read assistant_may_read:access'] },
   gear_item: {
     given: [
       'name department quantity source owner day_rate notes kind sensor_width_mm sensor_height_mm sensor_mode',
@@ -711,14 +733,361 @@ describe('the assistant view', () => {
     expect(withoutStoredContacts(guard, 'Pier pier@example.com', { name: true })).toBe(`Pier ${TAKEN_OUT}`);
   });
 
-  it('hides a department’s material unless the reader is exempt from that department', () => {
+  // Changed Dec 6 (Kevin: "files and folders only"): a department marked no hides only its files and folders, and none
+  // exist yet, so the gear item carrying the department and the suggestions on it or naming it are all given now.
+  it('hides only a department’s files and folders, unless the reader is exempt from that department', () => {
     const gear = record('gear_item', { name: 'Boom kit', department: 'sound' });
     const onGear = { ...record('suggestion', { target_id: gear.id, target_type: 'gear_item', data: { props: { quantity: 2 } } }), id: 'suggestion-on-gear' };
     const naming = { ...record('suggestion', { target_id: 'x', target_type: 'gear_item', data: { props: { department: 'sound' } } }), id: 'suggestion-naming' };
     const records = { [gear.id]: gear, [onGear.id]: onGear, [naming.id]: naming };
-    const seen = (exempt: ReadonlySet<'sound' | 'camera'>) => Object.keys(assistantView(records, { departments: { hidden: new Set(['sound']), exempt } }).given).sort();
-    expect(seen(new Set())).toEqual([]);
-    expect(seen(new Set(['camera']))).toEqual([]);
-    expect(seen(new Set(['sound']))).toEqual([gear.id, naming.id, onGear.id].sort());
+    const all = [gear.id, naming.id, onGear.id].sort();
+    const seen = (exempt: ReadonlySet<'sound' | 'camera'>, fileOf?: DepartmentAccess['fileOf']) =>
+      Object.keys(assistantView(records, { departments: { hidden: new Set(['sound']), exempt, ...(fileOf ? { fileOf } : {}) } }).given).sort();
+    // Today: no record is a department's file, so nothing is hidden.
+    expect(departmentFileOf(gear)).toBeNull();
+    expect(seen(new Set())).toEqual(all);
+    expect(seen(new Set(['camera']))).toEqual(all);
+    expect(seen(new Set(['sound']))).toEqual(all);
+    // With a record standing in for a department's folder (departments by file): it, what sits under it and a
+    // suggestion on it are hidden unless the reader is exempt from that department; a suggestion only naming it isn't.
+    const folder = { ...record('board', { name: 'Sound folder' }), id: 'folder' };
+    const inFolder = { ...record('board_item', { kind: 'text', text: 'Boom notes' }), id: 'in-folder', parentId: folder.id };
+    const onFolder = { ...record('suggestion', { target_id: folder.id, target_type: 'board', data: { props: { name: 'Renamed' } } }), id: 'suggestion-on-folder' };
+    const withFolder = { ...records, folder, [inFolder.id]: inFolder, [onFolder.id]: onFolder };
+    const fileOf = (r: SbdRecord) => (r.id === folder.id ? 'sound' : null);
+    const seenWith = (exempt: ReadonlySet<'sound' | 'camera'>) =>
+      Object.keys(assistantView(withFolder, { departments: { hidden: new Set(['sound']), exempt, fileOf } }).given).sort();
+    expect(seenWith(new Set())).toEqual(all);
+    expect(seenWith(new Set(['camera']))).toEqual(all);
+    expect(seenWith(new Set(['sound']))).toEqual([...all, folder.id, inFolder.id, onFolder.id].sort());
+  });
+});
+
+describe('the project’s contact switch (Kevin, Dec 6; decision 14)', () => {
+  /** A made-up value for each prop the switch opens. */
+  const SAMPLE: Readonly<Record<string, Props[string]>> = {
+    client: { name: 'Bayport Tourism', phone: '+1 555 0142', email: 'sam@bayport.example' },
+    company: { name: 'Harbor Pictures', address: '88 Wharf Street, Bayport', phone: '+1 555 0199' },
+    address: '1200 Ocean Avenue, Bayport',
+    contact_name: 'Dana Pierce',
+    contact_phone: '555-0107',
+    contact_email: 'dana@pier.example',
+    parking: 'Lot C behind the shed, 1200 Ocean Avenue',
+    latitude: 40.867712,
+    longitude: -73.921234,
+    hospital_address: '5 Harbor Road, Bayport',
+    hospital_phone: '+1 555 0111',
+    hospital_latitude: 40.8701,
+    hospital_longitude: -73.9101,
+    phone: '+1 555 0123',
+    email: 'robin.vale@example.com',
+  };
+  const opened = Object.entries(CONTACT_SWITCH_GIVES).flatMap(([type, props]) => Object.keys(props).map((prop) => [type as RecordType, prop] as const));
+
+  it('opens exactly decision 14’s contact details, each left out by the table as a contact or a place', () => {
+    expect(opened.map(([type, prop]) => `${type}.${prop}`).sort()).toEqual(
+      [
+        'project.client',
+        'project.company',
+        'location.address',
+        'location.contact_name',
+        'location.contact_phone',
+        'location.contact_email',
+        'location.parking',
+        'location.latitude',
+        'location.longitude',
+        'location.hospital_address',
+        'location.hospital_phone',
+        'location.hospital_latitude',
+        'location.hospital_longitude',
+        'person.phone',
+        'person.email',
+      ].sort(),
+    );
+    for (const [type, prop] of opened) {
+      const rule = ASSISTANT_PROPS[type];
+      // The company's name alone is given anyway; with the switch, the whole of it.
+      if (type === 'project' && prop === 'company') expect(rule.given.company).toEqual({ keys: ['name'] });
+      else expect(['contact', 'place'], `${type}.${prop}`).toContain(rule.leftOut[prop]);
+    }
+  });
+
+  it('gives each of them only with the switch on, as stored', () => {
+    for (const [type, prop] of opened) {
+      const value = SAMPLE[prop];
+      expect(value, prop).toBeDefined();
+      if (value === undefined) continue;
+      const off = givenProps(type, { [prop]: value });
+      if (prop === 'company') expect(off.company, prop).toEqual({ name: 'Harbor Pictures' });
+      else expect(Object.hasOwn(off, prop), `${type}.${prop} off`).toBe(false);
+      expect(givenProps(type, { [prop]: value }, true)[prop], `${type}.${prop} on`).toEqual(value);
+    }
+  });
+
+  it('reads the switch from the project record: true only, absent or anything else is off', () => {
+    const project = (props: Props) => ({ p: { ...record('project', props), id: 'p' } });
+    expect(contactDetailsAllowed(project({ assistant_contact_details: true }))).toBe(true);
+    for (const value of [false, 'true', 1, null]) expect(contactDetailsAllowed(project({ assistant_contact_details: value })), String(value)).toBe(false);
+    expect(contactDetailsAllowed(project({}))).toBe(false);
+    // A project record that isn't the file's own (one under another record) doesn't count.
+    expect(contactDetailsAllowed({ p: { ...record('project', { assistant_contact_details: true }), id: 'p', parentId: 'x' } })).toBe(false);
+  });
+
+  it('gives a person’s and a location’s contacts through the view in both states, and keeps the rest left out', () => {
+    // Round 5 opens only the opened project's own people and locations: Robin and the pier sit under it.
+    const person = { ...record('person', { name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com', notes: 'Home 555 0161', custom: { Agent: 'Kim' }, contact_on_sheet: true }), id: 'robin', parentId: 'p' };
+    const location = {
+      ...record('location', { name: 'Pier 9', address: '1200 Ocean Avenue', notes: 'Gate: call 555 0107', custom: { Owner: 'Dana' }, map_name: 'Pier 9 Ferry Terminal', latitude: 40.867712 }),
+      id: 'pier',
+      parentId: 'p',
+    };
+    const shot = { ...record('shot', { number: '4A', action: 'Robin dials 555 0123', custom: { Drone: 'Mavic' } }), id: 'shot' };
+    const photo = { ...record('media', { kind: 'image', taken_at: '2026-10-02T07:41:09', gps_latitude: 40.8 }), id: 'photo' };
+    const sun = { ...record('plan_item', { kind: 'sun', own_latitude: 40.8, own_longitude: -73.9 }), id: 'sun' };
+    const suggestion = { ...record('suggestion', { target_type: 'shot', note: 'Call 555 0166', data: { props: { action: 'Ring 555 0177' } } }), id: 's' };
+    const records = (on: boolean | undefined) => {
+      const project = { ...record('project', on === undefined ? {} : { assistant_contact_details: on }), id: 'p' };
+      return { p: project, robin: person, pier: location, shot, photo, sun, s: suggestion };
+    };
+    for (const on of [undefined, false]) {
+      const view = assistantView(records(on));
+      expect(view.contacts).toBe(false);
+      expect(view.given.robin?.props).toEqual({ name: 'Robin Vale' });
+      expect(view.given.pier?.props).toEqual({ name: 'Pier 9', notes: `Gate: call ${TAKEN_OUT}` });
+      expect(view.given.shot?.props.action).toBe(`Robin dials ${TAKEN_OUT}`);
+    }
+    const view = assistantView(records(true));
+    expect(view.contacts).toBe(true);
+    // Given, as stored; free text as typed.
+    expect(view.given.robin?.props).toEqual({ name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com' });
+    // Round 4 (the session's decision, Dec 7): the switch opens the contact fields, never typed text, so the pier's
+    // notes are scrubbed with it on too. Two expectations changed in this test, both in round 4: this one (it was
+    // 'Gate: call 555 0107') and the frame's action below (it was 'Robin dials 555 0123').
+    expect(view.given.pier?.props).toEqual({ name: 'Pier 9', address: '1200 Ocean Avenue', notes: `Gate: call ${TAKEN_OUT}`, latitude: 40.867712 });
+    // round 4: typed text is always scrubbed
+    expect(view.given.shot?.props).toEqual({ number: '4A', action: `Robin dials ${TAKEN_OUT}` });
+    // Decision 14 names none of these: still left out with the switch on.
+    expect(view.given.photo?.props).toEqual({});
+    expect(view.given.sun?.props).toEqual({ kind: 'sun' });
+    // A suggestion is read as without the switch: it came from a change file.
+    expect(view.given.s?.props.note).toBe(`Call ${TAKEN_OUT}`);
+    expect(view.given.s?.props.data).toEqual({ props: { action: `Ring ${TAKEN_OUT}` } });
+  });
+});
+
+describe('department flags as the server would build them (Kevin, Dec 6)', () => {
+  it('hides every department marked no, from its live record, and exempts no one', () => {
+    const dept = (id: string, props: Props, trashedAt: string | null = null) => ({ ...record('department', props, trashedAt), id });
+    const records = {
+      a: dept('a', { department: 'sound', assistant_may_read: false }),
+      b: dept('b', { department: 'camera' }),
+      c: dept('c', { department: 'art', assistant_may_read: false }, '2026-11-22T10:00:00.000Z'),
+      d: dept('d', { department: 'a_later_department', assistant_may_read: false }),
+      e: dept('e', { department: 'hmu', assistant_may_read: 'no' }),
+      robin: { ...record('person', { name: 'Robin Vale', assistant_all_departments: true }), id: 'robin' },
+    };
+    const flags = departmentFlagsOf(records);
+    expect([...flags.hidden]).toEqual(['sound']);
+    // Who is asking can't be told from the file, so a person's switch never exempts anyone here.
+    expect(flags.exempt.size).toBe(0);
+    expect(departmentFlagsOf({}).hidden.size).toBe(0);
+  });
+
+  it('reads a department by the rule its own screen reads: the first live record under the project, by sort key (round 3)', () => {
+    const p = { ...record('project', {}), id: 'p' };
+    const dept = (id: string, sortKey: string, props: Props, parentId = 'p') => ({ ...record('department', { department: 'sound', ...props }), id, sortKey, parentId });
+    const saysYesFirst = { p, d1: dept('d1', 'a', {}), d2: dept('d2', 'b', { assistant_may_read: false }) };
+    expect(assistantMayRead(saysYesFirst, 'p', 'sound')).toBe(true);
+    expect(departmentFlagsOf(saysYesFirst, 'p').hidden.size).toBe(0);
+    expect(departmentFlagsOf(saysYesFirst).hidden.size).toBe(0);
+    const saysNoFirst = { p, d1: dept('d1', 'c', {}), d2: dept('d2', 'b', { assistant_may_read: false }) };
+    expect(assistantMayRead(saysNoFirst, 'p', 'sound')).toBe(false);
+    expect([...departmentFlagsOf(saysNoFirst, 'p').hidden]).toEqual(['sound']);
+    // A record under anything but the project says nothing, as on the department's screen.
+    const elsewhere = { p, d1: dept('d1', 'a', { assistant_may_read: false }, 'other') };
+    expect(assistantMayRead(elsewhere, 'p', 'sound')).toBe(true);
+    expect(departmentFlagsOf(elsewhere, 'p').hidden.size).toBe(0);
+  });
+});
+
+describe('the contact switch, round 3', () => {
+  const at = '2026-12-07T10:00:00.000Z';
+
+  it('is read from one project record: the one opened, else the file’s first root project, and only while it is live', () => {
+    const plain = { ...record('project', {}), id: 'a' };
+    const opened = { ...record('project', { assistant_contact_details: true }), id: 'b' };
+    expect(contactDetailsAllowed({ a: plain, b: opened })).toBe(false);
+    expect(contactDetailsAllowed({ b: opened, a: plain })).toBe(true);
+    expect(contactDetailsAllowed({ a: plain, b: opened }, 'b')).toBe(true);
+    expect(contactDetailsAllowed({ b: opened, a: plain }, 'a')).toBe(false);
+    expect(contactDetailsAllowed({ a: plain, b: opened }, 'nothing')).toBe(false);
+    expect(contactDetailsAllowed({ b: { ...opened, trashedAt: at, trashedBy: 'local' } }, 'b')).toBe(false);
+    // The view reads it the same way.
+    expect(assistantView({ a: plain, b: opened }).contacts).toBe(false);
+    expect(assistantView({ a: plain, b: opened }, { projectId: 'b' }).contacts).toBe(true);
+  });
+
+  it('gives the client’s and the company’s contact by key, never the rest of what they hold', () => {
+    const contact = { name: 'Bayport Tourism', company: 'Bayport', address: '2 Quay Road', phone: '+1 555 0142', email: 'desk@bayport.example', website: 'bayport.example' };
+    const more = { profile_id: 'profile-1', logo: 'media-1', brand_colors: ['#123456'], a_later_key: 'x' };
+    const given = givenProps('project', { client: { ...contact, ...more }, company: { ...contact, name: 'Harbor Pictures', ...more } }, true);
+    expect(given).toEqual({ client: contact, company: { ...contact, name: 'Harbor Pictures' } });
+  });
+
+  it('builds the last check from what the switch leaves out only, less what an opened prop also holds', () => {
+    const records = {
+      p: { ...record('project', { assistant_contact_details: true, client: { name: 'Bayport', phone: '+1 555 0142', notes: 'Night line 555 0155' } }), id: 'p' },
+      // Round 5 opens only the opened project's own people and locations: Robin and the pier sit under it.
+      robin: { ...record('person', { phone: '+1 555 0123', notes: 'Home 555 0161, pier 555 0107, robin.home@example.org', custom: { Cell: '555 0162' } }), id: 'robin', parentId: 'p' },
+      pier: { ...record('location', { contact_phone: '+1 555 0107', address: '1200 Ocean Avenue', latitude: 40.867712, custom: { Owner: '555 0177' } }), id: 'pier', parentId: 'p' },
+      photo: { ...record('media', { kind: 'image', gps_latitude: 40.8655512 }), id: 'photo' },
+    };
+    const off = contactGuard(records);
+    const on = contactGuard(records, { opened: true });
+    expect(off.phones).toEqual(expect.arrayContaining(['5550123', '5550107', '5550142', '5550161', '5550162', '5550177']));
+    // round 4: exact matches only: 555 0107 is not the opened +1 555 0107, so it stays in the guard
+    expect([...on.phones].sort()).toEqual(['5550107', '5550155', '5550161', '5550162', '5550177']);
+    expect(on.emails).toEqual(['robin.home@example.org']);
+    expect(on.texts).toEqual(['robin.home@example.org']);
+    expect(on.coordinates).toEqual([40.8655512]);
+    // As the server reads typed text with it on.
+    // round 4: exact matches only: 555 0107 is not the opened +1 555 0107, so it stays in the guard
+    expect(withoutStoredContacts(on, 'Ring 5550162, or 555 0107.')).toBe(`Ring ${TAKEN_OUT}, or ${TAKEN_OUT}.`);
+    expect(withoutStoredContacts(on, 'Meet at 1200 Ocean Avenue, 40.8677.')).toBe('Meet at 1200 Ocean Avenue, 40.8677.');
+    expect(withoutStoredContacts(on, 'Shot from 40.86555.')).toBe(`Shot from ${TAKEN_OUT}.`);
+  });
+
+  it('names what stays left out with it on, in one list the words follow', () => {
+    expect([...LEFT_OUT_WITH_CONTACTS_ON].sort()).toEqual(
+      [
+        'shot.custom',
+        'media.taken_at',
+        'media.taken_offset',
+        'media.gps_latitude',
+        'media.gps_longitude',
+        'location.custom',
+        'location.map_name',
+        'person.contact_on_sheet',
+        'person.notes',
+        'person.custom',
+        'plan_item.own_latitude',
+        'plan_item.own_longitude',
+      ].sort(),
+    );
+  });
+});
+
+describe('the contact switch, round 4: typed text is always scrubbed; the switch opens fields, not text', () => {
+  const at = (id: string, type: RecordType, props: Props, parentId: string | null = 'p'): SbdRecord => ({ ...record(type, props), id, parentId });
+
+  it('gives the opened props as stored and scrubs every other given text, in both states', () => {
+    const props = { name: 'Pier 9, ring 555 0107', notes: 'Call 555 0107', contact_phone: '+1 555 0107', contact_email: 'dana@pier.example', parking: 'Lot C, ring 555 0107' };
+    expect(givenProps('location', props, true)).toEqual({
+      name: `Pier 9, ring ${TAKEN_OUT}`,
+      notes: `Call ${TAKEN_OUT}`,
+      contact_phone: '+1 555 0107',
+      contact_email: 'dana@pier.example',
+      parking: 'Lot C, ring 555 0107',
+    });
+    expect(givenProps('location', props)).toEqual({ name: `Pier 9, ring ${TAKEN_OUT}`, notes: `Call ${TAKEN_OUT}` });
+  });
+
+  it('lets an opened phone through the last check only on an exact match, never by its last 7 digits', () => {
+    const records = {
+      p: at('p', 'project', { assistant_contact_details: true }, null),
+      robin: at('robin', 'person', { name: 'Robin Vale', custom: { 'UK line': '+44 20 7946 0161' } }),
+      pier: at('pier', 'location', { name: 'Pier 9', contact_phone: '+1 212 946 0161' }),
+      shot: at('shot', 'shot', { number: '4A', action: 'Ring +44 20 7946 0161 at wrap.' }),
+    };
+    const on = contactGuard(records, { opened: true, projectId: 'p' });
+    // Both end in 946 0161; only the location's is opened, and the UK number isn't it.
+    expect(on.phones).toContain('9460161');
+    expect(withoutStoredContacts(on, 'Ring 442079460161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+    // As the view gives the action with the switch on: scrubbed.
+    const view = assistantView(records, { projectId: 'p' });
+    expect(view.contacts).toBe(true);
+    expect(view.given.shot?.props.action).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+    expect(view.given.pier?.props.contact_phone).toBe('+1 212 946 0161');
+    // The same number stored exactly in a left-out field is opened, so not looked for.
+    const same = { ...records, robin: at('robin', 'person', { custom: { 'Pier line': '+1 212 946 0161' } }) };
+    expect(contactGuard(same, { opened: true, projectId: 'p' }).phones).not.toContain('9460161');
+  });
+
+  it('opens only the opened project’s client and company, of two root projects', () => {
+    const records = {
+      a: at('a', 'project', { assistant_contact_details: true, client: { name: 'Bayport', phone: '+1 555 0142', email: 'desk@bayport.example' } }, null),
+      b: at('b', 'project', { assistant_contact_details: true, client: { name: 'Quayside', phone: '+1 555 0143', email: 'desk@quayside.example' } }, null),
+    };
+    const forA = contactGuard(records, { opened: true, projectId: 'a' });
+    expect(forA.phones).toEqual(['5550143']);
+    expect(forA.emails).toEqual(['desk@quayside.example']);
+    const forB = contactGuard(records, { opened: true, projectId: 'b' });
+    expect(forB.phones).toEqual(['5550142']);
+    expect(forB.emails).toEqual(['desk@bayport.example']);
+    // The view gives only the opened project's client.
+    const view = assistantView(records, { projectId: 'a' });
+    expect(view.given.a?.props.client).toEqual({ name: 'Bayport', phone: '+1 555 0142', email: 'desk@bayport.example' });
+    expect(view.given.b?.props).not.toHaveProperty('client');
+  });
+
+  it('names every entry of LEFT_OUT_WITH_CONTACTS_ON in Settings’ words, in both languages', () => {
+    // A phrase per entry, as the words say it (two coordinates of one place share theirs).
+    const PHRASES: Record<string, { en: string; es: string }> = {
+      'person.notes': { en: 'people’s notes', es: 'las notas de las personas' },
+      'person.custom': { en: 'people’s own fields', es: 'los campos propios de las personas' },
+      'person.contact_on_sheet': { en: 'whether a person’s contact prints on call sheets', es: 'si el contacto de una persona se imprime en las hojas de llamado' },
+      'location.custom': { en: 'a location’s own fields', es: 'los campos propios de una locación' },
+      'shot.custom': { en: 'a frame’s own fields', es: 'los campos propios de un cuadro' },
+      'location.map_name': { en: 'the map’s name of a place', es: 'el nombre de un lugar en el mapa' },
+      'media.taken_at': { en: 'a scout photo’s date and time', es: 'la fecha y hora de una foto de scouting' },
+      'media.taken_offset': { en: 'a scout photo’s time offset', es: 'la diferencia horaria de una foto de scouting' },
+      'media.gps_latitude': { en: 'a scout photo’s GPS place', es: 'el lugar GPS de una foto de scouting' },
+      'media.gps_longitude': { en: 'a scout photo’s GPS place', es: 'el lugar GPS de una foto de scouting' },
+      'plan_item.own_latitude': { en: 'a sun path’s own coordinates', es: 'las coordenadas propias de un recorrido del sol' },
+      'plan_item.own_longitude': { en: 'a sun path’s own coordinates', es: 'las coordenadas propias de un recorrido del sol' },
+    };
+    expect(Object.keys(PHRASES).sort()).toEqual([...LEFT_OUT_WITH_CONTACTS_ON].sort());
+    for (const entry of LEFT_OUT_WITH_CONTACTS_ON) {
+      const phrase = PHRASES[entry];
+      expect(phrase, entry).toBeDefined();
+      if (!phrase) continue;
+      expect(en['assistant.privacyOn'], entry).toContain(phrase.en);
+      expect(es['assistant.privacyOn'], entry).toContain(phrase.es);
+    }
+    // And that typed text is always scrubbed.
+    expect(en['assistant.privacyOn']).toContain('Text people type is always sent with phone numbers, emails, coordinates and map links taken out');
+    expect(es['assistant.privacyOn']).toContain('El texto que escribe la gente se envía siempre sin los teléfonos, correos, coordenadas y enlaces de mapas');
+  });
+});
+
+describe('the contact switch, round 5: the opened project’s own people and locations; only what the tools give', () => {
+  const at = (id: string, type: RecordType, props: Props, parentId: string | null): SbdRecord => ({ ...record(type, props), id, parentId });
+
+  it('never opens a person under another root project: their phone typed in the opened project is taken out', () => {
+    const records = {
+      a: at('a', 'project', { assistant_contact_details: true }, null),
+      b: at('b', 'project', {}, null),
+      sam: at('sam', 'person', { name: 'Sam Reyes', phone: '+1 555 0188' }, 'b'),
+      shot: at('shot', 'shot', { number: '1A', action: 'Sam 5550188' }, 'a'),
+    };
+    const on = contactGuard(records, { opened: true, projectId: 'a' });
+    expect(on.phones).toContain('5550188');
+    expect(withoutStoredContacts(on, 'Sam 5550188')).toBe(`Sam ${TAKEN_OUT}`);
+    expect(openedContactValues(records, 'a').has('+1 555 0188')).toBe(false);
+    const view = assistantView(records, { projectId: 'a' });
+    expect(view.contacts).toBe(true);
+    expect(view.given.sam?.props).toEqual({ name: 'Sam Reyes' });
+  });
+
+  it('counts an opened prop only as the tools give it: a hand-edited array in it opens nothing', () => {
+    const records = {
+      p: at('p', 'project', { assistant_contact_details: true }, null),
+      robin: at('robin', 'person', { name: 'Robin Vale', notes: 'Owner 555 0177' }, 'p'),
+      pier: at('pier', 'location', { name: 'Pier 9', contact_phone: ['5550177'] }, 'p'),
+    };
+    const on = contactGuard(records, { opened: true, projectId: 'p' });
+    expect(on.phones).toContain('5550177');
+    expect(withoutStoredContacts(on, 'Ring 5550177')).toBe(`Ring ${TAKEN_OUT}`);
+    expect(openedContactValues(records, 'p').size).toBe(0);
   });
 });

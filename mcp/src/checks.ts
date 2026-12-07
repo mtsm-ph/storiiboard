@@ -33,7 +33,7 @@ const name = (records: Readonly<Record<string, SbdRecord>>, id: string): string 
 
 export function runChecks(context: ToolContext): Obj {
   const { data } = context;
-  const view = assistantView(data.records, { departments: context.departments ?? NO_DEPARTMENT_FLAGS });
+  const view = assistantView(data.records, { departments: context.departments ?? NO_DEPARTMENT_FLAGS, projectId: data.projectId });
   const records = view.scoped;
   const projectId = data.projectId;
   const days = projectShootDays(records, projectId);

@@ -128,6 +128,10 @@ const FIELD: Readonly<Record<string, string>> = labels({
   currency: 'history.field.currency',
   gear_ids: 'history.field.gearIds',
   full_view: 'history.field.fullView',
+  // What the AI assistant may read (Kevin, Dec 6).
+  assistant_contact_details: 'history.field.assistantContactDetails',
+  assistant_may_read: 'history.field.assistantMayRead',
+  assistant_all_departments: 'history.field.assistantAllDepartments',
   contact_on_sheet: 'history.field.contactOnSheet',
   people_ids: 'history.field.peopleIds',
   department_calls: 'history.field.departmentCalls',
@@ -293,11 +297,17 @@ export function valueLabel(prop: string, value: JsonValue | undefined): string {
   return line.length > 40 ? `${line.slice(0, 39)}…` : line;
 }
 
+/** The assistant's switches (docs/SBD_FORMAT.md), each by what its absence means. */
+const ASSISTANT_DEFAULTS: Readonly<Record<string, boolean>> = { assistant_contact_details: false, assistant_may_read: true, assistant_all_departments: false };
+
 /**
  * A value in full, line breaks and all: what an item's own history shows, since that's where a person reads an old
  * action or dialogue before putting it back over the one there now.
  */
 export function valueText(prop: string, value: JsonValue | undefined): string {
+  // What the AI assistant may read (Kevin, Dec 6): each switch is stored only when it differs from its default, so a
+  // value taken off reads as that default ("on → off"), never as nothing.
+  if (value === undefined && Object.hasOwn(ASSISTANT_DEFAULTS, prop)) return t(ASSISTANT_DEFAULTS[prop] === true ? 'history.on' : 'history.off');
   if (value === undefined || value === null || value === '') return '—';
   // Its text, where and how strong, so an old watermark can be told apart before it's put back.
   if (prop === 'watermark' && isObject(value)) {
@@ -1407,6 +1417,9 @@ function nameOf(record: SbdRecord | null, around: ReadonlyMap<string, SbdRecord>
     }
     case 'availability':
       return t('history.someUnavailableDates');
+    case 'department':
+      // A department's own settings (Kevin, Dec 6), by the department's name.
+      return isDepartment(record.props.department) ? DEPARTMENT_LABELS[record.props.department] : t('history.aDepartment');
     case 'project':
       return t('history.theProject');
     case 'settings_preset':
@@ -2013,8 +2026,14 @@ export function describeEdit(
   }
   // A call sheet made with its first note reads as that note being set, not as a call sheet added (4.1): its create
   // is read as an update from a record with no props.
+  // A department's record, made the first time one of its settings changes (Kevin, Dec 6), likewise reads as that setting
+  // changed on the department, named by it: "Sound: assistant may read its files on → off".
   const ops = opsIn.map((op): LoggedOp =>
-    op.kind === 'create' && op.after?.type === 'callsheet' ? { ...op, kind: 'update', before: { ...op.after, props: {} } } : op,
+    op.kind === 'create' && op.after?.type === 'callsheet'
+      ? { ...op, kind: 'update', before: { ...op.after, props: {} } }
+      : op.kind === 'create' && op.after?.type === 'department'
+        ? { ...op, kind: 'update', before: { ...op.after, props: op.after.props.department === undefined ? {} : { department: op.after.props.department } } }
+        : op,
   );
   const record = (op: LoggedOp) => op.after ?? op.before;
   // A settings preset's step (6.5.8).
