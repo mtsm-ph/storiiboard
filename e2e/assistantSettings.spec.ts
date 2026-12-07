@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { ASSISTANT_TOOLS } from '../src/core/model/assistantTools';
@@ -57,6 +58,111 @@ test('in Spanish: Asistente de IA, its tools and what it can suggest', async ({ 
   await expect(panel.locator('[data-assistant-scope]').getByRole('heading', { name: 'Lo que el asistente puede sugerir' })).toBeVisible();
   await closeSettings(page);
 });
+
+// Local HTTP (7.10, Phase 7 decision 15). The memory build keeps the switch's file in localStorage where the desktop
+// app's Rust writes mcp-http.json (src/app/mcpHttp.ts), so the test reads exactly what would be on disk.
+const HTTP_FILE = 'storiiboard.app-data.mcp-http.json';
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+const httpFile = (page: Page) => page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? 'null') as unknown, HTTP_FILE);
+
+test('Local HTTP: on shows a new token once and stores only its hash; New token replaces it; off clears it', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  const panel = await openSettings(page, 'AI assistant');
+  const http = panel.locator('[data-local-http]');
+  const toggle = http.getByRole('switch', { name: 'Local HTTP' });
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(http).toContainText('For assistants on this computer only');
+  // A port picked at random (round 2: never a fixed default), from 20000 to 32767 (round 3: below every dynamic range).
+  await expect(http.getByLabel('Port')).toHaveValue(/^[23]\d{4}$/);
+  const port = Number(await http.getByLabel('Port').inputValue());
+  expect(port).toBeGreaterThanOrEqual(20000);
+  expect(port).toBeLessThanOrEqual(32767);
+  expect(await httpFile(page)).toBeNull();
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  const shown = http.locator('[data-local-http-token]');
+  await expect(shown).toHaveText(/^[A-Za-z0-9_-]{43}$/);
+  const token = (await shown.textContent()) ?? '';
+  await expect(http).toContainText('Copy it now: it won’t be shown again.');
+  await expect(http.locator('[data-local-http-clipboard]')).toHaveText('Clear it from clipboard history after pasting.');
+  await expect(http.locator('[data-local-http-url]')).toHaveText(`http://127.0.0.1:${String(port)}/mcp`);
+  await expect(http.locator('[data-local-http-off-when-stopped]')).toHaveText(
+    'The token goes to whatever answers at this address, so switch Local HTTP off when the server isn’t running.',
+  );
+  // Quoted (round 3: double quotes on Windows, single elsewhere), and the path shown only when every character is in the
+  // safe set, so nothing in a project's path runs where the command is pasted.
+  await expect(http.locator('[data-local-http-command]')).toContainText(/node mcp\/dist\/server\.js --http (["'])[^"']+\1$/);
+  await expect(http.locator('[data-local-http-path-unsafe]')).toHaveCount(0);
+  await expect(http.getByLabel('Port')).toBeDisabled();
+  expect(await httpFile(page)).toEqual({ on: true, port, token_sha256: sha256(token) });
+  // The token itself is nowhere the page keeps anything.
+  const kept = await page.evaluate(() => Object.keys(window.localStorage).map((key) => `${key}=${window.localStorage.getItem(key) ?? ''}`));
+  expect(kept.join('\n')).not.toContain(token);
+
+  await http.getByRole('button', { name: 'New token' }).click();
+  await expect(shown).not.toHaveText(token);
+  const second = (await shown.textContent()) ?? '';
+  expect(second).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  // A new token comes with a new port, picked at random, shown in the address and the field.
+  const secondPort = Number(await http.getByLabel('Port').inputValue());
+  expect(secondPort).toBeGreaterThanOrEqual(20000);
+  expect(secondPort).toBeLessThanOrEqual(32767);
+  await expect(http.locator('[data-local-http-url]')).toHaveText(`http://127.0.0.1:${String(secondPort)}/mcp`);
+  expect(await httpFile(page)).toEqual({ on: true, port: secondPort, token_sha256: sha256(second) });
+
+  // Settings closed and opened again: still on, the token not shown again.
+  await closeSettings(page);
+  const again = (await openSettings(page, 'AI assistant')).locator('[data-local-http]');
+  await expect(again.getByRole('switch', { name: 'Local HTTP' })).toHaveAttribute('aria-checked', 'true');
+  await expect(again.locator('[data-local-http-token]')).toHaveCount(0);
+  await expect(again).toContainText('The token was shown once, when Local HTTP was switched on.');
+
+  await again.getByRole('switch', { name: 'Local HTTP' }).click();
+  await expect(again.getByRole('switch', { name: 'Local HTTP' })).toHaveAttribute('aria-checked', 'false');
+  expect(await httpFile(page)).toEqual({ on: false });
+  await expect(again.locator('[data-local-http-on]')).toHaveCount(0);
+
+  // A port out of range is refused in words, and nothing is written.
+  await again.getByLabel('Port').fill('80');
+  await again.getByRole('switch', { name: 'Local HTTP' }).click();
+  await expect(again.getByRole('alert')).toHaveText('The port must be a whole number from 1024 to 65535.');
+  expect(await httpFile(page)).toEqual({ on: false });
+  await again.getByLabel('Port').fill('48000');
+  await again.getByRole('switch', { name: 'Local HTTP' }).click();
+  await expect(again.locator('[data-local-http-url]')).toHaveText('http://127.0.0.1:48000/mcp');
+  await closeSettings(page);
+});
+
+test('Local HTTP in Spanish: HTTP local, its token and its words', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  const app = await openSettings(page, 'App');
+  await app.getByLabel('Language').selectOption('es');
+  await applySettings(page);
+  const window = page.getByRole('dialog', { name: 'Configuración' });
+  await window.getByRole('tab', { name: 'Asistente de IA', exact: true }).click();
+  const http = window.getByRole('tabpanel', { name: 'Asistente de IA', exact: true }).locator('[data-local-http]');
+  await expect(http).toContainText('Solo para asistentes en esta computadora');
+  await http.getByRole('switch', { name: 'HTTP local' }).click();
+  await expect(http).toContainText('Cópialo ahora: no se volverá a mostrar.');
+  await expect(http.getByRole('button', { name: 'Nuevo token' })).toBeVisible();
+  await closeSettings(page);
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`Settings → AI assistant with Local HTTP on passes axe (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    await fresh(page);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+    const panel = await openSettings(page, 'AI assistant');
+    await panel.getByRole('switch', { name: 'Local HTTP' }).click();
+    await expect(panel.locator('[data-local-http-token]')).toBeVisible();
+    const tags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+    expect((await new AxeBuilder({ page }).withTags(tags).include('[data-assistant-tab]').analyze()).violations).toEqual([]);
+  });
+}
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`Settings → AI assistant passes axe (${scheme})`, async ({ page }) => {

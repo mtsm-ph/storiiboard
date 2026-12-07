@@ -110,6 +110,8 @@ export const NEVER_IN_PRESET: Readonly<Record<string, string>> = {
   [TRACKPAD_MODE_KEY]: 'How this computer’s pointing device reads the wheel (Kevin, Nov 16: stays out).',
   'storiiboard.layouts.2': 'The built-in and department workspaces’ layouts as arranged on this computer, and every layout undo: never in a preset, never touched by one. A workspace of the person’s own travels whole in customWorkspaces, its layout as arranged.',
   'storiiboard.board-view': 'The Storyboard tile’s Grid or List view on this computer; not in the preset’s list.',
+  'storiiboard.app-data.mcp-http.json':
+    'Local HTTP for the MCP server (7.10): this computer’s switch, its port and a token’s hash, kept here only by the browser build in place of mcp-http.json. A preset never lets anything connect.',
 };
 
 /**
