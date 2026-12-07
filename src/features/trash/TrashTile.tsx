@@ -78,12 +78,13 @@ export function TrashTile() {
       return;
     }
     if (!done.result) return;
-    const { items, freed } = done.result;
-    showInfo(
+    const { items, freed, kept = 0 } = done.result;
+    const emptied =
       freed > 0
         ? t('trash.emptiedFreed', { items: tn('count.items', items), size: sizeLabel(freed) })
-        : t('trash.emptiedCount', { items: tn('count.items', items) }),
-    );
+        : t('trash.emptiedCount', { items: tn('count.items', items) });
+    // A picture a frame still shows stays in the Trash (Kevin, Dec 7), and the line says so.
+    showInfo(kept > 0 ? `${emptied} ${tn('trash.keptShown', kept)}` : emptied);
     // The button turns off with nothing left; focus goes to the message that says so.
     requestAnimationFrame(() => {
       empty.current?.focus();

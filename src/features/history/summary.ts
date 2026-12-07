@@ -2424,6 +2424,9 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
       return t('history.notBack.holds', { item, other: other ? name(other) : t('history.anItem') });
     case 'picture':
       return t(prop === null ? 'history.notBack.picture' : 'history.notBack.pictureField', { item });
+    case 'shown':
+      // Named by the frame that shows it; the picture as it is now says whether it was in the Trash before this step.
+      return t(record.trashedAt === null ? 'history.notBack.shown' : 'history.notBack.shownOut', { item: other ? name(other) : t('history.anItem') });
   }
 }
 

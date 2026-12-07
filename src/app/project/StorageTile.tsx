@@ -88,7 +88,7 @@ export function StorageTile() {
   const logosInTrash = oldCompanyLogos(records, project.projectId);
 
   const run = async (
-    act: () => Promise<ForGood<{ freed: number } | null>>,
+    act: () => Promise<ForGood<{ freed: number; kept?: number } | null>>,
     doneMessage: string,
     status: RefObject<HTMLParagraphElement | null>,
   ) => {
@@ -99,7 +99,12 @@ export function StorageTile() {
         return;
       }
       const result = done.result;
-      if (result) showInfo(result.freed > 0 ? t('storage.doneFreed', { done: doneMessage, size: sizeLabel(result.freed) }) : t('storage.done', { done: doneMessage }));
+      if (result) {
+        const said = result.freed > 0 ? t('storage.doneFreed', { done: doneMessage, size: sizeLabel(result.freed) }) : t('storage.done', { done: doneMessage });
+        // Empty Trash keeps back a picture a frame still shows (Kevin, Dec 7), and says so.
+        const kept = result.kept ?? 0;
+        showInfo(kept > 0 ? `${said} ${tn('trash.keptShown', kept)}` : said);
+      }
       // The button turns off with nothing left to do; focus goes to the line that says what's left.
       requestAnimationFrame(() => {
         status.current?.focus();

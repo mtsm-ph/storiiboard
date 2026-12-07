@@ -1,5 +1,7 @@
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setLocale, tn } from '../core/i18n';
+import { apply, log } from '../core/ops/ops';
 import { nodeDriver } from '../core/storage/nodeDriver';
 import { createProject } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
@@ -284,4 +286,65 @@ it('shows a failed edit beside the project fields, read out by the notice rather
   expect(html).toContain('>The disk is full.<');
   expect(html).not.toContain('role="alert"');
   await store.getState().close();
+});
+
+describe('opening a project with a frame showing a picture in the Trash (Kevin, Dec 7)', () => {
+  // A frame on the board naming a picture in the Trash, as a Bring back before Dec 7 could leave it.
+  const brokenProject = async () => {
+    const project = await open('Mend.sbd');
+    await apply(project.file, [
+      { kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4' } } },
+      { kind: 'create', record: { id: '4A', type: 'shot', parentId: 'sc4', sortKey: 'V', props: { number: '4A', media_id: 'pb' } } },
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: '4A', sortKey: 'V', props: { kind: 'image' } } },
+      { kind: 'create', record: { id: '4B', type: 'shot', parentId: 'sc4', sortKey: 'W', props: { number: '4B', media_id: 'pd' } } },
+      { kind: 'create', record: { id: 'pd', type: 'media', parentId: '4B', sortKey: 'V', props: { kind: 'image' } } },
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'pb' }, { kind: 'trash', id: 'pd' }]);
+    return project;
+  };
+
+  it('brings the pictures out of the Trash in one step, says so once, and one undo puts it back', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    const steps = (await log(project.file)).length;
+    await store.getState().open(project);
+    const trashed = (id: string) => store.getState().records[id]?.trashedAt ?? null;
+    expect(trashed('pb')).toBeNull();
+    expect(trashed('pd')).toBeNull();
+    const groups = await log(project.file);
+    expect(groups.length).toBe(steps + 1);
+    expect(groups.at(-1)?.kind).toBe('edit');
+    expect(groups.at(-1)?.opCount).toBe(2);
+    expect(noticeStore.getState().message).toBe('Brought 2 pictures frames still show out of the Trash.');
+    setLocale('es');
+    expect(tn('trash.mendedShown', 1)).toBe('Se sacó de la Papelera 1 imagen que un cuadro todavía muestra.');
+    setLocale('en');
+    expect(store.getState().canUndo).toBe(true);
+
+    await store.getState().undo();
+    expect(trashed('pb')).not.toBeNull();
+    expect(trashed('pd')).not.toBeNull();
+    await store.getState().close();
+  });
+
+  it('writes nothing on opening an ordinary project', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await open('Ordinary.sbd');
+    await apply(project.file, [
+      { kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4' } } },
+      { kind: 'create', record: { id: '4A', type: 'shot', parentId: 'sc4', sortKey: 'V', props: { number: '4A', media_id: 'pb' } } },
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: '4A', sortKey: 'V', props: { kind: 'image' } } },
+      // A picture in the Trash no frame on the board shows stays there.
+      { kind: 'create', record: { id: 'pc', type: 'media', parentId: '4A', sortKey: 'W', props: { kind: 'image' } } },
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'pc' }]);
+    const steps = (await log(project.file)).length;
+    await store.getState().open(project);
+    expect((await log(project.file)).length).toBe(steps);
+    expect(store.getState().records.pc?.trashedAt).not.toBeNull();
+    expect(noticeStore.getState().message).toBeNull();
+    await store.getState().close();
+  });
 });

@@ -4,14 +4,15 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, history, lastOpTime, loadRecords, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, history, lastOpTime, loadRecords, picturesShownInTrash, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
-import { clearStepNotice, showNotice } from './notice';
+import { clearStepNotice, showInfo, showNotice } from './notice';
+import { tn } from '../core/i18n';
 import { editAuthor, profileStore } from './settings/profileStore';
 import { dropProjectDraftsOnSwitch } from './settings/drafts';
 import { settledThrough, settleUndone } from './undoSettle';
@@ -106,10 +107,11 @@ export interface ProjectState {
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   /**
-   * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, or null
-   * when nothing did (an empty Trash, or a refusal, which has set `error`).
+   * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, and how
+   * many pictures frames still show it kept back (`kept`), or null when nothing did either (an empty Trash, or a
+   * refusal, which has set `error`).
    */
-  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<{ removed: number; freed: number } | null>;
+  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<{ removed: number; freed: number; kept: number } | null>;
   /**
    * Restores the project to how it was right after a step in History (1.22), or as created with null, as one new op
    * group that undo takes back. Resolves to whether it changed anything.
@@ -222,6 +224,30 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       });
     };
 
+    /**
+     * A project that opens with a frame on the board showing a picture in the Trash (left so by a Bring back before
+     * Dec 7) has those pictures brought out of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
+     * Run inside the open's turn, once the project is on screen and its lock held; nothing is written when there is none.
+     */
+    const mendShownPictures = async (project: Project) => {
+      const shown = picturesShownInTrash(Object.values(get().records));
+      if (shown.length === 0) return;
+      try {
+        const touched = await commit(() => apply(project.file, shown.map((id) => ({ kind: 'restore', id }) as const), { author: author() }));
+        if (touched.size > 0) set({ savedAt: new Date().toISOString(), saveFailed: null });
+        await merge(project, touched);
+        showInfo(tn('trash.mendedShown', shown.length));
+      } catch (error) {
+        // As any edit that fails: the project stays open as it is, and the next open tries again.
+        const message = error instanceof Error ? error.message : String(error);
+        if (message === CHANGED_ON_DISK) set({ changedOnDisk: true });
+        else {
+          set({ error: message });
+          showNotice(new Error(message));
+        }
+      }
+    };
+
     return {
       project: null,
       records: {},
@@ -298,6 +324,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             forgetDecoded();
             await releaseImageUrls(before.file);
           }
+          await mendShownPictures(project);
         }),
       close: (options) =>
         enqueue(async () => {
@@ -405,11 +432,13 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         });
       },
       emptyTrash: async (only, alsoPurge) => {
-        let result: { removed: number; freed: number } | null = null;
+        let result: { removed: number; freed: number; kept: number } | null = null;
         await edit(async (project) => {
           const done = await emptyTrash(project.file, { author: author(), ...(only ? { only } : {}), ...(alsoPurge ? { alsoPurge } : {}) });
           if (!done) return null;
-          result = { removed: done.removed, freed: done.freed };
+          result = { removed: done.removed, freed: done.freed, kept: done.kept };
+          // Only pictures frames still show were in it: they stayed, and nothing was written.
+          if (done.removed === 0) return null;
           await forgetImageUrls(project.file, done.pictures);
           // After the URLs, so a picture read again finds the file without it.
           forgetDecoded(done.pictures);

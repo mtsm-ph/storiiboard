@@ -903,6 +903,12 @@ export const en = {
   'time.dayAndTime': '{day} {time}',
   'trash.emptiedFreed': 'Emptied the Trash: {items} deleted for good, with {size} of pictures.',
   'trash.emptiedCount': 'Emptied the Trash: {items} deleted for good.',
+  // Empty Trash keeps back a picture a frame on the board still shows (Kevin, Dec 7); said after the line above.
+  'trash.keptShown.one': '{count} picture a frame still shows was kept.',
+  'trash.keptShown.other': '{count} pictures frames still show were kept.',
+  // Opening a project brings such pictures out of the Trash, as one step (projectStore.ts, open).
+  'trash.mendedShown.one': 'Brought {count} picture a frame still shows out of the Trash.',
+  'trash.mendedShown.other': 'Brought {count} pictures frames still show out of the Trash.',
   'trash.restored': 'Restored {name}.',
   'trash.count': '{count} in the Trash',
   'trash.item': 'Item',
@@ -1366,6 +1372,9 @@ export const en = {
   'history.notBack.holds': '{item} stays: {other} is in it.',
   'history.notBack.picture': '{item} couldn’t come back: its picture was cleaned up.',
   'history.notBack.pictureField': '{item}’s picture stays as it is: the one it had was cleaned up.',
+  // A picture a frame on the board still shows (Kevin, Dec 7): {item} is the frame.
+  'history.notBack.shown': '{item}’s picture stays out of the Trash: {item} still shows it.',
+  'history.notBack.shownOut': '{item}’s picture came out of the Trash: {item} still shows it.',
   'history.notBack.deleted.one': '{count} item couldn’t come back: it was deleted for good.',
   'history.notBack.deleted.other': '{count} items couldn’t come back: they were deleted for good.',
   // A field's article in a sentence (summary.ts, withArticle): English puts none before a field's label.
