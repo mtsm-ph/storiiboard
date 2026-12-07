@@ -655,6 +655,11 @@ after?: "12" }, frames: [{ size, action, … }], note? }`: a `create` for each f
 one before it; in an existing scene after the frame named, at the start, or (left out) at the end; or a `create` for
 a new scene (after the scene named, else at the end of the board) with its frames under it.
 
+The app has its own coverage rule (7.8, Phase 7 decision 11): Suggest coverage on a scene, in the app, proposes a master
+(WS), a medium (MS), a single (MCU) per speaking character (up to four) and one insert, as suggestions made in the app
+(`source` `app`), by rule and not by AI. No tool runs that rule: an assistant proposes coverage of its own through
+`suggest_new_shots`, one frame per shot it has in mind, and a person reviews it as any other.
+
 ### suggest_reorder
 
 `{ project, moves: [{ frame: "12B" } | { scene: "12", note: 1 }, with after: "12A" | "start", or after_note: 2, and

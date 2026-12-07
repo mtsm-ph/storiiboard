@@ -25,7 +25,7 @@ import { CAMERA_ICON, DIFFUSION_ICON, FLAG_ICON, gripFields, iconIdOf, LIGHT_ICO
 import { aFrame, anIcon } from '../birdseye/plan/iconWords';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { SHOT_STATUS_LABELS } from '../../core/model/shotStatus';
-import { readSuggestion, sharedAuthor } from '../../core/model/suggestion';
+import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/suggestion';
 import type { SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
@@ -1990,6 +1990,14 @@ export function describeEdit(
   // as text, from the records it made.
   if (opsIn.every((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.status === 'pending')) {
     const made = opsIn.flatMap((op) => (op.after ? [op.after] : []));
+    // Made in this app by Suggest coverage (7.8), not brought in from anyone: named by its scene (steps.ts asks for it).
+    if (made.every((record) => record.props.source === APP_SOURCE)) {
+      const data = made[0]?.props.data;
+      const sceneId = typeof data === 'object' && data !== null && !Array.isArray(data) ? data.parent_id : undefined;
+      const scene = typeof sceneId === 'string' ? around.get(sceneId) : undefined;
+      if (scene?.type !== 'scene') return line(pluralKey('history.suggestedCoverage', made.length), {}, { count: made.length });
+      return line(pluralKey('history.suggestedCoverageFor', made.length), { scene: nameOf(scene) }, { count: made.length });
+    }
     const name = sharedAuthor(made);
     return name === null ? line(pluralKey('history.broughtIn', made.length), {}, { count: made.length }) : line(pluralKey('history.broughtInFrom', made.length), {}, { count: made.length, name });
   }

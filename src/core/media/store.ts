@@ -1,3 +1,4 @@
+import { MAX_SCRIPT_BYTES, SCRIPT_MIME } from '../model/keptScript';
 import type { Props } from '../model/record';
 import type { ProjectFile, Statement } from '../storage/driver';
 
@@ -142,6 +143,19 @@ export async function readOriginal(file: ProjectFile, sha256: string): Promise<R
   if (!row) return null;
   const bytes = await file.readBlob('SELECT bytes FROM media_files WHERE sha256 = ?', [sha256]);
   return bytes ? { bytes, mime: String(row.mime) } : null;
+}
+
+/**
+ * A kept script's text (7.7), decoded as UTF-8, or null. Only a `text/plain` blob whose stored length is within 5 MB is
+ * read, and that is asked of SQLite before any bytes are: a record naming a PDF's or a picture's hash, or a blob too
+ * large, is never loaded. One reader for the app (Suggest coverage, 7.8) and the MCP server (read_script).
+ */
+export async function readScriptText(file: ProjectFile, sha256: string): Promise<string | null> {
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+  const [fits] = await file.query('SELECT length(bytes) AS n FROM media_files WHERE sha256 = ? AND mime = ? AND length(bytes) <= ?', [sha256, SCRIPT_MIME, MAX_SCRIPT_BYTES]);
+  if (!fits) return null;
+  const stored = await readOriginal(file, sha256);
+  return stored && stored.mime === SCRIPT_MIME && stored.bytes.length <= MAX_SCRIPT_BYTES ? new TextDecoder('utf-8').decode(stored.bytes) : null;
 }
 
 /** A stored picture's thumbnail, falling back to the original for a file that has none. */

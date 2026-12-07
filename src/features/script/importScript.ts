@@ -1,27 +1,19 @@
 import { projectScript, type ScriptFormat } from '../../core/model/keptScript';
 import type { Props, SbdRecord } from '../../core/model/record';
-import { sceneNumberBetween } from '../../core/model/shotNumbers';
-import { isSceneNumber, sceneFields } from '../../core/model/storyboard';
 import type { Change } from '../../core/ops/ops';
 import { keyAfterKeys, keyBetween } from '../../core/ops/order';
+import { numberScriptScenes, scriptSceneName, type PlannedStatus } from '../../core/script/importNumbers';
 import type { Script, ScriptScene } from '../../core/script/script';
-import { compareSceneNumbers, locations, trashedLocationNamed } from '../storyboard/board';
+import { locations, trashedLocationNamed } from '../storyboard/board';
 import { t } from '../../core/i18n';
+
+export type { PlannedStatus };
 
 // From a parsed script to the project (1.17): a scene shell for every scene the board doesn't have yet, with its
 // location and speaking characters found or created along the way, all in one op group so one undo takes the import
 // back. The preview shows this plan before anything is written.
 
 type Records = Readonly<Record<string, SbdRecord>>;
-
-/**
- * What happens to a script's scene:
- * - `new`: imported;
- * - `same`: the board has this scene already (its number, INT/EXT and place), left as it is;
- * - `taken`: the board has a different scene with this number, so it's left out rather than renumbered off the slate;
- * - `trashed`: a scene with this number is in the Trash; restoring it would clash, so this one is left out.
- */
-export type PlannedStatus = 'new' | 'same' | 'taken' | 'trashed';
 
 export interface PlannedScene {
   scene: ScriptScene;
@@ -60,83 +52,16 @@ function liveNames(records: Records, projectId: string, type: 'location' | 'char
 /** The location a scene points at: only a heading with INT or EXT names a place (a forced `FLASHBACK` doesn't). */
 const placeOf = (scene: ScriptScene) => (scene.intExt !== null && scene.location.trim() !== '' ? scene.location.trim() : null);
 
-/** A scene as the board would match it: INT/EXT and the place, whatever the case. */
-const sceneKey = (intExt: string | null, name: string) => `${intExt ?? ''}|${name.trim().replace(/\s+/g, ' ').toLowerCase()}`;
-
-/**
- * A printed number as the slate has it: a space or dash between its digits and letters goes (`1-a` and `4 A` are 1A
- * and 4A), but not between two numbers (`12-14`, scenes combined, isn't 1214). Null for one that can't be a number.
- */
-function slateNumber(printed: string | null): string | null {
-  const tidy = (printed ?? '').toUpperCase().trim().replace(/(\d)[\s-]+([A-Z])/g, '$1$2').replace(/([A-Z])[\s-]+(\d)/g, '$1$2');
-  return isSceneNumber(tidy) ? tidy : null;
-}
-
 /** What an import of this script would do to the project, for the preview and for `importChanges`. */
 export function planImport(records: Records, projectId: string, script: Script): ImportPlan {
-  const board = new Map<string, { key: string; trashed: boolean }>();
-  for (const record of Object.values(records)) {
-    if (record.type !== 'scene' || record.parentId !== projectId) continue;
-    const fields = sceneFields(record.props);
-    if (fields.number !== '') board.set(fields.number.toUpperCase(), { key: sceneKey(fields.intExt, fields.name), trashed: record.trashedAt !== null });
-  }
-  // The script's own numbers are kept, exactly; one it prints twice keeps the first.
-  const printed = script.scenes.map((scene) => slateNumber(scene.number));
-  const first = new Map<string, number>();
-  printed.forEach((number, index) => {
-    if (number !== null && !first.has(number)) first.set(number, index);
-  });
-  const scriptNumbers = [...first.keys()];
-  // The board's live scenes by heading, in board number order, leaving out the numbers the script prints itself: what
-  // an unnumbered scene can be matched to, so a draft imported again is found wherever its scenes were numbered.
-  const byHeading = new Map<string, string[]>();
-  for (const [number, scene] of [...board].sort((a, b) => compareSceneNumbers(a[0], b[0]))) {
-    if (scene.trashed || first.has(number)) continue;
-    byHeading.set(scene.key, [...(byHeading.get(scene.key) ?? []), number]);
-  }
-  const claim = (key: string, number: string) => {
-    byHeading.set(key, (byHeading.get(key) ?? []).filter((n) => n !== number));
-  };
-
-  const planned: PlannedScene[] = [];
-  script.scenes.forEach((scene, index) => {
-    const own = printed[index] ?? null;
-    const key = sceneKey(scene.intExt, sceneName(scene));
-    let number: string;
-    let note: string | null = null;
-    let status: PlannedStatus;
-    if (own !== null && first.get(own) === index) {
-      // A printed number is the slate's: kept, and never moved to make room.
-      number = own;
-      const there = board.get(number);
-      status = !there ? 'new' : there.trashed ? 'trashed' : there.key === key ? 'same' : 'taken';
-    } else {
-      // Numbered as the script would be: after the scene before it and before the next number it prints (1, then 1A
-      // before a printed 2), so importing the same draft again finds its scenes on the board.
-      const before = planned.at(-1)?.number ?? null;
-      const after = printed.slice(index + 1).find((n): n is string => n !== null && first.has(n)) ?? null;
-      const scriptTaken = [...scriptNumbers, ...planned.map((p) => p.number)];
-      number = sceneNumberBetween(before, after, scriptTaken);
-      const there = board.get(number);
-      const match = byHeading.get(key)?.[0];
-      if (there && !there.trashed && there.key === key) {
-        status = 'same';
-        claim(key, number);
-      } else if (match !== undefined) {
-        // On the board already under another number (an import numbered round hand-made scenes): that one.
-        number = match;
-        status = 'same';
-        claim(key, match);
-      } else {
-        // No slate number to keep: a number the board has for another scene (or in the Trash) is passed over.
-        if (there) number = sceneNumberBetween(before, after, [...scriptTaken, ...board.keys()]);
-        status = 'new';
-      }
-      if (scene.number !== null) {
-        note = own === null ? t('script.notASceneNumber', { number: scene.number }) : t('script.printedTwice', { number: own });
-      }
-    }
-    planned.push({ scene, number, status, note });
+  // The numbers and statuses by the import's rule (src/core/script/importNumbers.ts, which Suggest coverage reads too).
+  const numbered = numberScriptScenes(records, projectId, script.scenes);
+  const planned = script.scenes.flatMap((scene, index): PlannedScene[] => {
+    const at = numbered[index];
+    if (!at) return [];
+    // A number printed but not kept says why: it can't be a scene number, or the script prints it twice.
+    const note = at.kept || scene.number === null ? null : at.own === null ? t('script.notASceneNumber', { number: scene.number }) : t('script.printedTwice', { number: at.own });
+    return [{ scene, number: at.number, status: at.status, note }];
   });
 
   const sort = (names: Iterable<string>) => [...names].sort((a, b) => a.localeCompare(b));
@@ -158,13 +83,6 @@ export function planImport(records: Records, projectId: string, script: Script):
     locations: split(places, liveNames(records, projectId, 'location')),
     characters: split(people, liveNames(records, projectId, 'character')),
   };
-}
-
-/** The scene's name as the board shows it after INT/EXT: its place, and a time of day the board has no value for. */
-function sceneName(scene: ScriptScene): string {
-  const place = scene.location.trim();
-  // Stored as the scene's name, so it's the script's own words, never the app's language.
-  return scene.otherTime ? `${place} — ${scene.otherTime}` : place;
 }
 
 /** A scene's `character_ids`, in the script's order, once each; none for a scene without speakers, as the upgrade. */
@@ -248,7 +166,7 @@ export function importChanges(records: Records, projectId: string, plan: ImportP
     const place = placeOf(scene);
     const props: Props = {
       number,
-      name: sceneName(scene),
+      name: scriptSceneName(scene),
       page_eighths: scene.eighths,
       ...characterIdsOf(scene.characters, characterIds),
       ...(scene.intExt ? { int_ext: scene.intExt } : {}),

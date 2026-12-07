@@ -2011,8 +2011,8 @@ decision 3: it never writes the .sbd). Its props:
 | target_label | The target as the suggester saw it, shown as text |
 | target_updated_at | The target's `updated_at` when it was suggested |
 | status | `pending`, then `approved` (applied) or `rejected` |
-| source | `change_file`, or `mcp` for the assistant's |
-| change_file_id | The change file's id |
+| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage) |
+| change_file_id | The change file's id; for one made in the app, the id of the group it was made in |
 | author | `{ "name", "role", "person_id"? }`, copied from the file's `people`; never contact details |
 | note | The suggester's words, shown as text |
 | data | Kind-specific (above) |
@@ -2076,6 +2076,25 @@ decided again.
 
 Additive: `suggestion` is a record type every version keeps (it was in the first schema), so no table, column, op
 group kind or schema number; an older version keeps the records as they are.
+
+### Suggest coverage (7.8)
+
+Suggest coverage on a scene makes one op group of pending `create` suggestions of frames, under the project, by a rule
+in the code (src/core/model/coverage.ts): a master (`WS`), a medium (`MS`), a single (`MCU`) per speaking character, at
+most four, and one insert (`INSERT`), each with an action line in the app's language at that moment (a stored value,
+which never changes after). Their `source` is `app`, `author` the person picked with This is me, signed as an approval
+is (their name, or their initials when the profile asks for initials), else an empty `name`, shown as this app (the
+first builds of 7.8 stored `local` there, read the same way). They share one `change_file_id` of their own, so the
+review screen shows them as one group. Each goes after the one before it (`after_id` naming that suggestion), the first
+after the scene's last live frame or note. The scene's part of the kept script is found by the import's own numbering
+(src/core/script/importNumbers.ts), and the script is read only when its stored blob is `text/plain` within 5 MB, asked
+before any bytes are read, by the reader the MCP server's `read_script` uses. Nothing new in the format: the props are
+the suggestion's own, and a frame keeps no characters, so its characters are named in its action. A scene whose earlier
+coverage still waits (a pending `create` of a frame in it with `source` `app`) gets no new group. Applied, rejected and
+undone as any `create`. When the frame the first was placed after is trashed or moved to another scene before it is
+applied, the first is flagged (what it went after is gone) and Apply the rest, which never takes anything flagged
+(decision 5), takes none of the group, since each of the rest waits for the one before it; the first is applied by hand
+(it goes at the scene's end), and Apply the rest then takes the rest.
 
 ### Importing (7.1)
 

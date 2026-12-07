@@ -1,4 +1,5 @@
-import { list, tn, t } from '../../core/i18n';
+import { localDateTime } from '../../app/format';
+import { formatNumber, list, pluralKey, tn, t } from '../../core/i18n';
 import { dayCallsheet } from '../../core/model/callsheet';
 import { DEPARTMENT_LABELS, isDepartment } from '../../core/model/department';
 import type { JsonValue, SbdRecord } from '../../core/model/record';
@@ -7,7 +8,7 @@ import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
 import { breakdownListOf, sameLine } from '../../core/model/breakdown';
-import { cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { APP_SOURCE, cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { ASSISTANT_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
@@ -66,7 +67,8 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
       }
       group.ids.push(record.id);
       if (suggestion.status === 'pending') group.pending.push(record.id);
-      if (suggestion.author.name !== '' && !group.authors.includes(suggestion.author.name)) group.authors.push(suggestion.author.name);
+      const name = shownAuthor(suggestion);
+      if (name !== '' && !group.authors.includes(name)) group.authors.push(name);
       if (record.createdAt !== '' && (group.broughtInAt === '' || record.createdAt < group.broughtInAt)) group.broughtInAt = record.createdAt;
       if (record.sortKey > (last.get(id) ?? '')) last.set(id, record.sortKey);
     }
@@ -421,13 +423,22 @@ export function reorderPlaces(records: Records, suggestion: Suggestion): { from:
   return { from: whereNow(records, target), to: wherePlace(records, suggestion, suggestion.data.parentId, suggestion.data.afterId) };
 }
 
-/** Who suggested it, as text: the author's name, else the source's word. */
-export function authorName(suggestion: Suggestion): string {
-  return suggestion.author.name || sourceWord(suggestion.source);
+/**
+ * The author's name as shown: one made in this app (7.8) with no one picked as This is me has no name (''), so it reads
+ * as this app; `local`, the op log's word for no name, which the first builds of 7.8 stored there, reads as none too.
+ */
+function shownAuthor(suggestion: Suggestion): string {
+  return suggestion.source === APP_SOURCE && suggestion.author.name === 'local' ? '' : suggestion.author.name;
 }
 
-/** The source's word: the assistant's, or a change file's. */
-export const sourceWord = (source: string): string => t(source === 'mcp' ? 'review.source.assistant' : 'review.source.changeFile');
+/** Who suggested it, as text: the author's name, else the source's word. */
+export function authorName(suggestion: Suggestion): string {
+  return shownAuthor(suggestion) || sourceWord(suggestion.source);
+}
+
+/** The source's word: the assistant's, this app's (Suggest coverage, 7.8), or a change file's. */
+export const sourceWord = (source: string): string =>
+  t(source === 'mcp' ? 'review.source.assistant' : source === APP_SOURCE ? 'review.source.app' : 'review.source.changeFile');
 
 /** Who an import is from, as text, made when shown (so a language switch rewords it): its authors' names, else its source. */
 export const fromWords = (authors: readonly string[], source: string): string => (authors.length > 0 ? list(authors) : sourceWord(source));
@@ -439,6 +450,33 @@ export const fromWords = (authors: readonly string[], source: string): string =>
  */
 export const fromWithSource = (authors: readonly string[], source: string): string =>
   authors.length > 0 ? t('review.fromVia', { from: list(authors), source: sourceWord(source) }) : sourceWord(source);
+
+// A group's own words. One made in this app (7.8, Suggest coverage) was suggested here, never brought in from a file.
+
+const isApp = (group: SuggestionGroup): boolean => group.source === APP_SOURCE;
+
+/** "Brought in 21 Nov, 10:02 · 6 of 6 to review" ("Suggested …" for this app's): the time and numbers in mono. */
+export function groupLine(group: SuggestionGroup): Line {
+  const when = localDateTime(new Date(group.broughtInAt));
+  const count = line(pluralKey('review.groupCount', group.pending.length), {
+    count: { mono: formatNumber(group.pending.length, 0) },
+    total: { mono: formatNumber(group.ids.length, 0) },
+  });
+  return when === '' ? count : [...line(isApp(group) ? 'review.suggestedAt' : 'review.broughtIn', { when: { mono: when } }), ' · ', ...count];
+}
+
+/**
+ * A closed group's Review, named by who it's from and when it came in, so two imports from one person read apart; one
+ * of this app's by when it was suggested.
+ */
+export function openGroupName(group: SuggestionGroup, from: string): string {
+  const when = localDateTime(new Date(group.broughtInAt));
+  if (when === '') return t('review.openGroup', { from });
+  return isApp(group) ? t('review.openSuggestedAt', { when }) : t('review.openGroupAt', { from, when });
+}
+
+/** The pending list's name: in the file's order, or for this app's, in the order suggested. */
+export const groupListName = (group: SuggestionGroup, from: string): string => t(isApp(group) ? 'review.listOfSuggested' : 'review.listOf', { from });
 
 /** Where the item lives, to show it: a frame, a scene (for a note, or a create's scene), or a day; null for none. */
 export type ShowTarget = { kind: 'shot'; shotId: string; sceneId: string; label: Line } | { kind: 'scene'; sceneId: string; label: Line } | { kind: 'day'; dayId: string; label: Line };

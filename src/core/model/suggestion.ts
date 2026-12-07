@@ -58,6 +58,9 @@ type Records = Readonly<Record<string, SbdRecord>>;
 export const SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 
+/** The source of a suggestion made in this app (7.8, Suggest coverage), beside a change file's `change_file` and the assistant's `mcp`. */
+export const APP_SOURCE = 'app';
+
 /** Who made it, copied from the change file's `people`: never contact details. */
 export interface SuggestionAuthor {
   name: string;
