@@ -154,8 +154,8 @@ pub struct Copying {
     busy_limit: Duration,
 }
 
-// SAFETY: the bundled SQLite is built thread-safe, and SbdFile only touches a copy while OpenFiles' mutex is held, so
-// the backup handle is never used from two threads at once.
+// SAFETY: the bundled SQLite is built thread-safe, and SbdFile only touches a copy while its own mutex in OpenFiles is
+// held, so the backup handle is never used from two threads at once.
 unsafe impl Send for Copying {}
 
 impl Copying {
@@ -165,7 +165,7 @@ impl Copying {
     ///
     /// The copy keeps SQLite's handle on `source` without borrowing it, so `source` must stay open until the copy has
     /// ended or been dropped, and must only be used from one thread at a time meanwhile. SbdFile keeps both behind
-    /// OpenFiles' mutex and declares its copy before its connection, so the copy drops first.
+    /// its own mutex in OpenFiles and declares its copy before its connection, so the copy drops first.
     pub unsafe fn start(source: &Connection, dest_path: &Path) -> Result<Self, String> {
         let path = partial_path(dest_path);
         // One still being written may be a finished copy syncing after a close and reopen: left alone, or its rename

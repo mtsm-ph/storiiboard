@@ -1625,6 +1625,7 @@ export const es: Messages = {
   'error.readsOnlyChosen': 'Storiiboard solo lee los archivos que sueltas sobre él o que eliges.',
   'error.writesOnlyChosen': 'Storiiboard solo escribe exportaciones donde tú eliges.',
   'error.copyOpen': 'Esa copia sigue abierta.',
+  'error.alreadyOpen': 'Ese proyecto sigue abierto aquí. Vuelve a intentarlo cuando se haya cerrado.',
   'error.fileTooLarge': 'Ese archivo es demasiado grande para abrirlo.',
   'error.notACopy': 'Esa no es una copia que Storiiboard esté haciendo.',
   'error.badExportName': 'Ese no es un nombre que pueda tener una exportación.',
