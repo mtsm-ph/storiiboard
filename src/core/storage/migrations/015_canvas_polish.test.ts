@@ -101,7 +101,7 @@ describe('schema 15: the props of 6.5 canvas polish', () => {
     const file = await nodeDriver.open(path);
     try {
       await migrate(file, { isNew: false, migrations: MIGRATIONS, now: () => new Date(late) });
-      const own = { own_latitude: 40.867712, own_longitude: -73.921234, own_date: '2026-06-21' };
+      const own = { own_latitude: 41.882612, own_longitude: -87.622634, own_date: '2026-06-21' };
       await apply(
         file,
         [
@@ -112,7 +112,7 @@ describe('schema 15: the props of 6.5 canvas polish', () => {
       );
       const records = Object.fromEntries((await loadRecords(file)).map((r) => [r.id, r]));
       expect(records.sun?.props).toMatchObject({ time: '14:30', ...own });
-      expect(ownSunOf(records.sun?.props ?? {})).toEqual({ place: { latitude: 40.867712, longitude: -73.921234 }, date: '2026-06-21', ownTime: true });
+      expect(ownSunOf(records.sun?.props ?? {})).toEqual({ place: { latitude: 41.882612, longitude: -87.622634 }, date: '2026-06-21', ownTime: true });
       expect(records.preset).toMatchObject({ type: 'settings_preset', parentId: 'p', props: { name: 'Night exteriors', settings: { canvas_view: 'dark', grid: true } } });
       // Every record of schema 14 as it was.
       expect(records.north?.props.rotation).toBe(35);
