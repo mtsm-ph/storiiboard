@@ -197,7 +197,7 @@ export function StoryboardTile() {
       seen: seen[shot.record.id] ?? NOTHING_SEEN,
       ...(clip ? { clip } : {}),
       // 7.9: the picture marked AI-generated, shown as a tag on the card.
-      ...(pictureIsAi(shot.record.props) ? { ai: true } : {}),
+      ...(pictureIsAi(records, shot.record.props) ? { ai: true } : {}),
     };
   };
 

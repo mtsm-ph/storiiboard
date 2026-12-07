@@ -4,6 +4,7 @@ import { callSheet, callSheetIssues } from '../../src/core/model/callsheet';
 import { bodyFields, frameLens, gearKind, lensFields } from '../../src/core/model/cameraGear';
 import { departmentStates, departmentStatuses } from '../../src/core/model/departmentStatus';
 import { gearFields, gearIdsOf, gearWatts, projectCurrency, projectGear } from '../../src/core/model/gear';
+import { projectLook } from '../../src/core/model/imagePrompt';
 import { frameLocationId, keptHospital, locationFields, locationPhotos, mapPlace, projectLocations } from '../../src/core/model/location';
 import { castOf, characterName, personFields, projectCharacters, projectPeople, sceneCharacters } from '../../src/core/model/person';
 import {
@@ -196,8 +197,8 @@ export function projectSummary(context: ToolContext): Obj {
       notes: text(project, 'notes'),
       company: typeof company === 'object' && company !== null && !Array.isArray(company) && typeof company.name === 'string' ? company.name : null,
       aspect_ratio: storyboard.aspectRatio,
-      // 7.9: the look line for image prompts, as given (free text).
-      look: text(project, 'look'),
+      // 7.9: the look line for image prompts, as given (free text), cut to 1,000 characters as the app reads it.
+      look: projectLook(project),
       currency: projectCurrency(r.scoped[r.projectId]?.props),
       minutes_per_setup: setupMinutes(r.scoped[r.projectId]?.props),
       deliverables: Array.isArray(project.deliverables)

@@ -28,7 +28,7 @@ import { LinkedBoards } from '../moodboards/LinkedBoards';
 import { addColour, startEyedropper, stopEyedropper, useEyedropperScene } from './palette/Eyedropper';
 import { framesWithPictures } from './palette/read';
 import { locations, setCustomField, setFrameLocation, setSceneNumber } from './board';
-import { pictureView, removePicture, setCrop, setPictureAi } from './framePictures';
+import { canMarkPicture, pictureView, removePicture, setCrop, setPictureAi } from './framePictures';
 import { copyImagePrompt } from './copyImagePrompt';
 import { InspectorView, type FieldChange, type InspectorCopy, type InspectorFieldOfView, type InspectorPicture, type InspectorVideo, type SetupPick } from './InspectorView';
 import { frameTimecode } from '../../core/media/timecode';
@@ -444,8 +444,8 @@ export function InspectorTile() {
           if (shot) void apply(removePicture(records, shot.id));
         }}
         // 7.9: the picture's AI mark, one op worked out as it lands; and the frame's image prompt, onto the clipboard.
-        pictureAi={shot ? pictureIsAi(shot.props) : false}
-        {...(shot && picture
+        pictureAi={shot ? pictureIsAi(records, shot.props) : false}
+        {...(shot && canMarkPicture(records, shot.id)
           ? {
               onPictureAi: (on: boolean) => {
                 void applyWith((now) => ({ changes: setPictureAi(now, shot.id, on) }));

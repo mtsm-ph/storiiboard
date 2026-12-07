@@ -64,11 +64,14 @@ test('copies a frame’s image prompt with the look line, and marks its picture 
   await expect(notice(page, 'Image prompt copied.')).toBeVisible();
   if (browserName === 'chromium') expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
 
-  // From the frame's menu too: the clipboard emptied first, so this copy is seen.
+  // From the frame's menu too: the clipboard emptied and the first notice dismissed, so this copy and its notice are seen.
   if (browserName === 'chromium') await page.evaluate(() => navigator.clipboard.writeText(''));
+  await page.getByRole('button', { name: 'Got it' }).click();
+  await expect(notice(page, 'Image prompt copied.')).toHaveCount(0);
   await card.click({ button: 'right' });
   await page.locator('[data-add-to-board-menu]').getByRole('button', { name: 'Copy image prompt' }).click();
   await expect(page.locator('[data-add-to-board-menu]')).toHaveCount(0);
+  await expect(notice(page, 'Image prompt copied.')).toBeVisible();
   if (browserName === 'chromium') await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
 
   // The picture marked AI: a tag on the board's card, in words for a screen reader.

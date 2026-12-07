@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import type { PreparedImage } from '../../core/media/store';
 import { pictureIsAi, shotFields } from '../../core/model/storyboard';
+import { log } from '../../core/ops/ops';
 import { nodeDriver } from '../../core/storage/nodeDriver';
 import { createProject, type Project } from '../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { changeLabel, fieldChanges } from '../history/summary';
 import { restoreChanges } from '../trash/trash';
 import { addShot } from './board';
-import { removePicture, setPicture, setPictureAi, type FramePicture, type PictureEdit } from './framePictures';
+import { canMarkPicture, removePicture, setPicture, setPictureAi, type FramePicture, type PictureEdit } from './framePictures';
 
 // The AI-generated mark (7.9, Phase 7 decision 13): a switch on the frame's picture, set by hand, one op; it belongs
 // to the picture, so any edit that replaces or removes the picture takes it off in the same op, and undo brings both
@@ -44,7 +45,7 @@ afterEach(async () => {
 
 const records = () => store.getState().records;
 const props = () => records()[shotId]?.props ?? {};
-const marked = () => pictureIsAi(props());
+const marked = () => pictureIsAi(records(), props());
 const apply = (edit: PictureEdit) => store.getState().apply(edit.changes, { alsoWrite: edit.alsoWrite });
 const mark = (on: boolean) => store.getState().apply(setPictureAi(records(), shotId, on));
 
@@ -98,9 +99,78 @@ describe('the AI-generated mark on a frame’s picture', () => {
   });
 
   it('never reads as marked without a picture, whatever the file says', () => {
-    expect(pictureIsAi({ picture_ai: true })).toBe(false);
-    expect(pictureIsAi({ picture_ai: 'yes', media_id: 'm1' })).toBe(false);
-    expect(pictureIsAi({ picture_ai: true, media_id: 'm1' })).toBe(true);
+    const live = { m1: { id: 'm1', type: 'media', parentId: 's1', sortKey: 'V', props: { kind: 'image' }, createdAt: '', updatedAt: '', trashedAt: null, trashedBy: null } } as const;
+    expect(pictureIsAi(live, { picture_ai: true })).toBe(false);
+    expect(pictureIsAi(live, { picture_ai: 'yes', media_id: 'm1' })).toBe(false);
+    expect(pictureIsAi(live, { picture_ai: true, media_id: 'm1' })).toBe(true);
+    // Round 2: a picture missing (Empty Trash deleted it, a restore named it again) or in the Trash carries no mark, so
+    // the board's card, the CSV and the PDF, which all read through this, say not-AI.
+    expect(pictureIsAi(live, { picture_ai: true, media_id: 'm2' })).toBe(false);
+    expect(pictureIsAi({ m1: { ...live.m1, trashedAt: '2026-12-06T12:00:00.000Z', trashedBy: 'local' } }, { picture_ai: true, media_id: 'm1' })).toBe(false);
+  });
+
+  it('shows its switch only for a live picture: never for a missing one (round 2)', async () => {
+    expect(canMarkPicture(records(), shotId)).toBe(false);
+    await apply(setPicture(records(), shotId, picture(1), project.file.path));
+    expect(canMarkPicture(records(), shotId)).toBe(true);
+    await store.getState().apply([{ kind: 'update', id: shotId, set: { media_id: 'deleted-for-good', picture_ai: true } }]);
+    expect(canMarkPicture(records(), shotId)).toBe(false);
+    expect(marked()).toBe(false);
+    expect(setPictureAi(records(), shotId, false)).toEqual([]);
+  });
+
+  describe('through Bring back (round 2): the mark moves with its picture, never field by field', () => {
+    const newest = async () => (await log(project.file)).at(-1)?.id ?? '';
+
+    it('a picture that comes back brings no mark set on another one since', async () => {
+      await apply(setPicture(records(), shotId, picture(1), project.file.path));
+      const a = shotFields(props()).mediaId;
+      await apply(setPicture(records(), shotId, picture(2), project.file.path));
+      const b = shotFields(props()).mediaId;
+      await store.getState().undo();
+      expect(shotFields(props()).mediaId).toBe(a);
+      const target = await newest();
+      await mark(true);
+      expect(marked()).toBe(true);
+      const done = await store.getState().bringBack(target);
+      expect(done?.written).toBeGreaterThan(0);
+      expect(shotFields(props()).mediaId).toBe(b);
+      expect(props()).not.toHaveProperty('picture_ai');
+      expect(marked()).toBe(false);
+    });
+
+    it('a picture kept as it is now keeps its mark, when the one to bring back was cleaned up', async () => {
+      await apply(setPicture(records(), shotId, picture(1), project.file.path));
+      const b = shotFields(props()).mediaId;
+      await mark(true);
+      await apply(setPicture(records(), shotId, picture(2), project.file.path));
+      await store.getState().undo();
+      expect(shotFields(props()).mediaId).toBe(b);
+      expect(marked()).toBe(true);
+      const target = await newest();
+      // Only the redo stack shows the replacing picture now, so Clean up old pictures deletes its bytes.
+      expect((await store.getState().cleanUpPictures())?.removed).toBe(1);
+      await store.getState().bringBack(target);
+      expect(shotFields(props()).mediaId).toBe(b);
+      expect(props().picture_ai).toBe(true);
+    });
+
+    it('a marked picture that comes back keeps its mark', async () => {
+      await apply(setPicture(records(), shotId, picture(1), project.file.path));
+      await apply(setPicture(records(), shotId, picture(2), project.file.path));
+      const b = shotFields(props()).mediaId;
+      await mark(true);
+      // One undo run: the mark off, then the first picture back.
+      await store.getState().undo();
+      await store.getState().undo();
+      expect(shotFields(props()).mediaId).not.toBe(b);
+      expect(marked()).toBe(false);
+      const target = await newest();
+      await store.getState().bringBack(target);
+      expect(shotFields(props()).mediaId).toBe(b);
+      expect(props().picture_ai).toBe(true);
+      expect(marked()).toBe(true);
+    });
   });
 
   it('is named in History in words', async () => {

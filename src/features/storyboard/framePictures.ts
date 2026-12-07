@@ -121,12 +121,20 @@ export function removePicture(records: Records, shotId: string): Change[] {
 }
 
 /**
+ * Whether the frame has a live picture to carry the AI mark (7.9): the Inspector shows the switch only then, never for a
+ * picture that is missing (deleted for good and named again by a restore) or in the Trash.
+ */
+export function canMarkPicture(records: Records, shotId: string): boolean {
+  return records[shotId]?.type === 'shot' && currentMedia(records, shotId) !== null;
+}
+
+/**
  * Marks the frame's picture as AI-generated, or takes the mark off (7.9, Phase 7 decision 13): one op, set by hand.
  * Nothing for a frame with no picture (the mark is the picture's), or when it is already so.
  */
 export function setPictureAi(records: Records, shotId: string, on: boolean): Change[] {
   const shot = records[shotId];
-  if (!shot || shot.type !== 'shot' || !currentMedia(records, shotId)) return [];
+  if (!shot || !canMarkPicture(records, shotId)) return [];
   if ((shot.props.picture_ai === true) === on) return [];
   return [on ? { kind: 'update', id: shotId, set: { picture_ai: true } } : { kind: 'update', id: shotId, unset: ['picture_ai'] }];
 }

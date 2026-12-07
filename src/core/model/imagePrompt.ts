@@ -1,3 +1,4 @@
+import { withoutContacts } from './assistantView';
 import { frameLens } from './cameraGear';
 import { frameLocationId } from './location';
 import { paletteOf } from './palette';
@@ -149,18 +150,20 @@ export function imagePrompt(records: Records, projectId: string, shotId: string)
   if (fields.size) parts.push(SIZE_WORDS[fields.size]);
   const lens = lensPart(records, shot);
   if (lens) parts.push(lens);
-  const move = oneLine(fields.move);
+  // The typed parts go through the assistant view's free-text scrub: the paragraph is made to be pasted into someone
+  // else's image tool, so a phone number or an email typed into the action never goes with it.
+  const move = oneLine(withoutContacts(fields.move));
   if (move) parts.push(`camera move: ${move}`);
   const time = [heading.intExt ? INT_EXT_WORDS[heading.intExt] : '', heading.dayNight ? DAY_NIGHT_WORDS[heading.dayNight] : ''].filter((w) => w !== '');
   if (time.length > 0) parts.push(time.join(', '));
   const locationId = frameLocationId(records, shot);
-  const location = locationId ? nameOf(records[locationId]) : '';
+  const location = locationId ? oneLine(withoutContacts(nameOf(records[locationId]))) : '';
   if (location) parts.push(`location: ${location}`);
   const characters = sceneCharacters(records, sceneOf)
     .map((c) => oneLine(characterName(c)))
     .filter((name) => name !== '');
   if (characters.length > 0) parts.push(`characters: ${characters.join(', ')}`);
-  const action = oneLine(fields.action);
+  const action = oneLine(withoutContacts(fields.action));
   if (action) parts.push(`action: ${action}`);
   const palette = paletteOf(sceneOf.props)?.colors ?? [];
   const colours = palette.map((c) => [colourWords(c.hex), c.hex].filter((w) => w !== '').join(' '));

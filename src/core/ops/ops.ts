@@ -882,6 +882,19 @@ export async function bringBack(
       changed = true;
     }
   }
+  // A frame's AI mark belongs to its picture (7.9, decision 13), so it moves with `media_id`, never field by field: a
+  // picture that comes back brings the mark it had then (none when it had none), and a picture kept as it is now keeps
+  // the mark it has now. A frame made again comes back whole, mark and all.
+  for (const [id, record] of [...final]) {
+    const is = nowOf(id);
+    if (record?.type !== 'shot' || is === null) continue;
+    const source = record.props.media_id === is.props.media_id ? is : wanted.get(id);
+    const mark = source?.props.picture_ai;
+    if (JSON.stringify(mark) === JSON.stringify(record.props.picture_ai)) continue;
+    const props = Object.fromEntries([...Object.entries(record.props).filter(([key]) => key !== 'picture_ai'), ...(mark === undefined ? [] : [['picture_ai', mark] as const])]);
+    if (sameAs({ ...record, props }, is)) final.delete(id);
+    else final.set(id, { ...record, props });
+  }
   const ops: PendingOp[] = [...final].flatMap(([recordId, next]) => {
     const is = nowOf(recordId);
     if (sameAs(next, is)) return [];

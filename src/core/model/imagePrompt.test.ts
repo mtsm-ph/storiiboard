@@ -114,6 +114,19 @@ describe('the image prompt', () => {
     expect(prompt(board({ action: 'Mara looks up' }))).toBe('Action: Mara looks up. 16:9 frame.');
   });
 
+  it('leaves out a phone number or an email typed into the action, the move or the location’s name (round 2)', () => {
+    const loc = rec('loc1', 'location', 'p', { name: 'Harbour Diner, ask Robin on +1 555 0123' });
+    const said = prompt(
+      board({ action: 'Mara dials +1 555 0123, then writes to robin@example.com.', move: 'push in, call 555-0199 first', location_id: 'loc1' }, {}, {}, [loc]),
+    );
+    expect(said).not.toMatch(/555|robin@|example\.com/);
+    expect(said).toContain('Action: Mara dials ');
+    expect(said).toContain('Location: Harbour Diner, ask Robin on ');
+    // Ordinary words are as typed.
+    const plain = 'Mara wipes the counter at 6, turns to the 2 regulars.';
+    expect(prompt(board({ action: plain, move: 'dolly left' }))).toBe(`Camera move: dolly left. Action: ${plain} 16:9 frame.`);
+  });
+
   it('with nothing known is the frame shape alone, which a project always has', () => {
     expect(prompt(board())).toBe('16:9 frame.');
     expect(prompt(board({}, {}, { aspect_ratio: '9:16' }))).toBe('9:16 frame.');

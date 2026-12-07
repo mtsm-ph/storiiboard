@@ -60,8 +60,17 @@ afterEach(async () => {
 });
 
 const records = () => store.getState().records;
-/** A made-up picture id is enough here: the mark reads a frame's `media_id` and `picture_ai`. */
-const markAi = (id: string) => store.getState().apply([{ kind: 'update', id, set: { media_id: `${id}-m`, picture_ai: true } }]);
+/**
+ * A picture record with no bytes is enough here: the mark reads a frame's `media_id`, that the picture is there and live
+ * (round 2), and `picture_ai`.
+ */
+const markAi = (id: string) =>
+  store.getState().apply([
+    { kind: 'create', record: { id: `${id}-m`, type: 'media', parentId: id, sortKey: 'V', props: { kind: 'image' } } },
+    { kind: 'update', id, set: { media_id: `${id}-m`, picture_ai: true } },
+  ]);
+/** A mark on a frame whose picture is missing: deleted for good by Empty Trash and named again by a History restore. */
+const markMissing = (id: string) => store.getState().apply([{ kind: 'update', id, set: { media_id: `${id}-gone`, picture_ai: true } }]);
 
 describe('the shot list CSV’s AI column', () => {
   // Past the byte-order mark every export starts with.
@@ -99,6 +108,18 @@ describe('the shot list CSV’s AI column', () => {
     expect(shotListCsv(records(), project.projectId, { kind: 'scene', sceneId: 'sc4' })).not.toContain('AI image');
     expect(shotListCsv(records(), project.projectId, { kind: 'scene', sceneId: 'sc5' })).toContain('AI image');
   });
+
+  it('reads no mark on a frame whose picture is missing or in the Trash (round 2)', async () => {
+    await markMissing(ids[0] ?? '');
+    expect(lines()[0]).not.toContain('AI image');
+    await markAi(ids[1] ?? '');
+    await store.getState().apply([{ kind: 'trash', id: `${ids[1] ?? ''}-m` }]);
+    expect(lines()[0]).not.toContain('AI image');
+    await markAi(ids[2] ?? '');
+    const [header = '', ...rows] = lines();
+    const column = header.split(',').indexOf('AI image');
+    expect(rows.map((row) => row.split(',')[column])).toEqual(['', '', 'yes']);
+  });
 });
 
 describe('the storyboard PDF’s AI tag', () => {
@@ -112,6 +133,7 @@ describe('the storyboard PDF’s AI tag', () => {
       fonts,
       frame: () => Promise.resolve({ jpeg }),
       now: new Date('2026-12-06T12:00:00Z'),
+      records: records(),
     });
     const items = await pageItems(bytes);
     const tags = items.filter((item) => item.str === 'AI');
@@ -123,6 +145,23 @@ describe('the storyboard PDF’s AI tag', () => {
     // Its neighbours' numbers are on the same line, further off: the tag sits before 4C's.
     const next = items.find((item) => item.str === '4C');
     expect(tags[0]?.x).toBeLessThan(next?.x ?? 0);
+  });
+
+  it('prints no tag beside a frame whose picture is missing (round 2)', async () => {
+    await markMissing(ids[1] ?? '');
+    const { bytes } = await storyboardPdf({
+      title: 'Bey County',
+      scenes: scenesIn(records(), project.projectId, { kind: 'project' }),
+      aspect: 16 / 9,
+      watermark: null,
+      fonts,
+      frame: () => Promise.resolve({ jpeg }),
+      now: new Date('2026-12-06T12:00:00Z'),
+      records: records(),
+    });
+    const items = await pageItems(bytes);
+    expect(items.some((item) => item.str === '4B')).toBe(true);
+    expect(items.filter((item) => item.str === 'AI')).toHaveLength(0);
   });
 });
 

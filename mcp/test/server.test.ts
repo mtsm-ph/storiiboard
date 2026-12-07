@@ -13,7 +13,7 @@ import type { SbdRecord } from '../../src/core/model/record';
 import { textFileStatement } from '../../src/core/media/store';
 import { apply, type Change } from '../../src/core/ops/ops';
 import { nodeDriver } from '../../src/core/storage/nodeDriver';
-import { createProject } from '../../src/core/storage/project';
+import { createProject, openProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { SCHEMA_VERSION } from '../../src/core/storage/migrations';
 import { OPEN_ONCE } from '../src/readOnlyFile';
@@ -192,6 +192,44 @@ describe('the MCP server over stdio', () => {
       ['12B', false],
       ['13A', true],
     ]);
+  });
+
+  it('gives the look line cut as the app reads it, and a frame’s AI mark only with its picture there (7.9)', async () => {
+    const marks = makeTestFolder();
+    try {
+      const path = marks.path('Harbor Lights.sbd');
+      copyFileSync(project, path);
+      const picture = '30000000-0000-4000-8000-000000000001';
+      const opened = await openProject(path, { driver: nodeDriver, backups: false });
+      await apply(opened.file, [
+        // Over 1,000 characters, with spaces round it: cut to 1,000 when read, as SBD_FORMAT says.
+        { kind: 'update', id: opened.projectId, set: { look: `  Kodak 5219, ${'soft halation '.repeat(100)}  ` } },
+        { kind: 'create', record: { id: picture, type: 'media', parentId: IDS.shotA, sortKey: 'a0000', props: { kind: 'image', file: 'e'.repeat(64), mime: 'image/jpeg', width: 1600, height: 900 } } },
+        { kind: 'update', id: IDS.shotA, set: { media_id: picture, picture_ai: true } },
+        // A mark on a frame whose picture is missing (deleted for good, named again by a restore) reads as none.
+        { kind: 'update', id: IDS.shotB, set: { media_id: '30000000-0000-4000-8000-000000000002', picture_ai: true } },
+      ]);
+      await opened.close();
+      const c = await connect([path]);
+      try {
+        const summary = JSON.parse((await call(c, 'project_summary')).text) as { project: { look: string } };
+        expect(Array.from(summary.project.look)).toHaveLength(1000);
+        expect(summary.project.look.startsWith('Kodak 5219, soft halation soft')).toBe(true);
+        const shots = (JSON.parse((await call(c, 'list_shots', { scene: '12' })).text) as { shots: Record<string, unknown>[] }).shots;
+        expect(shots.map((s) => [s.number, s.has_picture, s.picture_ai])).toEqual([
+          ['12A', true, true],
+          ['12B', false, false],
+        ]);
+      } finally {
+        await c.close();
+      }
+    } finally {
+      marks.remove();
+    }
+    // The fixture as written has no look line and no mark.
+    expect((await json('project_summary')).project).toMatchObject({ look: '' });
+    const plain = (await json('list_shots', { scene: '12' })).shots as Record<string, unknown>[];
+    expect(plain.map((s) => s.picture_ai)).toEqual([false, false]);
   });
 
   it('gives the schedule with the app’s own totals', async () => {
