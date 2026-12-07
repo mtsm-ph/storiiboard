@@ -732,6 +732,45 @@ test('focus on a sidebar row while a sync reopen runs comes back to that row onc
   expect(await isOpening(page)).toBe(false);
 });
 
+/**
+ * A sync replacing the open file as edits are made (file-swapped-words): every write of the open project is refused
+ * from here, as sbd.rs refuses one into a replaced file, and `count` edits are made at once. The memory build has no
+ * file a sync could replace, so its file's writes are refused instead; the reopen then finds none of them.
+ */
+const editsRefusedBySync = (page: Page, count: number) =>
+  page.evaluate(async (count) => {
+    const urls = ['/src/app/projectStore.ts', '/src/core/storage/driver.ts'] as const;
+    const { projectStore } = (await import(/* @vite-ignore */ urls[0])) as typeof import('../src/app/projectStore');
+    const { CHANGED_ON_DISK } = (await import(/* @vite-ignore */ urls[1])) as typeof import('../src/core/storage/driver');
+    const project = projectStore.getState().project;
+    if (!project) throw new Error('No project is open');
+    project.file.tx = () => Promise.reject(new Error(CHANGED_ON_DISK));
+    const notes = ['Golden hour on 4A', 'Rain cover for 4B', 'Company move at noon'].slice(0, count);
+    await Promise.all(notes.map((text) => projectStore.getState().apply([{ kind: 'update', id: project.projectId, set: { notes: text } }])));
+  }, count);
+
+test('after a sync replaced the project, the notice says the one change that wasn’t saved', async ({ page }) => {
+  await newProject(page, 'Bey County');
+  await editsRefusedBySync(page, 1);
+  await expect(
+    page.getByText(
+      'This project changed on disk, most likely from another computer, so Storiiboard opened the newest version. Your last change wasn’t saved; please make it again.',
+    ),
+  ).toBeVisible();
+  await expect(sidebar(page).getByRole('button', { name: 'Project: Bey County' })).toBeVisible();
+});
+
+test('after a sync replaced the project, the notice counts every change that wasn’t saved', async ({ page }) => {
+  await newProject(page, 'Bey County');
+  await editsRefusedBySync(page, 3);
+  await expect(
+    page.getByText(
+      'This project changed on disk, most likely from another computer, so Storiiboard opened the newest version. Your last 3 changes weren’t saved; please make them again.',
+    ),
+  ).toBeVisible();
+  await expect(sidebar(page).getByRole('button', { name: 'Project: Bey County' })).toBeVisible();
+});
+
 test('after a sync reopen that fails, the project closes while the sections still wait', async ({ page }) => {
   await newProject(page, 'Bey County');
   await sidebar(page).getByRole('button', { name: '+ Add Scene' }).click();

@@ -13,15 +13,26 @@ import { appData, appDriver, isTauriApp } from '../fileAccess';
 import { fileStem } from '../../core/storage/paths';
 import { clearNoticeFrom, noticeCount, showInfo, showNotice } from '../notice';
 import { createProjectFile, openProjectFile, reopenProjectFile, type OpenFileOptions } from '../openFiles';
-import { openVersionCopy } from '../openVersion';
+import { openVersionCopy, originalChanged } from '../openVersion';
 import { whileOpeningProject } from '../openingProject';
 import { whileOpening } from '../openingVersion';
-import { projectStore } from '../projectStore';
+import { projectStore, type LostEdits } from '../projectStore';
 import { openOnboarding } from '../theme/onboarding';
 import { askWhenLocked, pickBackupToOpen, pickNewProjectPath, pickProjectToOpen } from './dialogs';
 import { createRecentStore } from './recentStore';
 import { projectsFolderForNew } from './synced';
 import { localizeError, t } from '../../core/i18n';
+import {
+  carryOn,
+  changedNotReopenedNotice,
+  failedReopenNotice,
+  keepReplacedVersion,
+  lostTotal,
+  missingOf,
+  NOTHING_CARRIED,
+  reopenedWords,
+  type Carried,
+} from './changedNotice';
 
 // What the Projects screen and the switcher do: in the desktop app, or in the end-to-end tests' memory build
 // (src/app/fileAccess.ts). The plain browser build has no files to open, and says so instead of failing.
@@ -50,37 +61,62 @@ let reopening = false;
 
 /**
  * After a write was refused because a sync put a newer version of the file in place (most likely edited on another
- * computer): open that version, and say what happened. The refused change was never written.
+ * computer): keep a copy of the version being edited, open the newer one, and say what happened: how many changes
+ * weren't saved, or that they are in the newer file after all, and where the old version was kept
+ * (src/app/projects/changedNotice.ts).
  */
-export async function reopenChangedProject(): Promise<void> {
-  const path = projectStore.getState().project?.file.path;
-  if (!path || reopening) return;
+export async function reopenChangedProject(carried: Carried = NOTHING_CARRIED): Promise<void> {
+  const old = projectStore.getState().project;
+  const path = old?.file.path;
+  if (!old || !path || reopening) return;
   reopening = true;
+  // What this round and the ones before it found, for a rerun's notice: each notice replaces the last (src/app/notice.ts).
+  let sofar = carried;
   try {
     // The close after a failed reopen counts as opening too: the sidebar shrinks as the project goes, so its sections
     // stay disabled until it has (src/app/openingProject.ts), with no gap between the reopen's end and the close.
     await whileOpeningProject(async () => {
+      // Before the old connection closes, while the version it was editing can still be read through it: every edit
+      // since the two versions parted may be only there. A copy that fails is left unsaid.
+      const kept = await keepReplacedVersion(old.file);
+      let lost: LostEdits | null = null;
       try {
         // The old connection is on a file that's no longer the project: it closes with no backup made of it.
         if (!(await reopenProjectFile(path, files, { flush: false }))) {
           // Not opened (Cancel at "open on another computer"): the one open is on a replaced file and can't be saved
           // to, so it closes rather than refuse every edit without a word. No queued backup is made of a file that's
-          // no longer the project.
+          // no longer the project. The changes refused are counted first: the close forgets them.
+          lost = await projectStore.getState().takeLost(old);
+          sofar = carryOn(carried, lostTotal(lost), kept);
           await projectStore.getState().close({ flush: false });
-          showNotice(t('open.changedNotReopened'));
+          showNotice(changedNotReopenedNotice(lost, kept, carried));
           return;
         }
-        showNotice(t('open.changedReopened'));
+        // In the queue behind every edit made in the old project, so those dropped as the newer one came in count too.
+        lost = await projectStore.getState().takeLost(old);
+        const reopened = projectStore.getState().project;
+        // With no project to look in, every change counted is said not saved, as when the newer one isn't opened.
+        const missing = reopened ? await missingOf(reopened.file, lost) : lostTotal(lost);
+        sofar = carryOn(carried, missing, kept);
+        showNotice(reopenedWords(lostTotal(lost), sofar));
       } catch (error) {
         // The open project is on a file that's been replaced, so it can't be saved to: it closes, and the notice says
-        // why. No queued backup of it, as above.
+        // why, how many changes weren't saved, and where the version being edited was kept. The changes are counted
+        // before the close, which forgets them; with no newer file to look in, each counts. No queued backup, as above.
+        lost ??= await projectStore.getState().takeLost(old);
+        sofar = carryOn(carried, lostTotal(lost), kept);
         await projectStore.getState().close({ flush: false });
-        showNotice(error);
+        showNotice(failedReopenNotice(localizeError(error instanceof Error ? error.message : String(error)), sofar));
       }
     });
   } finally {
     reopening = false;
-    await recentStore.getState().refresh();
+    // Recent is only a list: one that can't be read now is read again later, and never keeps the rerun below from running.
+    await recentStore.getState().refresh().catch(() => undefined);
+    // A write refused in the reopened project while this ran found the reopen busy and was let go: it reopens now,
+    // rather than leave a project that refuses every edit with nothing to reopen it. Its notice replaces this one, so
+    // it says this round's count and kept version too.
+    if (projectStore.getState().changedOnDisk) await reopenChangedProject(sofar);
   }
 }
 
@@ -236,7 +272,8 @@ export async function openVersion(version: NamedVersion): Promise<void> {
         made.copy = await openVersionCopy(version, files);
       } catch (error) {
         // A sync replaced the open file: nothing was copied, and the newer version is reopened as after a refused edit.
-        if (error instanceof Error && error.message === CHANGED_ON_DISK) projectStore.setState({ changedOnDisk: true });
+        // Only the open project's own refusal: one from the copy's open or its writes is the copy's, and is said.
+        if (originalChanged(error)) projectStore.setState({ changedOnDisk: true });
         else throw error;
       }
     });
