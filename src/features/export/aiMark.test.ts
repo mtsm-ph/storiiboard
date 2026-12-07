@@ -74,11 +74,30 @@ const markMissing = (id: string) => store.getState().apply([{ kind: 'update', id
 
 describe('the shot list CSV’s AI column', () => {
   // Past the byte-order mark every export starts with.
-  const lines = () => shotListCsv(records(), project.projectId, { kind: 'project' }).slice(1).trimEnd().split('\r\n');
+  const lines = (scope: Parameters<typeof shotListCsv>[2] = { kind: 'project' }) =>
+    shotListCsv(records(), project.projectId, scope).slice(1).trimEnd().split('\r\n');
+  /** The AI column's cell on each row (Kevin, Dec 7: the column is on every export). */
+  const aiCells = (scope: Parameters<typeof shotListCsv>[2] = { kind: 'project' }) => {
+    const [header = '', ...rows] = lines(scope);
+    const column = header.split(',').indexOf('AI image');
+    expect(column).toBeGreaterThan(-1);
+    return rows.map((row) => row.split(',')[column]);
+  };
 
-  it('is there once a frame that goes out is marked: yes for it, empty for the rest, before the custom fields', async () => {
-    const without = lines();
-    expect(without[0]).not.toContain('AI image');
+  it('is on an unmarked board’s CSV, empty on every row, with the custom fields after it (Kevin, Dec 7)', async () => {
+    expect(lines()[0]?.endsWith(',Departments,Scene approvals,AI image')).toBe(true);
+    expect(aiCells()).toEqual(['', '', '']);
+    await store.getState().apply([{ kind: 'update', id: ids[2] ?? '', set: { custom: { Drone: 'no', Rig: 'arm' } } }]);
+    const [header = '', ...rows] = lines();
+    expect(header.endsWith(',Departments,Scene approvals,AI image,Drone,Rig')).toBe(true);
+    const column = header.split(',').indexOf('AI image');
+    expect(header.split(',').indexOf('Drone')).toBe(column + 1);
+    expect(rows.map((row) => row.split(',')[column])).toEqual(['', '', '']);
+    expect(rows[2]?.split(',').slice(column)).toEqual(['', 'no', 'arm']);
+  });
+
+  it('says yes for a marked frame, empty for the rest, before the custom fields', async () => {
+    expect(aiCells()).toEqual(['', '', '']);
     await store.getState().apply([{ kind: 'update', id: ids[2] ?? '', set: { custom: { Drone: 'no' } } }]);
     await markAi(ids[1] ?? '');
     const [header = '', ...rows] = lines();
@@ -98,23 +117,23 @@ describe('the shot list CSV’s AI column', () => {
 
   it('reads no mark on a frame without a picture, and none from a scene not exported', async () => {
     await store.getState().apply([{ kind: 'update', id: ids[0] ?? '', set: { picture_ai: true } }]);
-    expect(lines()[0]).not.toContain('AI image');
+    expect(aiCells()).toEqual(['', '', '']);
     await store.getState().apply([
       { kind: 'create', record: { id: 'sc5', type: 'scene', parentId: project.projectId, sortKey: 'W', props: { number: '5' } } },
     ]);
     const added = addShot(records(), project.projectId, 'sc5');
     await store.getState().apply(added.changes);
     await markAi(added.shotId);
-    expect(shotListCsv(records(), project.projectId, { kind: 'scene', sceneId: 'sc4' })).not.toContain('AI image');
-    expect(shotListCsv(records(), project.projectId, { kind: 'scene', sceneId: 'sc5' })).toContain('AI image');
+    expect(aiCells({ kind: 'scene', sceneId: 'sc4' })).toEqual(['', '', '']);
+    expect(aiCells({ kind: 'scene', sceneId: 'sc5' })).toEqual(['yes']);
   });
 
   it('reads no mark on a frame whose picture is missing or in the Trash (round 2)', async () => {
     await markMissing(ids[0] ?? '');
-    expect(lines()[0]).not.toContain('AI image');
+    expect(aiCells()).toEqual(['', '', '']);
     await markAi(ids[1] ?? '');
     await store.getState().apply([{ kind: 'trash', id: `${ids[1] ?? ''}-m` }]);
-    expect(lines()[0]).not.toContain('AI image');
+    expect(aiCells()).toEqual(['', '', '']);
     await markAi(ids[2] ?? '');
     const [header = '', ...rows] = lines();
     const column = header.split(',').indexOf('AI image');

@@ -78,10 +78,9 @@ export function shotListCsv(records: Records, projectId: string, scope: ExportSc
   // Columns from the frames that go out: trashing a scene leaves its frames live, and a field only they use (or only
   // another scene's frames use) would be a column of blanks, or the Trash going out by its name.
   const custom = fieldNamesOf(scenes.flatMap((scene) => scene.shots.map((shot) => shot.record)));
-  // 7.9: the AI-generated mark (headed "AI image" / "Imagen IA", "yes" or empty) after the built-in columns, as custom
-  // fields are, only when a frame that goes out is marked (with its picture there): a board with none reads as before.
-  const ai = scenes.some((scene) => scene.shots.some((shot) => pictureIsAi(records, shot.record.props)));
-  const rows: string[][] = [[...COLUMNS.map((key) => t(key)), ...(ai ? [t('field.aiImage')] : []), ...custom]];
+  // 7.9: the AI-generated mark (headed "AI image" / "Imagen IA", "yes" or empty) on every export, after the built-in
+  // columns and before the custom fields (Kevin, Dec 7): a fixed place, so no column shifts when a frame is marked.
+  const rows: string[][] = [[...COLUMNS.map((key) => t(key)), t('field.aiImage'), ...custom]];
   for (const scene of scenes) {
     for (const shot of scene.shots) {
       // Where the frame is shot: its own location over its scene's (3.3); one in the Trash reads as none.
@@ -111,7 +110,7 @@ export function shotListCsv(records: Records, projectId: string, scope: ExportSc
           .join('; '),
         // The scene's approvals (3.6b), on each of its frames' rows: "Camera: approved by Kevin Matos (DP)".
         approvalCell(scene.record.id, scene.record.props),
-        ...(ai ? [pictureIsAi(records, shot.record.props) ? t('export.csv.yes') : ''] : []),
+        pictureIsAi(records, shot.record.props) ? t('export.csv.yes') : '',
         // The column has the spelling most frames use; a frame that spells it `drone` still fills `Drone`.
         ...custom.map((name) => customValue(own, name)),
       ]);
