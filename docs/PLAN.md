@@ -22,7 +22,7 @@ CLAUDE.md holds the working rules. This file holds scope, phases, gates and stat
 | 4 · Call sheets | **Built** and merged (Nov 10, #120 to #134); the gate is Kevin's |
 | 5 · Canvas flow (moodboards and decks) | **Built** and merged (Nov 13, #135 to #150); follow-ups 5.11 (#152) and 5.12 (#153) open; the gate is Kevin's |
 | 6 · Bird's-eye view | **Built and merged** (Nov 15): 6.0 to 6.11 (#154 to #166) and 6.12 to 6.21 (#167 to #178) in `v2`; the gate is Kevin's |
-| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.6 merged (nov21-g, nov21-i, nov21-j, dec06-a); 7.7 next, after the data-safety PRs |
+| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.8 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a); 7.9 in review; then 7.10, 7.11 |
 | 8 · Cloud links and release | Not started |
 | 9 · Web companion | Not started |
 | 10 · 3D set and Blender | Not started |
@@ -54,8 +54,8 @@ asset, breakdown lists on scenes, two props: decisions 4, 6, 8, 9, 12, 13).
 | 7.4 The Checks tile | All seven checks over the whole project from one function, each finding linking to its item (decision 7); the call sheet's strip unchanged | #267 | Merged Nov 21 on checkpoint/nov21-i; three rounds, reviewed |
 | 7.5 The MCP server: reading | `mcp/`, stdio, the SDK (decision 2), the project opened read-only through `nodeDriver`; the read tools of decision 16, without trashed items unless asked and without contact details unless the project allows it (decision 14); `get_plan` returns a setup's plan; docs/MCP.md with how to connect Claude Desktop and Claude Code; tests drive the server over stdio against a fixture project | #269 | Merged Nov 22 (early) on checkpoint/nov21-j (every job green) and its own checks, past a red in v2's own allChecks fixture it doesn't touch (fixed in #272); four rounds, reviewed three times, one review only to break it |
 | 7.6 The MCP server: checking and proposing | `run_checks`; the propose tools, each writing a change file into `Suggestions/` (decision 3), attributed to the assistant by the client's own name; Settings → AI assistant lists the tools and holds the contact-details switch | #271 | Merged Dec 6 on checkpoint/dec06-a (every job green but the Mac installer's launch check, red at accents on GitHub's canvas-less Mac in code this PR doesn't touch: merged past it by Kevin's rule); ten rounds; the reviews that tried to break it found contact oracles three times, then none |
-| 7.7 The script kept, and the breakdown | The imported script stored as an asset (decision 8) and `read_script`; five breakdown lists on a scene, typed by hand or approved from `suggest_breakdown` (decision 9) | | Planned |
-| 7.8 Coverage | "Suggest coverage" on a scene, by rule, as suggestions (decision 11) | | Planned |
+| 7.7 The script kept, and the breakdown | The imported script stored as an asset (decision 8) and `read_script`; five breakdown lists on a scene, typed by hand or approved from `suggest_breakdown` (decision 9) | #288 | Merged (dec07-a) |
+| 7.8 Coverage | "Suggest coverage" on a scene, by rule, as suggestions (decision 11) | #290 | Merged (dec07-a) |
 | 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | | Planned |
 | 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | | Planned |
 | 7.11 A revised script | A newer script's changed, added and dropped scenes as suggestions (decision 17) | | Planned |

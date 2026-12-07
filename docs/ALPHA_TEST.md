@@ -44,6 +44,12 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 
 ## Project, files, backups, History and Trash
 
+- [ ] [Kevin] [Mac] [Windows] A project on an SMB share opened from Windows and from the Mac, on an exFAT drive, in a
+  synced folder on each system, and on Google Drive's streaming drive: ten minutes of edits on each; no "changed on
+  disk" notice unless another computer really wrote. (Data safety, Dec 7: #279, #286, #287)
+- [ ] [Kevin] A project another computer replaced while it was open here: the notice counts what wasn't saved, says
+  when it's in the newest version, and Show backups has "<Project> (replaced …).sbd". (#286)
+
 - [ ] [Mac] [Windows] Edit for more than 5 minutes: a backup `<Project> YYYY-MM-DD HH-mm.sbd` appears; Settings →
   Backups → Show backups shows its folder (never run on either system). (6.15)
 - [ ] [Mac] A fresh backup takes almost no space (an APFS clone). [Windows] A backup is a full copy and no edit waits

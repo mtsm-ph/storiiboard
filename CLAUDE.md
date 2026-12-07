@@ -600,6 +600,8 @@
     releases on this repo, and nothing that links to it from outside.
   - Never commit a user name or a path with one (Kevin, Nov 18): briefs say "the repo folder", tests use made-up
     paths (`C:/Users/robin/…`).
+  - What Kevin must open, check or delete himself (Dec 7) gets its exact full path in chat and in his private notes
+    and reports, in a code block; committed files, PRs and comments keep paths from the repo's root.
   - Never commit Kevin's email address, a password, a key or a real person's contact details. Fixtures use made-up
     people.
   - A checkpoint runs only when Kevin asks for one by name.
