@@ -258,6 +258,69 @@ describe('a department marked no (Kevin, Nov 21)', () => {
   });
 });
 
+describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6; decision 14)', () => {
+  const on = () => changed(withProps(data.projectId, { assistant_contact_details: true }));
+  /** Every tool's answer as the server sends it: through the last check. */
+  const sent = (project: ProjectData) => JSON.stringify(guardedAnswer(project.records, Object.values(answers({ data: project }))));
+
+  it('gives each person’s phone and email only when it is on', () => {
+    const people = (project: ProjectData) => (listPeople({ data: project }, {}) as { people: Record<string, unknown>[] }).people;
+    const robinOff = people(data).find((p) => p.id === IDS.robin);
+    expect(robinOff).not.toHaveProperty('phone');
+    expect(robinOff).not.toHaveProperty('email');
+    const robinOn = people(on()).find((p) => p.id === IDS.robin);
+    expect(robinOn).toMatchObject({ phone: CONTACTS.robinPhone, email: CONTACTS.robinEmail });
+    // Still left out with it on: notes, own fields, whether their contact prints.
+    expect(JSON.stringify(people(on()))).not.toContain('Prefers texts.');
+    expect(JSON.stringify(people(on()))).not.toContain(CONTACTS.personCustom);
+    expect(robinOn).not.toHaveProperty('contact_on_sheet');
+  });
+
+  it('gives each location’s address, contact, parking and coordinates, and the hospital’s, only when it is on', () => {
+    const pier = (project: ProjectData) => (listLocations({ data: project }, {}) as { locations: Record<string, unknown>[] }).locations.find((l) => l.id === IDS.pier);
+    expect(pier(data)).not.toHaveProperty('contact_details');
+    expect(pier(on())).toMatchObject({
+      notes: `Gate opens at 5. Night guard: ${CONTACTS.contactPhone}.`,
+      contact_details: {
+        address: CONTACTS.address,
+        contact: { name: CONTACTS.contactName, phone: CONTACTS.contactPhone, email: CONTACTS.contactEmail },
+        parking: CONTACTS.parking,
+        latitude: CONTACTS.latitude,
+        longitude: CONTACTS.longitude,
+        hospital: { address: CONTACTS.hospitalAddress, phone: CONTACTS.hospitalPhone, latitude: CONTACTS.hospitalLatitude, longitude: CONTACTS.hospitalLongitude },
+      },
+    });
+    // Its own fields, the map's name of its place and its photo's place and time stay out.
+    const all = JSON.stringify(pier(on()));
+    for (const value of ['+1 555 0177', CONTACTS.mapName, CONTACTS.photoTakenAt, String(CONTACTS.photoLatitude)]) expect(all).not.toContain(value);
+  });
+
+  it('gives the client’s and the company’s contact in the summary only when it is on, and says what it gives', () => {
+    const summary = (project: ProjectData) => projectSummary({ data: project }) as { project: Record<string, unknown>; left_out: string };
+    expect(summary(data).project).not.toHaveProperty('contact_details');
+    expect(summary(data).left_out).toContain('Contact details are never returned');
+    expect(summary(on()).project).toMatchObject({
+      contact_details: {
+        client: { name: 'Bayport Tourism', email: CONTACTS.clientEmail, phone: CONTACTS.clientPhone },
+        company: { name: 'Harbor Pictures', address: CONTACTS.companyAddress, phone: CONTACTS.companyPhone },
+      },
+    });
+    expect(summary(on()).left_out).toContain('This project lets the assistant read its contact details');
+  });
+
+  it('lets the stored values through the last check only when it is on; a suggestion’s contacts stay out either way', () => {
+    const off = sent(data);
+    for (const value of [CONTACTS.robinPhone, CONTACTS.robinEmail, CONTACTS.address, CONTACTS.contactPhone]) expect(off).not.toContain(value);
+    const opened = sent(on());
+    for (const value of [CONTACTS.robinPhone, CONTACTS.robinEmail, CONTACTS.samPhone, CONTACTS.address, CONTACTS.contactPhone, CONTACTS.parking, CONTACTS.hospitalPhone, CONTACTS.clientEmail])
+      expect(opened).toContain(value);
+    // The phone a change file suggested is never given: suggestions are read as without the switch.
+    expect(opened).not.toContain('+1 555 0999');
+    const suggestions = (listSuggestions({ data: on() }, { status: 'all' }) as { suggestions: { id: string; fields_left_out: string[] }[] }).suggestions;
+    expect(suggestions.find((s) => s.id === IDS.phoneSuggestion)?.fields_left_out).toEqual(['phone']);
+  });
+});
+
 describe('the server’s last check', () => {
   // Round 3: the check replaces a stored contact value typed again, as the free-text rule does, and never refuses.
   const guarded = (answer: unknown, records = data.records) => guardedAnswer(records, answer);

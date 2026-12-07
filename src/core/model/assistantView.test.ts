@@ -1,7 +1,21 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutStoredContacts } from './assistantView';
+import {
+  ASSISTANT_PROPS,
+  assistantView,
+  CONTACT_SWITCH_GIVES,
+  contactDetailsAllowed,
+  contactGuard,
+  departmentFlagsOf,
+  digitsOf,
+  givenProps,
+  MEDIA_KIND_GIVEN,
+  suggestionFieldsLeftOut,
+  TAKEN_OUT,
+  withoutContacts,
+  withoutStoredContacts,
+} from './assistantView';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an assistant may read (7.5): every prop of every record type, given or left out, listed here in full, so a change
@@ -15,7 +29,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'title name notes state stage logline format runtime deliverables aspect_ratio shot_letters_allow_io',
       'setup_minutes hmu_minutes currency company',
     ],
-    leftOut: ['client:contact theme:look watermark:look'],
+    leftOut: ['client:contact theme:look watermark:look', 'assistant_contact_details:access'],
   },
   scene: {
     given: [
@@ -64,9 +78,10 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
   },
   person: {
     given: ['name role departments title full_view'],
-    leftOut: ['phone:contact email:contact contact_on_sheet:contact notes:contact custom:contact'],
+    leftOut: ['phone:contact email:contact contact_on_sheet:contact notes:contact custom:contact', 'assistant_all_departments:access'],
   },
-  department: { given: [], leftOut: ['name:not_read'] },
+  // Dec 6: a department's record holds its id and its flag.
+  department: { given: [], leftOut: ['name:not_read', 'department:not_read assistant_may_read:access'] },
   gear_item: {
     given: [
       'name department quantity source owner day_rate notes kind sensor_width_mm sensor_height_mm sensor_mode',
@@ -619,5 +634,130 @@ describe('the assistant view', () => {
     expect(seen(new Set())).toEqual([]);
     expect(seen(new Set(['camera']))).toEqual([]);
     expect(seen(new Set(['sound']))).toEqual([gear.id, naming.id, onGear.id].sort());
+  });
+});
+
+describe('the project’s contact switch (Kevin, Dec 6; decision 14)', () => {
+  /** A made-up value for each prop the switch opens. */
+  const SAMPLE: Readonly<Record<string, Props[string]>> = {
+    client: { name: 'Bayport Tourism', phone: '+1 555 0142', email: 'sam@bayport.example' },
+    company: { name: 'Harbor Pictures', address: '88 Wharf Street, Bayport', phone: '+1 555 0199' },
+    address: '1200 Ocean Avenue, Bayport',
+    contact_name: 'Dana Pierce',
+    contact_phone: '555-0107',
+    contact_email: 'dana@pier.example',
+    parking: 'Lot C behind the shed, 1200 Ocean Avenue',
+    latitude: 40.867712,
+    longitude: -73.921234,
+    hospital_address: '5 Harbor Road, Bayport',
+    hospital_phone: '+1 555 0111',
+    hospital_latitude: 40.8701,
+    hospital_longitude: -73.9101,
+    phone: '+1 555 0123',
+    email: 'robin.vale@example.com',
+  };
+  const opened = Object.entries(CONTACT_SWITCH_GIVES).flatMap(([type, props]) => Object.keys(props).map((prop) => [type as RecordType, prop] as const));
+
+  it('opens exactly decision 14’s contact details, each left out by the table as a contact or a place', () => {
+    expect(opened.map(([type, prop]) => `${type}.${prop}`).sort()).toEqual(
+      [
+        'project.client',
+        'project.company',
+        'location.address',
+        'location.contact_name',
+        'location.contact_phone',
+        'location.contact_email',
+        'location.parking',
+        'location.latitude',
+        'location.longitude',
+        'location.hospital_address',
+        'location.hospital_phone',
+        'location.hospital_latitude',
+        'location.hospital_longitude',
+        'person.phone',
+        'person.email',
+      ].sort(),
+    );
+    for (const [type, prop] of opened) {
+      const rule = ASSISTANT_PROPS[type];
+      // The company's name alone is given anyway; with the switch, the whole of it.
+      if (type === 'project' && prop === 'company') expect(rule.given.company).toEqual({ keys: ['name'] });
+      else expect(['contact', 'place'], `${type}.${prop}`).toContain(rule.leftOut[prop]);
+    }
+  });
+
+  it('gives each of them only with the switch on, as stored', () => {
+    for (const [type, prop] of opened) {
+      const value = SAMPLE[prop];
+      expect(value, prop).toBeDefined();
+      if (value === undefined) continue;
+      const off = givenProps(type, { [prop]: value });
+      if (prop === 'company') expect(off.company, prop).toEqual({ name: 'Harbor Pictures' });
+      else expect(Object.hasOwn(off, prop), `${type}.${prop} off`).toBe(false);
+      expect(givenProps(type, { [prop]: value }, true)[prop], `${type}.${prop} on`).toEqual(value);
+    }
+  });
+
+  it('reads the switch from the project record: true only, absent or anything else is off', () => {
+    const project = (props: Props) => ({ p: { ...record('project', props), id: 'p' } });
+    expect(contactDetailsAllowed(project({ assistant_contact_details: true }))).toBe(true);
+    for (const value of [false, 'true', 1, null]) expect(contactDetailsAllowed(project({ assistant_contact_details: value })), String(value)).toBe(false);
+    expect(contactDetailsAllowed(project({}))).toBe(false);
+    // A project record that isn't the file's own (one under another record) doesn't count.
+    expect(contactDetailsAllowed({ p: { ...record('project', { assistant_contact_details: true }), id: 'p', parentId: 'x' } })).toBe(false);
+  });
+
+  it('gives a person’s and a location’s contacts through the view in both states, and keeps the rest left out', () => {
+    const person = { ...record('person', { name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com', notes: 'Home 555 0161', custom: { Agent: 'Kim' }, contact_on_sheet: true }), id: 'robin' };
+    const location = {
+      ...record('location', { name: 'Pier 9', address: '1200 Ocean Avenue', notes: 'Gate: call 555 0107', custom: { Owner: 'Dana' }, map_name: 'Pier 9 Ferry Terminal', latitude: 40.867712 }),
+      id: 'pier',
+    };
+    const shot = { ...record('shot', { number: '4A', action: 'Robin dials 555 0123', custom: { Drone: 'Mavic' } }), id: 'shot' };
+    const photo = { ...record('media', { kind: 'image', taken_at: '2026-10-02T07:41:09', gps_latitude: 40.8 }), id: 'photo' };
+    const sun = { ...record('plan_item', { kind: 'sun', own_latitude: 40.8, own_longitude: -73.9 }), id: 'sun' };
+    const suggestion = { ...record('suggestion', { target_type: 'shot', note: 'Call 555 0166', data: { props: { action: 'Ring 555 0177' } } }), id: 's' };
+    const records = (on: boolean | undefined) => {
+      const project = { ...record('project', on === undefined ? {} : { assistant_contact_details: on }), id: 'p' };
+      return { p: project, robin: person, pier: location, shot, photo, sun, s: suggestion };
+    };
+    for (const on of [undefined, false]) {
+      const view = assistantView(records(on));
+      expect(view.contacts).toBe(false);
+      expect(view.given.robin?.props).toEqual({ name: 'Robin Vale' });
+      expect(view.given.pier?.props).toEqual({ name: 'Pier 9', notes: `Gate: call ${TAKEN_OUT}` });
+      expect(view.given.shot?.props.action).toBe(`Robin dials ${TAKEN_OUT}`);
+    }
+    const view = assistantView(records(true));
+    expect(view.contacts).toBe(true);
+    // Given, as stored; free text as typed.
+    expect(view.given.robin?.props).toEqual({ name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com' });
+    expect(view.given.pier?.props).toEqual({ name: 'Pier 9', address: '1200 Ocean Avenue', notes: 'Gate: call 555 0107', latitude: 40.867712 });
+    expect(view.given.shot?.props).toEqual({ number: '4A', action: 'Robin dials 555 0123' });
+    // Decision 14 names none of these: still left out with the switch on.
+    expect(view.given.photo?.props).toEqual({});
+    expect(view.given.sun?.props).toEqual({ kind: 'sun' });
+    // A suggestion is read as without the switch: it came from a change file.
+    expect(view.given.s?.props.note).toBe(`Call ${TAKEN_OUT}`);
+    expect(view.given.s?.props.data).toEqual({ props: { action: `Ring ${TAKEN_OUT}` } });
+  });
+});
+
+describe('department flags as the server would build them (Kevin, Dec 6)', () => {
+  it('hides every department marked no, from its live record, and exempts no one', () => {
+    const dept = (id: string, props: Props, trashedAt: string | null = null) => ({ ...record('department', props, trashedAt), id });
+    const records = {
+      a: dept('a', { department: 'sound', assistant_may_read: false }),
+      b: dept('b', { department: 'camera' }),
+      c: dept('c', { department: 'art', assistant_may_read: false }, '2026-11-22T10:00:00.000Z'),
+      d: dept('d', { department: 'a_later_department', assistant_may_read: false }),
+      e: dept('e', { department: 'hmu', assistant_may_read: 'no' }),
+      robin: { ...record('person', { name: 'Robin Vale', assistant_all_departments: true }), id: 'robin' },
+    };
+    const flags = departmentFlagsOf(records);
+    expect([...flags.hidden]).toEqual(['sound']);
+    // Who is asking can't be told from the file, so a person's switch never exempts anyone here.
+    expect(flags.exempt.size).toBe(0);
+    expect(departmentFlagsOf({}).hidden.size).toBe(0);
   });
 });

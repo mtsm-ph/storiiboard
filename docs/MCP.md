@@ -288,7 +288,11 @@ existing file.
 Settings → AI assistant says it in one line (en and es): "Stored contact details (phone numbers, emails, addresses,
 parking, coordinates) are never sent to the assistant; the server reads them only to keep them out of what it sends.
 Sun times worked out from a location's place are sent. Text people type goes as typed, with phone numbers, emails,
-coordinates and map links taken out where they can be recognised."
+coordinates and map links taken out where they can be recognised." With the project's contact switch on (below), the
+line says so instead: "This project lets the assistant read its stored contact details (phone numbers, emails,
+addresses, parking, coordinates), so they are sent when it asks, and text people type goes as typed. People's notes and
+their own fields, and a scout photo's place and time, are still never sent. Sun times worked out from a location's
+place are sent."
 
 One function decides what an assistant may read of each record type: `assistantView` in
 src/core/model/assistantView.ts. Every tool reads the project through it. Its table lists every prop of every record
@@ -353,19 +357,42 @@ decided before an assistant can read it.
 - **The Trash**, unless a call asks with `include_trashed: true`; each trashed item is then marked `trashed`.
 - **Board items, sketches, settings presets and availability**: no tool returns them (run_checks reads availability
   for its own check, and says only who is called while away).
-- **Department flags** (Kevin, Nov 21): each department can say whether the assistant may read its files; what's
-  marked no, the assistant can't touch, except for the director and people given permission. No record is a
-  department's file yet (that comes with departments by file) and nothing stores the flag yet, so today nothing is
-  hidden this way. The view already takes the flags (`DepartmentAccess`: `hidden`, the departments marked no, and
-  `exempt`, the departments whose no doesn't hold for this reader: all of them for the director, and each that gave
-  permission): a hidden department's material (a record carrying that `department`, and everything under it) is left
-  out of every tool, and so is a suggestion whose target is hidden or whose data names the department. Tests prove
-  both. Whether a frame's per-department statuses, a call sheet's department calls and a plan's layers count as a
-  department's files is Kevin's question; until he answers, they are given as before.
-- The project's switch "Let the assistant read contact details" (decision 14) isn't built: until it is, these tools
-  never return them.
+- **Department flags** (Kevin, Nov 21 and Dec 6): each department can say whether the assistant may read its files
+  and folders; what's marked no, the assistant can't touch, except for the director and people given permission. The
+  flag is stored (`assistant_may_read: false` on the department's `department` record, set from "The assistant may
+  read this department's files" in the department's own view), and so is a person's permission
+  (`assistant_all_departments: true`, "May let the assistant read every department", beside Full view in Cast and
+  crew); docs/SBD_FORMAT.md has both.
+  - **Who is asking.** The server opens the file read-only, and who is at the assistant (This is me) is this
+    computer's setting, not the file's, so it can't tell. A reader that can't tell builds the flags with `hidden` =
+    every department marked no and `exempt` empty (`departmentFlagsOf` in assistantView.ts): when it can't tell who
+    is asking, flagged files stay unread. A person's permission is kept for a reader that can tell (the in-app chat,
+    later); the server never reads it.
+  - **Files and folders only.** No record is a department's file or folder yet: they come with departments by file,
+    a later plan. So the hook stays empty, and nothing is hidden today, whatever a department's flag says.
+  - **Held (Dec 7):** the view's hiding today is broader than files and folders (`DepartmentAccess`: a hidden
+    department's material, a record carrying that `department` and everything under it, is left out of every tool,
+    and so is a suggestion whose target is hidden or whose data names the department), and existing tests assert
+    that broader hiding (assistantView.test.ts and mcp/test/tools.test.ts, "a department marked no"). Until the
+    narrowing to files and folders is decided, the server passes no flags at all, so a department's flag changes no
+    answer, which is what files-and-folders-only gives today too.
+- **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
+  AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
+  with History. The server reads it from the file it opened (read-only, as everything). On, the view gives the props
+  `CONTACT_SWITCH_GIVES` lists, as stored: a person's phone and email; a location's address, contact name, phone and
+  email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client's and the
+  company's contact. `list_people` adds each person's `phone` and `email`, `list_locations` each location's
+  `contact_details`, and `project_summary` the project's `contact_details` (`client`, `company`). Text people type then
+  goes as typed (the free-text rule above doesn't run on a tool's answer), and the last check below doesn't run.
+  Still left out with it on, since decision 14 names only phone numbers, emails and street addresses: a person's
+  notes, own fields and whether their contact prints; a location's and a frame's own fields; the map's name of a
+  place; a sun path's own coordinates; a scout photo's place and time (and the sun worked out from them). Always
+  scrubbed, whatever the switch: a suggestion (its data and words came from a change file anyone could write), the
+  check tool's words, a refusal, the kept script's text (`read_script` checks its own text as before), and what the
+  propose tools write. `get_call_sheet` still returns no phone, email or address, and says where they are.
 
-As a last check, the server looks in every answer's typed text for the contact-shaped values the project holds, and
+As a last check (unless the project's contact switch is on), the server looks in every answer's typed text for the
+contact-shaped values the project holds, and
 replaces each it finds with `[contact left out]`, as the rule above does; it never refuses an answer. It never reads a
 key or a number (a plan's positions are numbers). By the key a string sits under (mcp/src/guard.ts):
 
@@ -409,7 +436,8 @@ Lengths are metres, angles degrees, times `HH:mm` on a 24-hour clock in the plac
 
 ```
 { project: { id, file_name, title, state, stage, logline, format, runtime, notes, company, aspect_ratio, currency,
-             minutes_per_setup, deliverables: [{ text, done }], schema_version },
+             minutes_per_setup, deliverables: [{ text, done }], schema_version,
+             contact_details?: { client, company } },
   counts: { scenes, frames, frames_need_to_shoot, setups, shoot_days, people, characters, locations, gear_items,
             suggestions_pending },
   shoot_days: [{ id, number, date }],
@@ -468,8 +496,12 @@ location with no zone typed has `{ zone: null, missing: "noZone" }` and `sun: nu
 
 ### list_people
 
-`{ project, include_trashed? }` → `{ people: [{ id, name, role, departments, title, full_view, plays, trashed? }],
-characters: [{ id, name, cast: { id, name } | null, trashed? }], left_out }`.
+`{ project, include_trashed? }` → `{ people: [{ id, name, role, departments, title, full_view, plays, phone?, email?,
+trashed? }], characters: [{ id, name, cast: { id, name } | null, trashed? }], left_out }`. `phone` and `email` (each
+text or null) only with the project's contact switch on.
+
+`project_summary`'s `contact_details` too, only with it on: `client` and `company`, each `{ name, company, address,
+phone, email, website }` (text or null) or null.
 
 ### list_gear
 
@@ -481,7 +513,9 @@ lens?: { focal_min_mm, focal_max_mm, squeeze }, trashed? }] }`. `kind` is `gear`
 
 `{ project, include_trashed? }` → `{ locations: [{ id, name, status, power, notes, time_zone, country_code, has_place,
 pin_placed_by_hand, hospital: { name, emergency_department } | null, scenes, frames_shot_here, photos,
-light_reference, trashed? }], left_out }`.
+light_reference, contact_details?, trashed? }], left_out }`. `contact_details`, only with the project's contact switch
+on: `{ address, contact: { name, phone, email }, parking, latitude, longitude, hospital: { address, phone, latitude,
+longitude } }`, each text, a number or null.
 
 ### get_plan
 
@@ -720,10 +754,13 @@ joiners alone is an empty line; and lines are the same (on the list or twice in 
 ## Later
 
 - With the room review: `suggest_room` (plan items join the assistant's scope row then).
-- Settings → AI assistant's switch "Let the assistant read contact details" (decision 14) waits for a project prop
-  Kevin hasn't approved; until it is built, these tools never send contact details.
 - With departments by file: `get_room_reference`, `list_files`, `read_file` and `suggest_file_organization`, each
-  obeying a file's flag (Read, Details only, Never).
+  obeying a file's flag (Read, Details only, Never), and a department's own flag (`assistant_may_read`, stored since
+  Dec 6): files and folders are the records it hides, and the server then passes `departmentFlagsOf` (hidden = the
+  departments marked no, exempt empty, since it can't tell who is asking). Until then the hook stays empty: no record
+  is a department's file, so nothing is hidden, and the server passes no flags (see "Department flags" above for why).
+- The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
+  and the director's exemption; the MCP server never can.
 - 7.10: local HTTP. Phase 8: the Claude Desktop bundle.
 
 ## The probe

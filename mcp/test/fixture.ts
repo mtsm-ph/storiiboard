@@ -80,7 +80,7 @@ const nextKey = () => {
 const make = (id: string, type: RecordType, parentId: string, props: Props): Change => ({ kind: 'create', record: { id, type, parentId, sortKey: nextKey(), props } });
 
 /** Writes "Harbor Lights" at `path` as the app would (createProject, then ops), and closes it. */
-export async function writeHarborLights(path: string): Promise<void> {
+export async function writeHarborLights(path: string, options: { contacts?: boolean } = {}): Promise<void> {
   const project = await createProject(path, { driver: nodeDriver, backups: false });
   const p = project.projectId;
   const c = CONTACTS;
@@ -102,6 +102,8 @@ export async function writeHarborLights(path: string): Promise<void> {
         currency: 'USD',
         client: { name: 'Bayport Tourism', company: 'Bayport Tourism', email: c.clientEmail, phone: c.clientPhone },
         company: { profile_id: 'p1', name: 'Harbor Pictures', address: c.companyAddress, phone: c.companyPhone, email: 'office@harbor.example', website: 'harbor.example' },
+        // The project's "Let the assistant read contact details" (Kevin, Dec 6), only when a test asks for it.
+        ...(options.contacts === true ? { assistant_contact_details: true } : {}),
       },
     },
     make(IDS.pier, 'location', p, {

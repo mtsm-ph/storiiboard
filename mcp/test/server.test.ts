@@ -296,6 +296,31 @@ describe('the MCP server over stdio', () => {
     }
   });
 
+  it('gives stored contact details when the project’s own switch is on, read from the file it opened (Kevin, Dec 6)', async () => {
+    const opened = folder.path('Pier Run.sbd');
+    await writeHarborLights(opened, { contacts: true });
+    const on = await connect([opened]);
+    try {
+      const people = await call(on, 'list_people');
+      expect(people.isError, people.text).toBe(false);
+      const robin = (JSON.parse(people.text) as { people: Record<string, unknown>[] }).people.find((p) => p.id === IDS.robin);
+      expect(robin).toMatchObject({ phone: CONTACTS.robinPhone, email: CONTACTS.robinEmail });
+      const locations = await call(on, 'list_locations');
+      for (const value of [CONTACTS.address, CONTACTS.contactPhone, CONTACTS.contactEmail, CONTACTS.parking]) expect(locations.text).toContain(value);
+      // Still never: a person's own fields, a location's, a photo's place and time, a suggested phone, a stored path.
+      for (const { name, arguments: args } of EVERY_CALL) {
+        const answer = await call(on, name, args);
+        expect(answer.isError, `${name} ${answer.text}`).toBe(false);
+        for (const value of [CONTACTS.personCustom, '+1 555 0177', CONTACTS.photoTakenAt, '+1 555 0999', 'IMG_4012.JPG', 'C:/Users/robin']) expect(answer.text, name).not.toContain(value);
+      }
+    } finally {
+      await on.close();
+    }
+    // The same server's other project, switch off, as before.
+    const off = await call(client, 'list_people');
+    expect(off.text).not.toContain(CONTACTS.robinPhone);
+  });
+
   it('answers a bad argument as a tool error in words', async () => {
     const noScene = await call(client, 'list_shots', { scene: '99' });
     expect(noScene).toEqual({ isError: true, text: 'There\'s no scene numbered "99". The scenes are 12.' });

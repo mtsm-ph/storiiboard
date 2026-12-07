@@ -180,13 +180,15 @@ const DESCRIPTIONS = {
     'name, notes and issued versions. No phone numbers, emails or addresses.',
   list_people:
     'Cast and crew: name, role, departments, call-sheet title and the characters each plays; and the characters with ' +
-    'who plays them. No contact details.',
+    "who plays them. Phone and email only when the project lets the assistant read contact details (its Settings → AI " +
+    'assistant switch); otherwise no contact details.',
   list_gear:
     "The project's gear catalogue: name, kind (gear, camera body, lens), department, quantity, owned or rented and " +
     "from whom, day rate, watts; a body's sensor mode and size, a lens's focal range and squeeze.",
   list_locations:
     'The locations: name, status, power, notes, time zone, country, whether it has a place on the map, the nearest ' +
-    'hospital by name, the scenes and frames set there. No address, contacts, parking or coordinates.',
+    'hospital by name, the scenes and frames set there. Address, contacts, parking and coordinates only when the ' +
+    "project lets the assistant read contact details (its Settings → AI assistant switch).",
   get_plan:
     "A setup's bird's-eye plan in real units, as the app draws it: walls, doors and windows in metres with their " +
     "heights, each camera's lens, sensor mode and field of view, each light's watts and the total, north, the sun's " +

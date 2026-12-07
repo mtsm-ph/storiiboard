@@ -128,6 +128,10 @@ const FIELD: Readonly<Record<string, string>> = labels({
   currency: 'history.field.currency',
   gear_ids: 'history.field.gearIds',
   full_view: 'history.field.fullView',
+  // What the AI assistant may read (Kevin, Dec 6).
+  assistant_contact_details: 'history.field.assistantContactDetails',
+  assistant_may_read: 'history.field.assistantMayRead',
+  assistant_all_departments: 'history.field.assistantAllDepartments',
   contact_on_sheet: 'history.field.contactOnSheet',
   people_ids: 'history.field.peopleIds',
   department_calls: 'history.field.departmentCalls',
@@ -1407,6 +1411,9 @@ function nameOf(record: SbdRecord | null, around: ReadonlyMap<string, SbdRecord>
     }
     case 'availability':
       return t('history.someUnavailableDates');
+    case 'department':
+      // A department's own settings (Kevin, Dec 6), by the department's name.
+      return isDepartment(record.props.department) ? DEPARTMENT_LABELS[record.props.department] : t('history.aDepartment');
     case 'project':
       return t('history.theProject');
     case 'settings_preset':

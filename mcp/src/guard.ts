@@ -1,4 +1,4 @@
-import { contactGuard, isUuid, TAKEN_OUT, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
+import { contactDetailsAllowed, contactGuard, isUuid, TAKEN_OUT, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
 import type { Records } from './project';
 
 // The server's last check before an answer leaves (7.5): every contact-shaped value the project holds (assistantView.ts's
@@ -75,6 +75,9 @@ export function guardText(records: Records, text: string): string {
  * redact differently by where the cut fell.
  */
 export function guardedAnswer(records: Records, answer: unknown, guardedWhole: readonly string[] = []): unknown {
+  // The project lets the assistant read its contact details (Kevin, Dec 6; decision 14): its stored values aren't
+  // forbidden in an answer then. read_script still checks its own text (guardText), as before.
+  if (contactDetailsAllowed(records)) return answer;
   const guard = contactGuard(records);
   const root: At = { key: null, untrusted: false, inSuggestions: false };
   if (guardedWhole.length === 0 || typeof answer !== 'object' || answer === null || Array.isArray(answer)) return guarded(guard, answer, root, 0);
