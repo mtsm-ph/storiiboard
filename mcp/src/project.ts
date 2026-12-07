@@ -1,5 +1,7 @@
 import { basename } from 'node:path';
 import type { HeldForecasts } from '../../src/core/checks/exteriorRain';
+import { readScriptText } from '../../src/core/media/store';
+import { isKeptScript, keptScriptFields } from '../../src/core/model/keptScript';
 import { mapPlace } from '../../src/core/model/location';
 import type { SbdRecord } from '../../src/core/model/record';
 import type { SlateNumbers } from '../../src/core/model/shotNumbers';
@@ -41,6 +43,28 @@ export interface ProjectData {
    * `change_file_id`. The room check counts only the folder's other files. None when left out.
    */
   broughtIn?: ReadonlySet<string>;
+  /**
+   * The kept scripts' texts (7.7), by their SHA-256, read in the same snapshot for read_script only: null for one the
+   * file doesn't hold, or holds at more than 5 MB. None when left out.
+   */
+  scriptTexts?: ReadonlyMap<string, string | null>;
+}
+
+/**
+ * Each kept script's text the file holds, by its hash: read as stored, decoded as UTF-8, by the app's own reader
+ * (readScriptText, src/core/media/store.ts): only a `text/plain` blob whose stored length is within 5 MB is read, and
+ * that is asked of SQLite before the bytes are; a record naming a PDF's or a picture's hash, or a blob too large, is
+ * never loaded and reads as no text.
+ */
+async function scriptTexts(file: ProjectFile, list: readonly SbdRecord[], projectId: string): Promise<Map<string, string | null>> {
+  const texts = new Map<string, string | null>();
+  for (const record of list) {
+    if (!isKeptScript(record) || record.parentId !== projectId) continue;
+    const sha = keptScriptFields(record.props)?.file ?? '';
+    if (!/^[0-9a-f]{64}$/.test(sha) || texts.has(sha)) continue;
+    texts.set(sha, await readScriptText(file, sha));
+  }
+  return texts;
 }
 
 /** The change files brought in, from the log and from the suggestions held. */
@@ -81,7 +105,7 @@ export function projectStem(path: string): string | null {
   return name.slice(0, -4);
 }
 
-export async function readProject(path: string): Promise<ProjectData> {
+export async function readProject(path: string, options: { scripts?: boolean } = {}): Promise<ProjectData> {
   const stem = projectStem(path);
   if (stem === null) throw new ProjectRefused('This server reads only Storiiboard projects: files whose names end in .sbd.');
   const file = openReadOnly(path);
@@ -107,6 +131,7 @@ export async function readProject(path: string): Promise<ProjectData> {
         forecasts: held.forecasts,
         forecastsFetchedAt: held.fetchedAt,
         broughtIn,
+        ...(options.scripts === true ? { scriptTexts: await scriptTexts(file, list, project.id) } : {}),
       };
     });
   } finally {

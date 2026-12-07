@@ -32,6 +32,92 @@ function splitTitlePage(text: string): { title: string | null; body: string } {
   return { title: title === '' ? null : title, body: end === -1 ? '' : lines.slice(end + 1).join('\n') };
 }
 
+/**
+ * The steps parseFountain takes before it splits off the title page, in order: each match is taken out, except a lone
+ * carriage return, which becomes a line break. Kept in one list so fountainBodyStart reads the text the parser reads.
+ */
+const CLEANING: readonly { pattern: RegExp; to: '' | '\n' }[] = [
+  // The byte order mark, by its code so no invisible character sits in the source.
+  { pattern: new RegExp(`^${String.fromCharCode(0xfeff)}`, 'g'), to: '' },
+  // \r\n becomes \n (its \r taken out); a lone \r becomes \n.
+  { pattern: /\r(?=\n)/g, to: '' },
+  { pattern: /\r/g, to: '\n' },
+  // The boneyard and notes are never part of the script.
+  { pattern: /\/\*[\s\S]*?\*\//g, to: '' },
+  // A note on a line of its own goes with its line, so it never splits a cue from its dialogue.
+  // (Up to its own ]] only: a note that starts a line of text isn't a whole line; several notes can be.)
+  // A note holds no blank line (Fountain: two spaces keep one), so a stray [[ never swallows the scenes after it.
+  { pattern: /^[ \t]*(?:\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\][ \t]*)+\n/gm, to: '' },
+  { pattern: /\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\]/g, to: '' },
+];
+
+/**
+ * The text as parseFountain reads it, and a way back from a place in it to the same place in the text as written
+ * (`rawAt`: a place right after something taken out maps to right after it in the text as written). Each step keeps
+ * only where its cuts fall, not a table per code unit, so a 5 MB script costs no more than its cuts.
+ */
+function cleanedWithPlaces(source: string): { text: string; rawAt: (at: number) => number } {
+  let text = source;
+  // Per step: from each `outAt` on (in that step's result), add `shift` to find the place in the step's input.
+  const steps: { outAt: number; shift: number }[][] = [];
+  for (const { pattern, to } of CLEANING) {
+    const marks: { outAt: number; shift: number }[] = [];
+    let out = '';
+    let from = 0;
+    let shift = 0;
+    for (const match of text.matchAll(pattern)) {
+      out += text.slice(from, match.index) + to;
+      from = match.index + match[0].length;
+      const removed = match[0].length - to.length;
+      if (removed > 0) {
+        shift += removed;
+        marks.push({ outAt: out.length, shift });
+      }
+    }
+    out += text.slice(from);
+    steps.push(marks);
+    text = out;
+  }
+  const rawAt = (at: number): number =>
+    steps.reduceRight((place, marks) => {
+      let shift = 0;
+      for (const mark of marks) {
+        if (mark.outAt > place) break;
+        shift = mark.shift;
+      }
+      return place + shift;
+    }, at);
+  return { text, rawAt };
+}
+
+/** The cleaned text as parseFountain reads it. */
+const cleaned = (source: string): string => cleanedWithPlaces(source).text;
+
+/**
+ * Where the text after a title page starts in a Fountain text as written (7.7, read_script): 0 when it has none, the
+ * text's length when the title page runs to its end. Decided by splitTitlePage's rule on the text the parser splits
+ * (round 3: notes and the boneyard taken out first, so a note above the title page doesn't hide it), then counted
+ * back in the text's own code units (a byte order mark and carriage returns included). Round 4: never before where the
+ * same rule ends the title page on the text as written, so a line holding only a note or the boneyard, blank to the
+ * parser, doesn't end it early here: the later of the two. The import's own scenes don't change (parseFountain).
+ */
+export function fountainBodyStart(source: string): number {
+  const { text, rawAt } = cleanedWithPlaces(source);
+  const parsed = titlePageEnd(text);
+  const read = parsed === null ? 0 : parsed === -1 ? source.length : Math.min(rawAt(parsed), source.length);
+  const written = titlePageEnd(source);
+  return Math.max(read, written === null ? 0 : written === -1 ? source.length : Math.min(written, source.length));
+}
+
+/** Where splitTitlePage's rule ends a title page in `text`: after its first blank line; -1 with none; null with no page. */
+function titlePageEnd(text: string): number | null {
+  const lines = text.split('\n');
+  if (!/^\s*[A-Za-z][A-Za-z ]*:/.test(lines[0] ?? '')) return null;
+  const end = lines.findIndex((line) => line.trim() === '');
+  if (end === -1) return -1;
+  return lines.slice(0, end + 1).reduce((n, line) => n + line.length + 1, 0);
+}
+
 /** A heading's scene number, written at its end between #s: `INT. HOUSE - DAY #4A#`. */
 function headingNumber(line: string): { text: string; number: string | null } {
   const match = /\s*#([^#\s][^#]*)#\s*$/.exec(line);
@@ -119,17 +205,8 @@ function lineCount(element: Element): number {
 
 /** A Fountain script's scenes, in order. Text before the first heading belongs to no scene. */
 export function parseFountain(source: string): Script {
-  const text = source
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n?/g, '\n')
-    // The boneyard and notes are never part of the script.
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    // A note on a line of its own goes with its line, so it never splits a cue from its dialogue.
-    // (Up to its own ]] only: a note that starts a line of text isn't a whole line; several notes can be.)
-    // A note holds no blank line (Fountain: two spaces keep one), so a stray [[ never swallows the scenes after it.
-    .replace(/^[ \t]*(?:\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\][ \t]*)+\n/gm, '')
-    .replace(/\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\]/g, '');
-  const { title, body } = splitTitlePage(text);
+  // The byte order mark, carriage returns, the boneyard and notes taken out (CLEANING).
+  const { title, body } = splitTitlePage(cleaned(source));
   const scenes: ScriptScene[] = [];
   let current: (ScriptScene & { lines: number }) | null = null;
   const close = () => {

@@ -1,6 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { tauriAppData, type AppDataStore } from '../core/storage/appData';
 import type { SqlDriver } from '../core/storage/driver';
+import { isSameFile } from '../core/storage/paths';
 import { tauriDriver } from '../core/storage/tauriDriver';
 
 // How this build reaches project files.
@@ -56,6 +57,7 @@ export const appDriver: SqlDriver = {
   keepCopy: async (draft, dest) => (await resolveDriver()).keepCopy(draft, dest),
   dropCopy: async (draft) => (await resolveDriver()).dropCopy(draft),
   lockHolder: async (path) => (await resolveDriver()).lockHolder(path),
+  sameFile: async (path, other) => isSameFile(await resolveDriver(), path, other),
 };
 
 /** The memory build keeps Recent in localStorage, as the desktop app keeps it in its data folder. */

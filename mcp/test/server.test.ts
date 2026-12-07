@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,12 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SCRIPT_MIME } from '../../src/core/model/keptScript';
+import type { SbdRecord } from '../../src/core/model/record';
+import { textFileStatement } from '../../src/core/media/store';
+import { apply, type Change } from '../../src/core/ops/ops';
+import { nodeDriver } from '../../src/core/storage/nodeDriver';
+import { createProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { SCHEMA_VERSION } from '../../src/core/storage/migrations';
 import { OPEN_ONCE } from '../src/readOnlyFile';
@@ -25,10 +32,10 @@ const fromMcp = pathToFileURL(join(import.meta.dirname, 'fromMcp.mjs')).href;
 const folder = makeTestFolder();
 const project = folder.path('Harbor Lights.sbd');
 
-const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions'];
-/** 7.6's seven: the check tool, read-only, and the six propose tools, which each write one change file. */
+const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions', 'read_script'];
+/** The check tool, read-only (7.6), and the seven propose tools (7.6's six and 7.7's suggest_breakdown), which each write one change file. */
 const CHECK_TOOLS = ['run_checks'];
-const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash'];
+const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash', 'suggest_breakdown'];
 
 /** One call of every tool, as an assistant would make them. */
 const EVERY_CALL: { name: string; arguments: Record<string, unknown> }[] = [
@@ -52,6 +59,8 @@ const EVERY_CALL: { name: string; arguments: Record<string, unknown> }[] = [
   { name: 'get_plan', arguments: { scene: '12', setup: '1' } },
   { name: 'list_suggestions', arguments: {} },
   { name: 'list_suggestions', arguments: { status: 'all', include_trashed: true } },
+  { name: 'read_script', arguments: {} },
+  { name: 'read_script', arguments: { offset: 10, limit: 50, include_trashed: true } },
 ];
 
 let client: Client;
@@ -107,7 +116,7 @@ afterAll(async () => {
 });
 
 describe('the MCP server over stdio', () => {
-  it('lists the ten read tools and 7.6’s seven: the read tools and run_checks read-only, the propose tools not, each closed to the world', async () => {
+  it('lists the eleven read tools and 7.6’s seven: the read tools and run_checks read-only, the propose tools not, each closed to the world', async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS, ...CHECK_TOOLS, ...PROPOSE_TOOLS].sort());
     for (const tool of tools) {
@@ -307,6 +316,68 @@ describe('the MCP server over stdio', () => {
     expect(elsewhere).toEqual({ isError: true, text: 'This server reads only Harbor Lights.' });
     const byName = await call(client, 'project_summary', { project: 'Harbor Lights' });
     expect(byName.isError).toBe(false);
+  });
+
+  it('reads the script in parts within the cap, and says so when none is kept (7.7)', async () => {
+    expect(await call(client, 'read_script', { limit: 200_001 })).toEqual({ isError: true, text: 'read_script: limit is a whole number of characters, from 1 to 200,000.' });
+    expect(await call(client, 'read_script', { offset: -1 })).toEqual({
+      isError: true,
+      text: 'read_script: offset is a whole number of characters from the start of the text, 0 or more.',
+    });
+    // This fixture imported no script: an answer, not an error.
+    expect(await json('read_script')).toMatchObject({ kept: false });
+  });
+
+  it('gives a part of the kept script that is exactly the slice of the whole answer, through the server’s own call (7.7 round 3)', async () => {
+    const scriptFolder = makeTestFolder();
+    try {
+      const path = scriptFolder.path('Ticket Office.sbd');
+      const text = 'INT. TICKET OFFICE - DAWN\n\nMara walks down 21 Main Street to the office.\n';
+      const made = await createProject(path, { driver: nodeDriver, backups: false });
+      const bytes = new TextEncoder().encode(text);
+      const sha = createHash('sha256').update(text, 'utf8').digest('hex');
+      const create = (id: string, type: SbdRecord['type'], sortKey: string, props: SbdRecord['props']): Change => ({ kind: 'create', record: { id, type, parentId: made.projectId, sortKey, props } });
+      await apply(
+        made.file,
+        [
+          create('32000000-0000-4000-8000-000000000001', 'location', 'a0001', { name: 'Ticket office', address: '1 Main St' }),
+          create('32000000-0000-4000-8000-000000000002', 'media', 'a0002', {
+            kind: 'script',
+            file: sha,
+            source_name: 'Ticket Office.fountain',
+            format: 'fountain',
+            byte_size: bytes.length,
+            imported_at: '2026-12-06T09:30:00.000Z',
+          }),
+        ],
+        { alsoWrite: [textFileStatement(sha, bytes, SCRIPT_MIME, new Date())] },
+      );
+      await made.close();
+      const c = await connect([path]);
+      try {
+        const read = async (args: Record<string, unknown>) => {
+          const answer = await call(c, 'read_script', args);
+          expect(answer.isError, answer.text).toBe(false);
+          return JSON.parse(answer.text) as Record<string, unknown>;
+        };
+        const whole = String((await read({})).text);
+        // "21 Main Street" isn't the stored "1 Main St": the whole keeps it.
+        expect(whole).toContain('21 Main Street');
+        const at = whole.indexOf('21 Main Street') + 1;
+        expect(whole.slice(at).startsWith('1 Main Street')).toBe(true);
+        for (const limit of [3, 9, 13, 40]) {
+          const part = await read({ offset: at, limit });
+          // The part starts at "1 Main Street", and is the whole's slice: never redacted by where it was cut.
+          expect(String(part.text).startsWith('1 Main Street'.slice(0, limit)), String(limit)).toBe(true);
+          const end = typeof part.next_offset === 'number' ? part.next_offset : whole.length;
+          expect(part.text, String(limit)).toBe(whole.slice(at, end));
+        }
+      } finally {
+        await c.close();
+      }
+    } finally {
+      scriptFolder.remove();
+    }
   });
 
   it('scrubs a refusal’s words, which can repeat what the assistant asked for (round 3)', async () => {

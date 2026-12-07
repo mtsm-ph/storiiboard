@@ -7,6 +7,8 @@ import { GEAR_SOURCE_LABEL, gearIdsOf } from '../../core/model/gear';
 import { focalLabel, GEAR_KIND_LABEL, gearKind, lensFields } from '../../core/model/cameraGear';
 import { modeLabel } from '../../core/model/sensorModes';
 import { attachmentFields } from '../../core/model/attachment';
+import { isKeptScript } from '../../core/model/keptScript';
+import { localDateTime } from '../../app/format';
 import { stretchLabel, stretchOf } from '../../core/model/availability';
 import { countryName } from '../../core/model/countries';
 import { LOCATION_STATUS_LABEL } from '../../core/model/location';
@@ -23,7 +25,7 @@ import { CAMERA_ICON, DIFFUSION_ICON, FLAG_ICON, gripFields, iconIdOf, LIGHT_ICO
 import { aFrame, anIcon } from '../birdseye/plan/iconWords';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { SHOT_STATUS_LABELS } from '../../core/model/shotStatus';
-import { readSuggestion, sharedAuthor } from '../../core/model/suggestion';
+import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/suggestion';
 import type { SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
@@ -89,6 +91,15 @@ const FIELD: Readonly<Record<string, string>> = labels({
   location_id: 'history.field.locationId',
   cast_id: 'history.field.castId',
   page_eighths: 'history.field.pageEighths',
+  // A scene's breakdown lists (7.7): each line as typed, the list joined.
+  breakdown_props: 'history.field.breakdownProps',
+  breakdown_wardrobe: 'history.field.breakdownWardrobe',
+  breakdown_vehicles: 'history.field.breakdownVehicles',
+  breakdown_stunts: 'history.field.breakdownStunts',
+  breakdown_vfx: 'history.field.breakdownVfx',
+  // A kept script's (7.7): the file it was imported from, and when. Its hash and size are never shown (fieldChanges).
+  source_name: 'history.field.sourceName',
+  imported_at: 'history.field.importedAt',
   numbers_locked: 'history.field.numbersLocked',
   shoot_day_id: 'history.field.shootDay',
   setup_id: 'history.field.setup',
@@ -176,6 +187,9 @@ const FIELD: Readonly<Record<string, string>> = labels({
   // A gear item's power (6.5).
   watts: 'history.field.watts',
 });
+
+/** A kept script's props History never shows (7.7): its text's hash and its size in bytes. */
+const SCRIPT_HIDDEN = new Set(['file', 'byte_size']);
 
 /** Values that are slate and camera data, set in mono wherever a line shows them. */
 const MONO = new Set(['number', 'lens_mm', 't_stop', 'sensor_width_mm', 'sensor_height_mm', 'camera_letter', 'focal_min_mm', 'focal_max_mm', 'squeeze']);
@@ -342,6 +356,8 @@ export function valueText(prop: string, value: JsonValue | undefined): string {
     return typeof value.item === 'string' ? t('history.anItem') : t('moodboard.connector.point');
   }
   if (prop === 'media_id') return t('history.aPicture');
+  // When a kept script was imported (7.7): its local date and time, as Recent reads times.
+  if (prop === 'imported_at' && typeof value === 'string') return localDateTime(new Date(value)) || value;
   // A location's light reference (6.27), kept by its photo's id; a sun path shown at its time, in words.
   if (prop === 'light_photo_id') return t('history.aPhoto');
   if (prop === 'at_photo' && typeof value === 'boolean') return t(value ? 'history.atPhotoOn' : 'history.atPhotoOff');
@@ -462,6 +478,8 @@ export function fieldChanges(before: SbdRecord, after: SbdRecord): FieldChange[]
   if (after.type === 'board_item') {
     return changes.map((change) => ({ ...change, item: true as const, ...(isConnector(after) ? { connector: true as const } : {}) }));
   }
+  // A kept script's text (7.7) is named by its hash and counted in bytes: neither means anything to a person.
+  if (isKeptScript(after)) return changes.filter((change) => !SCRIPT_HIDDEN.has(change.prop));
   return after.type === 'person' ? changes.map((change) => (PERSON_PRIVATE.has(change.prop) ? { ...change, private: true } : change)) : changes;
 }
 
@@ -1972,6 +1990,14 @@ export function describeEdit(
   // as text, from the records it made.
   if (opsIn.every((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.status === 'pending')) {
     const made = opsIn.flatMap((op) => (op.after ? [op.after] : []));
+    // Made in this app by Suggest coverage (7.8), not brought in from anyone: named by its scene (steps.ts asks for it).
+    if (made.every((record) => record.props.source === APP_SOURCE)) {
+      const data = made[0]?.props.data;
+      const sceneId = typeof data === 'object' && data !== null && !Array.isArray(data) ? data.parent_id : undefined;
+      const scene = typeof sceneId === 'string' ? around.get(sceneId) : undefined;
+      if (scene?.type !== 'scene') return line(pluralKey('history.suggestedCoverage', made.length), {}, { count: made.length });
+      return line(pluralKey('history.suggestedCoverageFor', made.length), { scene: nameOf(scene) }, { count: made.length });
+    }
     const name = sharedAuthor(made);
     return name === null ? line(pluralKey('history.broughtIn', made.length), {}, { count: made.length }) : line(pluralKey('history.broughtInFrom', made.length), {}, { count: made.length, name });
   }

@@ -3,8 +3,9 @@ import { showInfo, showNotice } from '../../app/notice';
 import { openLink, openPdf } from '../../app/opener';
 import { choosePdfs } from '../../app/pictures';
 import { projectStore, useProject } from '../../app/projectStore';
-import { t, tn } from '../../core/i18n';
+import { formatDate, t, tn } from '../../core/i18n';
 import { ATTACHMENT_KIND_LABEL, linkUrl, projectAttachments, sizeLabel, type Attachment } from '../../core/model/attachment';
+import { keptScriptFields } from '../../core/model/keptScript';
 import { locationFields } from '../../core/model/location';
 import { personFields } from '../../core/model/person';
 import type { SbdRecord } from '../../core/model/record';
@@ -12,7 +13,7 @@ import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard
 import { Button } from '../../ui/Button';
 import { Select, TextField } from '../../ui/fields';
 import { useScrollLane } from '../../ui/scrollLane';
-import { addPdfs, attachmentName, newLink, renameAttachment, savePdfCopy, trashAttachment } from './attachmentEdits';
+import { addPdfs, attachmentName, newLink, renameAttachment, savePdfCopy, saveScriptCopy, trashAttachment } from './attachmentEdits';
 
 // The Assets tile (3.11), in the Assets workspace: the project's PDFs and links, on the project itself or on a scene,
 // a frame, a location or a person, grouped by what they're on. A PDF is kept inside the project (at most 50 MB) and
@@ -200,7 +201,64 @@ export function AssetsTile() {
   );
 }
 
+/** When a script was imported, in this computer's way of writing a date and time. */
+function importedLabel(at: string): string {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? '' : t('assets.importedAt', { when: formatDate(date, { dateStyle: 'medium', timeStyle: 'short' }) });
+}
+
+/**
+ * The kept script (7.7): its name, "Script", when it was imported, Save a copy and Delete. No Open and no rename: it is
+ * the import's text, replaced by the next import.
+ */
+function ScriptRow({ item }: { item: Attachment }) {
+  const { record, fields } = item;
+  const script = keptScriptFields(record.props);
+  const name = fields.name || t('assets.unnamedScript');
+  const named = (shown: string) => t('assets.forItem', { shown, name });
+  const when = importedLabel(script?.importedAt ?? '');
+  return (
+    <li data-attachment={record.id} data-kept-script="" className="flex flex-wrap items-center gap-2 border-b border-border py-2 text-[13px]">
+      <span className="sb-label w-10 shrink-0">{ATTACHMENT_KIND_LABEL.script}</span>
+      <span data-user-text="" className="min-w-40 flex-1 truncate font-bold" title={name}>
+        {name}
+      </span>
+      {when !== '' && <span className="font-mono text-[12px]">{when}</span>}
+      <span className="font-mono text-[12px]">{sizeLabel(fields.byteSize)}</span>
+      <Button
+        aria-label={named(t('assets.saveCopy'))}
+        onClick={() => {
+          void saveScriptCopy(fields.file, fields.name, script?.format ?? null);
+        }}
+      >
+        {t('assets.saveCopy')}
+      </Button>
+      <Button
+        variant="warning"
+        aria-label={named(t('assets.delete'))}
+        onClick={() => {
+          void projectStore
+            .getState()
+            .applyWith((now) => ({ changes: trashAttachment(now, record.id) }))
+            .then((done) => {
+              if (!done) return;
+              showInfo(t('assets.trashed', { name }), { step: true });
+              requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-attach-to]')?.focus());
+            });
+        }}
+      >
+        {t('assets.delete')}
+      </Button>
+    </li>
+  );
+}
+
 function AttachmentRow({ item }: { item: Attachment }) {
+  if (item.fields.kind === 'script') return <ScriptRow item={item} />;
+  return <FileOrLinkRow item={item} />;
+}
+
+function FileOrLinkRow({ item }: { item: Attachment }) {
   const { record, fields } = item;
   const name = fields.name || (fields.kind === 'link' ? fields.url : t('assets.unnamedPdf'));
   // Each control named by what it shows, then which item (WCAG 2.5.3).

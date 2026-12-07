@@ -1,6 +1,7 @@
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import type { HandBackup } from '../../core/storage/backups';
+import { CHANGED_ON_DISK } from '../../core/storage/driver';
 import { showNotice } from '../notice';
 import { projectStore } from '../projectStore';
 import { settleUndone } from '../undoSettle';
@@ -329,8 +330,11 @@ export async function pressSave(): Promise<void> {
   } catch (error) {
     // A project closed or switched meanwhile has no sign to answer on.
     if (projectStore.getState().project !== project) return;
-    // As Back up now's: said, and the sign still answers with what it knows.
-    showNotice(error);
+    // Refused because a sync replaced the file: handled like a refused edit, the newer version reopened (as the
+    // scheduled backups' onError does, src/app/projects/actions.ts). Anything else, as Back up now's: said, and the
+    // sign still answers with what it knows.
+    if (error instanceof Error && error.message === CHANGED_ON_DISK) projectStore.setState({ changedOnDisk: true });
+    else showNotice(error);
     answer(null);
     return;
   }

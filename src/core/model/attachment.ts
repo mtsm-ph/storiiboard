@@ -6,12 +6,14 @@ import type { JsonValue, Props, SbdRecord } from './record';
 // release) is stored inside the .sbd, its bytes in `media_files` by SHA-256 as a picture's are, so it travels with the
 // project, at most 50 MB each; Empty Trash and Clean up treat it as they treat a picture. A link stays a link.
 
-export const ATTACHMENT_KINDS = ['pdf', 'link'] as const;
+// The kept script (7.7, keptScript.ts) is listed with them, a kind of its own: kept by the import, never added here.
+export const ATTACHMENT_KINDS = ['pdf', 'link', 'script'] as const;
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
 
 export const ATTACHMENT_KIND_LABEL: Readonly<Record<AttachmentKind, string>> = labels({
   pdf: 'attachment.kind.pdf',
   link: 'attachment.kind.link',
+  script: 'attachment.kind.script',
 });
 
 /** The largest PDF kept in a project. */
@@ -23,9 +25,9 @@ export type AttachedTo = (typeof ATTACHED_TO)[number];
 
 export interface AttachmentFields {
   kind: AttachmentKind;
-  /** A PDF's file name, or a link's title ('' for none). */
+  /** A PDF's or a kept script's file name, or a link's title ('' for none). */
   name: string;
-  /** A PDF's stored bytes, by SHA-256. */
+  /** A PDF's stored bytes, or a kept script's text, by SHA-256. */
   file: string;
   byteSize: number;
   /** A link's address. */
@@ -36,11 +38,11 @@ const text = (value: JsonValue | undefined): string => (typeof value === 'string
 
 /** An attachment's fields; null for a media record that isn't one (a picture, a video). */
 export function attachmentFields(props: Props): AttachmentFields | null {
-  if (props.kind !== 'pdf' && props.kind !== 'link') return null;
+  if (props.kind !== 'pdf' && props.kind !== 'link' && props.kind !== 'script') return null;
   const size = props.byte_size;
   return {
     kind: props.kind,
-    name: text(props.kind === 'pdf' ? props.source_name : props.title),
+    name: text(props.kind === 'link' ? props.title : props.source_name),
     file: text(props.file),
     byteSize: typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : 0,
     url: text(props.url),
