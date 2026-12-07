@@ -19,7 +19,7 @@ export function emptyTrashConfirmed(
   running: { current: boolean },
   ask: Ask,
   hidden = 0,
-): Promise<ForGood<{ items: number; freed: number; kept?: number } | null>> {
+): Promise<ForGood<{ items: number; freed: number; broughtOut?: number } | null>> {
   const { project, records, slateUnknown } = store.getState();
   if (!project) return Promise.resolve({ ran: false, why: 'cancelled' });
   const rows = trashItems(records, project.projectId);
@@ -35,8 +35,11 @@ export function emptyTrashConfirmed(
         connectorsAttachedToAny(all, purged).map((r) => r.id),
       );
       // Rows as the Trash listed them (a frame's sketch and picture go with it, unlisted).
-      // `kept`: pictures a frame still shows, which stayed in the Trash; there only when there are some.
-      return done ? { items: rowsGone(store.getState().records, rows), freed: done.freed, ...(done.kept > 0 ? { kept: done.kept } : {}) } : null;
+      // `broughtOut`: pictures a frame still shows, brought out of the Trash first (never listed in it, never deleted);
+      // there only when there are some.
+      return done
+        ? { items: rowsGone(store.getState().records, rows), freed: done.freed, ...(done.broughtOut > 0 ? { broughtOut: done.broughtOut } : {}) }
+        : null;
     },
   );
 }

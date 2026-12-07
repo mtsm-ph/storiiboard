@@ -2437,8 +2437,12 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
 export function keptText(kept: readonly KeptEdit[], unit: PlanUnit = planUnitNow(), deleted = 0): string {
   const SHOWN = 3;
   const name = (record: SbdRecord) => lineText([nameOf(record, new Map(), unit)]);
-  const said = kept.slice(0, SHOWN).map((k) => keptLine(k, name));
-  const rest = kept.slice(SHOWN);
+  // A picture brought out of the Trash (or kept out of it) for a frame always has its line, in its place: it's a change
+  // the step made, never something that "stayed as it is" (Kevin, Dec 7). The rest are said up to SHOWN, then counted.
+  const others = kept.filter((k) => k.why !== 'shown');
+  const first = new Set(others.slice(0, SHOWN));
+  const said = kept.filter((k) => k.why === 'shown' || first.has(k)).map((k) => keptLine(k, name));
+  const rest = others.slice(SHOWN);
   if (rest.length > 0) said.push(tn(rest.every((k) => k.why === 'later') ? 'history.keptMore' : 'history.stayedMore', rest.length));
   if (deleted > 0) said.push(tn('history.notBack.deleted', deleted));
   return said.join(' ');

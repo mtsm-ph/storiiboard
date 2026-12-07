@@ -817,11 +817,25 @@ export async function bringBack(
           String(row.sha256),
         ),
   );
-  // Pictures the guard below has taken out of the Trash for a frame that shows them.
-  const shownOut = new Set<string>();
+  // Pictures the guard below has taken out of the Trash for a frame that shows them, each with the write it had before
+  // (`had`: whether there was one) and the whole-record line its `shown` line replaced, so it can be taken back.
+  const shownOut = new Map<string, { had: boolean; prior: SbdRecord | null; replaced: KeptEdit | null }>();
+  /** Notes a `shown` line, in place of an earlier whole-record line for that picture; resolves to the one replaced. */
+  const noteShown = (record: SbdRecord, frame: SbdRecord): KeptEdit | null => {
+    const line: KeptEdit = { record, prop: null, why: 'shown', other: frame };
+    const at = kept.findIndex((k) => k.record.id === record.id && k.prop === null);
+    if (at < 0) {
+      noted.add(`${record.id}\u0000`);
+      kept.push(line);
+      return null;
+    }
+    const replaced = kept[at] ?? null;
+    kept[at] = line;
+    return replaced;
+  };
+  const ids = () => new Set([...everything.keys(), ...final.keys()]);
   for (let changed = true; changed; ) {
     changed = false;
-    const ids = () => new Set([...everything.keys(), ...final.keys()]);
     // Under a parent that won't be there; made or moved under one in the Trash (a parent in the Trash is not there).
     for (const [id, record] of [...final]) {
       if (!record?.parentId) continue;
@@ -875,12 +889,14 @@ export async function bringBack(
       if (typeof mediaId !== 'string' || mediaId === '' || shownOut.has(mediaId)) continue;
       const media = after(mediaId);
       if (media?.type !== 'media' || media.trashedAt === null) continue;
-      shownOut.add(mediaId);
+      const had = final.has(mediaId);
+      const prior = final.get(mediaId) ?? null;
       const is = nowOf(mediaId);
-      const next: SbdRecord = { ...(final.get(mediaId) ?? media), trashedAt: null, trashedBy: null, updatedAt: at };
+      const next: SbdRecord = { ...(prior ?? media), trashedAt: null, trashedBy: null, updatedAt: at };
       if (is !== null && sameAs(next, is)) final.delete(mediaId);
       else final.set(mediaId, next);
-      note(is ?? media, null, 'shown', frame);
+      // Said as `shown`, even where an earlier check named the picture as a whole (a later step changed it, say).
+      shownOut.set(mediaId, { had, prior, replaced: noteShown(is ?? media, frame) });
       changed = true;
     }
     // Numbers (1.26, as restoreTo keeps them): never two live shots or scenes on one number; in a locked scene, never a
@@ -916,6 +932,27 @@ export async function bringBack(
       if (!clash) continue;
       keepField(id, 'numbers_locked', 'slated', clash);
       changed = true;
+    }
+  }
+  // A picture brought out for a frame whose own write a later check dropped (its number taken, say): with no frame on
+  // the board showing it as the result leaves it, it stays as it is now, and its line goes (or names a frame that does
+  // show it). Taking a write back only puts a picture back in the Trash, which no other check looks at, so nothing more
+  // needs checking.
+  for (const [mediaId, { had, prior, replaced }] of shownOut) {
+    const showing = [...ids()].map(after).find((r): r is SbdRecord => frameOnBoard(r, after) && r.props.media_id === mediaId);
+    const at = kept.findIndex((k) => k.why === 'shown' && k.record.id === mediaId && k.prop === null);
+    const line = kept[at];
+    if (showing) {
+      if (line && line.other?.id !== showing.id) kept[at] = { ...line, other: showing };
+      continue;
+    }
+    if (had && prior !== null) final.set(mediaId, prior);
+    else final.delete(mediaId);
+    if (at < 0) continue;
+    if (replaced) kept[at] = replaced;
+    else {
+      kept.splice(at, 1);
+      noted.delete(`${mediaId}\u0000`);
     }
   }
   const ops: PendingOp[] = [...final].flatMap(([recordId, next]) => {
@@ -1131,28 +1168,35 @@ export async function loggedRewrite(
  * Empty Trash (1.21, docs/SBD_FORMAT.md): deletes every trashed record and everything under it for good, in one
  * transaction. Their data goes from older ops too, so neither undo nor a History restore can bring back half of one;
  * the purge is recorded as an `empty_trash` group of `purge` ops, and the undo and redo stacks end there. Stored
- * pictures nothing left refers to are deleted with them. A picture a frame on the board still shows stays in the Trash
- * (`kept` counts them; picturesShownInTrash). Null when the Trash is empty; nothing is written when it holds only those.
+ * pictures nothing left refers to are deleted with them. A picture a frame on the board still shows comes out of the
+ * Trash first, as one restore step of its own, the same change opening such a project makes (`broughtOut` counts them;
+ * picturesShownInTrash), and is never deleted. Null when the Trash is empty; the purge is written only when something
+ * else is in it.
  */
 export async function emptyTrash(
   file: ProjectFile,
   options: OpOptions & { only?: ReadonlySet<string>; alsoPurge?: AlsoPurge } = {},
-): Promise<{ touched: Touched; removed: number; freed: number; pictures: string[]; kept: number } | null> {
+): Promise<{ touched: Touched; removed: number; freed: number; pictures: string[]; broughtOut: number } | null> {
   const { author = 'local', now = () => new Date(), only, alsoPurge } = options;
-  const all = await loadRecords(file);
-  // A picture a frame on the board still shows stays in the Trash, whatever put it there (Kevin, Dec 7): deleting it
-  // would empty the frame for good. Unless what it sits in goes anyway, so nothing is left hanging from a deleted record.
-  const parentOf = new Map(all.map((r) => [r.id, r.parentId] as const));
-  const shown = new Set(picturesShownInTrash(all));
-  let purged = purgeIds(all, only, shown);
-  for (let gone = new Set(purged); ; gone = new Set(purged)) {
+  const before = await loadRecords(file);
+  // A picture a frame on the board still shows is never deleted, whatever put it in the Trash (Kevin, Dec 7): it would
+  // empty the frame for good. Unless what it sits in goes anyway, so nothing is left hanging from a deleted record.
+  const parentOf = new Map(before.map((r) => [r.id, r.parentId] as const));
+  const shown = new Set(picturesShownInTrash(before));
+  for (let purged = purgeIds(before, only, shown); ; purged = purgeIds(before, only, shown)) {
+    const gone = new Set(purged);
     const hanging = [...shown].filter((id) => gone.has(parentOf.get(id) ?? ''));
     if (hanging.length === 0) break;
     for (const id of hanging) shown.delete(id);
-    purged = purgeIds(all, only, shown);
   }
-  const unkept = shown.size === 0 ? new Set(purged) : new Set(purgeIds(all, only));
-  const kept = [...shown].filter((id) => unkept.has(id)).length;
+  // Brought out of the Trash first, in a step of its own (every picture a frame shows, `only` or not), so the frame draws
+  // its picture again and the Trash no longer lists it.
+  const restored: Touched =
+    shown.size === 0 ? new Map<string, SbdRecord | null>() : await apply(file, [...shown].map((id) => ({ kind: 'restore', id }) as const), { author, now });
+  const all = restored.size === 0 ? before : before.map((r) => restored.get(r.id) ?? r);
+  const broughtOut = shown.size;
+  // `keep` as a last guard: the pictures just brought out are no longer in the Trash, so it changes nothing.
+  const purged = purgeIds(all, only, shown);
   // Records a feature names to go with what is deleted (a board's connectors joined to a deleted item), live or not, worked
   // out here from the records as they are now and the final set, so what was restored while a confirm was up stays. They go
   // only when something else does, only if they are there, and only if they have nothing under them: extras must be
@@ -1161,7 +1205,7 @@ export async function emptyTrash(
   const parents = new Set(all.flatMap((r) => (r.parentId ? [r.parentId] : [])));
   const extra = purged.length === 0 || !alsoPurge ? [] : [...alsoPurge(all, purged)].filter((id) => known.has(id) && !parents.has(id));
   const ids = [...new Set([...purged, ...extra])];
-  if (ids.length === 0) return kept === 0 ? null : { touched: new Map(), removed: 0, freed: 0, pictures: [], kept };
+  if (ids.length === 0) return broughtOut === 0 ? null : { touched: restored, removed: 0, freed: 0, pictures: [], broughtOut };
   const unreachable = await onlyInHistoryUnder(file, all, ids);
   const pictures = await unusedPictures(file, [...ids, ...unreachable]);
   const at = await stepTime(file, now);
@@ -1193,11 +1237,11 @@ export async function emptyTrash(
     ...deletePictures(pictures),
   ]);
   return {
-    touched: new Map(ids.map((id) => [id, null])),
+    touched: new Map([...restored, ...ids.map((id) => [id, null] as const)]),
     removed: ids.length,
     freed: pictures.reduce((sum, p) => sum + p.bytes, 0),
     pictures: pictures.map((p) => p.sha256),
-    kept,
+    broughtOut,
   };
 }
 

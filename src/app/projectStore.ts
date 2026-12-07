@@ -11,7 +11,7 @@ import { compactProject, type Compacted } from '../core/storage/compact';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
-import { clearStepNotice, showInfo, showNotice } from './notice';
+import { clearStepNotice, showNotice, showOpenNote } from './notice';
 import { tn } from '../core/i18n';
 import { editAuthor, profileStore } from './settings/profileStore';
 import { dropProjectDraftsOnSwitch } from './settings/drafts';
@@ -87,8 +87,10 @@ export interface ProjectState {
   /**
    * Shows `project` in place of the one open, which then closes. `flush: false` when the new one is the reopen after a
    * sync replaced the file (reopenChangedProject says so): the old connection's queued hand backup isn't made.
+   * `mend: false` when the person chose Open anyway on a file another computer holds: the open writes nothing of its
+   * own (mendShownPictures).
    */
-  open: (project: Project, options?: { flush?: boolean }) => Promise<void>;
+  open: (project: Project, options?: { flush?: boolean; mend?: boolean }) => Promise<void>;
   /** `flush: false` when the file was replaced on disk (the reopen path): its queued hand backup isn't made. */
   close: (options?: { flush?: boolean }) => Promise<void>;
   /** `alsoWrite` saves a picture's bytes in the same transaction as the edit that uses them. */
@@ -108,10 +110,10 @@ export interface ProjectState {
   redo: () => Promise<void>;
   /**
    * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, and how
-   * many pictures frames still show it kept back (`kept`), or null when nothing did either (an empty Trash, or a
-   * refusal, which has set `error`).
+   * many pictures frames still show it brought out of the Trash first (`broughtOut`), or null when nothing did either
+   * (an empty Trash, or a refusal, which has set `error`).
    */
-  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<{ removed: number; freed: number; kept: number } | null>;
+  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<{ removed: number; freed: number; broughtOut: number } | null>;
   /**
    * Restores the project to how it was right after a step in History (1.22), or as created with null, as one new op
    * group that undo takes back. Resolves to whether it changed anything.
@@ -228,6 +230,13 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
      * A project that opens with a frame on the board showing a picture in the Trash (left so by a Bring back before
      * Dec 7) has those pictures brought out of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
      * Run inside the open's turn, once the project is on screen and its lock held; nothing is written when there is none.
+     * Its sentence is kept for a notice the same open shows next (showOpenNote), so that one doesn't hide it.
+     *
+     * Known and left as they are (Kevin, Dec 7, round 2): it is an edit like any other, so it clears ⌘⇧Z; it can make a
+     * scene approved while the picture was in the Trash show "Changed since approval" (the picture is something every
+     * department sees); and an Open version copy restored to a point in that state gets this one more step after the
+     * version's point. Never run on a file opened anyway while another computer holds it (`mend: false`): the next
+     * ordinary open mends it.
      */
     const mendShownPictures = async (project: Project) => {
       const shown = picturesShownInTrash(Object.values(get().records));
@@ -236,7 +245,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         const touched = await commit(() => apply(project.file, shown.map((id) => ({ kind: 'restore', id }) as const), { author: author() }));
         if (touched.size > 0) set({ savedAt: new Date().toISOString(), saveFailed: null });
         await merge(project, touched);
-        showInfo(tn('trash.mendedShown', shown.length));
+        showOpenNote(tn('trash.mendedShown', shown.length));
       } catch (error) {
         // As any edit that fails: the project stays open as it is, and the next open tries again.
         const message = error instanceof Error ? error.message : String(error);
@@ -324,7 +333,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             forgetDecoded();
             await releaseImageUrls(before.file);
           }
-          await mendShownPictures(project);
+          // An earlier open's sentence is let go where every open starts (openFiles.ts), not here.
+          if (options?.mend !== false) await mendShownPictures(project);
         }),
       close: (options) =>
         enqueue(async () => {
@@ -432,13 +442,13 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         });
       },
       emptyTrash: async (only, alsoPurge) => {
-        let result: { removed: number; freed: number; kept: number } | null = null;
+        let result: { removed: number; freed: number; broughtOut: number } | null = null;
         await edit(async (project) => {
           const done = await emptyTrash(project.file, { author: author(), ...(only ? { only } : {}), ...(alsoPurge ? { alsoPurge } : {}) });
           if (!done) return null;
-          result = { removed: done.removed, freed: done.freed, kept: done.kept };
-          // Only pictures frames still show were in it: they stayed, and nothing was written.
-          if (done.removed === 0) return null;
+          result = { removed: done.removed, freed: done.freed, broughtOut: done.broughtOut };
+          // Only pictures frames still show were in it: they came out of the Trash, and nothing was deleted.
+          if (done.removed === 0) return done.touched;
           await forgetImageUrls(project.file, done.pictures);
           // After the URLs, so a picture read again finds the file without it.
           forgetDecoded(done.pictures);

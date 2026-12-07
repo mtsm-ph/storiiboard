@@ -6,7 +6,7 @@ import { copyBeside } from '../core/storage/openBackup';
 import { fileName, fileStem } from '../core/storage/paths';
 import { createProject, openProject, type Project } from '../core/storage/project';
 import { rememberCloseBackupFailure, takeCloseBackupFailure } from '../core/storage/settings';
-import { showInfo, showNotice } from './notice';
+import { forgetOpenNote, showInfo, showNotice, withOpenNote } from './notice';
 import { whileOpeningProject } from './openingProject';
 import type { ProjectState } from './projectStore';
 import { localizeError, t } from '../core/i18n';
@@ -75,9 +75,14 @@ function openChecked(path: string, options: OpenFileOptions, closeOld: CloseOld 
 }
 
 async function openUnlocked(path: string, options: OpenFileOptions, closeOld: CloseOld): Promise<boolean> {
+  // A sentence an earlier open said is never joined to a notice of this one (notice.ts, withOpenNote).
+  forgetOpenNote();
   const holder = options.askWhenLocked ? await options.driver.lockHolder(path) : null;
   const choice = holder && options.askWhenLocked ? await options.askWhenLocked(holder, path) : 'anyway';
   if (choice === 'cancel') return false;
+  // Opened anyway while another computer holds it: the open itself writes nothing (projectStore's mend), so it adds
+  // nothing to what may already be two diverging copies. The next ordinary open does it.
+  const heldElsewhere = holder !== null && choice === 'anyway';
   let target = path;
   if (choice === 'copy') {
     try {
@@ -86,12 +91,13 @@ async function openUnlocked(path: string, options: OpenFileOptions, closeOld: Cl
       throw new OpenFileError(path, error);
     }
   }
-  await replaceWith(target, options, openProject, closeOld);
+  await replaceWith(target, options, openProject, closeOld, !heldElsewhere);
   return true;
 }
 
 /** Makes a new project at `path` and opens it in place of the open one. It never overwrites an existing file. */
 export async function createProjectFile(path: string, options: OpenFileOptions): Promise<void> {
+  forgetOpenNote();
   await whileOpeningProject(() => replaceWith(path, options, createProject));
 }
 
@@ -100,6 +106,7 @@ async function replaceWith(
   { store, driver, recent, backups, backupsNextToProject }: OpenFileOptions,
   start: typeof openProject,
   closeOld: CloseOld = {},
+  mend = true,
 ): Promise<void> {
   let project: Project;
   try {
@@ -123,11 +130,12 @@ async function replaceWith(
   // Open replaces the project in place: the one open now closes once the new one's records are in, so the window
   // never shows "no project" (the Projects screen and the kit's colours) in between.
   try {
-    await store.getState().open(project, closeOld);
+    await store.getState().open(project, { ...closeOld, ...(mend ? {} : { mend: false }) });
   } catch (error) {
     throw new OpenFileError(path, error);
   }
-  // A backup this file's last close was to make, and couldn't: said once, now that this project is the one open.
+  // A backup this file's last close was to make, and couldn't: said once, now that this project is the one open, with
+  // anything the open itself said after it.
   const failed = store.getState().project === project ? takeCloseBackupFailure(path) : null;
-  if (failed !== null) showNotice(t('backups.closeFailed', { project: fileStem(path), reason: localizeError(failed) }));
+  if (failed !== null) showNotice(withOpenNote(t('backups.closeFailed', { project: fileStem(path), reason: localizeError(failed) })));
 }

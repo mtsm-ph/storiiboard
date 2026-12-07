@@ -1,6 +1,8 @@
 import { restoreTo } from '../core/ops/ops';
 import { keepCopyAtFree, versionCopyPaths } from '../core/storage/openBackup';
 import { freshFileId, type NamedVersion } from '../core/storage/versions';
+import { fileStem } from '../core/storage/paths';
+import { withOpenNote } from './notice';
 import { openProjectFile, type OpenFileOptions } from './openFiles';
 import { t } from '../core/i18n';
 import { editAuthor, profileStore } from './settings/profileStore';
@@ -40,4 +42,13 @@ export async function openVersionCopy(version: NamedVersion, options: OpenFileOp
     throw error;
   }
   return { path, opened: await openProjectFile(path, options) };
+}
+
+/**
+ * What Open version says once it's done: the copy opened, or kept for later; with whatever the copy's open said
+ * itself after it (a picture brought out of the Trash), since a second notice would hide that one.
+ */
+export function versionCopyNote(version: NamedVersion, copy: VersionCopy): string {
+  const name = fileStem(copy.path);
+  return withOpenNote(copy.opened ? t('versions.opened', { version: version.name, name }) : t('versions.saved', { version: version.name, name }));
 }

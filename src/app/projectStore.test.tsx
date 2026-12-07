@@ -1,10 +1,15 @@
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { setLocale, tn } from '../core/i18n';
+import { setLocale, t, tn } from '../core/i18n';
 import { apply, log } from '../core/ops/ops';
+import type { SqlDriver } from '../core/storage/driver';
 import { nodeDriver } from '../core/storage/nodeDriver';
+import { fileStem } from '../core/storage/paths';
 import { createProject } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
+import { listVersions, nameVersion } from '../core/storage/versions';
+import { openProjectFile } from './openFiles';
+import { openVersionCopy, versionCopyNote } from './openVersion';
 import { ProjectFields } from './project/ProjectHome';
 import { clearNotice, noticeStore, showInfo } from './notice';
 import { createProjectStore, projectStore } from './projectStore';
@@ -316,15 +321,57 @@ describe('opening a project with a frame showing a picture in the Trash (Kevin, 
     expect(groups.length).toBe(steps + 1);
     expect(groups.at(-1)?.kind).toBe('edit');
     expect(groups.at(-1)?.opCount).toBe(2);
-    expect(noticeStore.getState().message).toBe('Brought 2 pictures frames still show out of the Trash.');
+    expect(noticeStore.getState().message).toBe('Brought 2 pictures out of the Trash: frames still show them.');
     setLocale('es');
-    expect(tn('trash.mendedShown', 1)).toBe('Se sacó de la Papelera 1 imagen que un cuadro todavía muestra.');
+    expect(tn('trash.mendedShown', 1)).toBe('Se sacó 1 imagen de la Papelera: un cuadro todavía la muestra.');
     setLocale('en');
     expect(store.getState().canUndo).toBe(true);
 
     await store.getState().undo();
     expect(trashed('pb')).not.toBeNull();
     expect(trashed('pd')).not.toBeNull();
+    await store.getState().close();
+  });
+
+  it('writes nothing on a file opened anyway while another computer holds it; the next ordinary open mends it', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    const path = project.file.path;
+    const steps = (await log(project.file)).length;
+    await project.close();
+    // Another computer's lock sits beside it, and the person chooses Open anyway.
+    const held: SqlDriver = { ...nodeDriver, lockHolder: () => Promise.resolve({ computer: 'Studio iMac', openedAt: 0 }) };
+    expect(await openProjectFile(path, { store, driver: held, askWhenLocked: () => Promise.resolve('anyway') })).toBe(true);
+    const trashed = (id: string) => store.getState().records[id]?.trashedAt ?? null;
+    expect(trashed('pb')).not.toBeNull();
+    expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps);
+    expect(noticeStore.getState().message).toBeNull();
+    await store.getState().close();
+
+    expect(await openProjectFile(path, { store, driver: nodeDriver })).toBe(true);
+    expect(trashed('pb')).toBeNull();
+    expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps + 1);
+    await store.getState().close();
+  });
+
+  it('says so after Open version’s own words when the version’s copy opens in that state', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    await nameVersion(project.file, { name: 'Board sent to client', opGroupId: (await log(project.file)).at(-1)?.id ?? '' });
+    // The original is mended as it opens; the copy, restored to the version's point, is in that state again.
+    await store.getState().open(project);
+    const [version] = await listVersions(project.file);
+    if (!version) throw new Error('no version');
+    const copy = await openVersionCopy(version, { store, driver: nodeDriver });
+    expect(copy.opened).toBe(true);
+    expect(store.getState().project?.file.path).toBe(copy.path);
+    expect(store.getState().records.pb?.trashedAt).toBeNull();
+    const opened = t('versions.opened', { version: version.name, name: fileStem(copy.path) });
+    expect(versionCopyNote(version, copy)).toBe(`${opened} Brought 2 pictures out of the Trash: frames still show them.`);
+    // Joined once: a later notice carries nothing from this open.
+    expect(versionCopyNote(version, copy)).toBe(opened);
     await store.getState().close();
   });
 
