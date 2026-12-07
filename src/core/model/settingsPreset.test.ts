@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative as relativePath, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BOARD_GRID_KEY, CANVAS_VIEW_KEY, DEFAULT_SETTINGS, loadSettings, SETTINGS_KEY, TRACKPAD_MODE_KEY, type Settings } from '../storage/settings';
 import { ALL_SHOWN } from './planLayers';
@@ -29,10 +30,14 @@ import {
 
 const root = join(__dirname, '..', '..', '..');
 
+// Build output and dependencies, at any depth: none of it is source, and a local build (mcp/dist, git-ignored and
+// never in CI) would otherwise be read as code that writes keys. Git-ignored folders are covered by these names.
+const NOT_SOURCE = new Set(['dist', 'build', 'node_modules', 'target', 'test-results', 'playwright-report', 'coverage']);
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) return name === 'node_modules' ? [] : sourceFiles(path);
+    if (statSync(path).isDirectory()) return NOT_SOURCE.has(name) ? [] : sourceFiles(path);
     return /\.(tsx?|js)$/.test(name) && !/\.test\.tsx?$|\.d\.ts$/.test(name) ? [path] : [];
   });
 }
@@ -68,6 +73,35 @@ describe('the two lists', () => {
     for (const key of found) {
       const places = [ownKeySources.includes(key), Object.hasOwn(NEVER_IN_PRESET, key), Object.hasOwn(NOT_A_SETTING, key)].filter(Boolean);
       expect(places.length, `${key} must be in exactly one list`).toBe(1);
+    }
+  });
+
+  it('are checked against every source file, and nothing in build output or dependencies', () => {
+    // The walk still reaches the source folders (622 under src, 12 under mcp/src on Dec 7): floors with room, so moving
+    // or merging files never fails this, while losing a whole folder to the skip list does.
+    const relative = (dir: string) => sourceFiles(join(root, dir)).map((p) => relativePath(root, p).split(sep).join('/'));
+    const src = relative('src');
+    const mcpSrc = relative(join('mcp', 'src'));
+    expect(src.length).toBeGreaterThanOrEqual(500);
+    expect(mcpSrc.length).toBeGreaterThanOrEqual(8);
+    expect(src).toEqual(expect.arrayContaining(['src/core/model/settingsPreset.ts', 'src/core/storage/settings.ts', 'src/app/shell/docking/layoutStore.ts', 'src/main.tsx']));
+    expect(mcpSrc).toEqual(expect.arrayContaining(['mcp/src/server.ts', 'mcp/src/main.ts', 'mcp/src/tools.ts']));
+    expect(relative('mcp')).toEqual(expect.arrayContaining([...mcpSrc, 'mcp/test/fixture.ts']));
+    expect(relative('mcp').filter((p) => p.split('/').includes('dist'))).toEqual([]);
+    // A made-up tree: build output and dependencies at any depth are skipped, the source beside them is read.
+    const temp = mkdtempSync(join(tmpdir(), 'preset-walk-'));
+    try {
+      const write = (path: string) => {
+        mkdirSync(join(temp, path, '..'), { recursive: true });
+        writeFileSync(join(temp, path), "export const key = 'storiiboard.x';\n");
+      };
+      const skipped = ['dist/server.js', 'build/a.js', 'node_modules/pkg/index.js', 'target/b.ts', 'test-results/c.ts', 'playwright-report/d.js', 'coverage/e.js', 'mcp/dist/server.js', 'deep/er/dist/f.tsx'];
+      for (const path of [...skipped, 'mcp/src/server.ts', 'deep/er/g.tsx', 'distant/h.ts']) write(path);
+      const found = sourceFiles(temp).map((p) => relativePath(temp, p).split(sep).join('/'));
+      expect(found.sort()).toEqual(['deep/er/g.tsx', 'distant/h.ts', 'mcp/src/server.ts']);
+      expect(found.filter((p) => p.split('/').includes('dist'))).toEqual([]);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
     }
   });
 
