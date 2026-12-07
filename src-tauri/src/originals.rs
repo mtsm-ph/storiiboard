@@ -18,9 +18,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
-use tauri::State;
 
-use crate::sbd::{OpenFiles, SbdFile};
+use crate::sbd::{on_files, SbdFile};
 
 /// The largest original read, as for any picture (pictures.rs, MAX_BYTES).
 const MAX_BYTES: u64 = 200 * 1024 * 1024;
@@ -379,19 +378,20 @@ pub(crate) fn existing_path(pointers: &Pointers) -> Result<Option<PathBuf>, Stri
 /// The original of a picture, raw (an ArrayBuffer on the page); empty when the project has none to read, which the page
 /// reads as "print the copy kept in the project". A refusal is an error the page treats the same way.
 #[tauri::command]
-pub async fn picture_original(
-    files: State<'_, OpenFiles>,
+pub async fn picture_original<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: u32,
     sha256: String,
 ) -> Result<tauri::ipc::Response, String> {
-    // Only the query under the lock; the read is on a thread of its own once it is let go.
-    let found = files.with(handle, |file| pointers(file, &sha256))?;
-    let bytes = match found {
-        Some(found) => tauri::async_runtime::spawn_blocking(move || read_pointers(&found))
-            .await
-            .map_err(|error| error.to_string())??,
-        None => None,
-    };
+    // Only the query under the lock; the read once it is let go. Both off the async runtime (sbd.rs, `on_files`).
+    let bytes = on_files(app, move |files| {
+        match files.with(handle, |file| pointers(file, &sha256))? {
+            Some(found) => read_pointers(&found),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
 }
 

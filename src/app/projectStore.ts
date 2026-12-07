@@ -4,7 +4,7 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, history, lastOpTime, loadRecords, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
@@ -42,8 +42,9 @@ export interface ProjectState {
   /** The last edit that failed, in words a person can read. */
   error: string | null;
   /**
-   * True once a write was refused because a sync replaced the file (CHANGED_ON_DISK). Nothing was written; the app
-   * reopens the newer version and this goes back to false.
+   * True once a write was refused because a sync replaced the file (CHANGED_ON_DISK). The app reopens the newer
+   * version and this goes back to false. Usually the refused write never landed, but a check after a commit can refuse
+   * one that did, so the reopen looks for each refused step in the newer file (takeLost).
    */
   changedOnDisk: boolean;
   /**
@@ -135,6 +136,23 @@ export interface ProjectState {
    * in a project switched to since. Never undone and never a step. Resolves to whether they were written.
    */
   writeAside: (statements: readonly Statement[]) => Promise<boolean>;
+  /**
+   * The edits made in `project` that a sync replacing its file kept from being saved (file-swapped-words): counted from
+   * the first refusal until this is called, after the reopened project is on screen. In the queue behind every edit
+   * made before then, so none is missed; the count starts again after.
+   */
+  takeLost: (project: Project) => Promise<LostEdits>;
+}
+
+/** What takeLost hands over. */
+export interface LostEdits {
+  /**
+   * Each refused edit's op group id, or null for one refused before its group was made. A refused group may still be
+   * in the file (a check after the commit failed), so the reopen looks for it there.
+   */
+  groups: readonly (string | null)[];
+  /** Edits made in the old project that ran only after the reopened one took its place, so were never written. */
+  dropped: number;
 }
 
 /**
@@ -155,6 +173,26 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
   let stopHearingBackups: () => void = noop;
   // The last slate number row the store has read, for the open project.
   let slateRead = 0;
+  // Edits a sync replacing the file kept from being saved (takeLost), per project they were made in: a refusal in the
+  // reopened project before the old one's are taken neither takes nor clears them.
+  const lost = new Map<Project, { groups: (string | null)[]; dropped: number }>();
+  const lostIn = (project: Project) => {
+    let entry = lost.get(project);
+    if (!entry) {
+      entry = { groups: [], dropped: 0 };
+      lost.set(project, entry);
+    }
+    return entry;
+  };
+  // An edit made in `madeIn` that won't be written because another project took its place: counted only when a write
+  // in `madeIn` was refused as changed on disk, so what replaced it is the reopen that follows (the newer version, or a
+  // copy of it the person chose to open at the lock question). A switch the person made with nothing refused drops edits
+  // they made in the project they left, and counts none.
+  const droppedFrom = (madeIn: Project | null, now: Project | null) => {
+    if (madeIn === null || now === madeIn) return;
+    const entry = lost.get(madeIn);
+    if (entry) entry.dropped += 1;
+  };
 
   return createStore<ProjectState>()((set, get) => {
     const merge = async (project: Project, touched: Touched | null) => {
@@ -194,13 +232,17 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       }
     };
 
-    const edit = (run: (project: Project) => Promise<Touched | null>) => {
+    /** `counted: false` for work that isn't a person's edit (Compact, Clean up pictures): never counted as lost. */
+    const edit = (run: (project: Project) => Promise<Touched | null>, counted = true) => {
       // The project the edit was made in. If a switch replaced it before the edit's turn, the edit is dropped: it
       // never lands in the other project.
       const madeIn = get().project;
       return enqueue(async () => {
         const { project } = get();
-        if (!project || project !== madeIn) return false;
+        if (!project || project !== madeIn) {
+          if (counted) droppedFrom(madeIn, project);
+          return false;
+        }
         try {
           const touched = await run(project);
           // A group was committed (null or empty: nothing was written). Recorded before the merge's reads, since the
@@ -210,8 +252,10 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           return true;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (message === CHANGED_ON_DISK) set({ changedOnDisk: true });
-          else {
+          if (message === CHANGED_ON_DISK) {
+            if (counted) lostIn(project).groups.push(failedGroupId(error));
+            set({ changedOnDisk: true });
+          } else {
             set({ error: message });
             // Said wherever the edit was made: the board has no field of its own to show it in, and an edit that
             // didn't save must never look as if it had (found with a 300-frame project, quality pass).
@@ -312,6 +356,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           } finally {
             // Closed or not, it's no longer the open project.
             slateRead = 0;
+            lost.clear();
             stopHearingBackups();
             stopHearingBackups = noop;
             set({
@@ -348,6 +393,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           // and the caller is told it wasn't written.
           if (get().project !== project) {
             dropped.value = true;
+            droppedFrom(project, get().project);
             return null;
           }
           if (changes.length === 0) return null;
@@ -389,6 +435,12 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           }
         });
       },
+      takeLost: (project) =>
+        enqueue(() => {
+          const taken = lost.get(project);
+          lost.delete(project);
+          return Promise.resolve({ groups: taken?.groups ?? [], dropped: taken?.dropped ?? 0 });
+        }),
       writeAside: (statements) => {
         const madeIn = get().project;
         return enqueue(async () => {
@@ -462,7 +514,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           forgetDecoded(done.pictures);
           if (done.removed > 0) set((s) => ({ deletedForGood: s.deletedForGood + 1 }));
           return null;
-        });
+        }, false);
         return result;
       },
       redo: async () => {
@@ -488,7 +540,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             slateRead = slate.last;
             set({ slateNumbers: slate.rows, error: null });
             return null;
-          });
+          }, false);
         } finally {
           set({ compacting: false });
         }

@@ -4,16 +4,16 @@ import { skipOnboarding } from './onboarding';
 import { closeSettings, openSettings } from './settings';
 
 // Sun through the windows and heights for the 3D set (6.5.6) in the memory build. A closed room with north up the plan
-// and a sun path with its own place (Inwood, New York) and date (21 June 2026); a window in the south wall: the Selection
+// and a sun path with its own place (Millennium Park, Chicago) and date (21 June 2026); a window in the south wall: the Selection
 // tile says it faces S, its hours of direct sun and that what stands outside isn't known. Dragged to the north wall, it
 // faces N and its hours change. Its sill and top typed (the top in feet), a top under the sill refused in a line under the
 // fields; the room's ceiling typed in feet; undo takes each back. The compass opens every outside window's hours. axe on
 // the new fields.
 //
 // The browser build answers a sun path's own coordinates with this computer's zone (as quickSun.spec.ts says), so the
-// browser is set to New York here.
+// browser is set to Chicago here.
 
-test.use({ viewport: { width: 1440, height: 900 }, timezoneId: 'America/New_York', deviceScaleFactor: 1 });
+test.use({ viewport: { width: 1440, height: 900 }, timezoneId: 'America/Chicago', deviceScaleFactor: 1 });
 
 const errors: string[] = [];
 
@@ -112,12 +112,12 @@ test('a window’s sun: its facing and hours, changed by its wall; its sill and 
   await planTile(page).getByRole('button', { name: 'Add sun path' }).click();
   await expect.poll(async () => (await ofKind(page, 'sun')).length).toBe(1);
   const ownPlace = selectionTile(page).getByRole('textbox', { name: 'Its own place', exact: true });
-  await ownPlace.fill('40.8677, -73.9212');
+  await ownPlace.fill('41.8826, -87.6226');
   await ownPlace.press('Enter');
   const ownDate = selectionTile(page).getByLabel('Its own date', { exact: true });
   await ownDate.fill('2026-06-21');
   await ownDate.press('Enter');
-  await expect(selectionTile(page).locator('[data-sun-zone]')).toHaveText('Times in America/New_York, from the coordinates');
+  await expect(selectionTile(page).locator('[data-sun-zone]')).toHaveText('Times in America/Chicago, from the coordinates');
 
   // A window in the south wall: it faces S, with its hours and the line about what's outside.
   await canvas(page).focus();

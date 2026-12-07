@@ -1,5 +1,5 @@
-// Clock arithmetic the call sheet checks share (4.8). Times on a sheet are HH:MM as typed, in the first location's
-// zone; these turn them into minutes after midnight of the day's date so a night shoot can run past 24:00.
+// Clock arithmetic the call sheet checks share (4.8). Times on a sheet are HH:MM as typed, in the sheet's "Times in"
+// zone (sheetZone); these turn them into minutes after midnight of the day's date so a night shoot can run past 24:00.
 
 export const DAY_MINUTES = 1440;
 

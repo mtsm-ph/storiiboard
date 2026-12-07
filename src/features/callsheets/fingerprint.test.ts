@@ -137,6 +137,25 @@ describe('changed since issued', () => {
     }
   });
 
+  it('stays unchanged for a sheet issued under the old "Times in" rule, now that a later location’s typed zone wins (Kevin, Dec 6)', async () => {
+    // The first location's zone comes from its pin, the second's is typed. Issued before Dec 6, the sheet's times were
+    // in the first's zone; now they are in the second's. The fingerprint below is what recipe 1 gave then (worked out
+    // with the recipe as it was, before the rule changed): the upgrade alone must not make it read as changed.
+    const records = base({
+      extra: [
+        record('loc2', 'location', 'p', { name: 'Ranch', address: '3 Side St', latitude: 39.74, longitude: -104.99, time_zone: 'America/Denver' }),
+        record('b', 'shot', 's1', { number: '1B', shoot_day_id: 'd', location_id: 'loc2' }),
+      ],
+    });
+    const sheet = sheetOf(records);
+    expect(sheet.locations.map((l) => l.record.id)).toEqual(['loc', 'loc2']);
+    expect(sheet.timesIn).toEqual({ zone: 'America/Denver', source: 'location' });
+    const issued = { fingerprint: 'b2e2ff17e294936d050332408913b1fce5b6b1e2e79579e4dd32a66728c2da1d', fingerprintVersion: 1 };
+    expect(await changedSince(issued, sheet, 'google', 'Bey County')).toBe(false);
+    // And it still moves with a real change.
+    expect(await changedSince(issued, sheetOf({ ...records, d: record('d', 'shoot_day', 'p', { date: '2030-11-16', call_time: '06:30', wrap_time: '19:00' }) }), 'google', 'Bey County')).toBe(true);
+  });
+
   it('cannot say for a version this app has no recipe for, or none stored: null, never "unchanged"', async () => {
     const sheet = sheetOf(base());
     expect(hasRecipe(FINGERPRINT_VERSION)).toBe(true);
