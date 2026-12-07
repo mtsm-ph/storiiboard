@@ -10,8 +10,9 @@ import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
 import { readProject } from './project';
-import { suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
+import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
+import { MAX_SCRIPT_CHARS, readScript, SCRIPT_GUARDED_WHOLE } from './script';
 import { getCallSheet, getPlan, getSchedule, listGear, listLocations, listPeople, listScenes, listShots, listSuggestions, projectSummary, ToolError, type ToolContext } from './tools';
 import { writeProposal } from './write';
 
@@ -93,10 +94,10 @@ type Answer = { content: { type: 'text'; text: string }[]; isError?: boolean };
 // A refusal's words go through the free-text rule (round 3): they can repeat what the assistant asked for.
 const refused = (text: string): Answer => ({ content: [{ type: 'text', text: withoutContacts(text) }], isError: true });
 
-async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown): Promise<Answer> {
+async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
-    const data = await readProject(chosen(projects, asked));
-    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }))) }] };
+    const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
+    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }), reads?.guardedWhole)) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
     // Anything else is said plainly, never with its own message (it could name a path or a value).
@@ -122,6 +123,11 @@ const frameNumber = z.string().min(1).max(20);
 const gearNames = z.array(z.string().min(1).max(200)).max(500);
 const timeArg = z.string().max(5).nullable().optional();
 const dayArg = dayName.describe('The day: its date (YYYY-MM-DD) or its number ("3").');
+/**
+ * A breakdown list's lines (7.7), loosely bounded here so the tool itself says what's wrong with a line (its length, a
+ * line break, how many) in its own words; the call's 256 KB bounds the rest.
+ */
+const breakdownLines = z.array(z.string().max(10_000)).max(10_000).describe('Lines to add, each at most 200 characters on one line; at most 200 a list.');
 
 /** Each argument's rule in words: what a wrong one is told, in place of zod's own list (round 2). */
 const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
@@ -148,6 +154,10 @@ const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
   department_calls: 'department_calls maps a department id (camera, sound…) to a time as HH:MM, or null',
   person_times: 'person_times maps a person (name or id) to { call, hmu_ready, on_set }, each HH:MM or null, or null for all three',
   items: 'items is a list of { frame: "12A" }, { scene: "12" } or { scene: "12", note: 1 }, at most 200',
+  scenes:
+    'scenes is a list of { scene: "12" (or its id), props?, wardrobe?, vehicles?, stunts?, vfx? }, each list a list of lines as text, at most 200 scenes',
+  offset: 'offset is a whole number of characters from the start of the text, 0 or more',
+  limit: 'limit is a whole number of characters, from 1 to 200,000',
 };
 
 /** What each tool says it does, for the assistant (docs/MCP.md has each one's answer). */
@@ -157,7 +167,7 @@ const DESCRIPTIONS = {
     'and its shoot days. Says what these tools never return.',
   list_scenes:
     'Every scene in board order: its number as on the slate, heading, INT/EXT, DAY/NIGHT, location, pages, ' +
-    'characters, frames and setups.',
+    'characters, frames, setups and its breakdown lists (props, wardrobe, vehicles, stunts, vfx).',
   list_shots:
     'The frames (shots) in board order with their slate numbers, size, lens, T-stop, support, height, move, status, ' +
     'action, dialogue, location, shoot day, setup, gear and department status. Narrow by scene number or shoot day.',
@@ -185,6 +195,11 @@ const DESCRIPTIONS = {
   list_suggestions:
     'The suggestions waiting in the project (from change files and assistants), each with what it would change, its ' +
     'flags in words and whether it can still be applied. A person applies each one in the app.',
+  read_script:
+    'The script the project keeps (the one last imported: Fountain, Final Draft XML, or a PDF\'s text laid out as on the page), ' +
+    'a part at a time: offset and limit in characters (100,000 when left out, at most 200,000), the total, where the next ' +
+    "part starts, and every scene heading the app's own parser finds with the offset where it starts. Contact details are " +
+    'taken out of the text as from any text.',
   run_checks:
     "Every check over the project, as the app's Project checks tile runs them: called while unavailable, gear not on the " +
     "day's list, golden hour missed, rain on an exterior, location details missing, a department missing, HMU too short, " +
@@ -208,6 +223,10 @@ const DESCRIPTIONS = {
     "Suggests a day's call sheet notes and safety notes, crew call and wrap, department calls and people's call, HMU " +
     'ready and on-set times. Writes one change file for a person to review.',
   suggest_trash: 'Suggests moving frames, scenes or notes to the Trash (never a deletion). Writes one change file for a person to review.',
+  suggest_breakdown:
+    "Suggests lines for scenes' breakdown lists (props, wardrobe, vehicles, stunts, vfx), a scene by its number or id: " +
+    'each line at most 200 characters on one line, at most 200 lines a list. A line already on the list (as list_scenes ' +
+    'shows it) is left out. Writes one change file for a person to review.',
 } as const satisfies Record<AssistantToolName, string>;
 
 type ToolName = keyof typeof DESCRIPTIONS;
@@ -220,12 +239,18 @@ interface Tool {
   shape: z.ZodRawShape;
   /** Runs on arguments its own shape has parsed (callTool). */
   run: (context: ToolContext, args: Record<string, unknown>) => unknown;
+  /**
+   * What it reads beyond the records: the kept script's text (7.7), read only for the tool that returns it; and the
+   * answer's keys it has guarded on the whole text already (guard.ts's guardedAnswer).
+   */
+  reads?: { scripts?: boolean; guardedWhole?: readonly string[] };
 }
 
 /** A tool's shape and what it does, its arguments typed by the shape. */
-const tool = <S extends z.ZodRawShape>(shape: S, run: (context: ToolContext, args: z.infer<z.ZodObject<S>>) => unknown): Tool => ({
+const tool = <S extends z.ZodRawShape>(shape: S, run: (context: ToolContext, args: z.infer<z.ZodObject<S>>) => unknown, reads?: Tool['reads']): Tool => ({
   shape,
   run: (context, args) => run(context, args as z.infer<z.ZodObject<S>>),
+  ...(reads ? { reads } : {}),
 });
 
 const TOOLS = {
@@ -260,6 +285,19 @@ const TOOLS = {
       include_trashed: includeTrashed,
     },
     (c, a) => listSuggestions(c, given({ status: a.status, include_trashed: a.include_trashed })),
+  ),
+  read_script: tool(
+    {
+      project,
+      offset: z.number().int().min(0).max(100_000_000).optional().describe('Where to start, in characters from the start of the text; 0 when left out.'),
+      limit: z.number().int().min(1).max(MAX_SCRIPT_CHARS).optional().describe('How many characters to return: 100,000 when left out, at most 200,000.'),
+      include_trashed: z.boolean().optional().describe('Also read the kept script when it is in the Trash, marked trashed.'),
+    },
+    (c, a) => readScript(c, given({ offset: a.offset, limit: a.limit, include_trashed: a.include_trashed })),
+    // `text` isn't guarded again here: readScript put the whole text through the same guard before cutting the part, so
+    // the redaction is decided on the whole text, independent of offset and limit; guarding the part again is what
+    // could make it depend on where the cut falls (a stored address matched or missed at a part's edge).
+    { scripts: true, guardedWhole: SCRIPT_GUARDED_WHOLE },
   ),
   run_checks: tool({ project }, (c) => runChecks(c)),
   suggest_shot_changes: tool(
@@ -330,6 +368,26 @@ const TOOLS = {
     },
     (c, a) => writeProposal(c, suggestTrash(c, a)),
   ),
+  suggest_breakdown: tool(
+    {
+      project,
+      scenes: z
+        .array(
+          z.object({
+            scene: z.string().min(1).max(100).describe('The scene: its number as on the slate ("12", "4A") or its id.'),
+            props: breakdownLines.optional(),
+            wardrobe: breakdownLines.optional(),
+            vehicles: breakdownLines.optional(),
+            stunts: breakdownLines.optional(),
+            vfx: breakdownLines.optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+      note: noteArg,
+    },
+    (c, a) => writeProposal(c, suggestBreakdown(c, a)),
+  ),
 } satisfies Record<ToolName, Tool>;
 
 /** The tools that write: each one new change file beside the project (write.ts), never the project. */
@@ -367,7 +425,7 @@ async function callTool(projects: readonly string[], client: string, name: strin
   const parsed = z.object(entry.shape).safeParse(raw ?? {});
   if (!parsed.success) return refused(argumentWords(name, args, parsed.error.issues));
   const values = parsed.data as { project?: string };
-  return answer(projects, values.project, client, (context) => entry.run(context, parsed.data));
+  return answer(projects, values.project, client, (context) => entry.run(context, parsed.data), entry.reads);
 }
 
 export function makeServer(projects: readonly string[]): McpServer {

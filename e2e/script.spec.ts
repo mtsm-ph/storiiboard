@@ -95,6 +95,36 @@ test('a script imported again finds its scenes on the board and leaves them', as
   await expect(preview(page)).toHaveCount(0);
 });
 
+test('keeps a revision with no new scene as the script’s text, and one ⌘Z takes it back (7.7)', async ({ page }) => {
+  await choose(page, 'Bey County.fountain', FOUNTAIN);
+  await preview(page).getByRole('button', { name: 'Import 3 scenes' }).click();
+  await expect(preview(page)).toHaveCount(0);
+
+  // Other words under the same headings: no new scene, but the text is kept as the latest revision.
+  const revised = FOUNTAIN.replace('A truck idles.', 'A truck idles in the rain.');
+  await choose(page, 'Bey County v2.fountain', revised);
+  await expect(preview(page).getByText('No new scenes. The script’s text will be kept as the latest revision.')).toBeVisible();
+  await preview(page).getByRole('button', { name: 'Import the text' }).click();
+  await expect(preview(page)).toHaveCount(0);
+  const key = await undoKey(page);
+  const keyWords = key.startsWith('Meta') ? '⌘Z' : 'Ctrl+Z';
+  await expect(page.getByText(`Kept the text of “Bey County v2.fountain” as the script’s latest revision. ${keyWords} takes it back.`)).toBeVisible();
+  await expect(scenesTile(page).getByText('INT. DINER — NIGHT')).toBeVisible();
+
+  // The same revision again is the kept text: nothing to import.
+  await choose(page, 'Bey County v2.fountain', revised);
+  await expect(preview(page).getByRole('button', { name: 'Nothing to import' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(preview(page)).toHaveCount(0);
+
+  // One undo takes the revision back, and the scenes stay: the revision is new text to keep again.
+  await board(page).getByText('INT. DINER — NIGHT').click();
+  await page.keyboard.press(key);
+  await expect(scenesTile(page).getByText('INT. DINER — NIGHT')).toBeVisible();
+  await choose(page, 'Bey County v2.fountain', revised);
+  await expect(preview(page).getByRole('button', { name: 'Import the text' })).toBeEnabled();
+});
+
 test('reads a Final Draft file with its own scene numbers and lengths', async ({ page }) => {
   await choose(page, 'Bey County.fdx', FDX);
   const row = preview(page).getByRole('table', { name: 'Scenes in the script' }).locator('tbody tr');

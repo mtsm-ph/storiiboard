@@ -184,8 +184,9 @@ and after each edit, never copies a picture.
   record pointing at nothing. Only the person deleting them on purpose can (below).
 - Bytes stay when the record using them is undone, trashed or given another picture, so undo, a History restore or a
   named version can bring an old picture back. They're deleted only by Empty Trash (bytes nothing left in the file
-  refers to) and Clean up old pictures (bytes only History refers to, and no named version shows), both after a
-  confirm (1.21). A frame or step that then names a deleted picture shows "Picture missing".
+  refers to) and Clean up old pictures (bytes only History refers to, and no named version shows; never a kept
+  script's text, 7.7), both after a confirm (1.21). A frame or step that then names a deleted picture shows
+  "Picture missing".
 - The original file isn't copied in. The media record keeps its path as a pointer, so a later full-resolution export
   can use it if it's still there.
 
@@ -1218,6 +1219,66 @@ picture is. Additive (approved Nov 7 and 9): no schema number.
 - `kind: "link"`: `url` (http or https), `title` ('' for none).
 - A location's photos are its other `media` records; attachments aren't among them.
 
+## The kept script (7.7)
+
+The script a person imports (Fountain, Final Draft or PDF) is kept in the project as a `media` record of kind `script`
+under the project record (Phase 7 decision 8), so an assistant can read it (`read_script`, docs/MCP.md) and a revision
+can be compared with the last. Additive (no table change, no schema number): `media` was already a record type, and an
+older version keeps the record as it is (its Assets tile lists only PDFs and links).
+
+- Props: `kind: "script"`; `file` (the SHA-256, hex, of the text's UTF-8 bytes, which are in `media_files` with `mime`
+  `text/plain`, `width` and `height` 0, `color_space` ''); `source_name` (the imported file's name, as picked);
+  `format` (`fountain`, `fdx` or `pdf`); `byte_size` (the text's UTF-8 bytes); `imported_at` (ISO time of the import).
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML, each decoded as
+  UTF-8; for a PDF, the text the import extracted, laid out as the page sets it (each line at its column in Courier
+  12's 7.2-point characters, a blank line for each empty line, a line holding only a form feed between pages), so the
+  import's own layout reader finds the same scenes in it. At most 5 MB of UTF-8; a script with more imports its scenes
+  and isn't kept (an earlier kept script stays), and the import says so.
+- A revision under the same headings (other words, no new scene) is still kept as the latest revision: the import
+  writes only the script's update, in an op group of its own, and the dialog says so before Import.
+- At most one live: an import writes it in the same op group as the scenes it makes, creating the record when the
+  project has no live one, else updating that one in place (`file`, `source_name`, `format`, `byte_size`,
+  `imported_at`), so one undo takes both, and History keeps the earlier text's hash in the update's `before`. An import
+  of the same text as the one kept (the same hash) leaves the record as it is. If two are live (one restored from the
+  Trash, a merged file), the project's script is the one imported last (`imported_at`, then sort key, then id); the
+  Assets tile lists both.
+- Trash and restore as an attachment's; exports leave it out, as they leave out attachments; the JSON export carries
+  it, its bytes in `media_files`.
+- Its bytes stay as long as History names them. Clean up old pictures (`historyOnlyPictures` and `cleanUpPictures`,
+  src/core/ops/ops.ts) never takes a hash that a `media` record of kind `script` names, live, in the Trash, or in any
+  op's `before` or `after`, so an undone revision, an import undone and then overtaken by a new edit, and the text a
+  revision replaced all keep their bytes, whatever Empty Trash did to the undo stack; and Settings → Storage never
+  counts or lists a script's text as an old picture. Empty Trash deletes the text when the script record itself is
+  deleted for good (its ops' `before` and `after` are emptied with it) and nothing else names it. A PDF attachment is
+  cleaned up as before.
+
+## Scene breakdown (7.7)
+
+A scene keeps five breakdown lists as plain lines of text (Phase 7 decision 9: a record per item would be a new record
+type, not now), shown and edited in the scene's details and suggested by an assistant (`suggest_breakdown`,
+docs/MCP.md). Additive (no table change, no schema number): an older version keeps the props as they are, and changing
+a record's type never drops them.
+
+- Props on the `scene` record, each an array of strings, absent for an empty list: `breakdown_props`,
+  `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts` and `breakdown_vfx`. Absent reads as empty.
+- A line is trimmed text of at most 200 characters (UTF-16 units), on one line: no line break (CR, LF, U+2028, U+2029),
+  no other control character, no format character but the zero-width non-joiner and joiner (U+200C, U+200D, which
+  Persian, Devanagari and emoji sequences need; a bidi control is refused), no lone surrogate. Round 4: no joiner at
+  either end (trimmed as spaces are), and not empty once the joiners are taken out. A line typed in the app is cleaned
+  to that rule, the joiners kept between other characters. A list holds at most 200 lines, in the order the person
+  keeps them. A line that reads the same as one already on the list, ignoring case and the joiners, isn't added twice.
+- Edited in the scene's details: Enter adds a line at the end, a line changes in place (emptied, it goes), and each has
+  its own Remove. Each is one update of the scene (src/core/ops/breakdownEdits.ts), so one undo, and History shows the
+  list before and after. A list stored as anything but an array of strings (a newer version's: not an array, or an
+  array with any entry that isn't text, such as `{ "text": "Oar", "done": true }`) is never written over: it shows its
+  text lines (or none), says it was made by a newer version and can't be edited here, a suggestion on it is flagged
+  unreadable, and `suggest_breakdown` refuses to add to it ("… was made by a newer version of Storiiboard"). A change
+  or a removal names the line it was made on, and writes nothing when that place holds another line by the time it
+  lands. Round 4: Remove pressed while another line is being edited saves that edit first; pressed on a line whose own
+  change is still landing, it names the line as that change writes it.
+- JSON export and import carry the props as they are.
+- A suggestion may `update` the five lists (What a suggestion may touch, below).
+
 ## Gear props (3.9a)
 
 A `gear_item` record (under the project) is one item in the project's gear catalogue: a package, a lens set, a
@@ -1374,7 +1435,8 @@ The Trash holds deleted items until they're restored or the Trash is emptied. It
   sat under a deleted parent at that point stays where it is.
 - Clean up old pictures (1.21, Settings → Storage, after a confirm) deletes stored pictures no record uses, live or
   in the Trash, though older ops may (a picture added and undone), and no named version's step shows (1.23). The log
-  is unchanged; a step that brings such a record back shows its picture as removed.
+  is unchanged; a step that brings such a record back shows its picture as removed. A kept script's text is never one
+  of them (7.7, "The kept script").
 
 ## Boards (5.0)
 
@@ -1599,6 +1661,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | scene | location_id | record id | A `location` record (1.12, script import). Set from the board's "/" menu, by name |
 | scene | page_eighths | integer | Script length in eighths of a page (1.17); shown as "1 3/8 pg" |
 | scene | character_ids | array of text | Speaking characters, as the ids of the project's `character` records, in the script's order (schema 12; `characters`, an array of names, before it) |
+| scene | breakdown_props, breakdown_wardrobe, breakdown_vehicles, breakdown_stunts, breakdown_vfx | array of text | 7.7: the scene's five breakdown lists, plain lines (see Scene breakdown). Missing for an empty list |
 | scene | palette | `{ size, colors: [{ hex, locked? }] }` | Polish PP (approved Nov 5; a prop, no table change). The scene's colours from its frames' pictures: `hex` is sRGB `#RRGGBB` as shown on screen (a Display P3 picture is converted colour-managed), `locked` keeps a colour in place when the rest are generated again, `size` (1 to 16, default 8) is how many Generate makes. Missing for a scene without one, as in every older file. With no colours it keeps only its `size`. Fields this version doesn't know are kept |
 | location | name | text | 1.12. As typed in the "/" menu, or as the script writes the place (`DINER - BACK ROOM`) |
 | character | name | text | 1.17. A speaking character from script import, without extensions such as (V.O.). One per name, whatever its case |
@@ -1808,7 +1871,7 @@ field's values. The assistant's row (Phase 7) allows:
 | Record | Kinds | Fields |
 |---|---|---|
 | `shot` (a frame) | `trash`, `update`, `create`, `reorder` | `title`, `size`, `lens_mm`, `t_stop`, `support`, `height`, `move`, `status`, `action`, `dialogue`, `location_id`, `shoot_day_id`, `gear_ids` |
-| `scene` | `trash`, `update`, `create` | `name`, `int_ext`, `day_night`, `location_id`, `page_eighths` |
+| `scene` | `trash`, `update`, `create` | `name`, `int_ext`, `day_night`, `location_id`, `page_eighths`; `breakdown_props`, `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts`, `breakdown_vfx` (7.7) |
 | `note` | `trash`, `update`, `create`, `reorder` | `text` |
 | `shoot_day` | `update` | `gear_ids` (the day's gear list), `call_time` and `wrap_time` (its crew call and wrap, the call sheet's calls) |
 | `callsheet` | `update` | `notes`, `safety_notes`, `department_calls`, `person_times` |
@@ -1865,6 +1928,17 @@ calls and times), one after another, folded into that one op.
   read is the one it has after Apply (so a suggestion that sets Need to shoot too may). Any other is flagged *can't be
   applied*. A frame already on a live day moves to another whatever its status, as the Days tile's Move to does, and
   taking a frame off a day always can be.
+- A scene's breakdown list (7.7, Scene breakdown above) is a list of lines: at most 200, each trimmed text of at most
+  200 characters on one line with no control or format character (the joiners aside, never at an end, and never a
+  line of joiners alone); `null` or `[]` takes it off. A `create` of a scene may carry its lists under the same rule,
+  each kept once ignoring case as the details add them. A suggestion that adds lines has the list as it was
+  when suggested in `before` and that list plus the new lines in `props` (a line already there not repeated). Applied,
+  it is the details' own edit: the lines in `before` and not in `props` come off, then the lines in `props` and not in
+  `before` go on at the end, each only if the list doesn't hold it already (ignoring case) and has room; a line a person
+  added since stays. It is *changed since* when the list isn't what `before` holds, and then, like every flagged
+  suggestion, never taken by "Apply the rest", which otherwise takes an update that only adds lines to the lists. A line
+  repeated in `props` isn't refused: Apply adds it once. The review screen shows it as the lines it adds (and any it
+  takes off), list by list, with the list as it is now.
 - A field whose stored value isn't even the right shape (a list, an object) is never written over.
 
 ```json
@@ -1937,8 +2011,8 @@ decision 3: it never writes the .sbd). Its props:
 | target_label | The target as the suggester saw it, shown as text |
 | target_updated_at | The target's `updated_at` when it was suggested |
 | status | `pending`, then `approved` (applied) or `rejected` |
-| source | `change_file`, or `mcp` for the assistant's |
-| change_file_id | The change file's id |
+| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage) |
+| change_file_id | The change file's id; for one made in the app, the id of the group it was made in |
 | author | `{ "name", "role", "person_id"? }`, copied from the file's `people`; never contact details |
 | note | The suggester's words, shown as text |
 | data | Kind-specific (above) |
@@ -2002,6 +2076,25 @@ decided again.
 
 Additive: `suggestion` is a record type every version keeps (it was in the first schema), so no table, column, op
 group kind or schema number; an older version keeps the records as they are.
+
+### Suggest coverage (7.8)
+
+Suggest coverage on a scene makes one op group of pending `create` suggestions of frames, under the project, by a rule
+in the code (src/core/model/coverage.ts): a master (`WS`), a medium (`MS`), a single (`MCU`) per speaking character, at
+most four, and one insert (`INSERT`), each with an action line in the app's language at that moment (a stored value,
+which never changes after). Their `source` is `app`, `author` the person picked with This is me, signed as an approval
+is (their name, or their initials when the profile asks for initials), else an empty `name`, shown as this app (the
+first builds of 7.8 stored `local` there, read the same way). They share one `change_file_id` of their own, so the
+review screen shows them as one group. Each goes after the one before it (`after_id` naming that suggestion), the first
+after the scene's last live frame or note. The scene's part of the kept script is found by the import's own numbering
+(src/core/script/importNumbers.ts), and the script is read only when its stored blob is `text/plain` within 5 MB, asked
+before any bytes are read, by the reader the MCP server's `read_script` uses. Nothing new in the format: the props are
+the suggestion's own, and a frame keeps no characters, so its characters are named in its action. A scene whose earlier
+coverage still waits (a pending `create` of a frame in it with `source` `app`) gets no new group. Applied, rejected and
+undone as any `create`. When the frame the first was placed after is trashed or moved to another scene before it is
+applied, the first is flagged (what it went after is gone) and Apply the rest, which never takes anything flagged
+(decision 5), takes none of the group, since each of the rest waits for the one before it; the first is applied by hand
+(it goes at the scene's end), and Apply the rest then takes the rest.
 
 ### Importing (7.1)
 
@@ -2313,3 +2406,5 @@ additive, no table change, no migration and no schema_version change; an older v
 7.1 brings change files in (Importing, and the `<Project> Suggestions/` folder and its marker; `project_name` and an
 optional `review_copy` in the file): it writes only `suggestion` records with 7.0's props, so no table change, no
 migration and no schema_version change.
+7.7 adds the scene's five breakdown lists (Scene breakdown) and lets a suggestion update them: additive, no table
+change, no migration and no schema_version change.

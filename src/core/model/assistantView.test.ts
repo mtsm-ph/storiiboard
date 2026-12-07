@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutStoredContacts } from './assistantView';
+import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutStoredContacts } from './assistantView';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an assistant may read (7.5): every prop of every record type, given or left out, listed here in full, so a change
@@ -18,7 +18,12 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     leftOut: ['client:contact theme:look watermark:look'],
   },
   scene: {
-    given: ['number name heading int_ext day_night location_id page_eighths character_ids characters numbers_locked', 'room_id'],
+    given: [
+      'number name heading int_ext day_night location_id page_eighths character_ids characters numbers_locked',
+      'room_id',
+      // 7.7: the breakdown lists, as free text.
+      'breakdown_props breakdown_wardrobe breakdown_vehicles breakdown_stunts breakdown_vfx',
+    ],
     leftOut: ['department_approvals:bookkeeping palette:look'],
   },
   shot: {
@@ -42,6 +47,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'lut:file from_video:file taken_at:place taken_offset:place gps_latitude:place gps_longitude:place',
       'issue_version:file issued_at:file issued_by:file issued_zone:file fingerprint:bookkeeping',
       'fingerprint_version:bookkeeping',
+      // 7.7: the kept script's, given for that kind alone (MEDIA_KIND_GIVEN, tested below).
+      'format:file imported_at:file',
     ],
   },
   location: {
@@ -391,6 +398,34 @@ describe('the assistant view', () => {
     expect(givenProps('project', project)).toEqual({ title: 'Harbor Lights', company: { name: 'Harbor Pictures' } });
     expect(givenProps('person', { name: 'Robin Vale', phone: '+1 555 0123', email: 'robin@example.com', role: 'dp' })).toEqual({ name: 'Robin Vale', role: 'dp' });
     expect(givenProps('a_later_type', { name: 'x' })).toEqual({});
+  });
+
+  it('gives a kept script its name, format, size and when it was imported, never its text’s hash (7.7)', () => {
+    expect(Object.keys(MEDIA_KIND_GIVEN)).toEqual(['script']);
+    expect(MEDIA_KIND_GIVEN.script).toEqual({ kind: 'value', source_name: 'text', format: 'value', byte_size: 'value', imported_at: 'value' });
+    // Every prop it gives is one the media table decides.
+    for (const prop of Object.keys(MEDIA_KIND_GIVEN.script ?? {})) expect(Object.hasOwn(ASSISTANT_PROPS.media.leftOut, prop), prop).toBe(true);
+    const script = {
+      kind: 'script',
+      file: 'a'.repeat(64),
+      source_name: 'Harbor Lights call +1 555 0123.fountain',
+      format: 'fountain',
+      byte_size: 1200,
+      imported_at: '2026-12-06T09:30:00.000Z',
+      source_path: 'C:/Users/robin/Scripts/Harbor Lights.fountain',
+    };
+    expect(givenProps('media', script)).toEqual({
+      kind: 'script',
+      source_name: `Harbor Lights call ${TAKEN_OUT}.fountain`,
+      format: 'fountain',
+      byte_size: 1200,
+      imported_at: '2026-12-06T09:30:00.000Z',
+    });
+    // Any other media kind still gives nothing, the same props included.
+    expect(givenProps('media', { ...script, kind: 'pdf' })).toEqual({});
+    expect(givenProps('media', { ...script, kind: 'image' })).toEqual({});
+    const kept = record('media', script);
+    expect(assistantView({ [kept.id]: kept }).given[kept.id]?.props).toEqual(givenProps('media', script));
   });
 
   it('takes emails and phone numbers out of free text, and leaves dates, times and lengths', () => {

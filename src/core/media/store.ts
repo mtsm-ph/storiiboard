@@ -1,3 +1,4 @@
+import { MAX_SCRIPT_BYTES, SCRIPT_MIME } from '../model/keptScript';
 import type { Props } from '../model/record';
 import type { ProjectFile, Statement } from '../storage/driver';
 
@@ -71,6 +72,19 @@ export function imageStatements(image: PreparedImage, now: Date): Statement[] {
   ];
 }
 
+/**
+ * The statement that stores a kept script's text (7.7), by the SHA-256 of its UTF-8 bytes, in the same transaction as
+ * its record: the picture row's own statement, with no width, height or colour, which only pictures have.
+ */
+export function textFileStatement(sha256: string, bytes: Uint8Array, mime: string, now: Date): Statement {
+  const at = now.toISOString();
+  return {
+    sql: `INSERT OR IGNORE INTO media_files (id, sha256, bytes, mime, width, height, byte_size, color_space,
+        created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [crypto.randomUUID(), sha256, bytes, mime, 0, 0, bytes.length, '', at, at],
+  };
+}
+
 /** `/Films/Bey County/refs/still.jpg` from `/Films/Bey County/Bey County.sbd` → `refs/still.jpg`. */
 export function relativeToProject(path: string, projectPath: string): string {
   const split = (p: string) => p.split(/[/\\]/);
@@ -129,6 +143,19 @@ export async function readOriginal(file: ProjectFile, sha256: string): Promise<R
   if (!row) return null;
   const bytes = await file.readBlob('SELECT bytes FROM media_files WHERE sha256 = ?', [sha256]);
   return bytes ? { bytes, mime: String(row.mime) } : null;
+}
+
+/**
+ * A kept script's text (7.7), decoded as UTF-8, or null. Only a `text/plain` blob whose stored length is within 5 MB is
+ * read, and that is asked of SQLite before any bytes are: a record naming a PDF's or a picture's hash, or a blob too
+ * large, is never loaded. One reader for the app (Suggest coverage, 7.8) and the MCP server (read_script).
+ */
+export async function readScriptText(file: ProjectFile, sha256: string): Promise<string | null> {
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+  const [fits] = await file.query('SELECT length(bytes) AS n FROM media_files WHERE sha256 = ? AND mime = ? AND length(bytes) <= ?', [sha256, SCRIPT_MIME, MAX_SCRIPT_BYTES]);
+  if (!fits) return null;
+  const stored = await readOriginal(file, sha256);
+  return stored && stored.mime === SCRIPT_MIME && stored.bytes.length <= MAX_SCRIPT_BYTES ? new TextDecoder('utf-8').decode(stored.bytes) : null;
 }
 
 /** A stored picture's thumbnail, falling back to the original for a file that has none. */

@@ -1,4 +1,5 @@
 import { contactGuard, withoutContacts, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
+import { BREAKDOWN_LISTS, BREAKDOWN_PROP, LINE_BREAK, lineWithinRule, MAX_LINE, MAX_LINES, sameLine, trimmed, type BreakdownList } from '../../src/core/model/breakdown';
 import { dayCallsheet } from '../../src/core/model/callsheet';
 import { gearFields, gearIdsOf, projectGear } from '../../src/core/model/gear';
 import { locationFields, projectLocations } from '../../src/core/model/location';
@@ -66,6 +67,10 @@ import { boardScenes, dayOf, read, sceneByNumber, ToolError, type Read, type Too
 //
 // Round 9: waitingAtReserve's work stays bounded by the bytes read: each reserve's size is kept per bound, and a file
 // with more entries than a change file may hold counts at 5 MB unwalked.
+//
+// 7.7, suggest_breakdown: a breakdown list's `before` is reserved at as many lines as it holds (the count list_scenes
+// shows), each at its longest and worst within the line rule (3 bytes a unit), and so are the stored lines the suggested
+// list starts with; the free-text rule reads only the lines sent.
 
 type Obj = { [key: string]: JsonValue };
 
@@ -542,6 +547,108 @@ export function suggestTrash(context: ToolContext, args: TrashArgs): Proposal {
   return { suggestions, lines };
 }
 
+// -- suggest_breakdown -------------------------------------------------------------------------------------------------
+
+export interface BreakdownArgs {
+  scenes: ({ scene: string } & Partial<Record<BreakdownList, string[] | undefined>>)[];
+  note?: string | undefined;
+}
+
+/** Each list's name in the answer's words. */
+const LIST_WORDS: Readonly<Record<BreakdownList, string>> = { props: 'props', wardrobe: 'wardrobe', vehicles: 'vehicles', stunts: 'stunts', vfx: 'VFX' };
+
+/** A live scene of the project by its id, else by its number as the slate has it (a trashed one is refused as by number). */
+function sceneOf(r: Read, value: string): SbdRecord {
+  const byId = Object.hasOwn(r.scoped, value) ? r.scoped[value] : undefined;
+  if (byId?.type === 'scene' && byId.parentId === r.projectId && byId.trashedAt === null) return byId;
+  return sceneByNumber(r, value);
+}
+
+/**
+ * The lines sent for one list, checked by what was sent alone (round 4): a list of at most MAX_LINES lines, each text of
+ * 1 to MAX_LINE characters (trimmed, joiners at the ends too) on one line, with no control or format character (the joiners U+200C and U+200D
+ * aside, as lineWithinRule says) and nothing that reads as a contact. The
+ * words name the entry by its place in the call and the list, never by anything the project holds.
+ */
+function sentLines(given: unknown, what: string): string[] {
+  if (!Array.isArray(given)) throw new ToolError(`${what}: a list of lines, each as text.`);
+  if (given.length > MAX_LINES) throw new ToolError(`${what}: at most ${String(MAX_LINES)} lines a list.`);
+  return given.map((raw) => {
+    if (typeof raw !== 'string') throw new ToolError(`${what}: each line is text.`);
+    // Trimmed of spaces and of joiners at its ends, as the app keeps a line (round 4): joiners alone are an empty line.
+    const line = trimmed(raw);
+    if (line === '') throw new ToolError(`${what}: a line can't be empty.`);
+    if (line.length > MAX_LINE) throw new ToolError(`${what}: a line is at most ${String(MAX_LINE)} characters.`);
+    if (LINE_BREAK.test(line)) throw new ToolError(`${what}: a line is one line, with no line break.`);
+    if (!lineWithinRule(line)) throw new ToolError(`${what}: a line can't hold a control or format character (the zero-width joiners aside).`);
+    if (showsContact(line)) throw new ToolError(`${what}: a line holds ${CONTACT_WORDS}. Contact details are never suggested: leave them out.`);
+    return line;
+  });
+}
+
+/**
+ * suggest_breakdown (7.7, Phase 7 decisions 9 and 16): lines for scenes' breakdown lists, as `update` suggestions, one a
+ * scene a list that gains a line. Each suggests the list as it is plus the new lines (its `before` the list as stored),
+ * so the review shows the lines added, and Apply adds them with the details' own edit. A line already on the list, as
+ * list_scenes shows it (the view's free-text rule, then the guard), or twice in the call, ignoring case, isn't added
+ * again: the comparison is with what the assistant can see, never with stored text it can't (round 4).
+ */
+export function suggestBreakdown(context: ToolContext, args: BreakdownArgs): Proposal {
+  const r = read(context);
+  // First everything sent, alone, before any scene is looked up.
+  const sent = args.scenes.map((entry, i) =>
+    BREAKDOWN_LISTS.flatMap((list): { list: BreakdownList; lines: string[] }[] => {
+      const given = entry[list];
+      return given === undefined ? [] : [{ list, lines: sentLines(given, `Scene ${String(i + 1)} of the call, ${LIST_WORDS[list]}`) }];
+    }),
+  );
+  if (sent.every((lists) => lists.length === 0)) throw new ToolError('suggest_breakdown: give lines for at least one list (props, wardrobe, vehicles, stunts, vfx).');
+  const guard = contactGuard(r.data.records);
+  const shown = (line: JsonValue): string => (typeof line === 'string' ? withoutStoredContacts(guard, withoutContacts(line)) : '');
+  const suggestions: FileSuggestion[] = [];
+  const lines: string[] = [];
+  const named = new Set<string>();
+  args.scenes.forEach((entry, i) => {
+    const scene = sceneOf(r, entry.scene);
+    const label = sceneWords(scene);
+    if (named.has(scene.id)) throw new ToolError(`${label} is named twice: give each scene once.`);
+    named.add(scene.id);
+    for (const { list, lines: given } of sent[i] ?? []) {
+      const prop = BREAKDOWN_PROP[list];
+      const stored = scene.props[prop] ?? null;
+      // Something other than a list of text (a newer version's: not a list, or an entry that isn't text) is never written
+      // over, as the app never writes over it (round 3); in fixed words, whatever was sent.
+      if (stored !== null && (!Array.isArray(stored) || stored.some((line) => typeof line !== 'string'))) {
+        throw new ToolError(`Nothing was written. ${label}: ${prop} was made by a newer version of Storiiboard and can't be changed here.`);
+      }
+      // A list past its bound (a hand-edited file) is refused in fixed words, as storedProblems says it (round 5).
+      if (!withinBound({ kind: 'lines', most: MAX_LINES, max: MAX_LINE }, stored)) {
+        throw new ToolError(`Nothing was written. ${label}: what the project holds in ${prop} is more than a suggestion can carry. Change it in Storiiboard.`);
+      }
+      const kept = Array.isArray(stored) ? stored.filter((line): line is string => typeof line === 'string') : [];
+      const seenLines = kept.map(shown);
+      const added: string[] = [];
+      for (const line of given) {
+        if (seenLines.some((was) => sameLine(was, line)) || added.some((was) => sameLine(was, line))) continue;
+        added.push(line);
+      }
+      if (added.length === 0) continue;
+      if (kept.length + added.length > MAX_LINES) {
+        throw new ToolError(`${label}’s ${LIST_WORDS[list]} would hold more than ${String(MAX_LINES)} lines (it holds ${String(kept.length)}): suggest fewer.`);
+      }
+      suggestions.push({
+        id: newId(),
+        kind: 'update',
+        target: { id: scene.id, type: 'scene', label, updated_at: scene.updatedAt },
+        note: note(args.note),
+        data: { props: { [prop]: [...kept, ...added] }, before: { [prop]: stored } },
+      });
+      lines.push(`Add ${String(added.length)} line${added.length === 1 ? '' : 's'} to ${label}’s ${LIST_WORDS[list]}.`);
+    }
+  });
+  return { suggestions, lines };
+}
+
 // -- the checks before anything is written -----------------------------------------------------------------------------
 
 /** Every string in a value, however deep. */
@@ -579,11 +686,29 @@ function withinBound(bound: StoredBound, value: JsonValue): boolean {
     case 'by_key':
       // Made by beforeOf from the keys sent: a department's time, or a person's times by key.
       return isObject(value) && Object.values(value).every((inner) => sheetLeaf(inner) || (isObject(inner) && Object.values(inner).every(sheetLeaf)));
+    case 'lines':
+      // 7.7: a breakdown list as the details keep it, each line within the rule, so none is more than 3 bytes a unit.
+      return value === null || (Array.isArray(value) && value.length <= bound.most && value.every((line) => typeof line === 'string' && line.length <= bound.max && lineWithinRule(line)));
   }
 }
 
 /** What reads worst as UTF-8 JSON: a control character, written `\u0001`, 6 bytes for one character. */
 const WORST = '\u0001';
+
+/**
+ * What reads worst in a breakdown line within its rule (7.7): no control character and no lone surrogate, so nothing JSON
+ * writes as `\uXXXX`; a character of the Basic Multilingual Plane is 3 bytes in UTF-8, the most one unit can be.
+ */
+const WORST_IN_LINE = String.fromCharCode(0x4e00);
+
+/**
+ * How many of a breakdown list's lines the suggested list repeats from what the suggester saw (7.7): all of `before`
+ * when the suggested list starts with it exactly, as suggest_breakdown builds it, else none.
+ */
+function repeatsBefore(before: unknown, after: unknown): number {
+  if (!Array.isArray(before) || !Array.isArray(after) || after.length < before.length) return 0;
+  return before.every((line, i) => typeof line === 'string' && after[i] === line) ? before.length : 0;
+}
 
 /**
  * A target's time as the reserve counts it (round 7): 7.1's reader takes any text of at most SUGGESTION_BOUNDS.time
@@ -604,6 +729,11 @@ function reserveFor(bound: StoredBound, value: JsonValue): JsonValue {
       return WORST.repeat(SHORT_VALUE);
     case 'ids':
       return Array.from({ length: bound.most }, () => 'x'.repeat(ID_CHARS));
+    case 'lines':
+      // 7.7: as many lines as the list holds (a count list_scenes shows), each at its longest and worst. No list is
+      // written as `null`, 4 bytes, more than an empty list's 2: the reserve is that (round 2).
+      if (!Array.isArray(value)) return null;
+      return Array.from({ length: Math.min(value.length, bound.most) }, () => WORST_IN_LINE.repeat(bound.max));
     case 'by_key': {
       const leaf = WORST.repeat(5);
       const out: Obj = {};
@@ -672,13 +802,36 @@ function atReserve(suggestions: readonly FileSuggestion[]): FileSuggestion[] {
     const target = s.target.updated_at === undefined ? s.target : { ...s.target, updated_at: RESERVE_TIME };
     if (s.data.before === undefined) return { ...s, target };
     const before: Obj = {};
+    const props: Obj = isObject(s.data.props) ? { ...s.data.props } : {};
+    let propsChanged = false;
     for (const [field, value] of beforeIn(s)) {
       const bound = boundOf(s, field);
       // Checked by storedProblems first: every field has a bound.
-      if (bound) Object.defineProperty(before, field, { value: reserveFor(bound, value), enumerable: true, writable: true, configurable: true });
+      if (!bound) continue;
+      const reserve = reserveFor(bound, value);
+      Object.defineProperty(before, field, { value: reserve, enumerable: true, writable: true, configurable: true });
+      // 7.7: a breakdown list's suggested lines start with the stored ones (suggest_breakdown), which are counted at
+      // their reserve there too, so the size never turns on what the project holds.
+      const after = Object.hasOwn(props, field) ? props[field] : undefined;
+      const repeated = bound.kind === 'lines' ? repeatsBefore(value, after) : 0;
+      if (repeated > 0 && Array.isArray(reserve) && Array.isArray(after)) {
+        Object.defineProperty(props, field, { value: [...reserve, ...after.slice(repeated)], enumerable: true, writable: true, configurable: true });
+        propsChanged = true;
+      }
     }
-    return { ...s, target, data: { ...s.data, before } };
+    return { ...s, target, data: { ...s.data, before, ...(propsChanged ? { props } : {}) } };
   });
+}
+
+/**
+ * The part of a suggested value the assistant sent (7.7): a breakdown list's new lines, without the stored lines it
+ * starts with (suggest_breakdown); any other value whole. The free-text rule reads only this, so a contact a person typed
+ * into a list never stops the assistant adding to it.
+ */
+function sentPart(s: FileSuggestion, field: string, value: JsonValue): JsonValue {
+  if (boundOf(s, field)?.kind !== 'lines' || !Array.isArray(value)) return value;
+  const saw = beforeIn(s).find(([name]) => name === field)?.[1];
+  return value.slice(repeatsBefore(saw, value));
 }
 
 /**
@@ -735,7 +888,9 @@ const reserveSizes = new Map<string, number>();
  * map (by_key) keeps the keys sent, so it is worked out each time.
  */
 export function reserveWrittenSize(bound: StoredBound, value: JsonValue): number {
-  const key = bound.kind === 'text' ? `text:${String(bound.max)}` : bound.kind === 'ids' ? `ids:${String(bound.most)}` : bound.kind === 'short' ? 'short' : null;
+  // A breakdown list's reserve turns only on how many lines it holds, up to its most (7.7): one size a count.
+  const lines = bound.kind === 'lines' ? `lines:${String(bound.most)}:${String(bound.max)}:${String(Array.isArray(value) ? Math.min(value.length, bound.most) : 0)}` : null;
+  const key = bound.kind === 'text' ? `text:${String(bound.max)}` : bound.kind === 'ids' ? `ids:${String(bound.most)}` : bound.kind === 'short' ? 'short' : lines;
   if (key === null) return reserveWrittenSizeUncached(bound, value);
   let size = reserveSizes.get(key);
   if (size === undefined) {
@@ -777,10 +932,20 @@ export function waitingAtReserve(bytes: Uint8Array): number {
     if (isObject(s) && isObject(s.target)) size += atLeast(RESERVE_TIME, s.target.updated_at);
     if (!isObject(s) || !isObject(s.data) || !isObject(s.data.before) || !isObject(s.target) || typeof s.target.type !== 'string') continue;
     const entry = scopeType(scopeRowFor(), s.target.type);
+    const props = isObject(s.data.props) ? s.data.props : {};
     for (const [field, value] of Object.entries(s.data.before as Obj)) {
       const bound = (entry ? scopeField(entry, field) : null)?.stored;
       if (!bound) continue;
       size += Math.max(0, reserveWrittenSize(bound, value) - writtenSize(value, BEFORE_DEPTH));
+      // 7.7: a breakdown list's suggested lines that repeat the stored ones, each at its reserve, as atReserve counts
+      // the new file. Line by line, so the work stays bounded by the bytes read.
+      const after = Object.hasOwn(props, field) ? props[field] : undefined;
+      if (bound.kind !== 'lines') continue;
+      const repeated = repeatsBefore(value, after);
+      if (repeated > 0 && Array.isArray(after)) {
+        const reserveLine = jsonBytes(WORST_IN_LINE.repeat(bound.max));
+        for (const line of after.slice(0, repeated)) size += Math.max(0, reserveLine - (typeof line === 'string' ? jsonBytes(line) : 0));
+      }
     }
   }
   // Round 10: never past the most one change file can be, unless it really is larger, so an edited file of
@@ -901,7 +1066,7 @@ export function checkedChangeFile(context: ToolContext, proposal: Proposal, at: 
   const problems: string[] = [];
   for (const s of proposal.suggestions) {
     for (const [field, value] of fieldsIn(s)) {
-      if (strings(value).some(showsContact)) problems.push(`${s.target.label}: ${field} holds ${CONTACT_WORDS}. Contact details are never suggested: leave them out.`);
+      if (strings(sentPart(s, field, value)).some(showsContact)) problems.push(`${s.target.label}: ${field} holds ${CONTACT_WORDS}. Contact details are never suggested: leave them out.`);
     }
     if (showsContact(s.note)) problems.push(`${s.target.label}: the note holds ${CONTACT_WORDS}. Leave contact details out.`);
   }

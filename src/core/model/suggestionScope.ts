@@ -1,4 +1,5 @@
 import { list, t, type MessageKey } from '../i18n';
+import { lineWithinRule, MAX_LINE, MAX_LINES, unreadableLines } from './breakdown';
 import { frameLens } from './cameraGear';
 import { isDepartment } from './department';
 import type { JsonValue, RecordType, SbdRecord } from './record';
@@ -70,8 +71,10 @@ export interface FieldContext {
  * UUID); or a map a call sheet edits key by key, whose `before` holds only the keys named, as the sheet reads them.
  * Round 6: what a person can store, which can be more than what a suggestion sends (a title typed past 200 characters
  * in the Inspector, a gear list that keeps every deleted item's id).
+ * 7.7: a scene's breakdown list (`lines`), at most `most` lines of at most `max` characters, each one line with no
+ * control character or lone surrogate, as the scene's details keep them (src/core/model/breakdown.ts).
  */
-export type StoredBound = { kind: 'text'; max: number } | { kind: 'short' } | { kind: 'ids'; most: number } | { kind: 'by_key' };
+export type StoredBound = { kind: 'text'; max: number } | { kind: 'short' } | { kind: 'ids'; most: number } | { kind: 'by_key' } | { kind: 'lines'; most: number; max: number };
 
 /** Longest text a short stored value is (a choice, a time, a number this version writes). */
 export const SHORT_VALUE = 20;
@@ -197,6 +200,37 @@ function idsOf(label: MessageKey, type: RecordType, prop: string, emptyOff: bool
     stored: { kind: 'ids', most: STORED_IDS },
     takesOff: (value) => value === null || (emptyOff && Array.isArray(value) && value.length === 0),
     listOf: type,
+  };
+}
+
+/**
+ * A scene's breakdown list (7.7, Phase 7 decision 9): lines of text, each within the rule (breakdown.ts: at most
+ * MAX_LINE characters, trimmed, one line, no control or format character), at most MAX_LINES of them; null or [] takes
+ * it off. Something other than a list of text where the scene keeps it (a newer version's) is never written over. A line repeated isn't refused:
+ * Apply adds a line only once (the details' own edit), so no check here compares one line with another.
+ */
+function lines(label: MessageKey, prop: string): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => {
+    if (value === null) return null;
+    if (!Array.isArray(value)) return 'type';
+    if (value.length > MAX_LINES) return 'too_many';
+    for (const line of value) {
+      if (typeof line !== 'string') return 'type';
+      if (line.length > MAX_LINE) return 'too_long';
+      if (!lineWithinRule(line)) return 'type';
+    }
+    return null;
+  };
+  return {
+    label,
+    check: (value, { record }) => {
+      // Something other than a list of text (a newer version's entries beside the lines) is never written over.
+      if (unreadableLines(record?.props[prop])) return 'unreadable';
+      return shape(value);
+    },
+    shape,
+    stored: { kind: 'lines', most: MAX_LINES, max: MAX_LINE },
+    takesOff: (value) => value === null || (Array.isArray(value) && value.length === 0),
   };
 }
 
@@ -355,6 +389,12 @@ export const ASSISTANT_SCOPE: ScopeRow = {
         day_night: choice('history.field.dayNight', DAY_NIGHT, true),
         location_id: idOf('history.field.locationId', 'location', false),
         page_eighths: wholeNumber('history.field.pageEighths', 1, 8 * 999),
+        // 7.7: the five breakdown lists (decision 9), each written by the details' own edit (breakdownEdits.ts).
+        breakdown_props: lines('history.field.breakdownProps', 'breakdown_props'),
+        breakdown_wardrobe: lines('history.field.breakdownWardrobe', 'breakdown_wardrobe'),
+        breakdown_vehicles: lines('history.field.breakdownVehicles', 'breakdown_vehicles'),
+        breakdown_stunts: lines('history.field.breakdownStunts', 'breakdown_stunts'),
+        breakdown_vfx: lines('history.field.breakdownVfx', 'breakdown_vfx'),
       },
     },
     note: {

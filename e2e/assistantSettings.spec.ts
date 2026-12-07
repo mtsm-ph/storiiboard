@@ -27,7 +27,11 @@ test('lists every tool with its line, what the assistant can suggest, and that c
   for (const tool of ASSISTANT_TOOLS) await expect(panel.locator(`[data-assistant-tool="${tool.name}"]`)).toContainText(tool.name);
   await expect(panel.locator('[data-assistant-tool="get_plan"]')).toContainText('A setup’s bird’s-eye plan in metres');
   await expect(panel.locator('[data-assistant-tool="suggest_trash"]')).toContainText('Writes a change file suggesting frames, scenes or notes to move to the Trash.');
-  await expect(panel.getByRole('region', { name: 'Suggests (writes a change file)' }).locator('[data-assistant-tool]')).toHaveCount(6);
+  // Counted from the list's own propose tools, so a new tool (7.7's suggest_breakdown) can't leave the number behind.
+  const proposeTools = ASSISTANT_TOOLS.filter((tool) => tool.kind === 'propose');
+  const suggests = panel.getByRole('region', { name: 'Suggests (writes a change file)' });
+  await expect(suggests.locator('[data-assistant-tool]')).toHaveCount(proposeTools.length);
+  for (const tool of proposeTools) await expect(suggests.locator(`[data-assistant-tool="${tool.name}"]`)).toHaveCount(1);
   await expect(panel.locator('[data-assistant-privacy]')).toContainText(
     'Stored contact details (phone numbers, emails, addresses, parking, coordinates) are never sent to the assistant; the server reads them only to keep them out of what it sends. Sun times worked out from a location’s place are sent. Text people type goes as typed, with phone numbers, emails, coordinates and map links taken out where they can be recognised.',
   );

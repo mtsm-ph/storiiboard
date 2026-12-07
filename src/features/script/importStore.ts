@@ -1,5 +1,6 @@
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
+import type { ScriptFormat } from '../../core/model/keptScript';
 import type { Script } from '../../core/script/script';
 
 // The script waiting in the import preview (1.17): read and parsed, nothing written yet. Import or Cancel clears it.
@@ -7,6 +8,9 @@ import type { Script } from '../../core/script/script';
 export interface PendingImport {
   fileName: string;
   script: Script;
+  /** Its text as the project keeps it (7.7): the file's own, or a PDF's laid out. */
+  text: string;
+  format: ScriptFormat;
   /** The project's file it was opened for: if another opens meanwhile, the preview closes rather than move to it. */
   projectId: string;
   path: string;
