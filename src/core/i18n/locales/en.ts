@@ -1640,6 +1640,7 @@ export const en = {
   'error.backupNamed': 'A backup named "{name}" already exists.',
   'error.backupCopyFailed': 'The backup copy failed: {reason}.',
   'error.notBackupName': '"{name}" isn\'t a backup name for this project.',
+  'error.lockingMode': 'Couldn\'t set the project\'s locking mode (got {mode}).',
   'error.notMigrationBackupName': '"{name}" isn\'t a migration backup name for this project.',
   'error.tooManyBackups': 'This project already has {count} backups from this minute. Try again in a minute.',
   'error.changedOnDisk': 'The project file changed on disk since Storiiboard last saved it.',

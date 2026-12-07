@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CHANGED_ON_DISK } from '../../core/storage/driver';
+import { clearNotice, noticeStore } from '../notice';
+import { projectStore } from '../projectStore';
 import { commitAndStay, isSaveShortcut, onGapPointer, onSaveKey, pressSave, typedBy } from './saveShortcut';
 import { isTextEntry } from './workspaces';
 
@@ -61,6 +64,38 @@ describe('the save key', () => {
 
   it('with no project open does nothing more', async () => {
     await expect(pressSave()).resolves.toBeUndefined();
+  });
+});
+
+describe('a press whose hand backup is refused', () => {
+  /** A project open in the shell whose hand backup fails with `error`; focus on the page, so nothing is committed. */
+  function openWithBackupFailing(error: Error) {
+    vi.stubGlobal('document', { activeElement: null, body: {} });
+    const project = {
+      file: { query: () => Promise.resolve([]) },
+      backups: { backUpByHand: () => Promise.reject(error) },
+    };
+    projectStore.setState({ project: project as never, changedOnDisk: false });
+  }
+
+  afterEach(() => {
+    projectStore.setState({ project: null, changedOnDisk: false });
+    clearNotice();
+    vi.unstubAllGlobals();
+  });
+
+  it('because a sync replaced the file flags it for reopening, as a refused edit does, and says nothing else', async () => {
+    openWithBackupFailing(new Error(CHANGED_ON_DISK));
+    await pressSave();
+    expect(projectStore.getState().changedOnDisk).toBe(true);
+    expect(noticeStore.getState().message).toBeNull();
+  });
+
+  it('for any other reason says why, and reopens nothing', async () => {
+    openWithBackupFailing(new Error('The disk is full.'));
+    await pressSave();
+    expect(projectStore.getState().changedOnDisk).toBe(false);
+    expect(noticeStore.getState().message).not.toBeNull();
   });
 });
 
