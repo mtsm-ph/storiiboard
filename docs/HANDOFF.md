@@ -13,8 +13,10 @@ Dec 7). Still his:
 - **The tile accent's pictures** (`private/pictures/tile-accent-v2-*.png`): it doesn't merge until he has seen them.
   Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
   cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
-- **His Mac, the HDR HEIF, the two folders** he will delete himself (the Nov 19 scratch folder, `private/samples/.probe`),
-  and `mcp/.away` (the session's delete was refused).
+- **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty; the Nov 19 scratch folder and
+  `private/samples/.probe` are already gone, checked Dec 7).
+- **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
+  the old picture live rather than Clean up ending the redo stack; the mend at open; the contact filter's " at " rule.
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -362,7 +364,36 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 7: Kevin's Dec 7 note under way)
+### Next session: start here (Dec 7, afternoon: dec07-a merged)
+
+Kevin's Dec 7 note and its two additions (`private/DEC07_NOTE.md`) still set the order and rules. New standing rules:
+full paths for what Kevin must open (in chat and private notes only; CLAUDE.md), and a refused command is reported
+with its exact words.
+
+**Merged on `checkpoint/dec07-a`** (run 47816122500): #279, #286, #287 (data safety; descriptions brought up to the
+code first), #288 (7.7), #290 (7.8). Every job green: Linux 714 passed; Mac WebKit 710 passed, 1 flaky
+(`e2e/undoRedo.spec.ts:193`, the undo tip, first time; no PR touched it); Rust 544 (Mac) and 528 (Windows) passed;
+both launch checks passed. Each PR's own checks green. `v2` equals dec07-a's tree plus #293 (HANDOFF).
+
+**Open PRs, where each stands**
+- **#291, 7.9** (`feat/7.9-image-prompt`, f9db0a7, now on `v2`): rounds 2 to 5 done (CSV "AI image" column always
+  there before the custom fields; Copy image prompt last in the frame menu; the prompt's scrub = the assistant's, then
+  placeholders dropped). Rides the next checkpoint.
+- **#294, Bring back** (`fix/bring-back-pictures`, 3dd4e08): a live frame never shows a picture in the Trash (Bring
+  back, redo after Clean up, Empty Trash, mended on open). Five rounds, three break-it reviews; round 4's review left
+  two lows, fixed in round 5 (not re-reviewed). Rides the next checkpoint. Follow-up: the same hole for the key image
+  (`theme.image_id`) and the company logo (`company.logo_id`), confirmed by review.
+- **#295, video test clock** (`test/video-clock`, c88a09b): two rounds, its own checks green on Linux; the next
+  checkpoint runs it on the Mac and Windows.
+- **#296, contact filter " at "** (`fix/contact-filter-at`, bb22dfa): round 2 under review (known: `robin at
+  HARBOR.Studio` kept).
+- **#281** (tile accent): waits for Kevin's pictures.
+
+**Next, in order:** the docs PR for this merge; `create_admitted` (sbd.rs: remove only the file it just made) with the
+driver.ts comment fix; #296's review; then dec07-b with #291, #294, #295, #296; Fort Tryon Park; settingsPreset's
+walk; the three approved props; OSV-Scanner; cross-spawn 7.1.2 on or after Dec 13; 7.10, 7.11.
+
+### Earlier: start here (Dec 7, morning: Kevin's Dec 7 note under way)
 
 **Kevin's Dec 7 note** (`private/DEC07_NOTE.md`) sets the order and the rules; read it first. Checkpoints the session
 may run on its own: `dec07-a` to `-f`, `baselines-dec07a` and `-b`, `launch-dec07-1` to `-3`. A refused push: tell
