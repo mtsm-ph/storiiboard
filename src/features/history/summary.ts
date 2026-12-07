@@ -2449,8 +2449,9 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
     case 'holds':
       return t('history.notBack.holds', { item, other: other ? name(other) : t('history.anItem') });
     case 'picture':
-      // The project's key image and company logo are named as such, never by the project's title.
-      if (record.type === 'project' && prop === 'theme') return t('history.notBack.keyImageField');
+      // The project's theme (kept whole: its colours come from its key image) and company logo are named as such, never
+      // by the project's title.
+      if (record.type === 'project' && prop === 'theme') return t('history.notBack.themeField');
       if (record.type === 'project' && prop === 'company') return t('history.notBack.companyLogoField');
       return t(prop === null ? 'history.notBack.picture' : 'history.notBack.pictureField', { item });
     case 'shown': {

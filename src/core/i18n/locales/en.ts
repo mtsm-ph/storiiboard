@@ -1415,7 +1415,8 @@ export const en = {
   'history.notBack.keyImageOut': 'The key image came out of the Trash: the project still uses it.',
   'history.notBack.companyLogo': 'The company logo stays out of the Trash: the project still uses it.',
   'history.notBack.companyLogoOut': 'The company logo came out of the Trash: the project still uses it.',
-  'history.notBack.keyImageField': 'The key image stays as it is: the one it had was cleaned up.',
+  // The theme's colours are worked out from its key image, so the whole theme stays as it is (Kevin, Dec 7).
+  'history.notBack.themeField': 'The theme stays as it is: its key image was cleaned up.',
   'history.notBack.companyLogoField': 'The company logo stays as it is: the one it had was cleaned up.',
   'history.notBack.deleted.one': '{count} item couldn’t come back: it was deleted for good.',
   'history.notBack.deleted.other': '{count} items couldn’t come back: they were deleted for good.',

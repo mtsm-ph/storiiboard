@@ -1409,7 +1409,7 @@ export const es: Messages = {
   'history.notBack.keyImageOut': 'La imagen clave salió de la Papelera: el proyecto todavía la usa.',
   'history.notBack.companyLogo': 'El logo de la empresa se queda fuera de la Papelera: el proyecto todavía lo usa.',
   'history.notBack.companyLogoOut': 'El logo de la empresa salió de la Papelera: el proyecto todavía lo usa.',
-  'history.notBack.keyImageField': 'La imagen clave se queda como está: la que tenía se borró al limpiar imágenes antiguas.',
+  'history.notBack.themeField': 'El tema se queda como está: su imagen clave se borró al limpiar imágenes antiguas.',
   'history.notBack.companyLogoField': 'El logo de la empresa se queda como está: el que tenía se borró al limpiar imágenes antiguas.',
   'history.notBack.deleted.one': '{count} elemento no pudo volver: se borró para siempre.',
   'history.notBack.deleted.other': '{count} elementos no pudieron volver: se borraron para siempre.',

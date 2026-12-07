@@ -454,6 +454,17 @@ describe('a frame on the board never shows a picture in the Trash (Kevin, Dec 7)
     expect(why(done?.kept)).toEqual([['4B', null, 'number']]);
   });
 
+  it('round 2: a hand-edited key image naming that frame’s picture doesn’t keep it out of the Trash either', async () => {
+    const { b, target } = await sharedThenTaken(['4B']);
+    // The theme's image_id typed by hand to name the frame's picture: no key image (it isn't under the project).
+    await apply(project.file, [{ kind: 'update', id: project.projectId, set: { theme: { image_id: b } } }]);
+    const done = await bringBack(project.file, target);
+    expect(done?.written).toBe(0);
+    expect(await getRecord(project.file, '4B')).toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    expect(why(done?.kept)).toEqual([['4B', null, 'number']]);
+  });
+
   it('never writes a picture under a frame that can’t come back: the run began with it in the Trash, the frame’s number taken since', async () => {
     await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' }, 'V')]);
     // 4B and its picture m made, then m trashed while 4B still names it (as an older version could leave it); both undone.
@@ -716,8 +727,9 @@ describe('the key image and the company logo never point into the Trash (Kevin, 
       },
       stays: 'The key image stays out of the Trash: the project still uses it.',
       staysEs: 'La imagen clave se queda fuera de la Papelera: el proyecto todavía la usa.',
-      field: 'The key image stays as it is: the one it had was cleaned up.',
-      fieldEs: 'La imagen clave se queda como está: la que tenía se borró al limpiar imágenes antiguas.',
+      // Named as the theme (round 2): its colours come from the key image, so the whole theme stays as it is.
+      field: 'The theme stays as it is: its key image was cleaned up.',
+      fieldEs: 'El tema se queda como está: su imagen clave se borró al limpiar imágenes antiguas.',
     },
     {
       name: 'the company logo',
@@ -844,4 +856,98 @@ describe('the key image and the company logo never point into the Trash (Kevin, 
       expect((await getRecord(project.file, a))?.trashedAt).not.toBeNull();
     });
   }
+
+  // Round 2 (the break-it review).
+  const company = (fields: Partial<CompanyProfile>): CompanyProfile => ({
+    id: 'co1',
+    name: 'Zima Blue Pictures',
+    address: '',
+    phone: '',
+    email: '',
+    website: '',
+    logo: null,
+    brandColors: [],
+    brandFonts: [],
+    ...fields,
+  });
+  /** Attaches or updates the company from `profile`; `seed` makes its logo into a picture (none: the same logo kept). */
+  const attach = async (profile: CompanyProfile, seed?: number) => {
+    const edit = attachCompany(await records(), project.projectId, profile, seed === undefined ? null : picture(seed).image, project.file.path);
+    await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+  };
+  const projectProp = async (prop: string) => (await getRecord(project.file, project.projectId))?.props[prop];
+  const logoNow = async () => inner(await projectProp('company'), 'logo_id');
+
+  it('a picture the run would delete stays while the company logo names it (namedBy reads the pointer list)', async () => {
+    // L1 attached; Update from profile with a new logo, L2 (L1 to the Trash).
+    await attach(company({ logo: 'data:image/png;base64,1' }), 41);
+    const attached = await newest();
+    const l1 = await logoNow();
+    await attach(company({ logo: 'data:image/png;base64,2' }), 42);
+    const l2 = await logoNow();
+    expect(typeof l1).toBe('string');
+    expect(typeof l2).toBe('string');
+    // History restore to after the attach (L2 deleted, L1 back), then ⌘Z the restore (L2 back).
+    await restoreTo(project.file, attached);
+    expect(await logoNow()).toBe(l1);
+    await undo(project.file);
+    const target = await newest();
+    expect(await logoNow()).toBe(l2);
+    // Update from profile with only the name changed: the company still names L2.
+    await attach(company({ name: 'Zima Blue Films', logo: 'data:image/png;base64,2' }));
+    expect(await logoNow()).toBe(l2);
+
+    const done = await bringBack(project.file, target);
+    // L2 still exists, and the company names it.
+    expect(await getRecord(project.file, typeof l2 === 'string' ? l2 : '')).not.toBeNull();
+    expect(await logoNow()).toBe(l2);
+    expect(inner(await projectProp('company'), 'name')).toBe('Zima Blue Films');
+    expect(why(done?.kept)).toContainEqual([l2, null, 'named']);
+  });
+
+  it('the theme stays whole when its new key image was cleaned up, and the line names the theme', async () => {
+    const setKey = async (seed: number, accent: string) => {
+      const image: ThemeImage = { image: picture(seed).image, source: { name: `key-${String(seed)}.png` }, candidates: [accent], previewUrl: '' };
+      const edit = setTheme(await records(), project.projectId, { image }, { projectPath: project.file.path, osDark: false });
+      await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+    };
+    await setKey(43, '#1E6BD6');
+    const theme = await projectProp('theme');
+    await setKey(44, '#2CA05A');
+    expect(JSON.stringify(await projectProp('theme'))).not.toBe(JSON.stringify(theme));
+    await undo(project.file);
+    const target = await newest();
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+
+    const done = await bringBack(project.file, target);
+    // Every field of the theme as it is now: its colours, worked out from the image it names, never the run's.
+    expect(await projectProp('theme')).toEqual(theme);
+    expect(why(done?.kept)).toContainEqual([project.projectId, 'theme', 'picture']);
+    expect(notice(done)).toContain('The theme stays as it is: its key image was cleaned up.');
+    expect(notice(done)).not.toContain('The key image stays as it is');
+    setLocale('es');
+    expect(notice(done)).toContain('El tema se queda como está: su imagen clave se borró al limpiar imágenes antiguas.');
+  });
+
+  it('the company’s new phone comes back while its logo stays as it is now, when the new logo was cleaned up', async () => {
+    await attach(company({ phone: '555-0100', logo: 'data:image/png;base64,5' }), 45);
+    const before = await projectProp('company');
+    const l1 = await logoNow();
+    // Update from profile: a new phone, a new brand colour and a new logo.
+    await attach(company({ phone: '555-0199', brandColors: ['#1E6BD6'], logo: 'data:image/png;base64,6' }), 46);
+    await undo(project.file);
+    const target = await newest();
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+
+    const done = await bringBack(project.file, target);
+    const after = await projectProp('company');
+    // The run's company comes back, but for its logo, which stays L1 with the source it was copied from.
+    expect(inner(after, 'phone')).toBe('555-0199');
+    expect(inner(after, 'brand_colors')).toEqual(['#1E6BD6']);
+    expect(inner(after, 'logo_id')).toBe(l1);
+    expect(inner(after, 'logo_source')).toBe(inner(before, 'logo_source'));
+    expect((await getRecord(project.file, typeof l1 === 'string' ? l1 : ''))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toContainEqual([project.projectId, 'company', 'picture']);
+    expect(notice(done)).toContain('The company logo stays as it is: the one it had was cleaned up.');
+  });
 });
