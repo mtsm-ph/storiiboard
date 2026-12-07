@@ -17,8 +17,9 @@ import {
   type PDFPage,
 } from 'pdf-lib';
 import { watermarkOutline } from './renderFrame';
-import { pageLabel, sceneLabel, specLine } from '../../core/model/storyboard';
+import { pageLabel, pictureIsAi, sceneLabel, specLine } from '../../core/model/storyboard';
 import { SHOT_STATUS_LABELS, type ShotStatus } from '../../core/model/shotStatus';
+import type { SbdRecord } from '../../core/model/record';
 import type { BoardScene } from '../storyboard/board';
 import { headingOf } from '../storyboard/ScenesView';
 import type { Watermark } from './watermark';
@@ -57,6 +58,8 @@ export interface StoryboardInput {
   signal?: AbortSignal;
   /** Each scene's palette colours as hex, by scene index, to print in its heading (polish PP); none when left out. */
   palettes?: readonly (readonly string[])[];
+  /** The project's records, to tell a marked AI picture that is there from one that's missing (7.9). */
+  records: Readonly<Record<string, SbdRecord>>;
 }
 
 export interface StoryboardPdf {
@@ -329,7 +332,17 @@ export async function storyboardPdf(input: StoryboardInput): Promise<StoryboardP
         }
         current.drawRectangle({ ...box, borderColor: INK, borderWidth: RULE });
         let line = frameTop - frame.height - CAPTION.leading - 2;
-        current.drawText(printable(fonts.monoBold, f.number), { x, y: line, size: CAPTION.number, font: fonts.monoBold, color: INK });
+        const number = printable(fonts.monoBold, f.number);
+        current.drawText(number, { x, y: line, size: CAPTION.number, font: fonts.monoBold, color: INK });
+        // 7.9: a picture marked AI-generated gets the board's tag beside its number, a ruled box in ink (never colour
+        // alone); the frame's own picture is printed as it is.
+        if (pictureIsAi(input.records, shot.record.props)) {
+          const tag = printable(fonts.monoBold, t('board.aiTag'));
+          const tagX = x + fonts.monoBold.widthOfTextAtSize(number, CAPTION.number) + 6;
+          const tagWidth = fonts.monoBold.widthOfTextAtSize(tag, CAPTION.spec);
+          current.drawRectangle({ x: tagX - 2, y: line - 2, width: tagWidth + 4, height: CAPTION.spec + 2.5, borderColor: INK, borderWidth: 0.75 });
+          current.drawText(tag, { x: tagX, y: line, size: CAPTION.spec, font: fonts.monoBold, color: INK });
+        }
         // Status as the board shows it, a shape (it reads in black and white and for colour-blind crew), and its name.
         const status = SHOT_STATUS_LABELS[f.status];
         const shape = STATUS_SHAPE[f.status];

@@ -81,6 +81,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       currency: v,
       // The production company's name only: its address, phone, email and website are its contact.
       company: { keys: ['name'] },
+      // 7.9: the look line for image prompts (film stock, references, what to avoid), typed by a person: free text.
+      look: tx,
     },
     leftOut: { client: 'contact', theme: 'look', watermark: 'look' },
   },
@@ -127,6 +129,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       setup_id: v,
       location_id: v,
       gear_ids: v,
+      // 7.9: whether the frame's picture is marked AI-generated (true or absent); the picture itself is never given.
+      picture_ai: v,
     },
     // A frame's own fields are left out as a person's and a location's are (round 2, failing closed): a custom field
     // may hold a contact ("Owner's cell"). Kevin can loosen it.
@@ -669,6 +673,34 @@ export function withoutContacts(text: string): string {
     });
   // Nothing taken out: the text exactly as stored (round 3), its format characters and all.
   return scrub.replaced === 0 ? text : scrub.text;
+}
+
+/**
+ * Free text with the same contacts taken out by the same rule, but dropped, with no words in their place: for text
+ * that leaves the app for another tool (the image prompt, 7.9 round 3), where "[contact left out]" would be read as
+ * part of the picture. The spaces and punctuation round a removed part are tidied (no double space, no space before a
+ * full stop, comma or closing bracket); text in which nothing is taken out comes back exactly as stored.
+ *
+ * Round 5: the scrub runs exactly as the assistant's, placeholders and all, and only then are they dropped. Dropping
+ * while scrubbing joined the numbers either side of a removed part before the later patterns ran, so a phone or half a
+ * coordinate pair read as one run with them and escaped, and ordinary numbers were lost.
+ */
+export function withoutContactsDropped(text: string): string {
+  const scrubbed = withoutContacts(text);
+  // Nothing taken out: what comes back is the text itself (a placeholder always changes it).
+  if (scrubbed === text) return text;
+  return dropTakenOut(scrubbed);
+}
+
+/** A scrubbed text with each `TAKEN_OUT` removed and the spaces and punctuation round it tidied. */
+function dropTakenOut(scrubbed: string): string {
+  return scrubbed
+    .split(TAKEN_OUT)
+    .join('')
+    .replace(/\p{Zs}{2,}/gu, ' ')
+    .replace(/\p{Zs}+(?=[.,;:!?)\]}])/gu, '')
+    .replace(/([([{])\p{Zs}+/gu, '$1')
+    .trim();
 }
 
 /** A value given as free text: every string in it, however deep, without contacts. Keys are kept as they are. */

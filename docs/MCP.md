@@ -348,7 +348,8 @@ decided before an assistant can read it.
   field only when it is a known prop, and counts the rest ("2 unknown fields"); its `type` only as text of at most 100
   characters, or null, and its `parent_id` and `after_id` only as UUIDs, or null. Its kind, target type and source are
   scrubbed and kept to 64 characters.
-- **Files**: no picture, video, PDF or link, and no file path. A frame says only whether it has a picture. The one
+- **Files**: no picture, video, PDF or link, and no file path. A frame says only whether it has a picture, and whether
+  that picture is marked AI-generated (`picture_ai`, 7.9). The one
   exception is the kept script's text (7.7), and only through `read_script`, scrubbed as any text (below).
 - **The Trash**, unless a call asks with `include_trashed: true`; each trashed item is then marked `trashed`.
 - **Board items, sketches, settings presets and availability**: no tool returns them (run_checks reads availability
@@ -408,13 +409,16 @@ Lengths are metres, angles degrees, times `HH:mm` on a 24-hour clock in the plac
 `{ project }` →
 
 ```
-{ project: { id, file_name, title, state, stage, logline, format, runtime, notes, company, aspect_ratio, currency,
-             minutes_per_setup, deliverables: [{ text, done }], schema_version },
+{ project: { id, file_name, title, state, stage, logline, format, runtime, notes, company, aspect_ratio, look,
+             currency, minutes_per_setup, deliverables: [{ text, done }], schema_version },
   counts: { scenes, frames, frames_need_to_shoot, setups, shoot_days, people, characters, locations, gear_items,
             suggestions_pending },
   shoot_days: [{ id, number, date }],
   left_out: "<what these tools never return>" }
 ```
+
+`look` (7.9) is the project's look line for image prompts (film stock, references, what to avoid), as typed, with
+contacts taken out as from any text; `""` for none.
 
 ### list_scenes
 
@@ -430,8 +434,8 @@ out as from any text; an empty list is `[]`.
 number. → `{ shoot_day?, shots: [{ id, number, scene: { id, number, label }, title, size, lens_mm, lens: { id, name,
 squeeze } | null, t_stop, support, height, move, status, action, dialogue, location, shoot_day: { id, number, date } |
 null, setup: { id, number, name } | null, gear: [{ id, name }], departments: [{ department, states }], has_picture,
-trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`; `states` are `priority`, `seen`, `working`,
-`done`. A scene number finds a live scene first, then one in the Trash. With `include_trashed`, a live frame in a
+picture_ai, trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`; `states` are `priority`, `seen`,
+`working`, `done`. `picture_ai` (7.9) is true when the frame's picture is marked AI-generated (only with a picture). A scene number finds a live scene first, then one in the Trash. With `include_trashed`, a live frame in a
 trashed scene is marked `scene_trashed: true`.
 
 ### get_schedule

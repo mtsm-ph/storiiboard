@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutStoredContacts } from './assistantView';
+import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutContactsDropped, withoutStoredContacts } from './assistantView';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an assistant may read (7.5): every prop of every record type, given or left out, listed here in full, so a change
@@ -14,6 +14,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     given: [
       'title name notes state stage logline format runtime deliverables aspect_ratio shot_letters_allow_io',
       'setup_minutes hmu_minutes currency company',
+      // 7.9: the look line for image prompts, as free text.
+      'look',
     ],
     leftOut: ['client:contact theme:look watermark:look'],
   },
@@ -30,6 +32,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     given: [
       'number title size lens_mm lens_id t_stop support height move status action dialogue department_status',
       'departments media_id shoot_day_id setup_id location_id gear_ids',
+      // 7.9: the picture's AI-generated mark.
+      'picture_ai',
     ],
     // Round 2: a frame's own fields are left out, as a person's and a location's are.
     leftOut: ['crop:look clip:file custom:contact'],
@@ -443,6 +447,55 @@ describe('the assistant view', () => {
     for (const value of kept) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
     // A closing bracket the number didn't open stays with the sentence.
     expect(withoutContacts('MARA (call +1 555 0166)')).toBe(`MARA (call ${TAKEN_OUT})`);
+  });
+
+  it('drops the same contacts by the same rule for text leaving the app, tidy and with no words in their place (7.9 round 3)', () => {
+    expect(withoutContactsDropped('Call Robin on +1 (555) 012-3456 or robin.vale@example.com.')).toBe('Call Robin on or.');
+    expect(withoutContactsDropped('MARA (call +1 555 0166)')).toBe('MARA (call)');
+    expect(withoutContactsDropped('Pin: https://www.google.com/maps/@40.8,-73.9,17z then left')).toBe('Pin: then left');
+    // Every value the assistant's rule takes out, this one takes out too: one rule, never two that drift.
+    for (const value of [...ROUND_2_SCRUBBED, ...ROUND_4_SCRUBBED]) expect(withoutContactsDropped(`see ${value} please`), value).toBe('see please');
+    for (const value of ROUND_2_KEPT) expect(withoutContactsDropped(`see ${value} please`), value).toBe(`see ${value} please`);
+    // Nothing taken out: exactly as stored, its spaces and all.
+    expect(withoutContactsDropped('  dolly  left ')).toBe('  dolly  left ');
+  });
+
+  // What the prompt's scrub must give: the assistant's own scrub, its placeholders then removed and tidied. Written out
+  // here rather than taken from the module, so the two are compared, not the one with itself.
+  const droppedByHand = (text: string): string => {
+    const scrubbed = withoutContacts(text);
+    if (scrubbed === text) return text;
+    return scrubbed
+      .split(TAKEN_OUT)
+      .join('')
+      .replace(/\p{Zs}{2,}/gu, ' ')
+      .replace(/\p{Zs}+(?=[.,;:!?)\]}])/gu, '')
+      .replace(/([([{])\p{Zs}+/gu, '$1')
+      .trim();
+  };
+
+  it('drops exactly what the assistant’s scrub takes out, never joining the numbers either side (7.9 round 5)', () => {
+    const cases: [text: string, expected: string, gone: string[]][] = [
+      ['Mara texts 555 0123 4567 robin@example.com 3 times.', 'Mara texts 3 times.', ['555', '0123', '4567']],
+      ['Wrap 1830 robin@example.com 5551234567', 'Wrap 1830', ['5551234567']],
+      ['Mark 1.2345 robin@example.com 40.7128, -74.0060', 'Mark 1.2345', ['40.7128', '7128', '74.0060', '0060']],
+      ['Room 214 robin@example.com 5678 left', 'Room 214 5678 left', []],
+    ];
+    for (const [text, expected, gone] of cases) {
+      const dropped = withoutContactsDropped(text);
+      expect(dropped, text).toBe(droppedByHand(text));
+      expect(dropped, text).toBe(expected);
+      expect(dropped, text).not.toContain('robin');
+      for (const digits of gone) expect(dropped, text).not.toContain(digits);
+    }
+  });
+
+  it('gives, for every value in the scrubbed and kept lists, the assistant’s scrub with its placeholders dropped (7.9 round 5)', () => {
+    const lists = [...ROUND_2_SCRUBBED, ...ROUND_3_SCRUBBED, ...ROUND_4_SCRUBBED, ...ROUND_2_KEPT, ...ROUND_3_KEPT, ...ROUND_4_KEPT];
+    for (const value of lists) {
+      expect(withoutContactsDropped(value), value).toBe(droppedByHand(value));
+      expect(withoutContactsDropped(`see ${value} please`), value).toBe(droppedByHand(`see ${value} please`));
+    }
   });
 
   it('leaves the Trash out unless asked, and gives a suggestion’s fields by its target’s type', () => {
