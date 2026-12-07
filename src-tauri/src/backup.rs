@@ -327,7 +327,7 @@ impl Drop for Partial {
 /// Renames `from` to `to`, refusing if `to` exists, without the gap between checking and renaming a plain rename
 /// would leave (rename replaces whatever is there, on every system).
 #[cfg(target_os = "macos")]
-fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
+pub fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(from.as_os_str().as_bytes()).map_err(text)?;
@@ -346,7 +346,7 @@ fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
+pub fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
     link_then_remove(from, to)
 }
 

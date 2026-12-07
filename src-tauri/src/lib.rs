@@ -61,6 +61,7 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             sbd::sbd_close,
             sbd::sbd_copy,
             sbd::sbd_save_copy,
+            sbd::sbd_keep_replaced,
             sbd::sbd_keep_copy,
             sbd::sbd_drop_copy,
             sbd::sbd_lock_holder,

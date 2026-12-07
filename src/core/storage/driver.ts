@@ -15,10 +15,18 @@ export interface Statement {
 }
 
 /**
- * The refusal when a sync replaced or rewrote the file while it was open (src-tauri/src/sbd.rs has the same text).
- * Nothing was written; the app reopens the new version.
+ * The refusal when a sync replaced or rewrote the file while it was open (src-tauri/src/sbd.rs has the same text). The
+ * app reopens the new version. Most often nothing was written, but not always: a check after a commit that fails (a
+ * share that stalls the file's stat) refuses a write that did land, so the reopen looks for each refused step in the
+ * file it opens rather than take it as lost (src/app/projects/changedNotice.ts).
  */
 export const CHANGED_ON_DISK = 'The project file changed on disk since Storiiboard last saved it.';
+
+/**
+ * keepReplaced's refusal when no other file took the project's place (sbd.rs has the same text): the connection may be
+ * reading the newer version (a rewrite in place), so there's no version of its own to keep. Never shown: nothing kept.
+ */
+export const NOT_REPLACED = "The project file wasn't replaced by another, so there's no other version to keep.";
 
 // B3 (docs/DESKTOP_GAPS.md): sbd.rs refuses a query whose rows hold bytes and a blob read of anything but bytes. The
 // test drivers refuse the same inputs in the same words through these two, so code that did either fails in a test
@@ -518,6 +526,17 @@ export interface ProjectFile {
    * overwrite. The copy is a draft: the driver's keepCopy names it once it's ready, or dropCopy deletes it.
    */
   saveCopy(dest: string): Promise<void>;
+  /**
+   * After a sync replaced the file (file-swapped-words): a copy of the version this connection was editing, which on
+   * macOS and Linux it can still read, written with SQLite's own copy into the backups folder under `fileName`, one of
+   * this project's replaced-version names (backups.ts `replacedFileName`, never a backup's, so pruning leaves it alone).
+   * Unlike saveCopy it skips the check that the file is still the one open, since that is the point. Only when another
+   * file really is at the path (or none is), told by the file's identity; otherwise it refuses with NOT_REPLACED and
+   * writes nothing, so Windows, where a sync can only rewrite the open file in place, never keeps one. Written as a
+   * `.partial` draft, synced, then named without replacing anything. Refuses to overwrite. Absent where there is no file
+   * on disk to keep (the page's dev driver), which keeps nothing.
+   */
+  keepReplaced?(fileName: string): Promise<void>;
   /** Rewrites this computer's lock file, so another computer sees the project is still open here. */
   refreshLock(): Promise<void>;
   /** Closes the file and removes its lock. */

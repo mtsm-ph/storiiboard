@@ -75,6 +75,7 @@ function tauriFile(handle: number, path: string): ProjectFile {
     backupsFolder: () => command<string>('sbd_backups_folder', { handle }),
     showBackups: () => command('sbd_show_backups', { handle }),
     saveCopy: (dest) => command('sbd_save_copy', { handle, dest }),
+    keepReplaced: (fileName) => command('sbd_keep_replaced', { handle, fileName }),
     refreshLock: () => command('sbd_lock_refresh', { handle }),
     close: () => command('sbd_close', { handle }),
   };
