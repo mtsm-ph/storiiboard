@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { settledThrough, settleUndone } from '../../app/undoSettle';
+import { attachCompany } from '../../app/company/companyEdits';
+import { setTheme, type ThemeImage } from '../../app/theme/themeEdits';
 import { readOriginal, type PreparedImage } from '../../core/media/store';
+import type { CompanyProfile } from '../../core/model/company';
 import type { SbdRecord } from '../../core/model/record';
 import { apply, bringBack, cleanUpPictures, emptyTrash, getRecord, loadRecords, log, redo, restoreTo, stepBefore, undo, type Change, type KeptEdit, type OpGroup } from '../../core/ops/ops';
 import { nodeDriver } from '../../core/storage/nodeDriver';
@@ -695,4 +698,150 @@ describe('History’s lines for a picture brought out (Kevin, Dec 7)', () => {
     setLocale('es');
     expect(keptText([later('4A'), later('4B'), later('4C'), later('4D'), shown])).toContain('La imagen de 4E se queda fuera de la Papelera: 4E todavía la muestra.');
   });
+});
+
+describe('the key image and the company logo never point into the Trash (Kevin, Dec 7)', () => {
+  const inner = (value: unknown, key: string): unknown =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined;
+  // Each pointer: how a person replaces it (the old picture to the Trash in the same step), how it's read, and its words.
+  const pointers = [
+    {
+      name: 'the key image',
+      prop: 'theme',
+      read: (props: SbdRecord['props']) => inner(props.theme, 'image_id'),
+      set: async (seed: number) => {
+        const image: ThemeImage = { image: picture(seed).image, source: { name: `key-${String(seed)}.png` }, candidates: ['#1E6BD6'], previewUrl: '' };
+        const edit = setTheme(await records(), project.projectId, { image }, { projectPath: project.file.path, osDark: false });
+        await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+      },
+      stays: 'The key image stays out of the Trash: the project still uses it.',
+      staysEs: 'La imagen clave se queda fuera de la Papelera: el proyecto todavía la usa.',
+      field: 'The key image stays as it is: the one it had was cleaned up.',
+      fieldEs: 'La imagen clave se queda como está: la que tenía se borró al limpiar imágenes antiguas.',
+    },
+    {
+      name: 'the company logo',
+      prop: 'company',
+      read: (props: SbdRecord['props']) => inner(props.company, 'logo_id'),
+      set: async (seed: number) => {
+        const profile: CompanyProfile = {
+          id: 'co1',
+          name: 'Zima Blue Pictures',
+          address: '',
+          phone: '',
+          email: '',
+          website: '',
+          logo: `data:image/png;base64,${String(seed)}`,
+          brandColors: [],
+          brandFonts: [],
+        };
+        const edit = attachCompany(await records(), project.projectId, profile, picture(seed).image, project.file.path);
+        await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+      },
+      stays: 'The company logo stays out of the Trash: the project still uses it.',
+      staysEs: 'El logo de la empresa se queda fuera de la Papelera: el proyecto todavía lo usa.',
+      field: 'The company logo stays as it is: the one it had was cleaned up.',
+      fieldEs: 'El logo de la empresa se queda como está: el que tenía se borró al limpiar imágenes antiguas.',
+    },
+  ];
+  const fileOf = async (mediaId: string) => {
+    const sha = (await getRecord(project.file, mediaId))?.props.file;
+    if (typeof sha !== 'string') throw new Error(`no file on ${mediaId}`);
+    return sha;
+  };
+
+  for (const p of pointers) {
+    const named = async () => {
+      const id = p.read((await getRecord(project.file, project.projectId))?.props ?? {});
+      if (typeof id !== 'string') throw new Error(`no ${p.name}`);
+      return id;
+    };
+
+    it(`${p.name}: replaced, ⌘Z, Clean up, Bring back keeps the old one named and out of the Trash, and Empty Trash leaves it`, async () => {
+      await p.set(5);
+      const a = await named();
+      const aFile = await fileOf(a);
+      // Replaced with B (A to the Trash), undone (A back), and B's bytes cleaned up: only the redo stack showed them.
+      await p.set(6);
+      const b = await named();
+      expect((await getRecord(project.file, a))?.trashedAt).not.toBeNull();
+      await undo(project.file);
+      expect(await named()).toBe(a);
+      const target = await newest();
+      expect((await cleanUpPictures(project.file)).removed).toBe(1);
+
+      const done = await bringBack(project.file, target);
+      expect(done?.written).toBe(0);
+      // The pointer stays on A, never on a picture with no bytes, and A stays out of the Trash.
+      expect(await named()).toBe(a);
+      expect((await getRecord(project.file, a))?.trashedAt).toBeNull();
+      expect(await getRecord(project.file, b)).toBeNull();
+      expect(why(done?.kept)).toContainEqual([a, null, 'shown']);
+      expect(why(done?.kept)).toContainEqual([project.projectId, p.prop, 'picture']);
+      expect(done?.kept.find((k) => k.why === 'shown')?.other?.id).toBe(project.projectId);
+      expect(notice(done)).toContain(p.stays);
+      expect(notice(done)).toContain(p.field);
+      setLocale('es');
+      expect(notice(done)).toContain(p.staysEs);
+      expect(notice(done)).toContain(p.fieldEs);
+      setLocale('en');
+
+      // Nothing for Empty Trash to take: A stays, with its bytes.
+      await emptyTrash(project.file);
+      expect(await getRecord(project.file, a)).not.toBeNull();
+      expect(await readOriginal(project.file, aFile)).not.toBeNull();
+      expect(await named()).toBe(a);
+    });
+
+    it(`${p.name}: Bring back with the new picture's bytes still there replaces it and trashes the old one as always`, async () => {
+      await p.set(5);
+      const a = await named();
+      await p.set(6);
+      const b = await named();
+      await undo(project.file);
+      const done = await bringBack(project.file, await newest());
+      expect(done?.kept).toEqual([]);
+      expect(await named()).toBe(b);
+      expect((await getRecord(project.file, a))?.trashedAt).not.toBeNull();
+      expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    });
+
+    it(`${p.name}: redo after Clean up keeps the old one live, Empty Trash leaves it, and ⌘Z puts it back`, async () => {
+      await p.set(5);
+      const a = await named();
+      const aFile = await fileOf(a);
+      await p.set(6);
+      const b = await named();
+      const bFile = await fileOf(b);
+      await undo(project.file);
+      expect(await named()).toBe(a);
+      expect((await cleanUpPictures(project.file)).removed).toBe(1);
+      expect(await readOriginal(project.file, bFile)).toBeNull();
+
+      await redo(project.file);
+      // The step comes back with B shown as removed, as a frame's does; A stays out of the Trash, under the project.
+      expect(await named()).toBe(b);
+      expect((await getRecord(project.file, a))?.trashedAt).toBeNull();
+      expect((await getRecord(project.file, a))?.parentId).toBe(project.projectId);
+
+      await emptyTrash(project.file);
+      expect(await getRecord(project.file, a)).not.toBeNull();
+      expect(await readOriginal(project.file, aFile)).not.toBeNull();
+
+      await undo(project.file);
+      expect(await named()).toBe(a);
+      expect((await getRecord(project.file, a))?.trashedAt).toBeNull();
+    });
+
+    it(`${p.name}: a redo whose new picture has its bytes trashes the old one as always`, async () => {
+      await p.set(5);
+      const a = await named();
+      await p.set(6);
+      const b = await named();
+      await undo(project.file);
+      await redo(project.file);
+      expect(await named()).toBe(b);
+      expect((await getRecord(project.file, a))?.trashedAt).not.toBeNull();
+    });
+  }
 });

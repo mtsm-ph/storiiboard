@@ -455,7 +455,9 @@ const isCompanyLogo = (record: SbdRecord) => record.type === 'media' && record.p
  * it counts them, to be offered while they're all there is, and to say so.
  */
 export function oldCompanyLogos(records: Records, projectId: string): number {
-  return Object.values(records).filter((r) => r.trashedAt !== null && r.parentId === projectId && isCompanyLogo(r)).length;
+  // The logo the project still uses is never deleted (Kevin, Dec 7): Empty Trash brings it out, so it isn't counted.
+  const shown = new Set(picturesShownInTrash(Object.values(records)));
+  return Object.values(records).filter((r) => r.trashedAt !== null && r.parentId === projectId && isCompanyLogo(r) && !shown.has(r.id)).length;
 }
 
 /** How many of these Trash rows are gone from the project: what an Empty Trash deleted, counted as the Trash lists it. */

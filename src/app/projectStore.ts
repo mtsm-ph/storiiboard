@@ -4,7 +4,7 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrash, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
@@ -12,7 +12,7 @@ import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
 import { clearStepNotice, showNotice, showOpenNote } from './notice';
-import { tn } from '../core/i18n';
+import { t, tn } from '../core/i18n';
 import { editAuthor, profileStore } from './settings/profileStore';
 import { dropProjectDraftsOnSwitch } from './settings/drafts';
 import { settledThrough, settleUndone } from './undoSettle';
@@ -272,7 +272,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
 
     /**
      * A project that opens with a frame on the board showing a picture in the Trash (left so by a Bring back before
-     * Dec 7) has those pictures brought out of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
+     * Dec 7), or with its key image or company logo in the Trash (picturesShownInTrashBy), has those pictures brought out
+     * of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
      * Run inside the open's turn, once the project is on screen and its lock held; nothing is written when there is none.
      * Its sentence is kept for a notice the same open shows next (showOpenNote), so that one doesn't hide it.
      *
@@ -283,7 +284,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
      * ordinary open mends it.
      */
     const mendShownPictures = async (project: Project) => {
-      const shown = picturesShownInTrash(Object.values(get().records));
+      const shownBy = picturesShownInTrashBy(Object.values(get().records));
+      const shown = shownBy.map((named) => named.id);
       if (shown.length === 0) return;
       let touched: Touched;
       try {
@@ -313,7 +315,14 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           // Left as it is: see above.
         }
       }
-      showOpenNote(tn('trash.mendedShown', shown.length));
+      // Frames' pictures counted; the key image and the company logo named as such.
+      const frames = shownBy.filter((named) => named.pointer === 'frame').length;
+      const said = [
+        ...(frames > 0 ? [tn('trash.mendedShown', frames)] : []),
+        ...(shownBy.some((named) => named.pointer === 'key_image') ? [t('trash.mendedKeyImage')] : []),
+        ...(shownBy.some((named) => named.pointer === 'company_logo') ? [t('trash.mendedCompanyLogo')] : []),
+      ];
+      showOpenNote(said.join(' '));
     };
 
     return {

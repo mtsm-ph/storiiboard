@@ -7,7 +7,10 @@ import { openVersionCopy } from '../../app/openVersion';
 import { createProjectStore } from '../../app/projectStore';
 import { addScene, addShot, moveItem, setSceneLocation, setSceneNumber, trashShot } from '../../features/storyboard/board';
 import { pictureView, setPicture, type FramePicture } from '../../features/storyboard/framePictures';
-import { emptyTrashMessage, trashItems } from '../../features/trash/trash';
+import { emptyTrashMessage, oldCompanyLogos, trashItems } from '../../features/trash/trash';
+import { attachCompany } from '../../app/company/companyEdits';
+import { setTheme, type ThemeImage } from '../../app/theme/themeEdits';
+import type { CompanyProfile } from '../model/company';
 import { addStroke, eraseStrokes } from '../../features/storyboard/sketch/strokes';
 import { imageStatements, mediaProps, readOriginal, readThumbnail, type PreparedImage } from '../media/store';
 import { videoProps } from '../media/video';
@@ -817,5 +820,80 @@ describe('Empty Trash and a picture a frame still shows (Kevin, Dec 7)', () => {
     expect(done?.broughtOut).toBe(0);
     expect(Object.values(records()).filter((r) => r.trashedAt !== null)).toEqual([]);
     for (const sha of [goneSha, named.sha, inSceneSha]) expect(await readOriginal(project.file, sha)).toBeNull();
+  });
+});
+
+describe('Empty Trash and the key image or company logo the project still uses (Kevin, Dec 7)', () => {
+  const inner = (value: unknown, key: string): unknown =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined;
+  const setKeyImage = (seed: number) => {
+    const image: ThemeImage = { image: picture(seed).image, source: { name: `key-${String(seed)}.png` }, candidates: ['#1E6BD6'], previewUrl: '' };
+    return store.getState().applyWith((now) => setTheme(now, project.projectId, { image }, { projectPath: project.file.path, osDark: false }));
+  };
+  const setLogo = (seed: number) => {
+    const profile: CompanyProfile = {
+      id: 'co1',
+      name: 'Zima Blue Pictures',
+      address: '',
+      phone: '',
+      email: '',
+      website: '',
+      logo: `data:image/png;base64,${String(seed)}`,
+      brandColors: [],
+      brandFonts: [],
+    };
+    return store.getState().applyWith((now) => attachCompany(now, project.projectId, profile, picture(seed).image, project.file.path));
+  };
+  const pointers = [
+    { name: 'the key image', set: setKeyImage, read: () => inner(records()[project.projectId]?.props.theme, 'image_id') },
+    { name: 'the company logo', set: setLogo, read: () => inner(records()[project.projectId]?.props.company, 'logo_id') },
+  ];
+  const idOf = (read: () => unknown) => {
+    const id = read();
+    if (typeof id !== 'string') throw new Error('no picture');
+    return id;
+  };
+
+  for (const p of pointers) {
+    it(`brings ${p.name} out of the Trash first and never deletes it`, async () => {
+      await p.set(31);
+      const id = idOf(p.read);
+      const sha = picture(31).image.original.sha256;
+      // In the Trash while the project still names it, as a Bring back before Dec 7 could leave it.
+      await store.getState().apply([{ kind: 'trash', id }]);
+      expect(trashItems(records(), project.projectId)).toEqual([]);
+      // The confirm counts no old logo for it: it isn't deleted.
+      expect(oldCompanyLogos(records(), project.projectId)).toBe(0);
+      const steps = (await log(project.file)).length;
+
+      const done = await store.getState().emptyTrash();
+      expect(done).toEqual({ removed: 0, freed: 0, broughtOut: 1 });
+      expect((await log(project.file)).slice(steps).map((g) => g.kind)).toEqual(['edit']);
+      expect(records()[id]?.trashedAt).toBeNull();
+      expect(idOf(p.read)).toBe(id);
+      expect(await readOriginal(project.file, sha)).not.toBeNull();
+      await reopen();
+      expect(records()[id]?.trashedAt).toBeNull();
+      expect(await readOriginal(project.file, sha)).not.toBeNull();
+    });
+  }
+
+  it('still deletes a replaced key image and logo the project no longer uses, and brings nothing out', async () => {
+    await setKeyImage(32);
+    const oldKey = idOf(pointers[0]?.read ?? (() => null));
+    await setKeyImage(33);
+    await setLogo(34);
+    const oldLogo = idOf(pointers[1]?.read ?? (() => null));
+    await setLogo(35);
+    expect(records()[oldKey]?.trashedAt).not.toBeNull();
+    expect(records()[oldLogo]?.trashedAt).not.toBeNull();
+    expect(oldCompanyLogos(records(), project.projectId)).toBe(1);
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(0);
+    expect(records()[oldKey]).toBeUndefined();
+    expect(records()[oldLogo]).toBeUndefined();
+    for (const seed of [32, 34]) expect(await readOriginal(project.file, picture(seed).image.original.sha256)).toBeNull();
+    for (const seed of [33, 35]) expect(await readOriginal(project.file, picture(seed).image.original.sha256)).not.toBeNull();
   });
 });
