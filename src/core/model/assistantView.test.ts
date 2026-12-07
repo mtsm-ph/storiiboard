@@ -334,6 +334,37 @@ const ROUND_4_AROUND: readonly (readonly [string, string])[] = [
   ['95.1234, 99.1234 40.8677', `95.1234, ${TAKEN_OUT}`],
 ];
 
+/** Dec 7: text with no space after a full stop, after " at ", that only looks like a spelled-out email. */
+const SPELLED_AT_KEPT = [
+  'Mara looks at camera.Then turns',
+  'arrives at St.Mary church',
+  'Eyes at frame.Left',
+  'Cut at 10.Then',
+  'aim at C-stand.Next',
+  'points at window.Light comes in',
+  'Lunch at 10.30',
+  'Grade at v2.5',
+  'Shoot at 85mm.Next',
+  'Dolly stops at mark.Hold',
+  'MARA LOOKS AT CAMERA.Then turns',
+  'Holds at door.Ñandú',
+];
+
+/** Dec 7: emails spelled with " at " that still go, in any case. */
+const SPELLED_AT_SCRUBBED = [
+  'robin at example.com',
+  'ROBIN AT EXAMPLE.COM',
+  'Robin At Example.Com',
+  'robin at harbor-lights.example',
+  'robin at example.es',
+  'Robin at Harbor.Co.Uk',
+  'name at example dot com',
+  'NAME AT EXAMPLE DOT COM',
+  'name at mail.harbor.co.uk',
+  'robin.a.vale at example.org',
+  'robin_vale+crew at harbor.example',
+];
+
 describe('the assistant view', () => {
   it('says, for every prop of every record type, whether an assistant is given it or why not', () => {
     expect(Object.keys(ASSISTANT_PROPS).sort()).toEqual([...RECORD_TYPES].sort());
@@ -465,6 +496,15 @@ describe('the assistant view', () => {
     // The plain forms still end in any two or more letters, the " at " form still not before an apostrophe.
     expect(withoutContacts('robin@harbor.example')).toBe(TAKEN_OUT);
     expect(withoutContacts("Meet at St.Mary's")).toBe("Meet at St.Mary's");
+  });
+
+  it('keeps a sentence with no space after its full stop after " at ", and still takes out emails spelled with " at " (Dec 7)', () => {
+    for (const value of SPELLED_AT_KEPT) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
+    for (const value of SPELLED_AT_SCRUBBED) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+    // An email before a capitalised word still goes, and the word stays.
+    expect(withoutContacts('Write robin at example.com.Then call')).toBe(`Write ${TAKEN_OUT}.Then call`);
+    // The "@" forms are as they were: a capitalised last part still ends an email.
+    expect(withoutContacts('robin@harbor.Example')).toBe(TAKEN_OUT);
   });
 
   it('scrubs every case of round 3 and round 2, and keeps the film text that only looks like a contact (round 3)', () => {

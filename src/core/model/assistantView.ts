@@ -481,6 +481,16 @@ const COMMON_TLD = String.raw`(?:${COMMON_TLDS.join('|')})`;
 // A domain: plain dots end in any two or more letters ("harbor.example"); one with a spelled-out dot ends in a common
 // top-level domain.
 const domain = (end: string) => String.raw`(?:${LABEL}(?:\.${LABEL})*\.\p{L}{2,}${end}|${LABEL}(?:${DOT}${LABEL})*${DOT}${COMMON_TLD}${end})`;
+/** A word in either case without the `i` flag, which would fold `\p{Lu}` and `\p{Ll}` into each other. */
+const anyCase = (word: string) => Array.from(word, (char) => `[${char.toLowerCase()}${char.toUpperCase()}]`).join('');
+const DOT_ANY_CASE = String.raw`(?:\.|\s+${anyCase('dot')}\s+|\s*[([{]\s*${anyCase('dot')}\s*[)\]}]\s*)`;
+const COMMON_TLD_ANY_CASE = String.raw`(?:${COMMON_TLDS.map(anyCase).join('|')})`;
+// The spelled " at " form's domain (Dec 7): as `domain`, but a plain-dot one ends in a common top-level domain in any
+// case, or else in a last part that doesn't read as a capitalised word: a capital then a lower-case letter is a
+// sentence begun with no space after its full stop ("looks at camera.Then turns", "arrives at St.Mary church"), so
+// "example", "EXAMPLE" and "Example.Com" end an email and "Then", "Left" and "Mary" don't. Only this form: after a
+// real "@" a capitalised last part still ends an email. Matched without the `i` flag, so the test sees the case.
+const SPELLED_AT_DOMAIN = String.raw`(?:${LABEL}(?:\.${LABEL})*\.(?:${COMMON_TLD_ANY_CASE}|(?!\p{Lu}\p{Ll})\p{L}{2,})${NOT_ON_OR_APOSTROPHE}|${LABEL}(?:${DOT_ANY_CASE}${LABEL})*${DOT_ANY_CASE}${COMMON_TLD_ANY_CASE}${NOT_ON_OR_APOSTROPHE})`;
 // After a spaced "@", a dot is "." or " . " with a space each side, never ". " alone (a sentence's end), round 4.
 const SPACED_DOT = String.raw`(?:\.|\s+\.\s+)`;
 const EMAILS = [
@@ -490,8 +500,8 @@ const EMAILS = [
   new RegExp(String.raw`${LOCAL}\s+@\s+${LABEL}(?:${SPACED_DOT}${LABEL})*${SPACED_DOT}${COMMON_TLD}${NOT_ON}`, 'giu'),
   // name (at) example.com, name [at] example (dot) com
   new RegExp(String.raw`${LOCAL}\s*[([{]\s*at\s*[)\]}]\s*${domain(NOT_ON)}`, 'giu'),
-  // name at example.com, name at example dot com
-  new RegExp(String.raw`${LOCAL}\s+at\s+${domain(NOT_ON_OR_APOSTROPHE)}`, 'giu'),
+  // name at example.com, name at example dot com, never "looks at camera.Then" (no `i`: see SPELLED_AT_DOMAIN)
+  new RegExp(String.raw`${LOCAL}\s+${anyCase('at')}\s+${SPELLED_AT_DOMAIN}`, 'gu'),
 ];
 
 // A coordinate: up to three digits, a point and four or more places, with a degree sign and a hemisphere if written.
