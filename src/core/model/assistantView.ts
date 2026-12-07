@@ -480,27 +480,28 @@ const NOT_ON_OR_APOSTROPHE = String.raw`(?![\p{L}\p{N}'’])`;
 const COMMON_TLD = String.raw`(?:${COMMON_TLDS.join('|')})`;
 // A domain: plain dots end in any two or more letters ("harbor.example"); one with a spelled-out dot ends in a common
 // top-level domain.
-const domain = (end: string) => String.raw`(?:${LABEL}(?:\.${LABEL})*\.\p{L}{2,}${end}|${LABEL}(?:${DOT}${LABEL})*${DOT}${COMMON_TLD}${end})`;
-/** A word in either case without the `i` flag, which would fold `\p{Lu}` and `\p{Ll}` into each other. */
+const domain = (end: string, dot = DOT, tld = COMMON_TLD) =>
+  String.raw`(?:${LABEL}(?:\.${LABEL})*\.\p{L}{2,}${end}|${LABEL}(?:${dot}${LABEL})*${dot}${tld}${end})`;
+/**
+ * A word in either case without the `i` flag, which would fold `\p{Lu}` and `\p{Ll}` into each other. The same as `i`
+ * for these words: the text is NFKC first, which turns the only other forms `i` would match ("ſ", the Kelvin sign) into
+ * "s" and "k".
+ */
 const anyCase = (word: string) => Array.from(word, (char) => `[${char.toLowerCase()}${char.toUpperCase()}]`).join('');
 const SPELLED_DOT_ANY_CASE = String.raw`(?:\s+${anyCase('dot')}\s+|\s*[([{]\s*${anyCase('dot')}\s*[)\]}]\s*)`;
 const DOT_ANY_CASE = String.raw`(?:\.|${SPELLED_DOT_ANY_CASE})`;
 const COMMON_TLD_ANY_CASE = String.raw`(?:${COMMON_TLDS.map(anyCase).join('|')})`;
-// The spelled " at " form's domain (Dec 7): as `domain`, but a plain-dot one whose last part reads as a capitalised
-// word (a capital then a lower-case letter) is an email only when the part before that dot is title-cased too
-// ("Harbor.Studio", "Example.Com", "Harbor.Co.Uk", "Vale.Media": people title-case domains, and film companies use
-// .studio, .film, .media), or when two or more parts come before it and the one just before is a lower-case word that
-// isn't a common top-level domain ("mail.harbor.Studio", taken out whole). Otherwise it is a sentence begun with no
-// space after its full stop and stays, whether or not the word is a top-level domain ("looks at camera.Then turns",
-// "stares at window.Cat", "at goal.Net"), and "Write robin at example.com.Then call" keeps ".Then". Privacy wins over
-// a few kept words: "arrives at St.Mary church" is taken out. A last part that isn't a capitalised word ("example",
-// "EXAMPLE") ends an email as before. Only this form: after a real "@" a capitalised last part still ends an email.
-// Matched without the `i` flag, so the test sees the case.
-const CAPITALISED_END = String.raw`(?:(?:${LABEL}\.)*\p{Lu}\p{Ll}[\p{L}\p{N}-]*|${LABEL}(?:\.${LABEL})*\.(?!${COMMON_TLD}\.)\p{Ll}[\p{L}\p{N}-]*)\.\p{Lu}\p{Ll}\p{L}*`;
-// The form that may hold a spelled-out dot: its last dot written "." follows the same rule, so a capitalised top-level
-// domain needs a title-cased part before it ("Robin at Harbor dot Co.Uk" goes, "stares at window.Cat" stays).
-const SPELLED_AT_LAST_DOT = String.raw`(?:${SPELLED_DOT_ANY_CASE}|\.(?!\p{Lu}\p{Ll})|(?<=(?<![\p{L}\p{N}-])\p{Lu}\p{Ll}[\p{L}\p{N}-]*)\.)`;
-const SPELLED_AT_DOMAIN = String.raw`(?:${CAPITALISED_END}${NOT_ON_OR_APOSTROPHE}|${LABEL}(?:\.${LABEL})*\.(?!\p{Lu}\p{Ll})\p{L}{2,}${NOT_ON_OR_APOSTROPHE}|${LABEL}(?:${DOT_ANY_CASE}${LABEL})*${SPELLED_AT_LAST_DOT}${COMMON_TLD_ANY_CASE}${NOT_ON_OR_APOSTROPHE})`;
+/** Endings that are never a sentence's next word after " at " (Dec 7, round 3): "robin at gmail.Com" is an email. */
+const NEVER_A_SENTENCE_WORD = ['com', 'org', 'net', 'edu', 'gov', 'io', 'uk', 'biz', 'info', 'co'];
+// The one thing after " at " that isn't an email although it reads as one (Dec 7, round 3): a sentence begun with no
+// space after its full stop, "looks at camera.Then turns". The whole would-be domain is one label of lower-case letters
+// only, a plain ".", then a capitalised word not on NEVER_A_SENTENCE_WORD, with no letter, digit, dot, hyphenated part
+// before a dot, or spelled-out dot after it. Everything else after " at " goes as before ("robin at Harbor.Studio",
+// "gmail.Com", "St.Mary", "MARA LOOKS AT CAMERA.Then", "Shoot at 85mm.Next"). A known leak, accepted: an all-lower-case
+// one-label domain with a capitalised ending not on the list ("robin at harbor.Studio") stays. A lookahead tried only
+// right after " at ", with no nested quantifier, so the cost stays linear. Matched without the `i` flag, so the test
+// sees the case; the rest of the pattern takes "at", "dot" and the top-level domains in any case, as `i` did.
+const SENTENCE_AFTER_AT = String.raw`\p{Ll}+\.(?!(?:${NEVER_A_SENTENCE_WORD.map(anyCase).join('|')})(?![\p{L}\p{N}]))\p{Lu}\p{Ll}*(?![\p{L}\p{N}.]|-[\p{L}\p{N}-]*(?:\.|${SPELLED_DOT_ANY_CASE})|${SPELLED_DOT_ANY_CASE})`;
 // After a spaced "@", a dot is "." or " . " with a space each side, never ". " alone (a sentence's end), round 4.
 const SPACED_DOT = String.raw`(?:\.|\s+\.\s+)`;
 const EMAILS = [
@@ -510,8 +511,8 @@ const EMAILS = [
   new RegExp(String.raw`${LOCAL}\s+@\s+${LABEL}(?:${SPACED_DOT}${LABEL})*${SPACED_DOT}${COMMON_TLD}${NOT_ON}`, 'giu'),
   // name (at) example.com, name [at] example (dot) com
   new RegExp(String.raw`${LOCAL}\s*[([{]\s*at\s*[)\]}]\s*${domain(NOT_ON)}`, 'giu'),
-  // name at example.com, name at example dot com, never "looks at camera.Then" (no `i`: see SPELLED_AT_DOMAIN)
-  new RegExp(String.raw`${LOCAL}\s+${anyCase('at')}\s+${SPELLED_AT_DOMAIN}`, 'gu'),
+  // name at example.com, name at example dot com, never "looks at camera.Then" (no `i`: see SENTENCE_AFTER_AT)
+  new RegExp(String.raw`${LOCAL}\s+${anyCase('at')}\s+(?!${SENTENCE_AFTER_AT})${domain(NOT_ON_OR_APOSTROPHE, DOT_ANY_CASE, COMMON_TLD_ANY_CASE)}`, 'gu'),
 ];
 
 // A coordinate: up to three digits, a point and four or more places, with a degree sign and a hemisphere if written.

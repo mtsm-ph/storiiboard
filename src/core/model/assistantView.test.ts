@@ -334,19 +334,20 @@ const ROUND_4_AROUND: readonly (readonly [string, string])[] = [
   ['95.1234, 99.1234 40.8677', `95.1234, ${TAKEN_OUT}`],
 ];
 
-/** Dec 7: text with no space after a full stop, after " at ", that only looks like a spelled-out email. */
+/**
+ * Dec 7, round 3: after " at ", the one thing kept is a sentence begun with no space after its full stop: one label of
+ * lower-case letters, ".", then a capitalised word that is no top-level domain.
+ */
 const SPELLED_AT_KEPT = [
   'Mara looks at camera.Then turns',
   'Eyes at frame.Left',
-  'Cut at 10.Then',
-  'aim at C-stand.Next',
   'points at window.Light comes in',
   'Lunch at 10.30',
   'Grade at v2.5',
-  'Shoot at 85mm.Next',
   'Dolly stops at mark.Hold',
-  'MARA LOOKS AT CAMERA.Then turns',
   'Holds at door.Ñandú',
+  'stares at window.Cat jumps',
+  'Waits at door.Dev enters',
 ];
 
 /** Dec 7: emails spelled with " at " that still go, in any case. */
@@ -364,7 +365,7 @@ const SPELLED_AT_SCRUBBED = [
   'robin_vale+crew at harbor.example',
 ];
 
-/** Dec 7, round 2: a title-cased domain spelled with " at " goes, whatever its last part (.studio, .film, .media). */
+/** Dec 7, rounds 2 and 3: a domain spelled with " at " goes, whatever the case of its parts, as on v2. */
 const SPELLED_AT_TITLE_CASED_SCRUBBED = [
   'robin at Harbor.Studio',
   'robin at HarborLights.Film',
@@ -374,12 +375,25 @@ const SPELLED_AT_TITLE_CASED_SCRUBBED = [
   'Robin At Harbor.Co.Uk',
   'robin at mail.harbor.Studio',
   'Robin at Harbor dot Co.Uk',
-  // Was in round 1's SPELLED_AT_KEPT: "St" is title-cased, so it reads as a domain; privacy wins over a kept word.
   'arrives at St.Mary',
+  // Round 3: these got through rounds 1 and 2.
+  'robin at HARBOR.Com',
+  'robin at KMFilms.Com',
+  'robin at HBO.Max',
+  'robin at 24fps.Film',
+  'robin at X.Com',
+  'robin at gmail.Com',
+  'robin at harbor.Org',
+  'robin at harbor dot studio.Com',
+  'robin at harbor.co.Uk',
+  'robin at harbor.Studio-lights.com',
+  // Round 3: in round 1's kept list; each reads as a domain on v2, and only the narrow sentence case is kept.
+  'Cut at 10.Then',
+  'aim at C-stand.Next',
+  'Shoot at 85mm.Next',
+  // Round 3: in round 2's kept list; "Net" is never a sentence word after " at ".
+  'shoots at goal.Net',
 ];
-
-/** Dec 7, round 2: after a lower-case part, a capitalised word is a sentence's next one, even a top-level domain. */
-const SPELLED_AT_SENTENCE_KEPT = ['stares at window.Cat jumps', 'Waits at door.Dev enters', 'at goal.Net'];
 
 describe('the assistant view', () => {
   it('says, for every prop of every record type, whether an assistant is given it or why not', () => {
@@ -517,17 +531,28 @@ describe('the assistant view', () => {
   it('keeps a sentence with no space after its full stop after " at ", and still takes out emails spelled with " at " (Dec 7)', () => {
     for (const value of SPELLED_AT_KEPT) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
     for (const value of SPELLED_AT_SCRUBBED) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
-    // An email before a capitalised word still goes, and the word stays.
-    expect(withoutContacts('Write robin at example.com.Then call')).toBe(`Write ${TAKEN_OUT}.Then call`);
+    // Round 3: as on v2, the domain runs on through ".Then", so it goes whole.
+    expect(withoutContacts('Write robin at example.com.Then call')).toBe(`Write ${TAKEN_OUT} call`);
     // The "@" forms are as they were: a capitalised last part still ends an email.
     expect(withoutContacts('robin@harbor.Example')).toBe(TAKEN_OUT);
   });
 
-  it('takes out a title-cased domain spelled with " at ", and keeps a capitalised word after a lower-case part (Dec 7, round 2)', () => {
+  it('takes out every domain spelled with " at " but the narrow sentence case, as on v2 (Dec 7, rounds 2 and 3)', () => {
     for (const value of SPELLED_AT_TITLE_CASED_SCRUBBED) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
-    for (const value of SPELLED_AT_SENTENCE_KEPT) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
     expect(withoutContacts('Mail robin at Harbor.Studio please')).toBe(`Mail ${TAKEN_OUT} please`);
     expect(withoutContacts('arrives at St.Mary church')).toBe(`${TAKEN_OUT} church`);
+    // Round 3: in capitals, "CAMERA.Then" reads as a domain, as on v2.
+    expect(withoutContacts('see MARA LOOKS AT CAMERA.Then turns please')).toBe(`see MARA ${TAKEN_OUT} turns please`);
+    // Round 3: in round 2's kept list; "Net" is never a sentence word after " at ".
+    expect(withoutContacts('see at goal.Net please')).toBe(`${TAKEN_OUT} please`);
+    // Round 3: the whole domain goes, no ".Uk" left behind.
+    expect(withoutContacts('Mail robin at harbor.co.Uk now')).toBe(`Mail ${TAKEN_OUT} now`);
+    // Round 3: a spelled-out dot after the capitalised word makes it no sentence; the name and "harbor.Studio" go, as on v2.
+    expect(withoutContacts('Mail robin at harbor.Studio dot com now')).toBe(`Mail ${TAKEN_OUT} dot com now`);
+  });
+
+  it('keeps an all-lower-case one-label domain with a capitalised ending not on the list: a known leak (Dec 7, round 3)', () => {
+    expect(withoutContacts('Mail robin at harbor.Studio now')).toBe('Mail robin at harbor.Studio now');
   });
 
   it('scrubs every case of round 3 and round 2, and keeps the film text that only looks like a contact (round 3)', () => {
