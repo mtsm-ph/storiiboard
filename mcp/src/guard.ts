@@ -1,4 +1,4 @@
-import { contactDetailsAllowed, contactGuard, isUuid, TAKEN_OUT, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
+import { contactDetailsAllowed, contactGuard, isUuid, rootProjectId, TAKEN_OUT, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
 import type { Records } from './project';
 
 // The server's last check before an answer leaves (7.5): every contact-shaped value the project holds (assistantView.ts's
@@ -35,10 +35,22 @@ interface At {
   inSuggestions: boolean;
 }
 
+/**
+ * The guards an answer is checked with (round 3). `full` holds every stored contact value; `given` is the same with the
+ * project's contact switch off, and with it on only the values the switch leaves out (contactGuard's `opened`). What a
+ * change file wrote is always checked with `full`: a suggestion never touches contact details, switch or no switch.
+ */
+interface Guards {
+  full: ContactGuard;
+  given: ContactGuard;
+}
+
 /** A string with the guard's values replaced, as the key it sits under says. */
-function checked(guard: ContactGuard, value: string, at: At): string {
+function checked(guards: Guards, value: string, at: At): string {
   const { key } = at;
-  if (at.untrusted || key === null) return withoutStoredContacts(guard, value);
+  if (at.untrusted) return withoutStoredContacts(guards.full, value);
+  const guard = guards.given;
+  if (key === null) return withoutStoredContacts(guard, value);
   if (NUMBERS.has(key)) return value;
   if (key === 'id' || /_ids?$/.test(key)) return isUuid(value) ? value : withoutStoredContacts(guard, value);
   if (NAMES.has(key)) return withoutStoredContacts(guard, value, { name: true });
@@ -46,7 +58,7 @@ function checked(guard: ContactGuard, value: string, at: At): string {
 }
 
 /** A value with the guard's values replaced in its strings. */
-function guarded(guard: ContactGuard, value: unknown, at: At, depth: number): unknown {
+function guarded(guard: Guards, value: unknown, at: At, depth: number): unknown {
   if (depth > DEPTH) return TAKEN_OUT;
   if (typeof value === 'string') return checked(guard, value, at);
   if (typeof value !== 'object' || value === null) return value;
@@ -65,7 +77,8 @@ function guarded(guard: ContactGuard, value: unknown, at: At, depth: number): un
  * before it cuts a part, so the check is this one, never a copy of it.
  */
 export function guardText(records: Records, text: string): string {
-  return checked(contactGuard(records), text, { key: 'text', untrusted: false, inSuggestions: false });
+  const full = contactGuard(records);
+  return checked({ full, given: full }, text, { key: 'text', untrusted: false, inSuggestions: false });
 }
 
 /**
@@ -74,11 +87,15 @@ export function guardText(records: Records, text: string): string {
  * part from it (read_script's `text`, 7.7 round 2): they are left as they are, since checking only the part could
  * redact differently by where the cut fell.
  */
-export function guardedAnswer(records: Records, answer: unknown, guardedWhole: readonly string[] = []): unknown {
-  // The project lets the assistant read its contact details (Kevin, Dec 6; decision 14): its stored values aren't
-  // forbidden in an answer then. read_script still checks its own text (guardText), as before.
-  if (contactDetailsAllowed(records)) return answer;
-  const guard = contactGuard(records);
+export function guardedAnswer(records: Records, answer: unknown, guardedWhole: readonly string[] = [], projectId?: string): unknown {
+  // The project lets the assistant read its contact details (Kevin, Dec 6; decision 14): the values the switch gives
+  // aren't forbidden in an answer then, but those it leaves out (a person's notes and own fields, a location's and a
+  // frame's own fields, a photo's and a sun path's place) still are, wherever they were typed again (round 3: the view
+  // doesn't scrub given text with the switch on, so this is what keeps them out). read_script checks its own text
+  // (guardText) with every stored value, as before.
+  const full = contactGuard(records);
+  const on = contactDetailsAllowed(records, projectId ?? rootProjectId(records));
+  const guard: Guards = { full, given: on ? contactGuard(records, { opened: true }) : full };
   const root: At = { key: null, untrusted: false, inSuggestions: false };
   if (guardedWhole.length === 0 || typeof answer !== 'object' || answer === null || Array.isArray(answer)) return guarded(guard, answer, root, 0);
   return Object.fromEntries(

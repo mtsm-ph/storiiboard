@@ -100,13 +100,13 @@ const refused = (text: string): Answer => ({ content: [{ type: 'text', text: wit
  * setting, not the file's), so no one is exempt: a department's flagged files and folders stay unread.
  */
 export function toolContext(data: ProjectData, client: string): ToolContext {
-  return { data, client, departments: departmentFlagsOf(data.records) };
+  return { data, client, departments: departmentFlagsOf(data.records, data.projectId) };
 }
 
 async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
     const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
-    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run(toolContext(data, client)), reads?.guardedWhole)) }] };
+    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run(toolContext(data, client)), reads?.guardedWhole, data.projectId)) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
     // Anything else is said plainly, never with its own message (it could name a path or a value).

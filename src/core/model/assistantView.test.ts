@@ -12,12 +12,14 @@ import {
   digitsOf,
   type DepartmentAccess,
   givenProps,
+  LEFT_OUT_WITH_CONTACTS_ON,
   MEDIA_KIND_GIVEN,
   suggestionFieldsLeftOut,
   TAKEN_OUT,
   withoutContacts,
   withoutStoredContacts,
 } from './assistantView';
+import { assistantMayRead } from './departmentSettings';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an assistant may read (7.5): every prop of every record type, given or left out, listed here in full, so a change
@@ -779,5 +781,85 @@ describe('department flags as the server would build them (Kevin, Dec 6)', () =>
     // Who is asking can't be told from the file, so a person's switch never exempts anyone here.
     expect(flags.exempt.size).toBe(0);
     expect(departmentFlagsOf({}).hidden.size).toBe(0);
+  });
+
+  it('reads a department by the rule its own screen reads: the first live record under the project, by sort key (round 3)', () => {
+    const p = { ...record('project', {}), id: 'p' };
+    const dept = (id: string, sortKey: string, props: Props, parentId = 'p') => ({ ...record('department', { department: 'sound', ...props }), id, sortKey, parentId });
+    const saysYesFirst = { p, d1: dept('d1', 'a', {}), d2: dept('d2', 'b', { assistant_may_read: false }) };
+    expect(assistantMayRead(saysYesFirst, 'p', 'sound')).toBe(true);
+    expect(departmentFlagsOf(saysYesFirst, 'p').hidden.size).toBe(0);
+    expect(departmentFlagsOf(saysYesFirst).hidden.size).toBe(0);
+    const saysNoFirst = { p, d1: dept('d1', 'c', {}), d2: dept('d2', 'b', { assistant_may_read: false }) };
+    expect(assistantMayRead(saysNoFirst, 'p', 'sound')).toBe(false);
+    expect([...departmentFlagsOf(saysNoFirst, 'p').hidden]).toEqual(['sound']);
+    // A record under anything but the project says nothing, as on the department's screen.
+    const elsewhere = { p, d1: dept('d1', 'a', { assistant_may_read: false }, 'other') };
+    expect(assistantMayRead(elsewhere, 'p', 'sound')).toBe(true);
+    expect(departmentFlagsOf(elsewhere, 'p').hidden.size).toBe(0);
+  });
+});
+
+describe('the contact switch, round 3', () => {
+  const at = '2026-12-07T10:00:00.000Z';
+
+  it('is read from one project record: the one opened, else the file’s first root project, and only while it is live', () => {
+    const plain = { ...record('project', {}), id: 'a' };
+    const opened = { ...record('project', { assistant_contact_details: true }), id: 'b' };
+    expect(contactDetailsAllowed({ a: plain, b: opened })).toBe(false);
+    expect(contactDetailsAllowed({ b: opened, a: plain })).toBe(true);
+    expect(contactDetailsAllowed({ a: plain, b: opened }, 'b')).toBe(true);
+    expect(contactDetailsAllowed({ b: opened, a: plain }, 'a')).toBe(false);
+    expect(contactDetailsAllowed({ a: plain, b: opened }, 'nothing')).toBe(false);
+    expect(contactDetailsAllowed({ b: { ...opened, trashedAt: at, trashedBy: 'local' } }, 'b')).toBe(false);
+    // The view reads it the same way.
+    expect(assistantView({ a: plain, b: opened }).contacts).toBe(false);
+    expect(assistantView({ a: plain, b: opened }, { projectId: 'b' }).contacts).toBe(true);
+  });
+
+  it('gives the client’s and the company’s contact by key, never the rest of what they hold', () => {
+    const contact = { name: 'Bayport Tourism', company: 'Bayport', address: '2 Quay Road', phone: '+1 555 0142', email: 'desk@bayport.example', website: 'bayport.example' };
+    const more = { profile_id: 'profile-1', logo: 'media-1', brand_colors: ['#123456'], a_later_key: 'x' };
+    const given = givenProps('project', { client: { ...contact, ...more }, company: { ...contact, name: 'Harbor Pictures', ...more } }, true);
+    expect(given).toEqual({ client: contact, company: { ...contact, name: 'Harbor Pictures' } });
+  });
+
+  it('builds the last check from what the switch leaves out only, less what an opened prop also holds', () => {
+    const records = {
+      p: { ...record('project', { assistant_contact_details: true, client: { name: 'Bayport', phone: '+1 555 0142', notes: 'Night line 555 0155' } }), id: 'p' },
+      robin: { ...record('person', { phone: '+1 555 0123', notes: 'Home 555 0161, pier 555 0107, robin.home@example.org', custom: { Cell: '555 0162' } }), id: 'robin' },
+      pier: { ...record('location', { contact_phone: '+1 555 0107', address: '1200 Ocean Avenue', latitude: 40.867712, custom: { Owner: '555 0177' } }), id: 'pier' },
+      photo: { ...record('media', { kind: 'image', gps_latitude: 40.8655512 }), id: 'photo' },
+    };
+    const off = contactGuard(records);
+    const on = contactGuard(records, { opened: true });
+    expect(off.phones).toEqual(expect.arrayContaining(['5550123', '5550107', '5550142', '5550161', '5550162', '5550177']));
+    expect([...on.phones].sort()).toEqual(['5550155', '5550161', '5550162', '5550177']);
+    expect(on.emails).toEqual(['robin.home@example.org']);
+    expect(on.texts).toEqual(['robin.home@example.org']);
+    expect(on.coordinates).toEqual([40.8655512]);
+    // As the server reads typed text with it on.
+    expect(withoutStoredContacts(on, 'Ring 5550162, or 555 0107.')).toBe(`Ring ${TAKEN_OUT}, or 555 0107.`);
+    expect(withoutStoredContacts(on, 'Meet at 1200 Ocean Avenue, 40.8677.')).toBe('Meet at 1200 Ocean Avenue, 40.8677.');
+    expect(withoutStoredContacts(on, 'Shot from 40.86555.')).toBe(`Shot from ${TAKEN_OUT}.`);
+  });
+
+  it('names what stays left out with it on, in one list the words follow', () => {
+    expect([...LEFT_OUT_WITH_CONTACTS_ON].sort()).toEqual(
+      [
+        'shot.custom',
+        'media.taken_at',
+        'media.taken_offset',
+        'media.gps_latitude',
+        'media.gps_longitude',
+        'location.custom',
+        'location.map_name',
+        'person.contact_on_sheet',
+        'person.notes',
+        'person.custom',
+        'plan_item.own_latitude',
+        'plan_item.own_longitude',
+      ].sort(),
+    );
   });
 });

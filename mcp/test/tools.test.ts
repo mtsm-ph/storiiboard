@@ -339,6 +339,67 @@ describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6
     const suggestions = (listSuggestions({ data: on() }, { status: 'all' }) as { suggestions: { id: string; fields_left_out: string[] }[] }).suggestions;
     expect(suggestions.find((s) => s.id === IDS.phoneSuggestion)?.fields_left_out).toEqual(['phone']);
   });
+
+  // Round 3: with it on, the last check stands down only for what the switch opens.
+  describe('what stays left out, typed again elsewhere (round 3)', () => {
+    /** A frame's action as list_shots gives it and the server sends it, the project changed as given. */
+    const actionSent = (project: ProjectData, action: string): string => {
+      const records = { ...project.records, [IDS.shotB]: { ...withProps(IDS.shotB, { action }) } };
+      const shots = listShots({ data: { ...project, records } }, { scene: '12' });
+      const sent = guardedAnswer(records, shots, [], project.projectId) as { shots: { id: string; action: string }[] };
+      const shot = sent.shots.find((s) => s.id === IDS.shotB);
+      if (!shot) throw new Error('12B is listed.');
+      return shot.action;
+    };
+    const robinWith = (props: Props) => withProps(IDS.robin, props);
+    const onWith = (...records: SbdRecord[]) => changed(withProps(data.projectId, { assistant_contact_details: true }), ...records);
+
+    it('never sends a person’s own-field number typed into a frame’s action', () => {
+      const project = onWith(robinWith({ custom: { 'Home line': '555 0161' } }));
+      expect(actionSent(project, 'Ring 555 0161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+      // Written as the scrub could never tell a phone: the check still finds it.
+      expect(actionSent(project, 'Ring 5550161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+    });
+
+    it('never sends a person’s notes’ email, or a location’s own field, typed into a frame’s action', () => {
+      const project = onWith(robinWith({ notes: 'Home email robin.home@example.org' }));
+      expect(actionSent(project, 'Mail robin.home@example.org the frames.')).toBe(`Mail ${TAKEN_OUT} the frames.`);
+      // The pier's "Owner cell" (+1 555 0177), its own field.
+      expect(actionSent(project, 'Owner: 555 0177.')).toBe(`Owner: ${TAKEN_OUT}.`);
+    });
+
+    it('sends a location’s phone, opened by the switch, wherever it is typed, even when a left-out field holds it too', () => {
+      const project = onWith(robinWith({ notes: `Pier office ${CONTACTS.contactPhone}` }));
+      expect(actionSent(project, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${CONTACTS.contactPhone}.`);
+      expect(actionSent(project, 'Pier office 5550107.')).toBe('Pier office 5550107.');
+      const pier = (listLocations({ data: project }, {}) as { locations: { id: string; contact_details?: { contact: { phone: string } } }[] }).locations.find((l) => l.id === IDS.pier);
+      const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { contact_details: { contact: { phone: string } } };
+      expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+    });
+
+    it('changes nothing with it off', () => {
+      const off = changed(robinWith({ custom: { 'Home line': '555 0161' } }));
+      expect(actionSent(off, 'Ring 555 0161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+      expect(actionSent(off, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${TAKEN_OUT}.`);
+      expect(actionSent(off, 'Pier office 5550107.')).toBe(`Pier office ${TAKEN_OUT}.`);
+    });
+
+    it('keeps checking what a change file wrote for every stored value, the opened ones too', () => {
+      // A change file's suggestion (from the web review copy): its data and its author's name as it wrote them.
+      const typed = suggestion('30000000-0000-4000-8000-000000000001', {
+        source: 'web',
+        target_id: IDS.shotB,
+        target_type: 'shot',
+        author: { name: 'Gate 5550107', role: 'cast' },
+        data: { props: { action: 'Ring 5550107 at the gate.' } },
+      });
+      const project = onWith(typed);
+      const sent = JSON.stringify(guardedAnswer(project.records, listSuggestions({ data: project }, { status: 'all' }), [], project.projectId));
+      expect(sent).toContain(`Ring ${TAKEN_OUT} at the gate.`);
+      expect(sent).toContain(`Gate ${TAKEN_OUT}`);
+      expect(sent).not.toContain('5550107');
+    });
+  });
 });
 
 describe('the server’s last check', () => {

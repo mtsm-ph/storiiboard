@@ -1,4 +1,5 @@
 import { isDepartment, type Department } from './department';
+import { departmentRecords } from './departmentSettings';
 import { isRecordType, type JsonValue, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an AI assistant may read of a project (7.5, Phase 7 decisions 14 and 16, questions 20 and departments 14). Whatever
@@ -17,6 +18,8 @@ import { isRecordType, type JsonValue, type Props, type RecordType, type SbdReco
 //   number, a pair of coordinates or a map link taken out where it can be recognised, since a person may have typed one
 //   there (`withoutContacts`). With the switch on, decision 14 lets phone numbers, emails and addresses through, so the
 //   given props' text isn't scrubbed either (a suggestion's data, typed by whoever sent the change file, still is).
+//   What stays left out with it on is then kept out of typed text by the server's last check alone, built from those
+//   props only (`contactGuard` with `opened`, round 3).
 // - Trashed records only when the caller asks (`includeTrashed`), as every MCP read (CLAUDE.md).
 // - A department's "no" (Kevin, Nov 21: each department says whether the assistant may read its files; what's marked
 //   no, the assistant can't touch, except for the director and people given permission): `DepartmentAccess`. The flag
@@ -60,6 +63,8 @@ export interface TypeRule {
 
 const v = 'value' as const;
 const tx = 'text' as const;
+/** A client's or a company's contact, by key: what the contact switch gives of them (round 3), never the whole object. */
+const CONTACT_KEYS = ['name', 'company', 'address', 'phone', 'email', 'website'] as const;
 
 /** A whole record type no tool reads: every prop it has, left out for the same reason. */
 const all = (why: LeftOut, props: readonly string[]): TypeRule => ({ given: {}, leftOut: Object.fromEntries(props.map((p) => [p, why])) });
@@ -372,13 +377,14 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
  * What the project's "Let the assistant read contact details" switch gives (Kevin, Dec 6). Decision 14: "phone numbers,
  * emails and street addresses are left out of every read tool unless the project's switch … is on"; the switch's own
  * line names parking and coordinates too. So: a person's phone and email; a location's address, its contact's name,
- * phone and email, its parking and its coordinates; the nearest hospital's address, phone and coordinates; the client
- * and the company's contact, whole. Decision 14 names nothing else, so these stay left out with the switch on: a
- * person's notes and own fields and whether their contact prints, a location's and a frame's own fields, the map's name
- * of a place, a scout photo's place and time, a sun path's own coordinates.
+ * phone and email, its parking and its coordinates; the nearest hospital's address, phone and coordinates; the client's
+ * and the company's contact, by key (round 3: never a whole object, which also holds a profile's id, a logo, brand
+ * colours and whatever a later version adds). Decision 14 names nothing else, so these stay left out with the switch
+ * on: a person's notes and own fields and whether their contact prints, a location's and a frame's own fields, the
+ * map's name of a place, a scout photo's place and time, a sun path's own coordinates (LEFT_OUT_WITH_CONTACTS_ON).
  */
 export const CONTACT_SWITCH_GIVES: Readonly<Partial<Record<RecordType, Readonly<Record<string, Given>>>>> = {
-  project: { client: v, company: v },
+  project: { client: { keys: CONTACT_KEYS }, company: { keys: CONTACT_KEYS } },
   location: {
     address: v,
     contact_name: v,
@@ -396,11 +402,34 @@ export const CONTACT_SWITCH_GIVES: Readonly<Partial<Record<RecordType, Readonly<
 };
 
 /**
+ * What stays left out with the contact switch on (round 3): every prop the table leaves out as a contact or a place that
+ * CONTACT_SWITCH_GIVES doesn't open, as `type.prop`. The one list the words follow: Settings → AI assistant's
+ * `assistant.privacyOn` (en, es), the MCP server's `LEFT_OUT_WORDS_CONTACTS_ON` and docs/MCP.md each name all of it, and
+ * assistantView.test.ts pins it, so a change here is a change to those words.
+ */
+export const LEFT_OUT_WITH_CONTACTS_ON: readonly string[] = Object.entries(ASSISTANT_PROPS).flatMap(([type, rule]) =>
+  Object.entries(rule.leftOut)
+    .filter(([prop, why]) => (why === 'contact' || why === 'place') && !Object.hasOwn(CONTACT_SWITCH_GIVES[type as RecordType] ?? {}, prop))
+    .map(([prop]) => `${type}.${prop}`),
+);
+
+/**
  * Whether the project lets the assistant read its contact details: `assistant_contact_details: true` on the project
  * record, and only that (Kevin, Dec 6: absent = off). The MCP server reads it from the file it opened.
+ *
+ * Round 3: one project record decides, the one the app and the server both open (`projectId`; when not given, the file's
+ * first root project record, as the server's readProject picks it), and only while it is live. Another root project
+ * record a file might hold says nothing.
  */
-export function contactDetailsAllowed(records: Records): boolean {
-  return Object.values(records).some((r) => r.type === 'project' && r.parentId === null && r.props.assistant_contact_details === true);
+export function contactDetailsAllowed(records: Records, projectId: string | null = rootProjectId(records)): boolean {
+  if (projectId === null || !Object.hasOwn(records, projectId)) return false;
+  const project = records[projectId];
+  return project !== undefined && project.type === 'project' && project.parentId === null && project.trashedAt === null && project.props.assistant_contact_details === true;
+}
+
+/** The file's project as the MCP server picks it (mcp/src/project.ts, readProject): its first root project record. */
+export function rootProjectId(records: Records): string | null {
+  return Object.values(records).find((r) => r.type === 'project' && r.parentId === null)?.id ?? null;
 }
 
 /**
@@ -439,12 +468,11 @@ export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt
  * is this computer's setting, not the file's, so a person's `assistant_all_departments` can't count there. The server
  * passes them to every tool; they hide nothing until a record is a department's file (`departmentFileOf`).
  */
-export function departmentFlagsOf(records: Records): DepartmentAccess {
+export function departmentFlagsOf(records: Records, projectId: string | null = rootProjectId(records)): DepartmentAccess {
   const hidden = new Set<Department>();
-  for (const record of Object.values(records)) {
-    if (record.type !== 'department' || record.trashedAt !== null || record.props.assistant_may_read !== false) continue;
-    const department = record.props.department;
-    if (isDepartment(department)) hidden.add(department);
+  // The department's screen's own rule (departmentSettings.ts, round 3): its first live record under the project decides.
+  for (const [department, record] of departmentRecords(records, projectId)) {
+    if (record.props.assistant_may_read === false && isDepartment(department)) hidden.add(department);
   }
   return { hidden, exempt: new Set() };
 }
@@ -870,12 +898,14 @@ export interface AssistantView {
 export interface AssistantViewOptions {
   includeTrashed?: boolean;
   departments?: DepartmentAccess;
+  /** The project the reader opened (round 3: its record alone holds the contact switch); the file's first when not given. */
+  projectId?: string;
 }
 
 /** What the assistant may read of the project's records. */
 export function assistantView(records: Records, options: AssistantViewOptions = {}): AssistantView {
   const { includeTrashed = false, departments = NO_DEPARTMENT_FLAGS } = options;
-  const contacts = contactDetailsAllowed(records);
+  const contacts = contactDetailsAllowed(records, options.projectId ?? rootProjectId(records));
   const hidden: HiddenFiles = { hidden: hiddenFor(departments), fileOf: departments.fileOf ?? departmentFileOf };
   const scoped: Record<string, SbdRecord> = {};
   const given: Record<string, SbdRecord> = {};
@@ -949,7 +979,18 @@ function digitGroupsIn(text: string): string[][] {
   return [...normalText(text).matchAll(new RegExp(NUMBER, 'gu'))].map((m) => (m[0].match(/\p{Nd}+/gu) ?? []).map(digitsOf));
 }
 
-export function contactGuard(records: Records): ContactGuard {
+export interface ContactGuardOptions {
+  /**
+   * The project's contact switch is on (round 3). The guard is then built only from the props the switch leaves out
+   * (not in CONTACT_SWITCH_GIVES), and none of its values is one an opened prop also holds: what the assistant is given
+   * anyway is never taken out of text. Since the view's free-text scrub is off then, the emails and coordinates typed
+   * in that left-out text are collected too, not only its phone numbers.
+   */
+  readonly opened?: boolean;
+}
+
+export function contactGuard(records: Records, options: ContactGuardOptions = {}): ContactGuard {
+  const opened = options.opened === true;
   const phones = new Set<string>();
   const texts = new Set<string>();
   const emails = new Set<string>();
@@ -976,10 +1017,6 @@ export function contactGuard(records: Records): ContactGuard {
       }
     }
   };
-  // Left-out text: the phone numbers typed in it, by the free-text rule.
-  const typed = (value: JsonValue | undefined) => {
-    for (const text of stringsOf(value)) for (const run of phonesIn(text)) tail(run);
-  };
   const textOf = (value: JsonValue | undefined, email = false) => {
     if (typeof value !== 'string') return;
     const written = guardText(value);
@@ -990,17 +1027,32 @@ export function contactGuard(records: Records): ContactGuard {
   const coordinate = (value: JsonValue | undefined) => {
     if (typeof value === 'number' && Number.isFinite(value)) coordinates.add(value);
   };
+  // Left-out text: the phone numbers typed in it, by the free-text rule; with the switch on, its emails and coordinates
+  // too (the scrub that would catch them in given text is off then).
+  const typed = (value: JsonValue | undefined) => {
+    for (const text of stringsOf(value)) {
+      for (const run of phonesIn(text)) tail(run);
+      if (!opened) continue;
+      for (const email of emailsIn(text)) textOf(email, true);
+      for (const n of coordinatesIn(text)) coordinate(n);
+    }
+  };
+  // A client's or a company's contact; with the switch on, only its keys the switch doesn't give.
   const contactPart = (owner: JsonValue | undefined) => {
     if (typeof owner !== 'object' || owner === null || Array.isArray(owner)) return;
-    phone(owner.phone);
-    textOf(owner.email, true);
-    textOf(owner.address);
-    typed(owner);
+    const shut = opened ? Object.fromEntries(Object.entries(owner).filter(([key]) => !(CONTACT_KEYS as readonly string[]).includes(key))) : owner;
+    phone(shut.phone);
+    textOf(shut.email, true);
+    textOf(shut.address);
+    typed(shut);
   };
   for (const record of Object.values(records)) {
     if (!isRecordType(record.type)) continue;
     const rule = ASSISTANT_PROPS[record.type];
+    const opens = opened ? (CONTACT_SWITCH_GIVES[record.type] ?? {}) : {};
     for (const [key, why] of Object.entries(rule.leftOut)) {
+      // Given with the switch on: the assistant reads it anyway.
+      if (Object.hasOwn(opens, key)) continue;
       const value = record.props[key];
       if (why === 'contact') {
         if (/phone/.test(key)) phone(value);
@@ -1017,7 +1069,64 @@ export function contactGuard(records: Records): ContactGuard {
       contactPart(record.props.company);
     }
   }
-  return { phones: [...phones], texts: [...texts], emails: [...emails], coordinates: [...coordinates] };
+  if (!opened) return { phones: [...phones], texts: [...texts], emails: [...emails], coordinates: [...coordinates] };
+  // Less every value an opened prop also holds (a person's note repeating the location's phone): given anyway.
+  const open = openedValues(records);
+  const openPlace = (n: number) => open.coordinates.has(Math.trunc(Math.abs(n) * 10000)) || open.coordinates.has(Math.round(Math.abs(n) * 10000));
+  return {
+    phones: [...phones].filter((p) => !open.phones.has(p)),
+    texts: [...texts].filter((text) => !open.texts.has(text)),
+    emails: [...emails].filter((text) => !open.texts.has(text)),
+    coordinates: [...coordinates].filter((n) => !openPlace(n)),
+  };
+}
+
+/** The emails typed in a text, by the free-text rule. */
+function emailsIn(text: string): string[] {
+  const plain = normalText(text);
+  return EMAILS.flatMap((pattern) => [...plain.matchAll(new RegExp(pattern.source, pattern.flags))].map((m) => m[0]));
+}
+
+/** The coordinates typed in a text (four or more places), as numbers. */
+function coordinatesIn(text: string): number[] {
+  return [...normalText(text).matchAll(new RegExp(TYPED_COORDINATE.source, TYPED_COORDINATE.flags))].map((m) => normalNumber(m[0].replace(/^[-+−]/u, '')));
+}
+
+/**
+ * Every contact value the switch gives (CONTACT_SWITCH_GIVES), from every record: phones by their last 7 digits (each
+ * digit run of a field, and each phone the free-text rule finds in it), texts and the emails in them as `guardText`
+ * writes them, coordinates in ten-thousandths, cut and rounded.
+ */
+function openedValues(records: Records): { phones: ReadonlySet<string>; texts: ReadonlySet<string>; coordinates: ReadonlySet<number> } {
+  const phones = new Set<string>();
+  const texts = new Set<string>();
+  const coordinates = new Set<number>();
+  for (const record of Object.values(records)) {
+    if (!isRecordType(record.type)) continue;
+    const opens = CONTACT_SWITCH_GIVES[record.type];
+    if (!opens) continue;
+    for (const [key, rule] of Object.entries(opens)) {
+      const stored = record.props[key];
+      if (stored === undefined) continue;
+      const value = typeof rule === 'object' && typeof stored === 'object' && stored !== null && !Array.isArray(stored)
+        ? Object.fromEntries(Object.entries(stored).filter(([inner]) => rule.keys.includes(inner)))
+        : stored;
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        coordinates.add(Math.trunc(Math.abs(value) * 10000));
+        coordinates.add(Math.round(Math.abs(value) * 10000));
+      }
+      for (const text of stringsOf(value)) {
+        for (const groups of digitGroupsIn(text)) {
+          const digits = groups.join('');
+          if (digits.length >= 7) phones.add(digits.slice(-7));
+        }
+        for (const run of phonesIn(text)) if (run.length >= 7) phones.add(run.slice(-7));
+        texts.add(guardText(text));
+        for (const email of emailsIn(text)) texts.add(guardText(email));
+      }
+    }
+  }
+  return { phones, texts, coordinates };
 }
 
 /** A digit group run in text as the guard reads it: digits joined by spaces, dashes, dots, slashes, brackets or a plus. */

@@ -290,9 +290,9 @@ parking, coordinates) are never sent to the assistant; the server reads them onl
 Sun times worked out from a location's place are sent. Text people type goes as typed, with phone numbers, emails,
 coordinates and map links taken out where they can be recognised." With the project's contact switch on (below), the
 line says so instead: "This project lets the assistant read its stored contact details (phone numbers, emails,
-addresses, parking, coordinates), so they are sent when it asks, and text people type goes as typed. People's notes and
-their own fields, and a scout photo's place and time, are still never sent. Sun times worked out from a location's
-place are sent."
+addresses, parking, coordinates), so they are sent when it asks, and text people type goes as typed. Still never sent:
+people's notes and their own fields, a location's and a frame's own fields, the map's name of a place, a scout photo's
+place and time, and a sun path's own coordinates. Sun times worked out from a location's place are sent."
 
 One function decides what an assistant may read of each record type: `assistantView` in
 src/core/model/assistantView.ts. Every tool reads the project through it. Its table lists every prop of every record
@@ -382,18 +382,24 @@ decided before an assistant can read it.
   with History. The server reads it from the file it opened (read-only, as everything). On, the view gives the props
   `CONTACT_SWITCH_GIVES` lists, as stored: a person's phone and email; a location's address, contact name, phone and
   email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client's and the
-  company's contact. `list_people` adds each person's `phone` and `email`, `list_locations` each location's
-  `contact_details`, and `project_summary` the project's `contact_details` (`client`, `company`). Text people type then
-  goes as typed (the free-text rule above doesn't run on a tool's answer), and the last check below doesn't run.
-  Still left out with it on, since decision 14 names only phone numbers, emails and street addresses: a person's
-  notes, own fields and whether their contact prints; a location's and a frame's own fields; the map's name of a
-  place; a sun path's own coordinates; a scout photo's place and time (and the sun worked out from them). Always
+  company's contact (the client's and the company's `name`, `company`, `address`, `phone`, `email` and `website`
+  only, never the rest of what they hold). `list_people` adds each person's `phone` and `email`, `list_locations` each
+  location's `contact_details`, and `project_summary` the project's `contact_details` (`client`, `company`). Text
+  people type then goes as typed (the free-text rule above doesn't run on a tool's answer), and the last check below
+  looks only for the values the switch leaves out. The switch is read from the project record the server opened
+  (the file's first root project record), and only while it is live.
+  Still left out with it on, since decision 14 names only phone numbers, emails and street addresses (one list in
+  code, `LEFT_OUT_WITH_CONTACTS_ON`): a person's notes, own fields and whether their contact prints; a location's and
+  a frame's own fields; the map's name of a place; a sun path's own coordinates; a scout photo's place and time (and
+  the sun worked out from them). Always
   scrubbed, whatever the switch: a suggestion (its data and words came from a change file anyone could write), the
   check tool's words, a refusal, the kept script's text (`read_script` checks its own text as before), and what the
   propose tools write. `get_call_sheet` still returns no phone, email or address, and says where they are.
 
-As a last check (unless the project's contact switch is on), the server looks in every answer's typed text for the
-contact-shaped values the project holds, and
+As a last check, the server looks in every answer's typed text for the contact-shaped values the project holds (with
+the project's contact switch on, only those held in props the switch leaves out, less any value an opened prop also
+holds, and with the emails and coordinates typed in that left-out text too, since the free-text rule is off then; a
+suggestion's `data`, `target.label` and `author.name` are always checked for every stored value), and
 replaces each it finds with `[contact left out]`, as the rule above does; it never refuses an answer. It never reads a
 key or a number (a plan's positions are numbers). By the key a string sits under (mcp/src/guard.ts):
 

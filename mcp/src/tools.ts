@@ -111,7 +111,7 @@ export interface Read {
 }
 
 export function read(context: ToolContext, includeTrashed = false): Read {
-  const view = assistantView(context.data.records, { includeTrashed, departments: context.departments ?? NO_DEPARTMENT_FLAGS });
+  const view = assistantView(context.data.records, { includeTrashed, departments: context.departments ?? NO_DEPARTMENT_FLAGS, projectId: context.data.projectId });
   return { data: context.data, given: view.given, scoped: view.scoped, projectId: context.data.projectId, contacts: view.contacts };
 }
 
@@ -249,9 +249,10 @@ function contactPart(value: Json | undefined): Obj | null {
 export const LEFT_OUT_WORDS_CONTACTS_ON =
   "This project lets the assistant read its contact details: people's phone numbers and emails, locations' addresses, " +
   "contacts, parking and coordinates, the nearest hospital's address and phone, the client's and the company's contact. " +
-  "Still left out: people's notes and their own fields, a location's and a frame's own fields, a scout photo's place and " +
-  'time. Trashed items only when asked (include_trashed). No stored file (picture, PDF) is returned; the imported script ' +
-  'only as text, through read_script, with contacts taken out.';
+  "Still left out: people's notes, their own fields and whether their contact prints, a location's and a frame's own " +
+  "fields, the map's name of a place, a scout photo's place and time, and a sun path's own coordinates. Trashed items " +
+  'only when asked (include_trashed). No stored file (picture, PDF) is returned; the imported script only as text, ' +
+  'through read_script, with contacts taken out.';
 
 /** What every answer leaves out, said once per summary so the assistant never guesses at it. */
 export const LEFT_OUT_WORDS =
