@@ -2,7 +2,18 @@ import { useEffect, useId, useState } from 'react';
 import { localizeError, t } from '../../core/i18n';
 import { Button } from '../../ui/Button';
 import { TextField, Toggle } from '../../ui/fields';
-import { commandShellFor, mcpHttp, portAllowed, randomPort, startCommand, switchOff, switchOn, type McpHttpState, type McpHttpStore } from '../mcpHttp';
+import {
+  commandShellFor,
+  mcpHttp,
+  portAllowed,
+  PortInUse,
+  randomPort,
+  startCommand,
+  switchOff,
+  switchOnFree,
+  type McpHttpState,
+  type McpHttpStore,
+} from '../mcpHttp';
 import { useProject } from '../projectStore';
 
 // Settings → AI assistant → Local HTTP (7.10, Phase 7 decision 15): this computer's switch for the MCP server's local
@@ -22,6 +33,8 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
   const projectPath = useProject((s) => s.project?.file.path ?? null);
   const [state, setState] = useState<McpHttpState | null>(null);
   const [port, setPort] = useState(() => String(randomPort()));
+  // The port this panel last picked at random: while the field still holds it, it may be drawn again if it's in use.
+  const [picked, setPicked] = useState(port);
   // The token just made, held only while this panel is open: never stored, never shown again.
   const [token, setToken] = useState<string | null>(null);
   const [copy, setCopy] = useState<Copy>('ready');
@@ -55,6 +68,12 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
     );
   }
 
+  const pickPort = () => {
+    const fresh = String(randomPort());
+    setPort(fresh);
+    setPicked(fresh);
+  };
+
   const run = (work: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -70,13 +89,21 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
     );
   };
 
-  const turnOn = async (typed: string) => {
+  // `retry`: the port is one picked at random, so another is drawn when it's in use (round 3); a typed one is kept.
+  const turnOn = async (typed: string, retry: boolean) => {
     const wanted = Number(typed.trim());
     if (typed.trim() === '' || !portAllowed(wanted)) {
       setProblem(t('assistant.http.portWrong'));
       return;
     }
-    const made = await switchOn(store, wanted);
+    let made: Awaited<ReturnType<typeof switchOnFree>>;
+    try {
+      made = await switchOnFree(store, wanted, retry);
+    } catch (error) {
+      if (!(error instanceof PortInUse)) throw error;
+      setProblem(t('assistant.http.portInUse', { port: String(error.port) }));
+      return;
+    }
     setState(made.state);
     if (made.state.port !== null) setPort(String(made.state.port));
     setToken(made.token);
@@ -88,7 +115,7 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
     setToken(null);
     setCopy('ready');
     // Off, a fresh port is ready for the next switch on.
-    setPort(String(randomPort()));
+    pickPort();
   };
 
   const on = state?.on === true;
@@ -108,7 +135,7 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
           run(
             checked
               ? async () => {
-                  await turnOn(port);
+                  await turnOn(port, port === picked);
                 }
               : turnOff,
           );
@@ -202,7 +229,7 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
               run(async () => {
                 await turnOff();
                 // A new token comes with a new port: whatever took the old one can't keep waiting for it.
-                await turnOn(String(randomPort()));
+                await turnOn(String(randomPort()), true);
               });
             }}
           >

@@ -56,6 +56,8 @@ describe('the MCP server’s boundary', () => {
       const where = relative(root, path);
       for (const name of imported(text)) {
         expect(name, where).not.toMatch(/^(node:)?(https|http2|net|tls|dgram|dns)$/);
+        // Nothing that runs other code, in another thread, process or context, or reaches modules by name (round 3).
+        expect(name, where).not.toMatch(/^(node:)?(worker_threads|vm|module|inspector|cluster|child_process)(\/.*)?$/);
         if (path !== LISTENER) expect(name, where).not.toMatch(/^(node:)?(http|crypto)$/);
         if (name.startsWith('@modelcontextprotocol/')) expect(SDK_PARTS, where).toContain(name);
       }
@@ -76,6 +78,8 @@ describe('the MCP server’s boundary', () => {
       const text = readFileSync(path, 'utf8');
       const where = relative(root, path);
       expect(text, where).not.toMatch(/getBuiltinModule|createRequire|process\s*\.\s*binding|process\s*\[|_linkedBinding/);
+      // No code made from text at run time (round 3).
+      expect(text, where).not.toMatch(/\beval\s*\(|new\s+Function|\bFunction\s*\(/);
       // A dynamic import names its module as one plain string literal, so the scan above sees it.
       for (const call of text.matchAll(/\bimport\s*\(/g)) {
         const rest = text.slice(call.index + call[0].length);

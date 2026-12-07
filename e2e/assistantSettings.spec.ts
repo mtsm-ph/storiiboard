@@ -73,11 +73,11 @@ test('Local HTTP: on shows a new token once and stores only its hash; New token 
   const toggle = http.getByRole('switch', { name: 'Local HTTP' });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   await expect(http).toContainText('For assistants on this computer only');
-  // A port picked at random (round 2: never a fixed default), from 40000 to 59999.
-  await expect(http.getByLabel('Port')).toHaveValue(/^[45]\d{4}$/);
+  // A port picked at random (round 2: never a fixed default), from 20000 to 32767 (round 3: below every dynamic range).
+  await expect(http.getByLabel('Port')).toHaveValue(/^[23]\d{4}$/);
   const port = Number(await http.getByLabel('Port').inputValue());
-  expect(port).toBeGreaterThanOrEqual(40000);
-  expect(port).toBeLessThanOrEqual(59999);
+  expect(port).toBeGreaterThanOrEqual(20000);
+  expect(port).toBeLessThanOrEqual(32767);
   expect(await httpFile(page)).toBeNull();
 
   await toggle.click();
@@ -91,8 +91,10 @@ test('Local HTTP: on shows a new token once and stores only its hash; New token 
   await expect(http.locator('[data-local-http-off-when-stopped]')).toHaveText(
     'The token goes to whatever answers at this address, so switch Local HTTP off when the server isn’t running.',
   );
-  // Single-quoted (round 2), so nothing in a project's path runs where the command is pasted.
-  await expect(http.locator('[data-local-http-command]')).toContainText("node mcp/dist/server.js --http '");
+  // Quoted (round 3: double quotes on Windows, single elsewhere), and the path shown only when every character is in the
+  // safe set, so nothing in a project's path runs where the command is pasted.
+  await expect(http.locator('[data-local-http-command]')).toContainText(/node mcp\/dist\/server\.js --http (["'])[^"']+\1$/);
+  await expect(http.locator('[data-local-http-path-unsafe]')).toHaveCount(0);
   await expect(http.getByLabel('Port')).toBeDisabled();
   expect(await httpFile(page)).toEqual({ on: true, port, token_sha256: sha256(token) });
   // The token itself is nowhere the page keeps anything.
@@ -105,8 +107,8 @@ test('Local HTTP: on shows a new token once and stores only its hash; New token 
   expect(second).toMatch(/^[A-Za-z0-9_-]{43}$/);
   // A new token comes with a new port, picked at random, shown in the address and the field.
   const secondPort = Number(await http.getByLabel('Port').inputValue());
-  expect(secondPort).toBeGreaterThanOrEqual(40000);
-  expect(secondPort).toBeLessThanOrEqual(59999);
+  expect(secondPort).toBeGreaterThanOrEqual(20000);
+  expect(secondPort).toBeLessThanOrEqual(32767);
   await expect(http.locator('[data-local-http-url]')).toHaveText(`http://127.0.0.1:${String(secondPort)}/mcp`);
   expect(await httpFile(page)).toEqual({ on: true, port: secondPort, token_sha256: sha256(second) });
 

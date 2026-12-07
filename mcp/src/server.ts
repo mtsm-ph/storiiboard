@@ -10,7 +10,7 @@ import { clientName } from './changeFile';
 import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
-import { appDataFolder, HttpRefused, parseArgs, SETTINGS_FILE, settingsFileRefused, startHttp } from './http';
+import { appDataFolder, HttpRefused, parseArgs, readSettingsStrict, SETTINGS_FILE, startHttp } from './http';
 import { readProject } from './project';
 import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
@@ -457,6 +457,21 @@ const say = (line: string) => {
   process.stderr.write(`${line}\n`);
 };
 
+/** The codes listen gives for a port it can't have: taken (EADDRINUSE), or in a block Windows reserves (EACCES). */
+const PORT_UNAVAILABLE = new Set(['EADDRINUSE', 'EACCES']);
+
+/**
+ * Why local HTTP didn't start, said plainly: the switch off, or a port it can't have; never the error's own words, which
+ * could name a path. Taken or reserved, the way out is a new token, which picks a new port (and something may be
+ * waiting at a taken one for the token).
+ */
+export function startFailure(error: unknown): string {
+  if (error instanceof HttpRefused) return error.message;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && PORT_UNAVAILABLE.has(code)) return 'Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.';
+  return "Local HTTP couldn't start: see Settings → AI assistant.";
+}
+
 /**
  * Runs the server with the project files given on its command line: on stdio, or with `--http` on 127.0.0.1 at the
  * port Settings → AI assistant switched on (7.10), its file found in the app's data folder or named by `--settings`.
@@ -481,25 +496,20 @@ export async function main(argv: readonly string[]): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  // A test-only override (docs/MCP.md): on macOS and Linux it must be the person's own file, writable by no one else.
-  const untrusted = started.settings !== null ? settingsFileRefused(settings) : null;
+  // A test-only override (docs/MCP.md): on macOS and Linux it must exist and be the person's own file, writable by no
+  // one else and not a link, and it is read that way again on every request (round 3). Windows: http.ts says why not.
+  const strictSettings = started.settings !== null && process.platform !== 'win32';
+  const read = strictSettings ? readSettingsStrict(settings) : null;
+  const untrusted = read !== null && 'refused' in read ? read.refused : null;
   if (untrusted !== null) {
     say(untrusted);
     process.exitCode = 2;
     return;
   }
   try {
-    await startHttp({ serve: (transport) => serveOn(projects, transport), settings, log: say });
+    await startHttp({ serve: (transport) => serveOn(projects, transport), settings, strictSettings, log: say });
   } catch (error) {
-    // Said plainly: a port already taken, or the switch off; never the error's own words, which could name a path.
-    // Taken: something else may be waiting there for the token, so the way out is a new token, which picks a new port.
-    say(
-      error instanceof HttpRefused
-        ? error.message
-        : error instanceof Error && 'code' in error && error.code === 'EADDRINUSE'
-          ? 'Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.'
-          : "Local HTTP couldn't start: see Settings → AI assistant.",
-    );
+    say(startFailure(error));
     process.exitCode = 1;
   }
 }

@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
+import { chmodSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, request, Server, type IncomingHttpHeaders } from 'node:http';
 import { Socket, type AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { ASSISTANT_TOOLS } from '../../src/core/model/assistantTools';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
@@ -14,6 +15,7 @@ import {
   HttpRefused,
   LIMITS,
   parseArgs,
+  readSettingsStrict,
   readSwitch,
   refusal,
   settingsFileRefusal,
@@ -23,7 +25,7 @@ import {
   targetUrl,
   tokenMatches,
 } from '../src/http';
-import { main, serveOn } from '../src/server';
+import { main, serveOn, startFailure } from '../src/server';
 import { CONTACTS, writeHarborLights } from './fixture';
 
 // Local HTTP (7.10, Phase 7 decision 15): a real node:http server on 127.0.0.1, its switch in a temp settings file as the
@@ -75,9 +77,13 @@ function raw(port: number, headers: Record<string, string>, body = '{}', method 
 
 /**
  * A POST whose body comes in two parts: the headers and the first half, then, once the server has checked them and is
- * reading the body, `meanwhile` (the switch changed in Settings), then the rest.
+ * reading the body, `meanwhile` (the switch changed in Settings), then the rest. Fired from the server's own 'request'
+ * event (round 3), never a timer: its handler has run the checks synchronously and is waiting on the body by then, so
+ * the change always lands between the checks and the body's end, and only the re-check after the body can catch it.
  */
 function slow(port: number, headers: Record<string, string>, body: string, meanwhile: () => void): Promise<Raw> {
+  const listening = server;
+  if (listening === null) return Promise.reject(new Error('slow() needs the server started'));
   return new Promise((resolve, reject) => {
     const asked = request(
       { host: '127.0.0.1', port, method: 'POST', path: '/mcp', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'Content-Length': String(Buffer.byteLength(body)), ...headers } },
@@ -92,13 +98,40 @@ function slow(port: number, headers: Record<string, string>, body: string, meanw
     );
     asked.on('error', reject);
     const half = Math.floor(body.length / 2);
+    listening.once('request', () => {
+      setImmediate(() => {
+        meanwhile();
+        asked.end(body.slice(half));
+      });
+    });
     asked.write(body.slice(0, half));
-    // Long enough for the server to have read the headers and passed every check; the body is still unfinished.
-    setTimeout(() => {
-      meanwhile();
-      asked.end(body.slice(half));
-    }, 300);
   });
+}
+
+/** A promise and the function that settles it, made before it is waited on. */
+function deferred(): { promise: Promise<void>; settle: () => void } {
+  let settle: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, settle };
+}
+
+/** main run with its stderr kept: what it said, and the exit code it set (restored after). */
+async function runMain(argv: string[]): Promise<{ said: string[]; code: typeof process.exitCode }> {
+  const said: string[] = [];
+  const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+    said.push(String(chunk));
+    return true;
+  });
+  const before = process.exitCode;
+  try {
+    await main(argv);
+    return { said, code: process.exitCode };
+  } finally {
+    write.mockRestore();
+    process.exitCode = before;
+  }
 }
 
 const INITIALIZE = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'probe', version: '0' } } });
@@ -166,11 +199,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const spy of spies) spy.mockRestore();
-  spies = [];
+  // The server closes first (round 3), so anything it does while closing is still seen by the spies.
   const s = server;
   server = null;
   if (s) await new Promise<void>((resolve) => s.close(() => { resolve(); }));
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
   // Whatever the test did, the server made no connection and no fetch of its own.
   expect(asked.byServer).toEqual([]);
 });
@@ -301,6 +335,55 @@ describe('local HTTP (7.10)', () => {
     expect((await slow(port, { Authorization: `Bearer ${token}` }, INITIALIZE, () => undefined)).status).toBe(200);
   });
 
+  it('refuses with 503, and sends nothing of the answer, when switched off while a tool was running (round 3)', async () => {
+    // The seam: the server's own `serve` option, given a server whose one tool waits until the test lets it go.
+    const calls: { entered: ReturnType<typeof deferred>; gate: ReturnType<typeof deferred> }[] = [];
+    const next = () => {
+      const call = { entered: deferred(), gate: deferred() };
+      calls.push(call);
+      return call;
+    };
+    server = await startHttp({
+      settings,
+      serve: async (transport) => {
+        const held = new McpServer({ name: 'holding', version: '0.0.0' });
+        held.registerTool('hold', { description: 'Waits for the test.' }, async () => {
+          const call = calls.shift();
+          call?.entered.settle();
+          await call?.gate.promise;
+          return { content: [{ type: 'text', text: 'the held answer' }] };
+        });
+        await held.connect(transport);
+        return held;
+      },
+    });
+    const c = await connect(token);
+    try {
+      // On throughout: answered.
+      const kept = next();
+      const answered = c.callTool({ name: 'hold', arguments: {} });
+      await kept.entered.promise;
+      kept.gate.settle();
+      expect(JSON.stringify((await answered).content)).toContain('the held answer');
+      // Switched off while the tool ran: the answer it made isn't sent.
+      const cut = next();
+      const refused = c.callTool({ name: 'hold', arguments: {} });
+      await cut.entered.promise;
+      writeFileSync(settings, JSON.stringify({ on: false }));
+      cut.gate.settle();
+      // The SDK's client error carries the status as its code, and the body's words in its message.
+      const error = await refused.then(
+        () => null,
+        (e: unknown) => ({ code: (e as { code?: unknown }).code, message: e instanceof Error ? e.message : String(e) }),
+      );
+      expect(error?.code).toBe(503);
+      expect(error?.message).toContain('Local HTTP is off in Storiiboard’s Settings → AI assistant.');
+      expect(error?.message).not.toContain('the held answer');
+    } finally {
+      await c.close();
+    }
+  });
+
   it('sets node:http’s limits: 32 connections, 10 s for the headers, 30 s for the request (round 2)', async () => {
     const s = await start();
     expect(LIMITS).toEqual({ maxConnections: 32, headersTimeout: 10_000, requestTimeout: 30_000 });
@@ -329,6 +412,28 @@ describe('local HTTP (7.10)', () => {
       process.exitCode = before;
       await new Promise<void>((resolve) => squatter.close(() => { resolve(); }));
     }
+  });
+
+  it('says the same, and exits 1, when the port is in a block Windows reserves (EACCES, round 3)', async () => {
+    chmodSync(settings, 0o600);
+    // listen fails as Windows fails it for a port in an excluded range: an 'error' event with EACCES.
+    const listen = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
+      process.nextTick(() => this.emit('error', Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' })));
+      return this;
+    } as Server['listen']);
+    try {
+      const { said, code } = await runMain(['--http', '--settings', settings, project]);
+      expect(said).toEqual(['Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.\n']);
+      expect(code).toBe(1);
+    } finally {
+      listen.mockRestore();
+    }
+    // Both codes, and nothing else, are a port it can't have.
+    const failed = (code: string) => Object.assign(new Error(`listen ${code} C:/Users/robin/secret`), { code });
+    expect(startFailure(failed('EADDRINUSE'))).toBe(startFailure(failed('EACCES')));
+    expect(startFailure(failed('EACCES'))).toContain('Make a new token in Settings (it picks a new port)');
+    expect(startFailure(failed('EPERM'))).toBe("Local HTTP couldn't start: see Settings → AI assistant.");
+    expect(startFailure(new HttpRefused('off'))).toBe('off');
   });
 
   it('refuses every request with 503 once the switch is off or its file is gone, before reading the token', async () => {
@@ -440,6 +545,48 @@ describe('local HTTP’s checks, each on its own', () => {
       write.mockRestore();
       process.exitCode = before;
     }
+  });
+
+  // POSIX only: O_NOFOLLOW, fstat's owner and mode, and chmod's group bits are what this reads, and Windows has none of
+  // them (settingsFileRefusal's comment says why; main reads a --settings file this way on macOS and Linux only).
+  it.skipIf(process.platform === 'win32')('refuses a --settings file that is a link, or missing, at start-up and on every read (round 3)', async () => {
+    chmodSync(settings, 0o600);
+    const link = folder.path('linked-mcp-http.json');
+    rmSync(link, { force: true });
+    symlinkSync(settings, link);
+    const isLink = 'The --settings file is a link: it is not read. Name the file itself.';
+    expect(readSettingsStrict(link)).toEqual({ refused: isLink });
+    expect(readSwitch(link, true)).toEqual({ on: false });
+    expect(readSwitch(settings, true)).toEqual({ on: true, port, hash: Buffer.from(sha256(token), 'hex') });
+    expect(await runMain(['--http', '--settings', link, project])).toEqual({ said: [`${isLink}\n`], code: 2 });
+    const missing = folder.path('no-such-mcp-http.json');
+    expect(await runMain(['--http', '--settings', missing, project])).toEqual({
+      said: ["The --settings file doesn't exist: switch Local HTTP on in Settings, or name the file Storiiboard wrote.\n"],
+      code: 2,
+    });
+    // Started from the file itself, which is then swapped for a link to a file with the same switch: refused.
+    server = await startHttp({ serve: (transport) => serveOn([project], transport), settings, strictSettings: true });
+    expect((await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(200);
+    const other = folder.path('other-mcp-http.json');
+    writeFileSync(other, JSON.stringify({ on: true, port, token_sha256: sha256(token) }));
+    chmodSync(other, 0o600);
+    rmSync(settings);
+    symlinkSync(other, settings);
+    expect((await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(503);
+    rmSync(settings);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses every request once the --settings file is made group-writable after start (round 3)', async () => {
+    chmodSync(settings, 0o600);
+    server = await startHttp({ serve: (transport) => serveOn([project], transport), settings, strictSettings: true });
+    expect((await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(200);
+    chmodSync(settings, 0o660);
+    const answer = await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE);
+    expect(answer.status).toBe(503);
+    expect(answer.body).toBe('Local HTTP is off in Storiiboard’s Settings → AI assistant.\n');
+    // The person's own again: answered.
+    chmodSync(settings, 0o600);
+    expect((await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(200);
   });
 
   it('finds the app’s data folder as Tauri names it, or says it can’t', () => {

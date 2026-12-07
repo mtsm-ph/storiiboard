@@ -529,6 +529,13 @@ describe('the MCP server over stdio', () => {
       'zod',
     ]);
     expect(bundle).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket|\brequire\s*\(/);
+    // A dynamic import is held to the same list (round 3): one plain string literal, naming a module in it.
+    const allowed = new Set(imports);
+    for (const call of bundle.matchAll(/\bimport\s*\(/g)) {
+      const named = /^\s*(['"])([^'"`$\\]+)\1\s*\)/.exec(bundle.slice(call.index + call[0].length));
+      expect(named?.[2], bundle.slice(call.index, call.index + 80)).toBeDefined();
+      expect(allowed.has(named?.[2] ?? ''), named?.[2]).toBe(true);
+    }
   });
 
   it('runs Kevin’s probe: the Node it runs on, and node:sqlite opening a file read-only', async () => {

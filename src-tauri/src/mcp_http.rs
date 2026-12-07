@@ -2,9 +2,13 @@
 //! hands over the port and the SHA-256 of a token it made and showed once; this keeps them in `mcp-http.json` in the
 //! app's data folder (beside recent.json), where the server (mcp/src/http.ts) reads it before every request. The token
 //! itself is never here: only its hash. Off writes `{ "on": false }`, so the server refuses every request from then on.
-//! The app never starts the server and never listens itself.
+//! The app never starts the server and never serves anything itself: before writing on, it binds 127.0.0.1 at the
+//! port for a moment, accepts nothing and lets it go, only to know the server could have it (round 3). The file is
+//! its owner's alone on macOS and Linux (0600).
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -77,7 +81,38 @@ pub fn state(dir: &Path) -> McpHttpState {
     }
 }
 
-/// Writes a temporary file and renames it over the old one, so the server never reads half a file.
+/// The refusal when the port can't be had on 127.0.0.1 right now (round 3), word for word as the page reads it
+/// (src/app/mcpHttp.ts's PORT_IN_USE): a random port is drawn again, a typed one is said to be in use.
+pub const PORT_IN_USE: &str = "mcp-http: the port is in use";
+
+/// Whether 127.0.0.1 at this port can be listened on now: bound briefly and let go at once. Taken, or in a block Windows
+/// reserves, it can't, and the server would fail at it anyway.
+fn port_free(port: u16) -> bool {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// The temporary file, made new, readable and writable by its owner only on macOS and Linux (round 3): the rename keeps
+/// that mode, so no other account can read the hash or the port.
+fn write_private(temp: &Path, text: &str) -> std::io::Result<()> {
+    // A temporary file left by a write that stopped part-way is made again, so it never keeps an older mode.
+    match fs::remove_file(temp) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(temp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+/// Writes a temporary file and renames it over the old one, so the server never reads half a file. On is written only
+/// when the port is free on 127.0.0.1 (round 3); otherwise PORT_IN_USE and nothing is written.
 pub fn write(
     dir: &Path,
     on: bool,
@@ -85,9 +120,14 @@ pub fn write(
     token_sha256: Option<&str>,
 ) -> Result<McpHttpState, String> {
     let text = contents(on, port, token_sha256)?;
+    if let (true, Some(port)) = (on, port) {
+        if !port_free(port) {
+            return Err(PORT_IN_USE.to_owned());
+        }
+    }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let temp = dir.join(format!("{FILE}.tmp"));
-    fs::write(&temp, text).map_err(|error| error.to_string())?;
+    write_private(&temp, &text).map_err(|error| error.to_string())?;
     fs::rename(&temp, dir.join(FILE)).map_err(|error| error.to_string())?;
     Ok(state(dir))
 }
@@ -172,6 +212,64 @@ mod tests {
         assert!(write(&dir, false, None, Some(HASH)).is_err());
         // Nothing was written by any of them.
         assert!(!dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn mcp_http_refuses_on_at_a_port_in_use_and_writes_nothing() {
+        let dir = temp_dir();
+        // Something already listening on 127.0.0.1 at a port the system handed out.
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        assert_eq!(
+            write(&dir, true, Some(port), Some(HASH)),
+            Err(PORT_IN_USE.to_owned())
+        );
+        assert!(!dir.join(FILE).exists());
+        // Let go, the same port is written.
+        drop(taken);
+        assert_eq!(
+            write(&dir, true, Some(port), Some(HASH)),
+            Ok(McpHttpState {
+                on: true,
+                port: Some(port)
+            })
+        );
+        // Off never asks for a port.
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert_eq!(write(&dir, false, None, None), Ok(OFF));
+        drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_http_file_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        // An old file others could read, and a temporary one left behind: both end up 0600.
+        fs::write(dir.join(FILE), r#"{"on":false}"#).unwrap();
+        fs::set_permissions(dir.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(dir.join(format!("{FILE}.tmp")), "left").unwrap();
+        fs::set_permissions(
+            dir.join(format!("{FILE}.tmp")),
+            fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        write(&dir, true, Some(free_port()), Some(HASH)).unwrap();
+        let mode = fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        write(&dir, false, None, None).unwrap();
+        let mode = fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A port nobody is listening on right now: one the system hands out, let go of again.
+    #[cfg(unix)]
+    fn free_port() -> u16 {
+        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        probe.local_addr().unwrap().port()
     }
 
     #[test]

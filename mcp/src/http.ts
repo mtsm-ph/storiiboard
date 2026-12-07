@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -14,7 +14,8 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 // computer, names 127.0.0.1 at our port as its Host (a page that rebinds a DNS name to 127.0.0.1 can't; `localhost` is
 // refused too, since a client that resolves it to ::1 could reach something else listening there), carries no Origin
 // at all (an assistant's app sends none; any web page's request does), and its bearer token hashes to the file's hash,
-// while the file still says on; the switch is read once more after the body, just before MCP sees it (round 2). A
+// while the file still says on; the switch is read once more after the body, just before MCP sees it (round 2), and
+// again after the tool has run, before its answer is written (round 3). A
 // refusal is a short fixed text, never anything of the request, and nothing is logged that holds a token or a path.
 
 /** The app's bundle identifier (src-tauri/tauri.conf.json): Tauri names the app's data folder by it. */
@@ -53,15 +54,28 @@ export type Switch = { on: true; port: number; hash: Buffer } | { on: false };
 
 const OFF: Switch = { on: false };
 
-/** Reads the switch's file; anything but the shape the app writes reads as off. */
-export function readSwitch(path: string): Switch {
+/** The most the switch's file may be: the app writes about 120 bytes. */
+const MAX_SWITCH = 4096;
+
+/**
+ * Reads the switch's file; anything but the shape the app writes reads as off. `strict` (a `--settings` file on macOS
+ * and Linux, round 3) reads it through readSettingsStrict on every request, so a file swapped for a link, or made
+ * writable by others after the server started, reads as off from then on.
+ */
+export function readSwitch(path: string, strict = false): Switch {
   let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch {
-    return OFF;
+  if (strict) {
+    const read = readSettingsStrict(path);
+    if ('refused' in read) return OFF;
+    text = read.text;
+  } else {
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      return OFF;
+    }
   }
-  if (text.length > 4096) return OFF;
+  if (text.length > MAX_SWITCH) return OFF;
   let file: unknown;
   try {
     file = JSON.parse(text);
@@ -110,12 +124,12 @@ const REFUSED = {
 type Checked = { refused: Refusal } | { refused: null; hash: Buffer };
 
 /** The checks behind `refusal`, handing back the hash the token matched so the switch can be read again later. */
-function check(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string): Checked {
+function check(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string, strict: boolean): Checked {
   if (!fromLoopback(request.address)) return { refused: REFUSED.address };
   if (!hostAllowed(request.headers.host, port)) return { refused: REFUSED.host };
   // Present at all, whatever it says ("null" included): a native assistant sends none.
   if (request.headers.origin !== undefined) return { refused: REFUSED.origin };
-  const now = readSwitch(settings);
+  const now = readSwitch(settings, strict);
   // Switched off, or on at another port than the one listened on: this server is no longer the one switched on.
   if (!now.on || now.port !== port) return { refused: REFUSED.off };
   const authorization = request.headers.authorization;
@@ -127,16 +141,17 @@ function check(request: { address: string | undefined; headers: IncomingMessage[
  * Every check a request passes before MCP sees it, in order: where it comes from, its Host, no Origin, the switch on
  * at this port, then its token. Null when it may go on.
  */
-export function refusal(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string): Refusal | null {
-  return check(request, port, settings).refused;
+export function refusal(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string, strict = false): Refusal | null {
+  return check(request, port, settings, strict).refused;
 }
 
 /**
  * Whether the switch still says what it said when the request's token was checked: on, at this port, with the same
- * hash. Read once more after a body that may have taken its time (round 2), so off means off mid-request.
+ * hash. Read once more after a body that may have taken its time (round 2), and again after the tool has run, just
+ * before its answer is written (round 3), so off means off mid-request and for the answer too.
  */
-export function stillOn(settings: string, port: number, hash: Buffer): boolean {
-  const now = readSwitch(settings);
+export function stillOn(settings: string, port: number, hash: Buffer, strict = false): boolean {
+  const now = readSwitch(settings, strict);
   return now.on && now.port === port && now.hash.equals(hash);
 }
 
@@ -185,6 +200,52 @@ export function settingsFileRefused(path: string): string | null {
     stat = null;
   }
   return settingsFileRefusal(stat);
+}
+
+const SETTINGS_WORDS = {
+  missing: "The --settings file doesn't exist: switch Local HTTP on in Settings, or name the file Storiiboard wrote.",
+  link: 'The --settings file is a link: it is not read. Name the file itself.',
+  notFile: 'The --settings file is not a plain file: it is not read.',
+  unreadable: "The --settings file can't be read.",
+  tooLarge: 'The --settings file is larger than Storiiboard writes it: it is not read.',
+} as const;
+
+/**
+ * A `--settings` file read as ssh reads its own (round 3; macOS and Linux): opened without following a link
+ * (O_NOFOLLOW) and without waiting on a pipe (O_NONBLOCK), judged by the open handle's own owner and mode (fstat), and
+ * read from that same handle, so nothing can be swapped in between the check and the read. Read on every request, so a
+ * file made writable by others after the server started is refused from then on. Words with no path.
+ */
+export function readSettingsStrict(path: string, platform: string = process.platform, uid: number | undefined = process.getuid?.()): { text: string } | { refused: string } {
+  let fd: number;
+  try {
+    // Called on macOS and Linux only (main says why), where both flags are defined.
+    const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    fd = openSync(path, flags);
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    return { refused: code === 'ENOENT' ? SETTINGS_WORDS.missing : code === 'ELOOP' || code === 'EMLINK' ? SETTINGS_WORDS.link : SETTINGS_WORDS.unreadable };
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { refused: SETTINGS_WORDS.notFile };
+    const refused = settingsFileRefusal(stat, platform, uid);
+    if (refused !== null) return { refused };
+    // One byte past the limit is enough to know it is too large.
+    const bytes = Buffer.alloc(MAX_SWITCH + 1);
+    let size = 0;
+    for (;;) {
+      const got = readSync(fd, bytes, size, bytes.length - size, null);
+      if (got === 0) break;
+      size += got;
+      if (size > MAX_SWITCH) return { refused: SETTINGS_WORDS.tooLarge };
+    }
+    return { text: bytes.subarray(0, size).toString('utf8') };
+  } catch {
+    return { refused: SETTINGS_WORDS.unreadable };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function send(response: ServerResponse, status: number, body: string, headers: Record<string, string> = {}): void {
@@ -254,6 +315,8 @@ export interface HttpOptions {
   serve: (transport: WebStandardStreamableHTTPServerTransport) => Promise<Closable>;
   /** The switch's file. */
   settings: string;
+  /** Read through readSettingsStrict on every request: a `--settings` file on macOS and Linux (round 3). */
+  strictSettings?: boolean;
   /** Where the server says it is listening, or why it won't start: words with no token and no path. */
   log?: (line: string) => void;
 }
@@ -266,7 +329,8 @@ export class HttpRefused extends Error {}
  * it is listening, with node:http's server to close.
  */
 export async function startHttp(options: HttpOptions): Promise<Server> {
-  const now = readSwitch(options.settings);
+  const strict = options.strictSettings === true;
+  const now = readSwitch(options.settings, strict);
   if (!now.on) throw new HttpRefused('Local HTTP is off: switch it on in Storiiboard’s Settings → AI assistant, then start the server again.');
   const port = now.port;
   const sessions = new Map<string, Session>();
@@ -279,7 +343,7 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
   };
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    const checked = check({ address: request.socket.remoteAddress, headers: request.headers }, port, options.settings);
+    const checked = check({ address: request.socket.remoteAddress, headers: request.headers }, port, options.settings, strict);
     if (checked.refused) {
       // Nothing of the request is read further: its body is left unread, and the connection closes after the answer.
       const refused = checked.refused;
@@ -326,7 +390,7 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
       session = made.session;
     }
     // The body may have come slowly: switched off (or a new token made) meanwhile means this request isn't answered.
-    if (!stillOn(options.settings, port, checked.hash)) {
+    if (!stillOn(options.settings, port, checked.hash, strict)) {
       if (isNew) void session.server.close().catch(() => undefined);
       send(response, REFUSED.off.status, REFUSED.off.body, { Connection: 'close' });
       return;
@@ -334,6 +398,13 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
     const answer = await session.transport.handleRequest(webRequest(request, url, bytes));
     // A first request that started no session (anything but initialize) leaves nothing behind.
     if (session.transport.sessionId === undefined) void session.server.close().catch(() => undefined);
+    // A tool may take its time too (round 3): switched off (or a new token made) while it ran, its answer isn't sent.
+    if (!stillOn(options.settings, port, checked.hash, strict)) {
+      void answer.body?.cancel().catch(() => undefined);
+      if (isNew) void session.server.close().catch(() => undefined);
+      send(response, REFUSED.off.status, REFUSED.off.body, { Connection: 'close' });
+      return;
+    }
     await writeBack(answer, response);
   };
 
