@@ -300,7 +300,8 @@ describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6
     const pier = (project: ProjectData) => (listLocations({ data: project }, {}) as { locations: Record<string, unknown>[] }).locations.find((l) => l.id === IDS.pier);
     expect(pier(data)).not.toHaveProperty('contact_details');
     expect(pier(on())).toMatchObject({
-      notes: `Gate opens at 5. Night guard: ${CONTACTS.contactPhone}.`,
+      // round 4: typed text is always scrubbed
+      notes: `Gate opens at 5. Night guard: ${TAKEN_OUT}.`,
       contact_details: {
         address: CONTACTS.address,
         contact: { name: CONTACTS.contactName, phone: CONTACTS.contactPhone, email: CONTACTS.contactEmail },
@@ -370,7 +371,8 @@ describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6
 
     it('sends a location’s phone, opened by the switch, wherever it is typed, even when a left-out field holds it too', () => {
       const project = onWith(robinWith({ notes: `Pier office ${CONTACTS.contactPhone}` }));
-      expect(actionSent(project, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${CONTACTS.contactPhone}.`);
+      // round 4: typed text is always scrubbed
+      expect(actionSent(project, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${TAKEN_OUT}.`);
       expect(actionSent(project, 'Pier office 5550107.')).toBe('Pier office 5550107.');
       const pier = (listLocations({ data: project }, {}) as { locations: { id: string; contact_details?: { contact: { phone: string } } }[] }).locations.find((l) => l.id === IDS.pier);
       const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { contact_details: { contact: { phone: string } } };
@@ -398,6 +400,49 @@ describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6
       expect(sent).toContain(`Ring ${TAKEN_OUT} at the gate.`);
       expect(sent).toContain(`Gate ${TAKEN_OUT}`);
       expect(sent).not.toContain('5550107');
+    });
+
+    // Round 4: the switch opens the contact fields, never typed text; the scrub runs on given text in both states.
+    describe('typed text is always scrubbed (round 4)', () => {
+      it('takes out a person’s own-field number retyped in an action', () => {
+        const project = onWith(robinWith({ custom: { 'Home line': '5550161' } }));
+        expect(actionSent(project, 'Ring 555 0161')).toBe(`Ring ${TAKEN_OUT}`);
+      });
+
+      it('takes out a person’s notes’ email spelt out in an action', () => {
+        const project = onWith(robinWith({ notes: 'robin.home@example.org' }));
+        expect(actionSent(project, 'robin.home at example dot org')).toBe(TAKEN_OUT);
+      });
+
+      it('takes out a map link from a person’s notes pasted in an action', () => {
+        const link = 'https://www.google.com/maps/@40.8655,-73.9244,17z';
+        const project = onWith(robinWith({ notes: `Home: ${link}` }));
+        expect(actionSent(project, `Meet at ${link} then left`)).toBe(`Meet at ${TAKEN_OUT} then left`);
+      });
+
+      it('takes out a scout photo’s GPS typed as DMS in an action', () => {
+        // The fixture's photo: 40.8655512, -73.9244412.
+        const sent = actionSent(onWith(), 'Shot from 40°51\'55.98"N 73°55\'27.99"W at dawn.');
+        expect(sent).not.toContain('40°51');
+        expect(sent).not.toContain('73°55');
+        expect(sent).toContain(TAKEN_OUT);
+      });
+
+      it('still gives the pier’s phone, opened, in list_locations’ contact details, through the last check', () => {
+        const project = onWith();
+        const pier = (listLocations({ data: project }, {}) as { locations: { id: string }[] }).locations.find((l) => l.id === IDS.pier);
+        const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { notes: string; contact_details: { contact: { phone: string } } };
+        expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+        // Its notes, typed text, are scrubbed even though they repeat the opened phone.
+        expect(sentPier.notes).not.toContain(CONTACTS.contactPhone);
+      });
+
+      it('checks a web suggestion’s note with the full guard, the opened values too', () => {
+        const web = suggestion('30000000-0000-4000-8000-000000000002', { source: 'web', target_id: IDS.shotB, target_type: 'shot', note: 'Gate 5550107', data: { props: { action: 'x' } } });
+        const project = onWith(web);
+        const answer = guardedAnswer(project.records, listSuggestions({ data: project }, { status: 'all' }), [], project.projectId) as { suggestions: { id: string; note: string }[] };
+        expect(answer.suggestions.find((s) => s.id === web.id)?.note).toBe(`Gate ${TAKEN_OUT}`);
+      });
     });
   });
 });

@@ -19,6 +19,8 @@ import {
   withoutContacts,
   withoutStoredContacts,
 } from './assistantView';
+import { en } from '../i18n/locales/en';
+import { es } from '../i18n/locales/es';
 import { assistantMayRead } from './departmentSettings';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
@@ -754,8 +756,11 @@ describe('the project’s contact switch (Kevin, Dec 6; decision 14)', () => {
     expect(view.contacts).toBe(true);
     // Given, as stored; free text as typed.
     expect(view.given.robin?.props).toEqual({ name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com' });
-    expect(view.given.pier?.props).toEqual({ name: 'Pier 9', address: '1200 Ocean Avenue', notes: 'Gate: call 555 0107', latitude: 40.867712 });
-    expect(view.given.shot?.props).toEqual({ number: '4A', action: 'Robin dials 555 0123' });
+    // Round 4 (the session's decision, Dec 7): the switch opens the contact fields, never typed text, so the pier's
+    // notes are scrubbed with it on too. This expectation alone changed; it was 'Gate: call 555 0107'.
+    expect(view.given.pier?.props).toEqual({ name: 'Pier 9', address: '1200 Ocean Avenue', notes: `Gate: call ${TAKEN_OUT}`, latitude: 40.867712 });
+    // round 4: typed text is always scrubbed
+    expect(view.given.shot?.props).toEqual({ number: '4A', action: `Robin dials ${TAKEN_OUT}` });
     // Decision 14 names none of these: still left out with the switch on.
     expect(view.given.photo?.props).toEqual({});
     expect(view.given.sun?.props).toEqual({ kind: 'sun' });
@@ -834,12 +839,14 @@ describe('the contact switch, round 3', () => {
     const off = contactGuard(records);
     const on = contactGuard(records, { opened: true });
     expect(off.phones).toEqual(expect.arrayContaining(['5550123', '5550107', '5550142', '5550161', '5550162', '5550177']));
-    expect([...on.phones].sort()).toEqual(['5550155', '5550161', '5550162', '5550177']);
+    // round 4: exact matches only: 555 0107 is not the opened +1 555 0107, so it stays in the guard
+    expect([...on.phones].sort()).toEqual(['5550107', '5550155', '5550161', '5550162', '5550177']);
     expect(on.emails).toEqual(['robin.home@example.org']);
     expect(on.texts).toEqual(['robin.home@example.org']);
     expect(on.coordinates).toEqual([40.8655512]);
     // As the server reads typed text with it on.
-    expect(withoutStoredContacts(on, 'Ring 5550162, or 555 0107.')).toBe(`Ring ${TAKEN_OUT}, or 555 0107.`);
+    // round 4: exact matches only: 555 0107 is not the opened +1 555 0107, so it stays in the guard
+    expect(withoutStoredContacts(on, 'Ring 5550162, or 555 0107.')).toBe(`Ring ${TAKEN_OUT}, or ${TAKEN_OUT}.`);
     expect(withoutStoredContacts(on, 'Meet at 1200 Ocean Avenue, 40.8677.')).toBe('Meet at 1200 Ocean Avenue, 40.8677.');
     expect(withoutStoredContacts(on, 'Shot from 40.86555.')).toBe(`Shot from ${TAKEN_OUT}.`);
   });
@@ -861,5 +868,88 @@ describe('the contact switch, round 3', () => {
         'plan_item.own_longitude',
       ].sort(),
     );
+  });
+});
+
+describe('the contact switch, round 4: typed text is always scrubbed; the switch opens fields, not text', () => {
+  const at = (id: string, type: RecordType, props: Props, parentId: string | null = 'p'): SbdRecord => ({ ...record(type, props), id, parentId });
+
+  it('gives the opened props as stored and scrubs every other given text, in both states', () => {
+    const props = { name: 'Pier 9, ring 555 0107', notes: 'Call 555 0107', contact_phone: '+1 555 0107', contact_email: 'dana@pier.example', parking: 'Lot C, ring 555 0107' };
+    expect(givenProps('location', props, true)).toEqual({
+      name: `Pier 9, ring ${TAKEN_OUT}`,
+      notes: `Call ${TAKEN_OUT}`,
+      contact_phone: '+1 555 0107',
+      contact_email: 'dana@pier.example',
+      parking: 'Lot C, ring 555 0107',
+    });
+    expect(givenProps('location', props)).toEqual({ name: `Pier 9, ring ${TAKEN_OUT}`, notes: `Call ${TAKEN_OUT}` });
+  });
+
+  it('lets an opened phone through the last check only on an exact match, never by its last 7 digits', () => {
+    const records = {
+      p: at('p', 'project', { assistant_contact_details: true }, null),
+      robin: at('robin', 'person', { name: 'Robin Vale', custom: { 'UK line': '+44 20 7946 0161' } }),
+      pier: at('pier', 'location', { name: 'Pier 9', contact_phone: '+1 212 946 0161' }),
+      shot: at('shot', 'shot', { number: '4A', action: 'Ring +44 20 7946 0161 at wrap.' }),
+    };
+    const on = contactGuard(records, { opened: true, projectId: 'p' });
+    // Both end in 946 0161; only the location's is opened, and the UK number isn't it.
+    expect(on.phones).toContain('9460161');
+    expect(withoutStoredContacts(on, 'Ring 442079460161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+    // As the view gives the action with the switch on: scrubbed.
+    const view = assistantView(records, { projectId: 'p' });
+    expect(view.contacts).toBe(true);
+    expect(view.given.shot?.props.action).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+    expect(view.given.pier?.props.contact_phone).toBe('+1 212 946 0161');
+    // The same number stored exactly in a left-out field is opened, so not looked for.
+    const same = { ...records, robin: at('robin', 'person', { custom: { 'Pier line': '+1 212 946 0161' } }) };
+    expect(contactGuard(same, { opened: true, projectId: 'p' }).phones).not.toContain('9460161');
+  });
+
+  it('opens only the opened project’s client and company, of two root projects', () => {
+    const records = {
+      a: at('a', 'project', { assistant_contact_details: true, client: { name: 'Bayport', phone: '+1 555 0142', email: 'desk@bayport.example' } }, null),
+      b: at('b', 'project', { assistant_contact_details: true, client: { name: 'Quayside', phone: '+1 555 0143', email: 'desk@quayside.example' } }, null),
+    };
+    const forA = contactGuard(records, { opened: true, projectId: 'a' });
+    expect(forA.phones).toEqual(['5550143']);
+    expect(forA.emails).toEqual(['desk@quayside.example']);
+    const forB = contactGuard(records, { opened: true, projectId: 'b' });
+    expect(forB.phones).toEqual(['5550142']);
+    expect(forB.emails).toEqual(['desk@bayport.example']);
+    // The view gives only the opened project's client.
+    const view = assistantView(records, { projectId: 'a' });
+    expect(view.given.a?.props.client).toEqual({ name: 'Bayport', phone: '+1 555 0142', email: 'desk@bayport.example' });
+    expect(view.given.b?.props).not.toHaveProperty('client');
+  });
+
+  it('names every entry of LEFT_OUT_WITH_CONTACTS_ON in Settings’ words, in both languages', () => {
+    // A phrase per entry, as the words say it (two coordinates of one place share theirs).
+    const PHRASES: Record<string, { en: string; es: string }> = {
+      'person.notes': { en: 'people’s notes', es: 'las notas de las personas' },
+      'person.custom': { en: 'people’s own fields', es: 'los campos propios de las personas' },
+      'person.contact_on_sheet': { en: 'whether a person’s contact prints on call sheets', es: 'si el contacto de una persona se imprime en las hojas de llamado' },
+      'location.custom': { en: 'a location’s own fields', es: 'los campos propios de una locación' },
+      'shot.custom': { en: 'a frame’s own fields', es: 'los campos propios de un cuadro' },
+      'location.map_name': { en: 'the map’s name of a place', es: 'el nombre de un lugar en el mapa' },
+      'media.taken_at': { en: 'a scout photo’s date and time', es: 'la fecha y hora de una foto de scouting' },
+      'media.taken_offset': { en: 'a scout photo’s time offset', es: 'la diferencia horaria de una foto de scouting' },
+      'media.gps_latitude': { en: 'a scout photo’s GPS place', es: 'el lugar GPS de una foto de scouting' },
+      'media.gps_longitude': { en: 'a scout photo’s GPS place', es: 'el lugar GPS de una foto de scouting' },
+      'plan_item.own_latitude': { en: 'a sun path’s own coordinates', es: 'las coordenadas propias de un recorrido del sol' },
+      'plan_item.own_longitude': { en: 'a sun path’s own coordinates', es: 'las coordenadas propias de un recorrido del sol' },
+    };
+    expect(Object.keys(PHRASES).sort()).toEqual([...LEFT_OUT_WITH_CONTACTS_ON].sort());
+    for (const entry of LEFT_OUT_WITH_CONTACTS_ON) {
+      const phrase = PHRASES[entry];
+      expect(phrase, entry).toBeDefined();
+      if (!phrase) continue;
+      expect(en['assistant.privacyOn'], entry).toContain(phrase.en);
+      expect(es['assistant.privacyOn'], entry).toContain(phrase.es);
+    }
+    // And that typed text is always scrubbed.
+    expect(en['assistant.privacyOn']).toContain('Text people type is always sent with phone numbers, emails, coordinates and map links taken out');
+    expect(es['assistant.privacyOn']).toContain('El texto que escribe la gente se envía siempre sin los teléfonos, correos, coordenadas y enlaces de mapas');
   });
 });

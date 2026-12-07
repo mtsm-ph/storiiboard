@@ -15,8 +15,9 @@ import type { Records } from './project';
 // - Names the view gives (`name`, `label`, `company`, `cast`, `characters`, `plays`, `file_name`): stored phones and
 //   emails are still looked for; only addresses and coordinates are skipped (a place named as its address begins).
 // - Ids (`id`, `*_id`, `*_ids`): skipped only when the value is a canonical UUID.
-// - None of it inside a suggestion's `data`, its `target.label` or its `author.name`: they come from a change file,
-//   which anyone could have written.
+// - None of it inside a listed suggestion, but for its `id`, `status`, times and `number` (round 4 of the assistant props: its
+//   note, its author, its target, its kind and source, its data, its flags' words all come from or name what a change
+//   file wrote, which anyone could have written): all of it gets the full guard, whatever the contact switch.
 // Past the depth limit a value is replaced, never returned unchecked.
 
 /** Keys whose strings are slate or scene numbers. */
@@ -25,6 +26,12 @@ const NUMBERS = new Set(['number', 'scene']);
 const NAMES = new Set(['name', 'label', 'company', 'cast', 'characters', 'plays', 'file_name']);
 /** How deep an answer is read; anything deeper is replaced whole. */
 const DEPTH = 32;
+/**
+ * A listed suggestion's fields that the project itself writes, never a change file: every other field is untrusted.
+ * `number` is the app's own field: list_suggestions never writes a suggestion-level `number`, so one there is never a
+ * change file's (and a slate number keeps its NUMBERS skip).
+ */
+const SUGGESTION_OWN = new Set(['id', 'status', 'suggested_at', 'decided_at', 'trashed_at', 'number']);
 
 interface At {
   /** The key the value sits under (an array's items read as their array's key). */
@@ -37,8 +44,9 @@ interface At {
 
 /**
  * The guards an answer is checked with (round 3). `full` holds every stored contact value; `given` is the same with the
- * project's contact switch off, and with it on only the values the switch leaves out (contactGuard's `opened`). What a
- * change file wrote is always checked with `full`: a suggestion never touches contact details, switch or no switch.
+ * project's contact switch off, and with it on only the values the switch leaves out, less those an opened prop holds
+ * exactly (contactGuard's `opened`). What a change file wrote is always checked with `full`: a suggestion never touches
+ * contact details, switch or no switch.
  */
 interface Guards {
   full: ContactGuard;
@@ -65,7 +73,8 @@ function guarded(guard: Guards, value: unknown, at: At, depth: number): unknown 
   if (Array.isArray(value)) return value.map((inner) => guarded(guard, inner, at, depth + 1));
   return Object.fromEntries(
     Object.entries(value).map(([key, inner]) => {
-      const fromFile = at.inSuggestions && (key === 'data' || (at.key === 'target' && key === 'label') || (at.key === 'author' && key === 'name'));
+      // A suggestion's own field (the list's item): untrusted unless the project wrote it.
+      const fromFile = at.inSuggestions && at.key === 'suggestions' && !SUGGESTION_OWN.has(key);
       const next: At = { key, untrusted: at.untrusted || fromFile, inSuggestions: at.inSuggestions || key === 'suggestions' };
       return [key, guarded(guard, inner, next, depth + 1)];
     }),
@@ -90,12 +99,14 @@ export function guardText(records: Records, text: string): string {
 export function guardedAnswer(records: Records, answer: unknown, guardedWhole: readonly string[] = [], projectId?: string): unknown {
   // The project lets the assistant read its contact details (Kevin, Dec 6; decision 14): the values the switch gives
   // aren't forbidden in an answer then, but those it leaves out (a person's notes and own fields, a location's and a
-  // frame's own fields, a photo's and a sun path's place) still are, wherever they were typed again (round 3: the view
-  // doesn't scrub given text with the switch on, so this is what keeps them out). read_script checks its own text
-  // (guardText) with every stored value, as before.
+  // frame's own fields, a photo's and a sun path's place) still are, wherever they were typed again. Round 4: the view
+  // scrubs typed text in both states, and this backs it up; an opened value is let through only where it matches
+  // exactly, and only the opened project's client and company are opened. read_script checks its own text (guardText)
+  // with every stored value, as before.
+  const opened = projectId ?? rootProjectId(records);
   const full = contactGuard(records);
-  const on = contactDetailsAllowed(records, projectId ?? rootProjectId(records));
-  const guard: Guards = { full, given: on ? contactGuard(records, { opened: true }) : full };
+  const on = contactDetailsAllowed(records, opened);
+  const guard: Guards = { full, given: on ? contactGuard(records, { opened: true, projectId: opened }) : full };
   const root: At = { key: null, untrusted: false, inSuggestions: false };
   if (guardedWhole.length === 0 || typeof answer !== 'object' || answer === null || Array.isArray(answer)) return guarded(guard, answer, root, 0);
   return Object.fromEntries(

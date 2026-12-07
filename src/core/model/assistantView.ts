@@ -16,10 +16,11 @@ import { isRecordType, type JsonValue, type Props, type RecordType, type SbdReco
 //   14) gives the ones CONTACT_SWITCH_GIVES lists, and only those; absent, nothing here gives them.
 // - Free text that is given (notes, action, names) goes as typed, with anything that reads as an email address, a phone
 //   number, a pair of coordinates or a map link taken out where it can be recognised, since a person may have typed one
-//   there (`withoutContacts`). With the switch on, decision 14 lets phone numbers, emails and addresses through, so the
-//   given props' text isn't scrubbed either (a suggestion's data, typed by whoever sent the change file, still is).
-//   What stays left out with it on is then kept out of typed text by the server's last check alone, built from those
-//   props only (`contactGuard` with `opened`, round 3).
+//   there (`withoutContacts`). Round 4: in both states of the switch. The switch opens the contact props themselves
+//   (CONTACT_SWITCH_GIVES, given as stored); it never opens typed text, since a scrub that stood down let any retyped
+//   shape of a left-out value through (a number run together, an email spelt out, a map link, DMS coordinates). The
+//   server's last check backs the scrub up, built with the switch on from the props that stay left out
+//   (`contactGuard` with `opened`), less an opened value only where it matches exactly.
 // - Trashed records only when the caller asks (`includeTrashed`), as every MCP read (CLAUDE.md).
 // - A department's "no" (Kevin, Nov 21: each department says whether the assistant may read its files; what's marked
 //   no, the assistant can't touch, except for the director and people given permission): `DepartmentAccess`. The flag
@@ -798,23 +799,33 @@ function givenValue(rule: Given | undefined, value: JsonValue, scrub: boolean): 
 
 /**
  * The props of a record of this type that the assistant is given. A type this version doesn't know gives none. With
- * `contacts` (the project's switch on), the contact props the switch opens are given too, and free text goes as typed.
+ * `contacts` (the project's switch on), the contact props the switch opens are given too, as stored; every other free
+ * text is scrubbed in both states (round 4).
  */
 export function givenProps(type: string, props: Props, contacts = false): Props {
   const rule = givenRule(type, props, contacts);
   if (!rule) return {};
+  const opened = contacts && isRecordType(type) ? (CONTACT_SWITCH_GIVES[type] ?? {}) : {};
   const out: Props = {};
   for (const [key, value] of Object.entries(props)) {
     if (!Object.hasOwn(rule, key)) continue;
-    const given = givenValue(rule[key], value, !contacts);
+    const given = givenValue(rule[key], value, !Object.hasOwn(opened, key));
     if (given !== undefined) out[key] = given;
   }
   return out;
 }
 
-/** A value given as free text by a view: scrubbed of contacts unless the view gives them (`contacts`). */
-export function viewTextFor(contacts: boolean, value: JsonValue): JsonValue {
-  return contacts ? value : viewText(value);
+/**
+ * A tool's answer as free text (round 4): every string scrubbed of contacts, except under the keys named (`opened`),
+ * where a tool puts the values the project's contact switch opens, as stored. A tool names them only with the switch on.
+ */
+export function viewTextExcept(value: JsonValue, opened: ReadonlySet<string>): JsonValue {
+  if (typeof value === 'string') return withoutContacts(value);
+  if (Array.isArray(value)) return value.map((inner) => viewTextExcept(inner, opened));
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, opened.has(key) ? inner : viewTextExcept(inner, opened)]));
+  }
+  return value;
 }
 
 // ---- Suggestions -------------------------------------------------------------------------------------------------
@@ -891,7 +902,7 @@ export interface AssistantView {
   given: Records;
   /** The same records with every prop: only for the app's readers whose results a tool returns (see above). */
   scoped: Records;
-  /** Whether the project's contact switch is on: contact props given, and free text not scrubbed. */
+  /** Whether the project's contact switch is on: contact props given, as stored (free text is scrubbed either way). */
   contacts: boolean;
 }
 
@@ -905,7 +916,8 @@ export interface AssistantViewOptions {
 /** What the assistant may read of the project's records. */
 export function assistantView(records: Records, options: AssistantViewOptions = {}): AssistantView {
   const { includeTrashed = false, departments = NO_DEPARTMENT_FLAGS } = options;
-  const contacts = contactDetailsAllowed(records, options.projectId ?? rootProjectId(records));
+  const projectId = options.projectId ?? rootProjectId(records);
+  const contacts = contactDetailsAllowed(records, projectId);
   const hidden: HiddenFiles = { hidden: hiddenFor(departments), fileOf: departments.fileOf ?? departmentFileOf };
   const scoped: Record<string, SbdRecord> = {};
   const given: Record<string, SbdRecord> = {};
@@ -915,8 +927,10 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
     if (record.type === 'suggestion' && hiddenSuggestion(records, record, hidden)) continue;
     scoped[record.id] = record;
     // A suggestion is read without the switch, its data and its words: it came from a change file anyone could have
-    // written, and a suggestion never touches contact details (decision 4).
-    const props = givenProps(record.type, record.props, contacts && record.type !== 'suggestion');
+    // written, and a suggestion never touches contact details (decision 4). Round 4: of the project records, only the
+    // one opened has its client and company opened.
+    const opens = contacts && record.type !== 'suggestion' && (record.type !== 'project' || record.id === projectId);
+    const props = givenProps(record.type, record.props, opens);
     if (record.type === 'suggestion' && record.props.data !== undefined) props.data = suggestionData(suggestionType(records, record), record.props.data);
     // Who trashed it is a name the op log keeps, as an author is; given with the time.
     given[record.id] = { ...record, props };
@@ -982,40 +996,51 @@ function digitGroupsIn(text: string): string[][] {
 export interface ContactGuardOptions {
   /**
    * The project's contact switch is on (round 3). The guard is then built only from the props the switch leaves out
-   * (not in CONTACT_SWITCH_GIVES), and none of its values is one an opened prop also holds: what the assistant is given
-   * anyway is never taken out of text. Since the view's free-text scrub is off then, the emails and coordinates typed
-   * in that left-out text are collected too, not only its phone numbers.
+   * (not in CONTACT_SWITCH_GIVES), less each value an opened prop holds exactly (round 4: the same full digit string,
+   * the same number, the same email or address; never by a phone's last 7 digits or a coordinate's 4 places): what the
+   * assistant is given anyway isn't looked for. The emails and coordinates typed in that left-out text are collected
+   * too, not only its phone numbers, as a second line behind the free-text scrub.
    */
   readonly opened?: boolean;
+  /** The project the server opened (round 4): only its record's client and company are opened. The file's first root project's when not given. */
+  readonly projectId?: string | null;
+}
+
+/**
+ * A stored phone field's numbers, each as its full digit string of 7 or more digits: each digit run, and in a run of 14
+ * or more digits (two numbers or more, written with nothing between them but a slash or a space) each number too, its
+ * groups taken in order until 7 or more digits are gathered (round 4).
+ */
+function phoneNumbersIn(text: string): string[] {
+  const found: string[] = [];
+  for (const groups of digitGroupsIn(text)) {
+    const digits = groups.join('');
+    if (digits.length >= 7) found.push(digits);
+    if (digits.length < 14) continue;
+    let gathered = '';
+    for (const group of groups) {
+      gathered += group;
+      if (gathered.length < 7) continue;
+      found.push(gathered);
+      gathered = '';
+    }
+  }
+  return found;
 }
 
 export function contactGuard(records: Records, options: ContactGuardOptions = {}): ContactGuard {
   const opened = options.opened === true;
-  const phones = new Set<string>();
+  const projectId = options.projectId === undefined ? rootProjectId(records) : options.projectId;
+  // Every phone number found, as its full digit string: the guard keeps each one's last 7 digits.
+  const numbers = new Set<string>();
   const texts = new Set<string>();
   const emails = new Set<string>();
   const coordinates = new Set<number>();
   const tail = (digits: string) => {
-    if (digits.length >= 7) phones.add(digits.slice(-7));
+    if (digits.length >= 7) numbers.add(digits);
   };
-  // A stored phone field: each of its digit runs that is long enough, whatever its shape. A run of 14 or more digits
-  // holds two numbers or more, written with nothing between them but a slash or a space: each number's last 7 digits
-  // too, its groups taken in order until 7 or more digits are gathered (round 4).
   const phone = (value: JsonValue | undefined) => {
-    for (const text of stringsOf(value)) {
-      for (const groups of digitGroupsIn(text)) {
-        const digits = groups.join('');
-        tail(digits);
-        if (digits.length < 14) continue;
-        let gathered = '';
-        for (const group of groups) {
-          gathered += group;
-          if (gathered.length < 7) continue;
-          tail(gathered);
-          gathered = '';
-        }
-      }
-    }
+    for (const text of stringsOf(value)) for (const digits of phoneNumbersIn(text)) tail(digits);
   };
   const textOf = (value: JsonValue | undefined, email = false) => {
     if (typeof value !== 'string') return;
@@ -1028,7 +1053,7 @@ export function contactGuard(records: Records, options: ContactGuardOptions = {}
     if (typeof value === 'number' && Number.isFinite(value)) coordinates.add(value);
   };
   // Left-out text: the phone numbers typed in it, by the free-text rule; with the switch on, its emails and coordinates
-  // too (the scrub that would catch them in given text is off then).
+  // too, behind the scrub.
   const typed = (value: JsonValue | undefined) => {
     for (const text of stringsOf(value)) {
       for (const run of phonesIn(text)) tail(run);
@@ -1037,10 +1062,11 @@ export function contactGuard(records: Records, options: ContactGuardOptions = {}
       for (const n of coordinatesIn(text)) coordinate(n);
     }
   };
-  // A client's or a company's contact; with the switch on, only its keys the switch doesn't give.
-  const contactPart = (owner: JsonValue | undefined) => {
+  // A client's or a company's contact; with the switch on (and only the opened project's), only its keys the switch
+  // doesn't give.
+  const contactPart = (owner: JsonValue | undefined, open: boolean) => {
     if (typeof owner !== 'object' || owner === null || Array.isArray(owner)) return;
-    const shut = opened ? Object.fromEntries(Object.entries(owner).filter(([key]) => !(CONTACT_KEYS as readonly string[]).includes(key))) : owner;
+    const shut = open ? Object.fromEntries(Object.entries(owner).filter(([key]) => !(CONTACT_KEYS as readonly string[]).includes(key))) : owner;
     phone(shut.phone);
     textOf(shut.email, true);
     textOf(shut.address);
@@ -1049,7 +1075,9 @@ export function contactGuard(records: Records, options: ContactGuardOptions = {}
   for (const record of Object.values(records)) {
     if (!isRecordType(record.type)) continue;
     const rule = ASSISTANT_PROPS[record.type];
-    const opens = opened ? (CONTACT_SWITCH_GIVES[record.type] ?? {}) : {};
+    // Of the project records, only the one opened has its client and company opened (round 4).
+    const open = opened && (record.type !== 'project' || record.id === projectId);
+    const opens = open ? (CONTACT_SWITCH_GIVES[record.type] ?? {}) : {};
     for (const [key, why] of Object.entries(rule.leftOut)) {
       // Given with the switch on: the assistant reads it anyway.
       if (Object.hasOwn(opens, key)) continue;
@@ -1065,19 +1093,20 @@ export function contactGuard(records: Records, options: ContactGuardOptions = {}
     if (record.type === 'location') typed(record.props.notes);
     // The parts of a project's props that are contact: the client's and the company's.
     if (record.type === 'project') {
-      contactPart(record.props.client);
-      contactPart(record.props.company);
+      contactPart(record.props.client, open);
+      contactPart(record.props.company, open);
     }
   }
-  if (!opened) return { phones: [...phones], texts: [...texts], emails: [...emails], coordinates: [...coordinates] };
-  // Less every value an opened prop also holds (a person's note repeating the location's phone): given anyway.
-  const open = openedValues(records);
-  const openPlace = (n: number) => open.coordinates.has(Math.trunc(Math.abs(n) * 10000)) || open.coordinates.has(Math.round(Math.abs(n) * 10000));
+  const tails = (list: Iterable<string>) => [...new Set([...list].map((digits) => digits.slice(-7)))];
+  if (!opened) return { phones: tails(numbers), texts: [...texts], emails: [...emails], coordinates: [...coordinates] };
+  // Less every value an opened prop holds exactly (a person's note repeating the location's phone as stored): given
+  // anyway. Round 4: never by a phone's last 7 digits or a coordinate's 4 places, which let a different number through.
+  const given = openedValues(records, projectId);
   return {
-    phones: [...phones].filter((p) => !open.phones.has(p)),
-    texts: [...texts].filter((text) => !open.texts.has(text)),
-    emails: [...emails].filter((text) => !open.texts.has(text)),
-    coordinates: [...coordinates].filter((n) => !openPlace(n)),
+    phones: tails([...numbers].filter((digits) => !given.phones.has(digits))),
+    texts: [...texts].filter((text) => !given.texts.has(text)),
+    emails: [...emails].filter((text) => !given.texts.has(text)),
+    coordinates: [...coordinates].filter((n) => !given.coordinates.has(n)),
   };
 }
 
@@ -1093,16 +1122,17 @@ function coordinatesIn(text: string): number[] {
 }
 
 /**
- * Every contact value the switch gives (CONTACT_SWITCH_GIVES), from every record: phones by their last 7 digits (each
- * digit run of a field, and each phone the free-text rule finds in it), texts and the emails in them as `guardText`
- * writes them, coordinates in ten-thousandths, cut and rounded.
+ * Every contact value the switch gives (CONTACT_SWITCH_GIVES), exactly (round 4): phones as their full digit strings
+ * (each number of a field, and each phone the free-text rule finds in it), texts and the emails in them as `guardText`
+ * writes them, coordinates as stored. Of the project records, only the opened one's client and company (round 4).
  */
-function openedValues(records: Records): { phones: ReadonlySet<string>; texts: ReadonlySet<string>; coordinates: ReadonlySet<number> } {
+function openedValues(records: Records, projectId: string | null): { phones: ReadonlySet<string>; texts: ReadonlySet<string>; coordinates: ReadonlySet<number> } {
   const phones = new Set<string>();
   const texts = new Set<string>();
   const coordinates = new Set<number>();
   for (const record of Object.values(records)) {
     if (!isRecordType(record.type)) continue;
+    if (record.type === 'project' && record.id !== projectId) continue;
     const opens = CONTACT_SWITCH_GIVES[record.type];
     if (!opens) continue;
     for (const [key, rule] of Object.entries(opens)) {
@@ -1111,16 +1141,10 @@ function openedValues(records: Records): { phones: ReadonlySet<string>; texts: R
       const value = typeof rule === 'object' && typeof stored === 'object' && stored !== null && !Array.isArray(stored)
         ? Object.fromEntries(Object.entries(stored).filter(([inner]) => rule.keys.includes(inner)))
         : stored;
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        coordinates.add(Math.trunc(Math.abs(value) * 10000));
-        coordinates.add(Math.round(Math.abs(value) * 10000));
-      }
+      if (typeof value === 'number' && Number.isFinite(value)) coordinates.add(value);
       for (const text of stringsOf(value)) {
-        for (const groups of digitGroupsIn(text)) {
-          const digits = groups.join('');
-          if (digits.length >= 7) phones.add(digits.slice(-7));
-        }
-        for (const run of phonesIn(text)) if (run.length >= 7) phones.add(run.slice(-7));
+        for (const digits of phoneNumbersIn(text)) phones.add(digits);
+        for (const run of phonesIn(text)) if (run.length >= 7) phones.add(run);
         texts.add(guardText(text));
         for (const email of emailsIn(text)) texts.add(guardText(email));
       }

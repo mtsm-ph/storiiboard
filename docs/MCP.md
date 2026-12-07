@@ -290,9 +290,12 @@ parking, coordinates) are never sent to the assistant; the server reads them onl
 Sun times worked out from a location's place are sent. Text people type goes as typed, with phone numbers, emails,
 coordinates and map links taken out where they can be recognised." With the project's contact switch on (below), the
 line says so instead: "This project lets the assistant read its stored contact details (phone numbers, emails,
-addresses, parking, coordinates), so they are sent when it asks, and text people type goes as typed. Still never sent:
-people's notes and their own fields, a location's and a frame's own fields, the map's name of a place, a scout photo's
-place and time, and a sun path's own coordinates. Sun times worked out from a location's place are sent."
+addresses, parking, coordinates), so they are sent as stored when it asks. Text people type is always sent with phone
+numbers, emails, coordinates and map links taken out where they can be recognised. Still never sent: people's notes,
+people's own fields, whether a person's contact prints on call sheets, a location's own fields, a frame's own fields,
+the map's name of a place, a scout photo's date and time, a scout photo's time offset, a scout photo's GPS place, and a
+sun path's own coordinates. Sun times worked out from a location's place are sent." (A test holds a phrase for each
+entry of `LEFT_OUT_WITH_CONTACTS_ON`, in both languages.)
 
 One function decides what an assistant may read of each record type: `assistantView` in
 src/core/model/assistantView.ts. Every tool reads the project through it. Its table lists every prop of every record
@@ -384,22 +387,28 @@ decided before an assistant can read it.
   email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client's and the
   company's contact (the client's and the company's `name`, `company`, `address`, `phone`, `email` and `website`
   only, never the rest of what they hold). `list_people` adds each person's `phone` and `email`, `list_locations` each
-  location's `contact_details`, and `project_summary` the project's `contact_details` (`client`, `company`). Text
-  people type then goes as typed (the free-text rule above doesn't run on a tool's answer), and the last check below
-  looks only for the values the switch leaves out. The switch is read from the project record the server opened
-  (the file's first root project record), and only while it is live.
+  location's `contact_details`, and `project_summary` the project's `contact_details` (`client`, `company`). The switch
+  opens those fields, never typed text (round 4): text people type (notes, names, action, dialogue, descriptions, a
+  location's notes included) always goes through the free-text rule above, in both states, and only the opened
+  fields' own values go as stored. The last check below backs the rule up. The switch is read from the project record
+  the server opened (the file's first root project record), and only while it is live; only that record's client and
+  company are opened.
   Still left out with it on, since decision 14 names only phone numbers, emails and street addresses (one list in
-  code, `LEFT_OUT_WITH_CONTACTS_ON`): a person's notes, own fields and whether their contact prints; a location's and
-  a frame's own fields; the map's name of a place; a sun path's own coordinates; a scout photo's place and time (and
-  the sun worked out from them). Always
+  code, `LEFT_OUT_WITH_CONTACTS_ON`, each entry here): a person's notes (`person.notes`); a person's own fields
+  (`person.custom`); whether a person's contact prints on call sheets (`person.contact_on_sheet`); a location's own
+  fields (`location.custom`); a frame's own fields (`shot.custom`); the map's name of a place (`location.map_name`); a
+  scout photo's date and time (`media.taken_at`), its time offset (`media.taken_offset`) and its GPS place
+  (`media.gps_latitude`, `media.gps_longitude`), and the sun worked out from them; a sun path's own coordinates
+  (`plan_item.own_latitude`, `plan_item.own_longitude`). Always
   scrubbed, whatever the switch: a suggestion (its data and words came from a change file anyone could write), the
   check tool's words, a refusal, the kept script's text (`read_script` checks its own text as before), and what the
   propose tools write. `get_call_sheet` still returns no phone, email or address, and says where they are.
 
 As a last check, the server looks in every answer's typed text for the contact-shaped values the project holds (with
-the project's contact switch on, only those held in props the switch leaves out, less any value an opened prop also
-holds, and with the emails and coordinates typed in that left-out text too, since the free-text rule is off then; a
-suggestion's `data`, `target.label` and `author.name` are always checked for every stored value), and
+the project's contact switch on, only those held in props the switch leaves out, less any value an opened prop holds
+exactly (the same full digit string, number, email or address; never by a phone's last 7 digits or a coordinate's 4
+places), with the emails and coordinates typed in that left-out text too, behind the free-text rule; every field of a
+listed suggestion but its `id`, `status` and times is always checked for every stored value), and
 replaces each it finds with `[contact left out]`, as the rule above does; it never refuses an answer. It never reads a
 key or a number (a plan's positions are numbers). By the key a string sits under (mcp/src/guard.ts):
 
@@ -408,7 +417,9 @@ key or a number (a plan's positions are numbers). By the key a string sits under
   stored phones and emails; only addresses and coordinates are skipped there (a place may be named as its address
   begins);
 - ids (`id`, `*_id`, `*_ids`) are skipped only when the value is a canonical UUID;
-- nothing is skipped inside a suggestion's `data`, its `target.label` or its `author.name`: a change file wrote them;
+- nothing is skipped inside a listed suggestion but its `id`, `status` and times, and a suggestion-level `number`
+  (the app's own field; list_suggestions never writes one): its note, author, target, kind, source, data and flags'
+  words get the full guard, since a change file wrote them or they name what it wrote;
 - past its depth limit (32), a value is replaced whole, never returned unchecked.
 
 What it looks for, both sides normalised (NFKC, case-folded, whitespace collapsed, format characters dropped):

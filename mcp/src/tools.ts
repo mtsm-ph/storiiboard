@@ -5,7 +5,7 @@ import {
   suggestionType,
   NO_DEPARTMENT_FLAGS,
   viewText,
-  viewTextFor,
+  viewTextExcept,
   withoutContacts,
   type DepartmentAccess,
 } from '../../src/core/model/assistantView';
@@ -80,10 +80,11 @@ const json = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json
 /**
  * A tool's answer as it leaves: every string in it through the view's text rule (round 2), so a string a reader hands
  * back from the full records (a cast member's character names, a field name in a flag's words) is scrubbed as a given
- * prop is. Ids and dates come through as they are. With the project's contact switch on (Kevin, Dec 6), as the view
- * gives them: decision 14 lets phone numbers, emails and addresses through then.
+ * prop is. Ids and dates come through as they are. Round 4 of the assistant props: in both states of the project's
+ * contact switch. With it on (Kevin, Dec 6), only the keys a tool names (`opened`), where it puts the values the switch
+ * opens, go as the view gives them, as stored: the switch opens those fields, never typed text.
  */
-const out = (r: Read, answer: Obj): Obj => viewTextFor(r.contacts, answer) as Obj;
+const out = (r: Read, answer: Obj, opened: readonly string[] = []): Obj => viewTextExcept(answer, new Set(r.contacts ? opened : [])) as Obj;
 
 /** A short word a suggestion carries (its kind, target type, source): scrubbed and at most 64 characters. */
 const word = (value: string | null): string | null => (value === null ? null : withoutContacts(value).slice(0, 64));
@@ -235,7 +236,7 @@ export function projectSummary(context: ToolContext): Obj {
     },
     shoot_days: days.map(dayBrief),
     left_out: r.contacts ? LEFT_OUT_WORDS_CONTACTS_ON : LEFT_OUT_WORDS,
-  });
+  }, ['contact_details']);
 }
 
 /** A client's or a company's contact: its text fields that a contact has, each or null. */
@@ -250,7 +251,9 @@ export const LEFT_OUT_WORDS_CONTACTS_ON =
   "This project lets the assistant read its contact details: people's phone numbers and emails, locations' addresses, " +
   "contacts, parking and coordinates, the nearest hospital's address and phone, the client's and the company's contact. " +
   "Still left out: people's notes, their own fields and whether their contact prints, a location's and a frame's own " +
-  "fields, the map's name of a place, a scout photo's place and time, and a sun path's own coordinates. Trashed items " +
+  "fields, the map's name of a place, a scout photo's place and time, and a sun path's own coordinates. Text people " +
+  'type (notes, action, dialogue) is given as typed, with phone numbers, emails, coordinates and map links taken out ' +
+  'where they can be recognised, as with the switch off. Trashed items ' +
   'only when asked (include_trashed). No stored file (picture, PDF) is returned; the imported script only as text, ' +
   'through read_script, with contacts taken out.';
 
@@ -487,7 +490,7 @@ export function listPeople(context: ToolContext, args: { include_trashed?: boole
     left_out: r.contacts
       ? "Each person's notes, their own fields and whether their contact prints on call sheets."
       : "Each person's phone, email, notes, their own fields and whether their contact prints on call sheets.",
-  });
+  }, ['phone', 'email']);
 }
 
 // -- list_gear ---------------------------------------------------------------------------------------------------------
@@ -583,7 +586,7 @@ export function listLocations(context: ToolContext, args: { include_trashed?: bo
     left_out: r.contacts
       ? "Each location's own fields, the map's name of its place, and its photos' place and time."
       : "Each location's address, contact name, phone and email, parking, its own fields, its place on the map and coordinates, the hospital's address, phone and place, and its photos' place and time.",
-  });
+  }, ['contact_details']);
 }
 
 // -- get_plan ----------------------------------------------------------------------------------------------------------
