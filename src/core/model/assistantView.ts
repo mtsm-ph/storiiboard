@@ -506,9 +506,9 @@ const EMAILS = [
 // A coordinate: up to three digits, a point and four or more places, with a degree sign and a hemisphere if written.
 const DECIMAL = String.raw`([-+−]?)(\p{Nd}{1,3}\.\p{Nd}{4,})(?:\s?°)?(?:\s?[NSEWnsew](?!\p{L}))?`;
 // The second number is read ahead, not taken (round 4): a pair that isn't on Earth leaves its second number to start
-// the next pair ("190.1234, 40.8677 -73.9212"). Groups: the first's sign and number, then the rest, then the second's.
+// the next pair ("190.1234, 41.8826 -87.6226"). Groups: the first's sign and number, then the rest, then the second's.
 const COORDINATE_PAIR = new RegExp(String.raw`(?<![\p{L}\p{N}.])${DECIMAL}(?=((?:\s*[,;/]\s*|\s+)${DECIMAL}(?!\p{N})))`, 'gu');
-// 40°52'03.8"N, 40° 52′ 3″ N (NFKC writes ″ as ′′), 40°52'N.
+// 41°52'57.5"N, 41° 52′ 57″ N (NFKC writes ″ as ′′), 41°52'N.
 const DMS = /(?<!\p{N})\p{Nd}{1,3}\s?°\s?\p{Nd}{1,2}(?:\.\p{Nd}+)?\s?['′](?:\s?\p{Nd}{1,2}(?:\.\p{Nd}+)?\s?(?:["″]|′′|'')?)?(?:\s?[NSEWnsew](?![\p{L}]))?/gu;
 
 const UUID = String.raw`(?<![\p{L}\p{N}-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\p{L}\p{N}-])`;

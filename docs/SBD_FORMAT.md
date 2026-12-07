@@ -409,7 +409,7 @@ refuses a file that may hold them rather than open it and drop them. No approval
   - `taken_offset`: text, `+02:00` or `-05:30` (up to 14 hours either way), the camera's offset from UTC at that time,
     only when the file said (`OffsetTimeOriginal`, or `OffsetTime` beside `DateTime`). Read only beside a `taken_at`.
   - `gps_latitude`, `gps_longitude`: numbers, degrees (−90 to 90, −180 to 180, WGS 84), where it was taken, every
-    decimal the file gave kept (shown to 5: "40.86771, -73.92123"). Both or neither: one alone, or one out of range,
+    decimal the file gave kept (shown to 5: "41.88261, -87.62263"). Both or neither: one alone, or one out of range,
     reads as no place. 0, 0 (what a camera with no fix writes) is no place either: it is never written, and reads as
     none if a file holds it. A `taken_at` before 1970 reads as none too (a clock never set).
   - The EXIF is read on this computer (in the desktop app by Rust, src-tauri/src/exif.rs, from the bytes being
@@ -464,7 +464,7 @@ or issued call sheet reads any of them.
 - `plan_item` of `kind` `sun` (6.5.5, quick sun), each optional, typed or pasted in the sun path's settings, each set or
   taken off in one op:
   - `own_latitude`, `own_longitude`: numbers, degrees (−90 to 90, −180 to 180), the sun path's own place, every decimal
-    pasted kept (shown "40.8677, -73.9212"). Both or neither: one alone, or one out of range, reads as no own place.
+    pasted kept (shown "41.8826, -87.6226"). Both or neither: one alone, or one out of range, reads as no own place.
   - `own_date`: text, YYYY-MM-DD, its own date; anything else reads as none.
   - The reading (src/core/model/sunSources.ts, the one reader for the plan, the Selection tile, the compass and the
     exports, and what the MCP's `get_plan` will return): the place is the frames' location's when one has a place on the
@@ -480,7 +480,7 @@ or issued call sheet reads any of them.
   export as any record. Its fields are described below, under Settings presets (6.5.8).
 - Not a new prop: a location's place set by pasted coordinates (6.5.5, the Locations tile's Coordinates field) writes the
   props a moved pin writes (Location props: `latitude`, `longitude`, `map_moved`), plus `map_name` as the coordinates
-  ("40.8677, -73.9212") for a location with no place yet (a place on the map always has a name; one already placed keeps
+  ("41.8826, -87.6226") for a location with no place yet (a place on the map always has a name; one already placed keeps
   its own). The address stays as typed; nothing is looked up.
 
 Added to this version by later 6.5 milestones:

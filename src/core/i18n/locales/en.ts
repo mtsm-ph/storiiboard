@@ -3951,11 +3951,11 @@ export const en = {
   'days.plansPdf': 'Plans (PDF)',
   'days.plansPdfOf': 'Plans (PDF) for {day}',
   // Coordinates typed or pasted (6.5.5): a sun path's own place, a location's place on the map.
-  'coordinates.example': '40.8677, -73.9212',
-  'coordinates.help': 'Latitude, then longitude, as Google Maps copies them: 40.8677, -73.9212. N, S, E and W work too, and degrees, minutes and seconds (40°52′03.7″N 73°55′16.3″W). Decimals take a point, never a comma: the comma separates the two.',
-  'coordinates.refused.empty': 'Type or paste the coordinates first: 40.8677, -73.9212.',
-  'coordinates.refused.unreadable': 'These aren’t coordinates this field reads. Paste them as Google Maps copies them: 40.8677, -73.9212.',
-  'coordinates.refused.decimalComma': 'Write decimals with a point, not a comma: 40.8677, -73.9212. The comma separates latitude from longitude.',
+  'coordinates.example': '41.8826, -87.6226',
+  'coordinates.help': 'Latitude, then longitude, as Google Maps copies them: 41.8826, -87.6226. N, S, E and W work too, and degrees, minutes and seconds (41°52′57.4″N 87°37′21.4″W). Decimals take a point, never a comma: the comma separates the two.',
+  'coordinates.refused.empty': 'Type or paste the coordinates first: 41.8826, -87.6226.',
+  'coordinates.refused.unreadable': 'These aren’t coordinates this field reads. Paste them as Google Maps copies them: 41.8826, -87.6226.',
+  'coordinates.refused.decimalComma': 'Write decimals with a point, not a comma: 41.8826, -87.6226. The comma separates latitude from longitude.',
   'coordinates.refused.latitude': 'A latitude runs from −90 to 90.',
   'coordinates.refused.longitude': 'A longitude runs from −180 to 180.',
   // Quick sun (6.5.5): a sun path's own place and date.

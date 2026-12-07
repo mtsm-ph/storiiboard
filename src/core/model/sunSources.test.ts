@@ -34,7 +34,7 @@ const without = (records: Records, id: string, ...names: string[]): Records => {
 };
 
 const box = { x: 0, y: 0, width: 0.8, height: 0.8, rotation: 0 };
-/** Fort Tryon Park as Google Maps copies it, and New York City's own point (the US Naval Observatory's check). */
+/** New York City's own point (the US Naval Observatory's check). */
 const OWN = { own_latitude: 40.7128, own_longitude: -74.006, own_date: '2026-06-21' };
 
 /**
@@ -214,14 +214,14 @@ describe('what a sun path is drawn for (6.5.5)', () => {
     expect(ownSunOf({ own_latitude: 40.7128 })).toEqual({ place: null, date: null, ownTime: false });
     expect(ownSunOf({ own_latitude: 95, own_longitude: 10, own_date: '2026-02-30' })).toEqual({ place: null, date: null, ownTime: false });
     expect(ownSunOf({ own_latitude: '40', own_longitude: -74, own_date: 'June 21' }).place).toBeNull();
-    expect(ownPlaceText({ own_latitude: 40.867712, own_longitude: -73.921234 })).toBe('40.86771, -73.92123');
+    expect(ownPlaceText({ own_latitude: 41.882612, own_longitude: -87.622634 })).toBe('41.88261, -87.62263');
     expect(ownPlaceText({})).toBe('');
   });
 
   it('writes its own place and date in one op each, and takes them off', () => {
     const records = bare();
-    expect(ownPlaceChanges(records, 'sun', { latitude: 40.867712, longitude: -73.921234 })).toEqual([
-      { kind: 'update', id: 'sun', set: { own_latitude: 40.867712, own_longitude: -73.921234 } },
+    expect(ownPlaceChanges(records, 'sun', { latitude: 41.882612, longitude: -87.622634 })).toEqual([
+      { kind: 'update', id: 'sun', set: { own_latitude: 41.882612, own_longitude: -87.622634 } },
     ]);
     expect(ownPlaceChanges(records, 'sun', { latitude: 91, longitude: 0 })).toEqual([]);
     expect(ownPlaceChanges(records, 'sun', null)).toEqual([]);

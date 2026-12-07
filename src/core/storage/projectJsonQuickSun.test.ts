@@ -27,8 +27,8 @@ describe('quick sun and presets as JSON (6.5.5)', () => {
   it('carries a sun path’s own place and date, a pasted place and a settings preset out and back', async () => {
     const file = project.file;
     const root = project.projectId;
-    const sun = { kind: 'sun', icon: 'lighting/sun-path', x: 1, y: 1, width: 0.8, height: 0.8, rotation: 0, time: '07:15', own_latitude: 40.86771234, own_longitude: -73.92125678, own_date: '2026-06-21' };
-    const pasted = { name: 'Fort Tryon', status: 'tbd', latitude: 40.8677, longitude: -73.9212, map_name: '40.8677, -73.9212', map_moved: true };
+    const sun = { kind: 'sun', icon: 'lighting/sun-path', x: 1, y: 1, width: 0.8, height: 0.8, rotation: 0, time: '07:15', own_latitude: 41.88261234, own_longitude: -87.62265678, own_date: '2026-06-21' };
+    const pasted = { name: 'Millennium Park', status: 'tbd', latitude: 41.8826, longitude: -87.6226, map_name: '41.8826, -87.6226', map_moved: true };
     const preset = { name: 'Night exteriors', settings: { canvas_view: 'dark', grid: false, nested: { a: [1, 2.5, 'three'] } } };
     await apply(
       file,

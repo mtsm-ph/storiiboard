@@ -177,17 +177,17 @@ const ROUND_2_SCRUBBED = [
   'ROBIN at harbor.example',
   // Coordinates: a pair of decimals of 4 or more places (round 3; round 2's 3 places is in ROUND_2_KEPT now), or
   // degrees, minutes and seconds.
-  '40.867712, -73.921234',
-  '40.8677 -73.9212',
-  '40.8677° N, 73.9212° W',
-  `40°52'03.8"N`,
-  '40° 52′ 3″ N',
+  '41.882612, -87.622634',
+  '41.8826 -87.6226',
+  '41.8826° N, 87.6226° W',
+  `41°52'57.5"N`,
+  '41° 52′ 57″ N',
   // Map links.
-  'https://maps.google.com/?q=40.8,-73.9',
+  'https://maps.google.com/?q=41.8,-87.6',
   'https://goo.gl/maps/abc123',
   'https://maps.app.goo.gl/xyz',
-  'https://maps.apple.com/?ll=40.8,-73.9',
-  'https://www.openstreetmap.org/#map=17/40.8/-73.9',
+  'https://maps.apple.com/?ll=41.8,-87.6',
+  'https://www.openstreetmap.org/#map=17/41.8/-87.6',
   'https://osm.org/go/ZWp',
 ];
 
@@ -218,12 +218,12 @@ const ROUND_2_KEPT = [
   '1 3/8',
   '24-70',
   'SC 12A',
-  '40.8',
+  '41.8',
   '10000000-0000-4000-8000-000000000003',
   'Meet at the pier.',
   'Gate opens at 5. Night',
   // Round 3: a pair of 3 places each is a pair of numbers, not a place (frame rates, ratios).
-  '40.867;-73.921',
+  '41.882;-87.622',
 ];
 
 /** Round 3's cases (items 4 to 7 of its brief, and the review's innocent film text). */
@@ -246,12 +246,12 @@ const ROUND_3_SCRUBBED = [
   '-33.8688, 151.2093',
   '89.9999 179.9999',
   // Map links, each with what follows it.
-  'https://www.google.com/maps/place/Pier+9/@40.8677,-73.9212,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d40.8677!4d-73.9212',
+  'https://www.google.com/maps/place/Pier+9/@41.8826,-87.6226,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d41.8826!4d-87.6226',
   'google.es/maps?q=Madrid',
   'https://www.google.co.uk/maps/@51.5,-0.12,15z',
   'https://share.google/AbC123',
-  'https://waze.com/ul?ll=40.8,-73.9',
-  'https://www.bing.com/maps?cp=40.8~-73.9',
+  'https://waze.com/ul?ll=41.8,-87.6',
+  'https://www.bing.com/maps?cp=41.8~-87.6',
   '///filled.count.soap',
   'https://w3w.co/filled.count.soap',
   '849VCWC8+R9',
@@ -302,8 +302,8 @@ const ROUND_4_SCRUBBED = [
   // Coordinates, longitude first.
   '-118.2437, 34.0522',
   // Map links to the next whitespace: an apostrophe and brackets in a place's name; Apple's short links.
-  "https://www.google.com/maps/place/St+Mary's+Church/@40.8677,-73.9212,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d40.8677!4d-73.9212",
-  'https://www.google.com/maps/place/Pier+9+(North)/@40.8677,-73.9212,17z',
+  "https://www.google.com/maps/place/St+Mary's+Church/@41.8826,-87.6226,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d41.8826!4d-87.6226",
+  'https://www.google.com/maps/place/Pier+9+(North)/@41.8826,-87.6226,17z',
   'https://maps.apple/p/AbC123xyz',
   // Emails with a spelled-out dot ending in a common top-level domain.
   'robin at example dot co dot uk',
@@ -337,8 +337,8 @@ const ROUND_4_AROUND: readonly (readonly [string, string])[] = [
   ["robin@example.com's", `${TAKEN_OUT}'s`],
   ['"robin @ example . com"', `"${TAKEN_OUT}"`],
   ['(see https://maps.google.com/?q=Pier+9+(North))', `(see ${TAKEN_OUT})`],
-  ['190.12345, 40.8677 -73.9212', `190.12345, ${TAKEN_OUT}`],
-  ['95.1234, 99.1234 40.8677', `95.1234, ${TAKEN_OUT}`],
+  ['190.12345, 41.8826 -87.6226', `190.12345, ${TAKEN_OUT}`],
+  ['95.1234, 99.1234 41.8826', `95.1234, ${TAKEN_OUT}`],
 ];
 
 describe('the assistant view', () => {
@@ -508,7 +508,7 @@ describe('the assistant view', () => {
     // A letter right before or after the digits doesn't stop a phone; the letters stay.
     expect(withoutContacts('Robin555-0123 and 555-0123ext')).toBe(`Robin${TAKEN_OUT} and ${TAKEN_OUT}ext`);
     // A map link's whole tail goes with it, and the sentence after it stays.
-    expect(withoutContacts('Pin: https://www.google.com/maps/@40.8,-73.9,17z!3d40.86!4d-73.92 then left')).toBe(`Pin: ${TAKEN_OUT} then left`);
+    expect(withoutContacts('Pin: https://www.google.com/maps/@41.8,-87.6,17z!3d41.88!4d-87.62 then left')).toBe(`Pin: ${TAKEN_OUT} then left`);
     // An email's sentence keeps its full stop, the spaced form too.
     expect(withoutContacts('Write to robin.vale @ example . com.')).toBe(`Write to ${TAKEN_OUT}.`);
   });
@@ -557,7 +557,7 @@ describe('the assistant view', () => {
     const location = record('location', {
       name: 'Pier 9',
       address: '1200 Ocean Avenue, Bayport',
-      latitude: 40.867712,
+      latitude: 41.882612,
       parking: 'Lot C behind the shed',
       contact_name: 'Dana Pierce',
       contact_phone: '555-0107 / 555-0199 x45',
@@ -573,8 +573,8 @@ describe('the assistant view', () => {
     expect([...guard.phones].sort()).toEqual(['5123456', '2345678', '5550107', '5550123', '5550142', '5550161', '5550199'].sort());
     // Whole addresses and emails only: no first comma part, no photo's time.
     expect([...guard.texts].sort()).toEqual(['1200 ocean avenue, bayport', '88 wharf street, bayport', 'robin.vale@example.com']);
-    expect(guard.coordinates).toEqual([40.867712]);
-    for (const text of ['555 0123', '555–0123', '555‑0123', '(555) 0123', '+１ ５５５ ０１２３', '5 5 5 0 1 6 1', 'ROBIN.VALE@EXAMPLE.COM', '1200  ocean avenue, BAYPORT', '40.8677', '40.86771', '-40.8677'])
+    expect(guard.coordinates).toEqual([41.882612]);
+    for (const text of ['555 0123', '555–0123', '555‑0123', '(555) 0123', '+１ ５５５ ０１２３', '5 5 5 0 1 6 1', 'ROBIN.VALE@EXAMPLE.COM', '1200  ocean avenue, BAYPORT', '41.8826', '41.88261', '-41.8826'])
       expect(withoutStoredContacts(guard, `call ${text} now`), text).toBe(`call ${TAKEN_OUT} now`);
     for (const text of [
       'Dana Pierce',
@@ -585,7 +585,7 @@ describe('the assistant view', () => {
       'Bayport',
       // An address's first part, a coordinate to 3 places, a photo's time, a short run.
       '1200 Ocean Avenue',
-      '40.868',
+      '41.883',
       '2026-10-02T07:41:09',
       '555 012',
       // Ids and ISO dates whose digits hold a stored phone's.

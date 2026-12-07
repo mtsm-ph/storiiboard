@@ -3946,11 +3946,11 @@ export const es: Messages = {
   'days.plansPdf': 'Plantas (PDF)',
   'days.plansPdfOf': 'Plantas (PDF) de {day}',
   // Coordenadas escritas o pegadas (6.5.5).
-  'coordinates.example': '40.8677, -73.9212',
-  'coordinates.help': 'Latitud y luego longitud, como las copia Google Maps: 40.8677, -73.9212. También sirven N, S, E y O (W), y grados, minutos y segundos (40°52′03.7″N 73°55′16.3″W). Los decimales llevan punto, nunca coma: la coma separa las dos.',
-  'coordinates.refused.empty': 'Primero escribe o pega las coordenadas: 40.8677, -73.9212.',
-  'coordinates.refused.unreadable': 'Este campo no lee esto como coordenadas. Pégalas como las copia Google Maps: 40.8677, -73.9212.',
-  'coordinates.refused.decimalComma': 'Escribe los decimales con punto, no con coma: 40.8677, -73.9212. La coma separa la latitud de la longitud.',
+  'coordinates.example': '41.8826, -87.6226',
+  'coordinates.help': 'Latitud y luego longitud, como las copia Google Maps: 41.8826, -87.6226. También sirven N, S, E y O (W), y grados, minutos y segundos (41°52′57.4″N 87°37′21.4″W). Los decimales llevan punto, nunca coma: la coma separa las dos.',
+  'coordinates.refused.empty': 'Primero escribe o pega las coordenadas: 41.8826, -87.6226.',
+  'coordinates.refused.unreadable': 'Este campo no lee esto como coordenadas. Pégalas como las copia Google Maps: 41.8826, -87.6226.',
+  'coordinates.refused.decimalComma': 'Escribe los decimales con punto, no con coma: 41.8826, -87.6226. La coma separa la latitud de la longitud.',
   'coordinates.refused.latitude': 'Una latitud va de −90 a 90.',
   'coordinates.refused.longitude': 'Una longitud va de −180 a 180.',
   // Sol rápido (6.5.5).

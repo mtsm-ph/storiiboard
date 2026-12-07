@@ -7,7 +7,7 @@ import { COORDINATES_REFUSED } from './coordinatesWords';
 import { putPastedCoordinates } from './pasteCoordinates';
 
 // A location's place by pasted coordinates (6.5.5, Kevin Nov 16), beside Search address: what Google Maps copies
-// ("40.8677, -73.9212") puts the pin there in one edit, as a moved pin is put (map_moved), its zone then found offline.
+// ("41.8826, -87.6226") puts the pin there in one edit, as a moved pin is put (map_moved), its zone then found offline.
 // Nothing is looked up: this field never asks Nominatim, nor anything else. The address stays as typed.
 
 export function CoordinatesPaste({ locationId }: { locationId: string }) {
