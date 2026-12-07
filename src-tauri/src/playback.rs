@@ -2570,6 +2570,12 @@ pub async fn playback_move_back<R: Runtime>(app: AppHandle<R>) -> Result<usize, 
 pub(crate) mod tests {
     use super::*;
 
+    /// How long a test waits on the wall for a copy or a clip it can't otherwise end (a broken Cancel, a check on a
+    /// held clock) before it fails instead of hanging. The copies in tests take one turn at a time on a Mac (see
+    /// `encode`), and a copy wedged in its encoder holds that turn for the real `STALL` (GitHub's Mac, dec07-b), so the
+    /// guard outlasts two of those plus a minute for the test's own work: never a bare minute.
+    pub(crate) const GUARD: Duration = Duration::from_secs(STALL.as_secs() * 2 + 60);
+
     /// Deletes a test's folder when it goes out of scope, however the test ends.
     struct Gone(PathBuf);
 
@@ -4052,10 +4058,10 @@ ssize_t read(int fd, void *buf, size_t count) {
         cache.open_check = Arc::new(move |_, _| Ok(reader()));
     }
 
-    /// `reads_on` of `file` by `cache` on a thread of its own, stopped by `stop`, its answer taken within a minute. The
+    /// `reads_on` of `file` by `cache` on a thread of its own, stopped by `stop`, its answer taken within `GUARD`. The
     /// tests' clocks are held, so nothing would move a broken check on: one that never ends sets the stop (so its
     /// thread can end) and fails the test with `what`, rather than spinning until CI's own limit.
-    fn reads_on_within_a_minute(
+    fn reads_on_within_the_guard(
         cache: PlaybackCache,
         file: &Path,
         stop: Arc<AtomicBool>,
@@ -4067,18 +4073,16 @@ ssize_t read(int fd, void *buf, size_t count) {
         std::thread::spawn(move || {
             let _ = sent.send(cache.reads_on(&file, 0.0, 0, || stopping.load(Ordering::SeqCst)));
         });
-        outcome
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap_or_else(|_| {
-                stop.store(true, Ordering::SeqCst);
-                panic!("{what}");
-            })
+        outcome.recv_timeout(GUARD).unwrap_or_else(|_| {
+            stop.store(true, Ordering::SeqCst);
+            panic!("{what}");
+        })
     }
 
     /// The check of `file` by `cache` with a read that never returns, on a held clock moved on once the read has begun
     /// (never before: the check's time counts from before its read starts): first to a millisecond short of the quiet
     /// time, when it must not have answered yet, then past it, when it must answer at once. What it came to, and how
-    /// long that took on the clock. A check that never ends fails the test after a minute.
+    /// long that took on the clock. A check that never ends fails the test after `GUARD`.
     fn stuck_check(mut cache: PlaybackCache, file: &Path) -> (Reading, Duration) {
         let quiet = cache.check_quiet;
         let clock = Clock::held();
@@ -4099,10 +4103,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         });
         let waited = Instant::now();
         while !opened.load(Ordering::SeqCst) {
-            assert!(
-                waited.elapsed() < Duration::from_secs(60),
-                "the read never began"
-            );
+            assert!(waited.elapsed() < GUARD, "the read never began");
             std::thread::sleep(Duration::from_millis(10));
         }
         // A millisecond short of the quiet time: a check that gave up early (or at once) answers here.
@@ -4179,7 +4180,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         // A missing file is a hang, at once.
         let started = Instant::now();
         assert_eq!(
-            reads_on_within_a_minute(
+            reads_on_within_the_guard(
                 cache,
                 &dir.join("gone.mov"),
                 Arc::new(AtomicBool::new(false)),
@@ -4232,7 +4233,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         cache.check_budget = Duration::from_secs(30);
         let started = Instant::now();
         assert_eq!(
-            reads_on_within_a_minute(
+            reads_on_within_the_guard(
                 cache,
                 &file,
                 Arc::new(AtomicBool::new(false)),
@@ -4261,7 +4262,7 @@ ssize_t read(int fd, void *buf, size_t count) {
             })
         };
         let (started, on_clock) = (Instant::now(), clock.now());
-        let reading = reads_on_within_a_minute(
+        let reading = reads_on_within_the_guard(
             cache,
             &dir.join("A001_C011.mov"),
             Arc::clone(&cancelled),
@@ -4274,7 +4275,7 @@ ssize_t read(int fd, void *buf, size_t count) {
             Duration::ZERO,
             "ended by the Cancel, on the check's clock"
         );
-        // And at once on the wall too, checked once it has ended (the minute's wait above is what stops a hang).
+        // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "well inside the quiet time"
@@ -4392,17 +4393,14 @@ ssize_t read(int fd, void *buf, size_t count) {
             let cancelling = scope.spawn(|| {
                 let waited = Instant::now();
                 while !opened.load(Ordering::SeqCst) {
-                    assert!(
-                        waited.elapsed() < Duration::from_secs(60),
-                        "the check never started"
-                    );
+                    assert!(waited.elapsed() < GUARD, "the check never started");
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 let at = Instant::now();
                 assert!(cache.cancel(&name));
                 at
             });
-            // The copy on a thread of its own, its answer taken within a minute: the clock is held, so nothing else
+            // The copy on a thread of its own, its answer taken within `GUARD`: the clock is held, so nothing else
             // would end a copy the Cancel didn't.
             let (sent, outcome) = mpsc::channel();
             {
@@ -4411,14 +4409,10 @@ ssize_t read(int fd, void *buf, size_t count) {
                     let _ = sent.send(cache.make(&clip, |_| {}));
                 });
             }
-            let made = outcome
-                .recv_timeout(Duration::from_secs(60))
-                .unwrap_or_else(|_| {
-                    let _ = cache.cancel(&name);
-                    panic!(
-                        "a cancel while the check waited on a stuck read never cancelled the copy"
-                    );
-                });
+            let made = outcome.recv_timeout(GUARD).unwrap_or_else(|_| {
+                let _ = cache.cancel(&name);
+                panic!("a cancel while the check waited on a stuck read never cancelled the copy");
+            });
             let ended = Instant::now();
             let cancelled_at = cancelling.join().unwrap();
             assert_eq!(made.unwrap_err(), CANCELLED);
@@ -4428,7 +4422,7 @@ ssize_t read(int fd, void *buf, size_t count) {
                 Duration::ZERO,
                 "ended by the Cancel, on the check's clock"
             );
-            // And at once on the wall too, checked once it has ended (the minute's wait above is what stops a hang).
+            // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the quiet time"

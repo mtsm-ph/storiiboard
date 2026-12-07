@@ -3532,10 +3532,10 @@ mod tests {
         )
     }
 
-    /// `watched_clip` with two encoders on a thread of its own, its answer (and `watch`, handed back) taken within a
-    /// minute. The tests' check clocks are held, so nothing would move a broken check on: a clip that never ends sets
+    /// `watched_clip` with two encoders on a thread of its own, its answer (and `watch`, handed back) taken within
+    /// `GUARD` (playback.rs's tests). The tests' check clocks are held, so nothing would move a broken check on: a clip that never ends sets
     /// its stop (so its thread can end) and fails the test with `what`, rather than spinning until CI's own limit.
-    fn watched_clip_within_a_minute(
+    fn watched_clip_within_the_guard(
         take: &Path,
         dest: &Path,
         watch: ClipWatch,
@@ -3549,7 +3549,7 @@ mod tests {
             let _ = sent.send((saved, watch));
         });
         outcome
-            .recv_timeout(Duration::from_secs(60))
+            .recv_timeout(crate::playback::tests::GUARD)
             .unwrap_or_else(|_| {
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 panic!("{what}");
@@ -3694,7 +3694,7 @@ mod tests {
                 let waited = Instant::now();
                 while !opened.load(Ordering::SeqCst) {
                     assert!(
-                        waited.elapsed() < Duration::from_secs(60),
+                        waited.elapsed() < crate::playback::tests::GUARD,
                         "the check never started"
                     );
                     std::thread::sleep(Duration::from_millis(10));
@@ -3703,7 +3703,7 @@ mod tests {
                 STOP.store(true, Ordering::SeqCst);
                 at
             });
-            let (saved, watch) = watched_clip_within_a_minute(
+            let (saved, watch) = watched_clip_within_the_guard(
                 &take,
                 &dest,
                 watch,
@@ -3718,7 +3718,7 @@ mod tests {
                 Duration::ZERO,
                 "ended by the Cancel, on the check's clock"
             );
-            // And at once on the wall too, checked once it has ended (the minute's wait above is what stops a hang).
+            // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the check's quiet time"
@@ -3770,7 +3770,7 @@ mod tests {
                 let waited = Instant::now();
                 while !asked.load(Ordering::SeqCst) {
                     assert!(
-                        waited.elapsed() < Duration::from_secs(60),
+                        waited.elapsed() < crate::playback::tests::GUARD,
                         "the folder was never asked"
                     );
                     std::thread::sleep(Duration::from_millis(10));
@@ -3821,7 +3821,7 @@ mod tests {
                 let waited = Instant::now();
                 while !asked.load(Ordering::SeqCst) {
                     assert!(
-                        waited.elapsed() < Duration::from_secs(60),
+                        waited.elapsed() < crate::playback::tests::GUARD,
                         "the folder was never asked"
                     );
                     std::thread::sleep(Duration::from_millis(10));
@@ -3830,7 +3830,7 @@ mod tests {
                 STOP.store(true, Ordering::SeqCst);
                 at
             });
-            let (saved, watch) = watched_clip_within_a_minute(
+            let (saved, watch) = watched_clip_within_the_guard(
                 &take,
                 &dest,
                 watch,
@@ -3845,7 +3845,7 @@ mod tests {
                 Duration::ZERO,
                 "ended by the Cancel, on the folder's clock"
             );
-            // And at once on the wall too, checked once it has ended (the minute's wait above is what stops a hang).
+            // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the folder's quiet time"
@@ -3893,10 +3893,10 @@ mod tests {
                     return clip_partial(dest);
                 }
                 asked.store(true, Ordering::SeqCst);
-                // At most a minute, so a test that failed first never leaves this waiting for good.
+                // At most `GUARD`, so a test that failed first never leaves this waiting for good.
                 let waited = Instant::now();
                 while !given_up.load(Ordering::SeqCst) {
-                    if waited.elapsed() > Duration::from_secs(60) {
+                    if waited.elapsed() > crate::playback::tests::GUARD {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
@@ -3912,7 +3912,7 @@ mod tests {
                 let waited = Instant::now();
                 while !asked.load(Ordering::SeqCst) {
                     assert!(
-                        waited.elapsed() < Duration::from_secs(60),
+                        waited.elapsed() < crate::playback::tests::GUARD,
                         "the next file was never asked for"
                     );
                     std::thread::sleep(Duration::from_millis(10));
