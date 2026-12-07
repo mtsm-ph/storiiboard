@@ -459,13 +459,11 @@ const MAP_HOST = [
 // it can hold an apostrophe or brackets, "St+Mary's+Church", "Pier+9+(North)"; and a Google link's `!3d…!4d…`).
 const MAP_LINK = new RegExp(String.raw`${LINK_START}${LINK_CHAR}*?(?:${MAP_HOST})\S*`, 'giu');
 /** A map link without one closing bracket it didn't open: the sentence's, "(see https://maps…)". */
-const mapLinkOut =
-  (put: string) =>
-  (match: string): string | null => {
-    const opened = match.split('(').length;
-    const closed = match.split(')').length;
-    return match.endsWith(')') && closed > opened ? `${put})` : null;
-  };
+const mapLinkOut = (match: string): string | null => {
+  const opened = match.split('(').length;
+  const closed = match.split(')').length;
+  return match.endsWith(')') && closed > opened ? `${TAKEN_OUT})` : null;
+};
 // what3words: ///filled.count.soap.
 const WHAT3WORDS = new RegExp(String.raw`${LINK_START}\/\/\/\p{L}+\.\p{L}+\.\p{L}+`, 'gu');
 // A plus code (849VCWC8+R9, CWC8+R9): capitals only, as Google writes them (round 4: "85mm+2x" is a lens), and only
@@ -603,11 +601,8 @@ export function phonesIn(text: string): string[] {
 class Scrub {
   replaced = 0;
   text: string;
-  /** What goes where a match was taken out: `TAKEN_OUT` for the assistant, nothing for the image prompt (round 3). */
-  put: string;
-  constructor(text: string, put: string) {
+  constructor(text: string) {
     this.text = text;
-    this.put = put;
   }
   /** Each match replaced unless `keep` gives it back; `keep` may give other words instead. No pattern here has named groups. */
   replace(pattern: RegExp, keep: (match: string, groups: (string | undefined)[], before: () => string) => string | null = () => null): this {
@@ -620,7 +615,7 @@ class Scrub {
       const kept = keep(match, groups, before);
       if (kept === match) return match;
       this.replaced += 1;
-      return kept ?? this.put;
+      return kept ?? TAKEN_OUT;
     });
     return this;
   }
@@ -635,7 +630,7 @@ class Scrub {
     pattern.lastIndex = 0;
     for (let match = pattern.exec(this.text); match !== null; match = pattern.exec(this.text)) {
       if (!take(match.slice(1))) continue;
-      out += this.text.slice(at, match.index) + this.put;
+      out += this.text.slice(at, match.index) + TAKEN_OUT;
       at = match.index + match[0].length + (match[tail] ?? '').length;
       pattern.lastIndex = at;
       this.replaced += 1;
@@ -660,31 +655,8 @@ function normalNumber(text: string): number {
 
 /** Free text with anything that reads as an email address, a phone number, coordinates or a map link taken out. */
 export function withoutContacts(text: string): string {
-  const scrub = scrubContacts(text, TAKEN_OUT);
-  // Nothing taken out: the text exactly as stored (round 3), its format characters and all.
-  return scrub.replaced === 0 ? text : scrub.text;
-}
-
-/**
- * Free text with the same contacts taken out by the same rule, but dropped, with no words in their place: for text
- * that leaves the app for another tool (the image prompt, 7.9 round 3), where "[contact left out]" would be read as
- * part of the picture. The spaces and punctuation round a removed part are tidied (no double space, no space before a
- * full stop, comma or closing bracket); text in which nothing is taken out comes back exactly as stored.
- */
-export function withoutContactsDropped(text: string): string {
-  const scrub = scrubContacts(text, '');
-  if (scrub.replaced === 0) return text;
-  return scrub.text
-    .replace(/\p{Zs}{2,}/gu, ' ')
-    .replace(/\p{Zs}+(?=[.,;:!?)\]}])/gu, '')
-    .replace(/([([{])\p{Zs}+/gu, '$1')
-    .trim();
-}
-
-/** The free-text rule itself, with what goes where a match was taken out. */
-function scrubContacts(text: string, put: string): Scrub {
-  const scrub = new Scrub(normalText(text), put)
-    .replace(MAP_LINK, mapLinkOut(put))
+  const scrub = new Scrub(normalText(text))
+    .replace(MAP_LINK, mapLinkOut)
     .replace(WHAT3WORDS)
     .replace(PLUS_CODE, (match) => (/[A-Z]/u.test(match) ? null : match));
   for (const email of EMAILS) scrub.replace(email);
@@ -697,9 +669,38 @@ function scrubContacts(text: string, put: string): Scrub {
       // A closing bracket with no opening one is the sentence's, not the number's: "(call +1 555 0166)".
       const own = match.endsWith(')') && !match.includes('(') ? match.slice(0, -1) : match;
       if (!isPhone(own) || ISO_BEFORE.test(before())) return match;
-      return put + match.slice(own.length);
+      return TAKEN_OUT + match.slice(own.length);
     });
-  return scrub;
+  // Nothing taken out: the text exactly as stored (round 3), its format characters and all.
+  return scrub.replaced === 0 ? text : scrub.text;
+}
+
+/**
+ * Free text with the same contacts taken out by the same rule, but dropped, with no words in their place: for text
+ * that leaves the app for another tool (the image prompt, 7.9 round 3), where "[contact left out]" would be read as
+ * part of the picture. The spaces and punctuation round a removed part are tidied (no double space, no space before a
+ * full stop, comma or closing bracket); text in which nothing is taken out comes back exactly as stored.
+ *
+ * Round 5: the scrub runs exactly as the assistant's, placeholders and all, and only then are they dropped. Dropping
+ * while scrubbing joined the numbers either side of a removed part before the later patterns ran, so a phone or half a
+ * coordinate pair read as one run with them and escaped, and ordinary numbers were lost.
+ */
+export function withoutContactsDropped(text: string): string {
+  const scrubbed = withoutContacts(text);
+  // Nothing taken out: what comes back is the text itself (a placeholder always changes it).
+  if (scrubbed === text) return text;
+  return dropTakenOut(scrubbed);
+}
+
+/** A scrubbed text with each `TAKEN_OUT` removed and the spaces and punctuation round it tidied. */
+function dropTakenOut(scrubbed: string): string {
+  return scrubbed
+    .split(TAKEN_OUT)
+    .join('')
+    .replace(/\p{Zs}{2,}/gu, ' ')
+    .replace(/\p{Zs}+(?=[.,;:!?)\]}])/gu, '')
+    .replace(/([([{])\p{Zs}+/gu, '$1')
+    .trim();
 }
 
 /** A value given as free text: every string in it, however deep, without contacts. Keys are kept as they are. */

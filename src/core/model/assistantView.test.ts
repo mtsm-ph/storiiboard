@@ -460,6 +460,44 @@ describe('the assistant view', () => {
     expect(withoutContactsDropped('  dolly  left ')).toBe('  dolly  left ');
   });
 
+  // What the prompt's scrub must give: the assistant's own scrub, its placeholders then removed and tidied. Written out
+  // here rather than taken from the module, so the two are compared, not the one with itself.
+  const droppedByHand = (text: string): string => {
+    const scrubbed = withoutContacts(text);
+    if (scrubbed === text) return text;
+    return scrubbed
+      .split(TAKEN_OUT)
+      .join('')
+      .replace(/\p{Zs}{2,}/gu, ' ')
+      .replace(/\p{Zs}+(?=[.,;:!?)\]}])/gu, '')
+      .replace(/([([{])\p{Zs}+/gu, '$1')
+      .trim();
+  };
+
+  it('drops exactly what the assistant’s scrub takes out, never joining the numbers either side (7.9 round 5)', () => {
+    const cases: [text: string, expected: string, gone: string[]][] = [
+      ['Mara texts 555 0123 4567 robin@example.com 3 times.', 'Mara texts 3 times.', ['555', '0123', '4567']],
+      ['Wrap 1830 robin@example.com 5551234567', 'Wrap 1830', ['5551234567']],
+      ['Mark 1.2345 robin@example.com 40.7128, -74.0060', 'Mark 1.2345', ['40.7128', '7128', '74.0060', '0060']],
+      ['Room 214 robin@example.com 5678 left', 'Room 214 5678 left', []],
+    ];
+    for (const [text, expected, gone] of cases) {
+      const dropped = withoutContactsDropped(text);
+      expect(dropped, text).toBe(droppedByHand(text));
+      expect(dropped, text).toBe(expected);
+      expect(dropped, text).not.toContain('robin');
+      for (const digits of gone) expect(dropped, text).not.toContain(digits);
+    }
+  });
+
+  it('gives, for every value in the scrubbed and kept lists, the assistant’s scrub with its placeholders dropped (7.9 round 5)', () => {
+    const lists = [...ROUND_2_SCRUBBED, ...ROUND_3_SCRUBBED, ...ROUND_4_SCRUBBED, ...ROUND_2_KEPT, ...ROUND_3_KEPT, ...ROUND_4_KEPT];
+    for (const value of lists) {
+      expect(withoutContactsDropped(value), value).toBe(droppedByHand(value));
+      expect(withoutContactsDropped(`see ${value} please`), value).toBe(droppedByHand(`see ${value} please`));
+    }
+  });
+
   it('leaves the Trash out unless asked, and gives a suggestion’s fields by its target’s type', () => {
     const live = record('person', { name: 'Robin Vale' });
     const gone = record('scene', { number: '13' }, '2026-11-20T10:00:00.000Z');

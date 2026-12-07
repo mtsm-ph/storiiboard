@@ -72,8 +72,8 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
   useEffect(() => {
     const back = backFromSetups.current ? panel.current?.querySelector<HTMLElement>('[data-add-to-setup]') : null;
     backFromSetups.current = false;
-    // With no boards there is no button: focus stays in the panel, on its message. The root opens on Add to board…, even
-    // on a frame, whose Copy image prompt (7.9) sits above it.
+    // With no boards there is no button: focus stays in the panel, on its message. The root opens on Add to board…, its
+    // first command.
     const first = view === 'root' ? panel.current?.querySelector<HTMLElement>('[data-add-to-board]') : null;
     (back ?? first ?? panel.current?.querySelector<HTMLElement>('button') ?? panel.current?.querySelector<HTMLElement>('[data-menu-message]'))?.focus();
   }, [view]);
@@ -158,23 +158,6 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
     >
       {view === 'root' ? (
         <>
-          {frame && (
-            // 7.9: the frame's image prompt onto the clipboard. Above Add to board…, which keeps the focus as the menu
-            // opens, so the commands after it keep their places for the arrow keys.
-            <button
-              type="button"
-              tabIndex={-1}
-              data-copy-image-prompt=""
-              className={item}
-              onClick={() => {
-                onClose();
-                ask.from.focus();
-                void copyImagePrompt(frame.id);
-              }}
-            >
-              {t('inspector.copyImagePrompt')}
-            </button>
-          )}
           <button
             type="button"
             tabIndex={-1}
@@ -247,6 +230,21 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
                   {t('board.takeOutOfSetup')}
                 </button>
               )}
+              {/* 7.9: the frame's image prompt onto the clipboard, last (Kevin, Dec 7), so the menu still opens on its
+                  first item, Add to board…, and the arrow keys follow the order seen. */}
+              <button
+                type="button"
+                tabIndex={-1}
+                data-copy-image-prompt=""
+                className={item}
+                onClick={() => {
+                  onClose();
+                  ask.from.focus();
+                  void copyImagePrompt(frame.id);
+                }}
+              >
+                {t('inspector.copyImagePrompt')}
+              </button>
             </>
           )}
         </>
