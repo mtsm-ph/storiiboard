@@ -1,5 +1,5 @@
 import type { StoreApi } from 'zustand';
-import { trashedRoots } from '../core/ops/ops';
+import { picturesShownInTrash, trashedRoots } from '../core/ops/ops';
 import { connectorsAttachedToAny } from '../features/moodboards/connectorFields';
 import { emptyTrashMessage, oldCompanyLogos, rowsGone, trashItems } from '../features/trash/trash';
 import { forGood, type ForGood } from './forGood';
@@ -23,7 +23,10 @@ export function emptyTrashConfirmed(
   const { project, records, slateUnknown } = store.getState();
   if (!project) return Promise.resolve({ ran: false, why: 'cancelled' });
   const rows = trashItems(records, project.projectId);
-  const confirmed = new Set(trashedRoots(Object.values(records)));
+  // A picture a frame still shows isn't listed or counted (it comes out of the Trash instead), so it isn't confirmed
+  // either: should its frame go to the Trash while the confirm is up, the picture stays with it (round 4).
+  const shown = new Set(picturesShownInTrash(Object.values(records)));
+  const confirmed = new Set(trashedRoots(Object.values(records)).filter((id) => !shown.has(id)));
   return forGood(
     running,
     () => ask(emptyTrashMessage(records, rows.length, hidden, slateUnknown, oldCompanyLogos(records, project.projectId))),

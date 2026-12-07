@@ -1,7 +1,7 @@
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale, t, tn } from '../core/i18n';
-import { apply, log } from '../core/ops/ops';
+import { apply, loadRecords, log } from '../core/ops/ops';
 import type { SqlDriver } from '../core/storage/driver';
 import { nodeDriver } from '../core/storage/nodeDriver';
 import { fileStem } from '../core/storage/paths';
@@ -372,6 +372,66 @@ describe('opening a project with a frame showing a picture in the Trash (Kevin, 
     expect(versionCopyNote(version, copy)).toBe(`${opened} Brought 2 pictures out of the Trash: frames still show them.`);
     // Joined once: a later notice carries nothing from this open.
     expect(versionCopyNote(version, copy)).toBe(opened);
+    await store.getState().close();
+  });
+
+  it('opens a file that can’t be written as it would have: no error, no notice, nothing written', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenProject();
+    const path = project.file.path;
+    const steps = (await log(project.file)).length;
+    await project.close();
+    // A read-only file: every step written to it fails (what opening itself writes is let through, as this test is about
+    // the mend alone).
+    const readOnly: SqlDriver = {
+      ...nodeDriver,
+      open: async (at) => {
+        const file = await nodeDriver.open(at);
+        return {
+          ...file,
+          tx: (statements, options) =>
+            statements.some((s) => s.sql.includes('INSERT INTO op_groups'))
+              ? Promise.reject(new Error('attempt to write a readonly database'))
+              : file.tx(statements, options),
+        };
+      },
+    };
+    expect(await openProjectFile(path, { store, driver: readOnly })).toBe(true);
+    expect(store.getState().records.pb?.trashedAt).not.toBeNull();
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().changedOnDisk).toBe(false);
+    expect(noticeStore.getState().message).toBeNull();
+    expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps);
+    await store.getState().close();
+  });
+
+  it('Empty Trash whose purge fails leaves the store matching the file (the restore step lands with it or not at all)', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await open('Purge fails.sbd');
+    await store.getState().open(project);
+    await store.getState().apply([
+      { kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4' } } },
+      { kind: 'create', record: { id: '4A', type: 'shot', parentId: 'sc4', sortKey: 'V', props: { number: '4A', media_id: 'pb' } } },
+      { kind: 'create', record: { id: 'pb', type: 'media', parentId: '4A', sortKey: 'V', props: { kind: 'image' } } },
+      { kind: 'create', record: { id: '4B', type: 'shot', parentId: 'sc4', sortKey: 'W', props: { number: '4B' } } },
+    ]);
+    // 4A's picture in the Trash while 4A shows it, and 4B in the Trash for the purge.
+    await store.getState().apply([{ kind: 'trash', id: 'pb' }, { kind: 'trash', id: '4B' }]);
+    const steps = (await log(project.file)).length;
+    const tx = project.file.tx.bind(project.file);
+    Object.assign(project.file, {
+      tx: (statements: Parameters<typeof tx>[0], options?: Parameters<typeof tx>[1]) =>
+        statements.some((s) => s.sql.includes("'empty_trash'")) ? Promise.reject(new Error('The disk is full.')) : tx(statements, options),
+    });
+    expect(await store.getState().emptyTrash()).toBeNull();
+    const onDisk = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    expect(store.getState().records).toEqual(onDisk);
+    expect(onDisk.pb?.trashedAt).not.toBeNull();
+    expect(onDisk['4B']).toBeDefined();
+    expect((await log(project.file)).length).toBe(steps);
+    Object.assign(project.file, { tx });
     await store.getState().close();
   });
 

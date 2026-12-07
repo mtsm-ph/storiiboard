@@ -247,13 +247,11 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         await merge(project, touched);
         showOpenNote(tn('trash.mendedShown', shown.length));
       } catch (error) {
-        // As any edit that fails: the project stays open as it is, and the next open tries again.
+        // Quiet (round 4): the project opens as it would have, and the next open tries again. A file that can't be
+        // written (read-only, say) would otherwise show an error at every open for a step the person never asked for.
+        // A file replaced on disk is still said, as for any write.
         const message = error instanceof Error ? error.message : String(error);
         if (message === CHANGED_ON_DISK) set({ changedOnDisk: true });
-        else {
-          set({ error: message });
-          showNotice(new Error(message));
-        }
       }
     };
 
