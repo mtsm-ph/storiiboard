@@ -120,11 +120,21 @@ describe('the image prompt', () => {
       board({ action: 'Mara dials +1 555 0123, then writes to robin@example.com.', move: 'push in, call 555-0199 first', location_id: 'loc1' }, {}, {}, [loc]),
     );
     expect(said).not.toMatch(/555|robin@|example\.com/);
-    expect(said).toContain('Action: Mara dials ');
-    expect(said).toContain('Location: Harbour Diner, ask Robin on ');
+    // Round 3: dropped, never "[contact left out]", with the spaces and punctuation round it tidy.
+    expect(said).not.toMatch(/contact left out|\[|\s{2}|\s[.,]/);
+    expect(said).toBe('Camera move: push in, call first. Location: Harbour Diner, ask Robin on. Action: Mara dials, then writes to. 16:9 frame.');
     // Ordinary words are as typed.
     const plain = 'Mara wipes the counter at 6, turns to the 2 regulars.';
     expect(prompt(board({ action: plain, move: 'dolly left' }))).toBe(`Camera move: dolly left. Action: ${plain} 16:9 frame.`);
+  });
+
+  it('reads a full stop with no space after it by the shared rule, as recorded here (round 3)', () => {
+    // What comes out, recorded: the shared rule reads "looks at camera.Then" as an address spelled with " at " (a name,
+    // " at ", a domain with a plain dot), so it takes those words out with it. The rule is the assistant's too and stays
+    // as it is (round 3's brief); this records it.
+    expect(prompt(board({ action: 'Mara looks at camera.Then turns' }))).toBe('Action: Mara turns. 16:9 frame.');
+    // A phone before such a full stop goes alone; the text round it stays as typed.
+    expect(prompt(board({ action: 'Mara calls 555-0123.Then turns' }))).toBe('Action: Mara calls.Then turns. 16:9 frame.');
   });
 
   it('with nothing known is the frame shape alone, which a project always has', () => {

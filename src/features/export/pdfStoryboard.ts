@@ -58,8 +58,8 @@ export interface StoryboardInput {
   signal?: AbortSignal;
   /** Each scene's palette colours as hex, by scene index, to print in its heading (polish PP); none when left out. */
   palettes?: readonly (readonly string[])[];
-  /** The project's records, to tell a marked AI picture that is there from one that's missing (7.9); none prints no tag. */
-  records?: Readonly<Record<string, SbdRecord>>;
+  /** The project's records, to tell a marked AI picture that is there from one that's missing (7.9). */
+  records: Readonly<Record<string, SbdRecord>>;
 }
 
 export interface StoryboardPdf {
@@ -336,7 +336,7 @@ export async function storyboardPdf(input: StoryboardInput): Promise<StoryboardP
         current.drawText(number, { x, y: line, size: CAPTION.number, font: fonts.monoBold, color: INK });
         // 7.9: a picture marked AI-generated gets the board's tag beside its number, a ruled box in ink (never colour
         // alone); the frame's own picture is printed as it is.
-        if (input.records && pictureIsAi(input.records, shot.record.props)) {
+        if (pictureIsAi(input.records, shot.record.props)) {
           const tag = printable(fonts.monoBold, t('board.aiTag'));
           const tagX = x + fonts.monoBold.widthOfTextAtSize(number, CAPTION.number) + 6;
           const tagWidth = fonts.monoBold.widthOfTextAtSize(tag, CAPTION.spec);

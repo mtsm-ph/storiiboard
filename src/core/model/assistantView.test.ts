@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutStoredContacts } from './assistantView';
+import { ASSISTANT_PROPS, assistantView, contactGuard, digitsOf, givenProps, MEDIA_KIND_GIVEN, suggestionFieldsLeftOut, TAKEN_OUT, withoutContacts, withoutContactsDropped, withoutStoredContacts } from './assistantView';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an assistant may read (7.5): every prop of every record type, given or left out, listed here in full, so a change
@@ -447,6 +447,17 @@ describe('the assistant view', () => {
     for (const value of kept) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
     // A closing bracket the number didn't open stays with the sentence.
     expect(withoutContacts('MARA (call +1 555 0166)')).toBe(`MARA (call ${TAKEN_OUT})`);
+  });
+
+  it('drops the same contacts by the same rule for text leaving the app, tidy and with no words in their place (7.9 round 3)', () => {
+    expect(withoutContactsDropped('Call Robin on +1 (555) 012-3456 or robin.vale@example.com.')).toBe('Call Robin on or.');
+    expect(withoutContactsDropped('MARA (call +1 555 0166)')).toBe('MARA (call)');
+    expect(withoutContactsDropped('Pin: https://www.google.com/maps/@40.8,-73.9,17z then left')).toBe('Pin: then left');
+    // Every value the assistant's rule takes out, this one takes out too: one rule, never two that drift.
+    for (const value of [...ROUND_2_SCRUBBED, ...ROUND_4_SCRUBBED]) expect(withoutContactsDropped(`see ${value} please`), value).toBe('see please');
+    for (const value of ROUND_2_KEPT) expect(withoutContactsDropped(`see ${value} please`), value).toBe(`see ${value} please`);
+    // Nothing taken out: exactly as stored, its spaces and all.
+    expect(withoutContactsDropped('  dolly  left ')).toBe('  dolly  left ');
   });
 
   it('leaves the Trash out unless asked, and gives a suggestion’s fields by its target’s type', () => {

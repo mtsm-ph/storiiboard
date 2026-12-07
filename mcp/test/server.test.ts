@@ -232,6 +232,34 @@ describe('the MCP server over stdio', () => {
     expect(plain.map((s) => s.picture_ai)).toEqual([false, false]);
   });
 
+  it('never reads a frame’s mark on a picture in the Trash, with include_trashed or without (7.9 round 3)', async () => {
+    const marks = makeTestFolder();
+    try {
+      const path = marks.path('Harbor Lights.sbd');
+      copyFileSync(project, path);
+      const picture = '30000000-0000-4000-8000-000000000003';
+      const opened = await openProject(path, { driver: nodeDriver, backups: false });
+      await apply(opened.file, [
+        { kind: 'create', record: { id: picture, type: 'media', parentId: IDS.shotA, sortKey: 'a0000', props: { kind: 'image', file: 'f'.repeat(64), mime: 'image/jpeg', width: 1600, height: 900 } } },
+        { kind: 'update', id: IDS.shotA, set: { media_id: picture, picture_ai: true } },
+      ]);
+      await apply(opened.file, [{ kind: 'trash', id: picture }]);
+      await opened.close();
+      const c = await connect([path]);
+      try {
+        for (const args of [{ scene: '12' }, { scene: '12', include_trashed: true }]) {
+          const shots = (JSON.parse((await call(c, 'list_shots', args)).text) as { shots: Record<string, unknown>[] }).shots;
+          const first = shots.find((s) => s.number === '12A');
+          expect(first?.picture_ai, JSON.stringify(args)).toBe(false);
+        }
+      } finally {
+        await c.close();
+      }
+    } finally {
+      marks.remove();
+    }
+  });
+
   it('gives the schedule with the app’s own totals', async () => {
     const schedule = await json('get_schedule');
     expect(schedule.minutes_per_setup).toBe(30);

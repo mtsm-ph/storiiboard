@@ -171,6 +171,57 @@ describe('the AI-generated mark on a frame’s picture', () => {
       expect(props().picture_ai).toBe(true);
       expect(marked()).toBe(true);
     });
+
+    it('a mark alone comes back on the same picture (round 3)', async () => {
+      await apply(setPicture(records(), shotId, picture(1), project.file.path));
+      const a = shotFields(props()).mediaId;
+      await mark(true);
+      await store.getState().undo();
+      expect(marked()).toBe(false);
+      const target = await newest();
+      const done = await store.getState().bringBack(target);
+      expect(done?.written).toBeGreaterThan(0);
+      expect(shotFields(props()).mediaId).toBe(a);
+      expect(props().picture_ai).toBe(true);
+      expect(marked()).toBe(true);
+    });
+
+    it('an unmark alone comes back on the same picture (round 3)', async () => {
+      await apply(setPicture(records(), shotId, picture(1), project.file.path));
+      const a = shotFields(props()).mediaId;
+      await mark(true);
+      await mark(false);
+      await store.getState().undo();
+      expect(marked()).toBe(true);
+      const target = await newest();
+      const done = await store.getState().bringBack(target);
+      expect(done?.written).toBeGreaterThan(0);
+      expect(shotFields(props()).mediaId).toBe(a);
+      expect(props()).not.toHaveProperty('picture_ai');
+      expect(marked()).toBe(false);
+    });
+
+    it('a frame made again whose picture was cleaned up comes back without a mark (round 3)', async () => {
+      const added = addShot(records(), project.projectId, 'sc4');
+      await store.getState().apply(added.changes);
+      const other = added.shotId;
+      const otherProps = () => records()[other]?.props ?? {};
+      await apply(setPicture(records(), other, picture(3), project.file.path));
+      await store.getState().apply(setPictureAi(records(), other, true));
+      expect(otherProps().picture_ai).toBe(true);
+      // One undo run: the mark, the picture and the frame itself.
+      await store.getState().undo();
+      await store.getState().undo();
+      await store.getState().undo();
+      expect(records()[other]).toBeUndefined();
+      const target = await newest();
+      // Only the redo stack shows the picture now, so Clean up old pictures deletes its bytes.
+      expect((await store.getState().cleanUpPictures())?.removed).toBe(1);
+      await store.getState().bringBack(target);
+      expect(records()[other]).toBeDefined();
+      expect(otherProps()).not.toHaveProperty('media_id');
+      expect(otherProps()).not.toHaveProperty('picture_ai');
+    });
   });
 
   it('is named in History in words', async () => {
