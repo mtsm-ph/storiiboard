@@ -1874,6 +1874,7 @@ export const es: Messages = {
   'assistant.http.portHelp': 'Se elige un puerto nuevo al azar cada vez que se desactiva HTTP local. Mientras está desactivado puedes escribir otro, de 1024 a 65535.',
   'assistant.http.portWrong': 'El puerto debe ser un número entero de 1024 a 65535.',
   'assistant.http.portInUse': 'El puerto {port} está en uso en esta computadora. Escribe otro puerto, o vuelve a activar HTTP local para probar uno nuevo.',
+  'assistant.http.portInUseTyped': 'El puerto {port} está en uso en esta computadora: elige otro puerto. Si el propio servidor de Storiiboard sigue en marcha ahí, detenlo primero.',
   'assistant.http.token': 'Token',
   'assistant.http.tokenOnce': 'Cópialo ahora: no se volverá a mostrar.',
   'assistant.http.tokenHidden': 'El token se mostró una sola vez, al activar HTTP local. Si ya no lo tienes, crea uno nuevo.',

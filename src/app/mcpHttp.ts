@@ -53,6 +53,13 @@ const SAFE_PATH = {
   posix: /^[\p{L}\p{M}\p{N} ._\-,+()[\]@=~/]+$/u,
 } as const satisfies Record<CommandShell, RegExp>;
 
+/**
+ * Characters that draw nothing (round 4): some of them are letters or marks by Unicode's categories (U+034F, the
+ * variation selectors, the Mongolian and Khmer ones, the Hangul fillers U+115F, U+1160, U+3164, U+FFA0), so SAFE_PATH
+ * alone would let them through unseen. A path holding any shows the placeholder.
+ */
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
+
 /** The quotes the path is shown in: double on Windows (cmd has no single quotes), single elsewhere. */
 const QUOTE: Record<CommandShell, string> = { powershell: '"', posix: "'" };
 
@@ -61,7 +68,7 @@ const QUOTE: Record<CommandShell, string> = { powershell: '"', posix: "'" };
  * `\` is refused too: before the closing quote it would read as an escaped quote on the way to node.
  */
 export function quotedPath(path: string, shell: CommandShell): string | null {
-  if (path === '' || !SAFE_PATH[shell].test(path)) return null;
+  if (path === '' || !SAFE_PATH[shell].test(path) || INVISIBLE.test(path)) return null;
   if (shell === 'powershell' && path.endsWith('\\')) return null;
   return `${QUOTE[shell]}${path}${QUOTE[shell]}`;
 }
@@ -164,12 +171,22 @@ export const PORT_TRIES = 5;
 
 export const isPortInUse = (error: unknown): boolean => error === PORT_IN_USE || (error instanceof Error && error.message === PORT_IN_USE);
 
-/** Thrown by switchOnFree when the port (a typed one, or every random one tried) is in use. */
+/**
+ * Thrown by switchOnFree when the port (a typed one, or every random one tried) is in use. `typed` (round 4): the
+ * person chose it, so switching on again would try the same port; the words say to choose another instead.
+ */
 export class PortInUse extends Error {
-  constructor(readonly port: number) {
+  constructor(
+    readonly port: number,
+    readonly typed = false,
+  ) {
     super(PORT_IN_USE);
   }
 }
+
+/** The words for a PortInUse: a typed port asks for another; a random one may simply be drawn again. */
+export const portInUseKey = (error: PortInUse): 'assistant.http.portInUseTyped' | 'assistant.http.portInUse' =>
+  error.typed ? 'assistant.http.portInUseTyped' : 'assistant.http.portInUse';
 
 /**
  * switchOn at a port that's free: a port picked at random is drawn again when it's in use, up to PORT_TRIES in all; a
@@ -187,7 +204,7 @@ export async function switchOnFree(
       return await switchOn(store, trying);
     } catch (error) {
       if (!isPortInUse(error)) throw error;
-      if (!retry || tried >= PORT_TRIES) throw new PortInUse(trying);
+      if (!retry || tried >= PORT_TRIES) throw new PortInUse(trying, !retry);
       trying = draw();
     }
   }

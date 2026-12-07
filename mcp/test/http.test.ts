@@ -384,6 +384,45 @@ describe('local HTTP (7.10)', () => {
     }
   });
 
+  it('drops a new session as well as its answer when switched off while initialize ran (round 4)', async () => {
+    const made: { sessionId?: string | undefined; closed: number }[] = [];
+    server = await startHttp({
+      settings,
+      serve: async (transport) => {
+        const seen: { sessionId?: string | undefined; closed: number } = { closed: 0 };
+        made.push(seen);
+        // The seam: switched off in Settings once the transport has answered, so the session has begun (its id
+        // given) but the re-check after the answer drops it.
+        const real = transport.handleRequest.bind(transport);
+        transport.handleRequest = async (...args: Parameters<typeof real>) => {
+          const answer = await real(...args);
+          seen.sessionId = transport.sessionId;
+          writeFileSync(settings, JSON.stringify({ on: false }));
+          return answer;
+        };
+        const inner = await serveOn([project], transport);
+        return {
+          close: async () => {
+            seen.closed += 1;
+            await inner.close();
+          },
+        };
+      },
+    });
+    const dropped = await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE);
+    expect(dropped.status).toBe(503);
+    expect(dropped.body).toBe('Local HTTP is off in Storiiboard’s Settings → AI assistant.\n');
+    expect(dropped.headers['mcp-session-id']).toBeUndefined();
+    const [first] = made;
+    expect(typeof first?.sessionId).toBe('string');
+    expect(first?.closed).toBe(1);
+    // On again with the same token: the dropped session's id is no session here.
+    switchOn(port, token);
+    const after = await raw(port, { Authorization: `Bearer ${token}`, 'mcp-session-id': first?.sessionId ?? '' }, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+    expect(after.status).toBe(404);
+    expect(after.body).toBe('No such session: start again.\n');
+  });
+
   it('sets node:http’s limits: 32 connections, 10 s for the headers, 30 s for the request (round 2)', async () => {
     const s = await start();
     expect(LIMITS).toEqual({ maxConnections: 32, headersTimeout: 10_000, requestTimeout: 30_000 });

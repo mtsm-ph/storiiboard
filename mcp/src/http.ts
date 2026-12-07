@@ -401,7 +401,13 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
     // A tool may take its time too (round 3): switched off (or a new token made) while it ran, its answer isn't sent.
     if (!stillOn(options.settings, port, checked.hash, strict)) {
       void answer.body?.cancel().catch(() => undefined);
-      if (isNew) void session.server.close().catch(() => undefined);
+      if (isNew) {
+        // An initialize begins its session while it answers (round 4): with the answer dropped, no client ever learns
+        // the id, so the session is taken out of the map too, never left holding one of MAX_SESSIONS' places.
+        const begun = session.transport.sessionId;
+        if (begun !== undefined && sessions.get(begun) === session) sessions.delete(begun);
+        void session.server.close().catch(() => undefined);
+      }
       send(response, REFUSED.off.status, REFUSED.off.body, { Connection: 'close' });
       return;
     }

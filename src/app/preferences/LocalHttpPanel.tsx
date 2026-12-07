@@ -7,6 +7,7 @@ import {
   mcpHttp,
   portAllowed,
   PortInUse,
+  portInUseKey,
   randomPort,
   startCommand,
   switchOff,
@@ -101,7 +102,7 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
       made = await switchOnFree(store, wanted, retry);
     } catch (error) {
       if (!(error instanceof PortInUse)) throw error;
-      setProblem(t('assistant.http.portInUse', { port: String(error.port) }));
+      setProblem(t(portInUseKey(error), { port: String(error.port) }));
       return;
     }
     setState(made.state);

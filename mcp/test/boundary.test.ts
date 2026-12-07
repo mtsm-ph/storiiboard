@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { functionAsValue, withoutComments } from './codeScan';
 
 // The server's side of the trust boundary (7.5, Phase 7 decisions 1 and 2): its two packages pinned exactly, and no
 // request ever made. Since 7.10 (decision 15) it can listen, on 127.0.0.1 only, from one module (src/http.ts). The app's side (nothing under src imports the SDK, zod or mcp/) runs in the app's own test run,
@@ -80,13 +81,32 @@ describe('the MCP server’s boundary', () => {
       expect(text, where).not.toMatch(/getBuiltinModule|createRequire|process\s*\.\s*binding|process\s*\[|_linkedBinding/);
       // No code made from text at run time (round 3).
       expect(text, where).not.toMatch(/\beval\s*\(|new\s+Function|\bFunction\s*\(/);
+      // Round 4: eval and Function reached any other way (held, passed, `globalThis.eval`, `Function.prototype`), a
+      // native addon loaded, or a function's constructor called (`(() => 0).constructor('…')`, `fn.constructor(…)`).
+      expect(text, where).not.toMatch(/\beval\b/);
+      expect(functionAsValue(path, text), where).toEqual([]);
+      expect(text, where).not.toMatch(/process\s*\.\s*dlopen/);
+      expect(text, where).not.toMatch(/\.constructor\s*\(/);
       // A dynamic import names its module as one plain string literal, so the scan above sees it.
       for (const call of text.matchAll(/\bimport\s*\(/g)) {
         const rest = text.slice(call.index + call[0].length);
         expect(rest, where).toMatch(/^\s*(['"])[^'"`$\\]+\1\s*\)/);
         literalImports += 1;
       }
+      // Round 4: the same, on the code with its comments left out, so a comment can't stand in for code or hide it.
+      const code = withoutComments(path, text);
+      for (const call of code.matchAll(/\bimport\s*\(/g)) {
+        const rest = code.slice(call.index + call[0].length);
+        expect(rest, where).toMatch(/^\s*(['"])[^'"`$\\]+\1\s*\)/);
+      }
     }
+    // The finders find what they look for.
+    expect(functionAsValue('a.ts', 'const make = Function;')).toHaveLength(1);
+    expect(functionAsValue('a.ts', 'run(Function.prototype);')).toHaveLength(1);
+    expect(functionAsValue('a.ts', 'class X extends Function {}')).toHaveLength(1);
+    expect(functionAsValue('a.ts', 'let f: Function; type G = Function | null; interface H extends Function {} x.Function();')).toEqual([]);
+    expect(withoutComments('a.ts', "// import(name)\nconst a = 'http://x'; /* import(b) */ import('node:sqlite');")).not.toMatch(/import\(name\)|import\(b\)/);
+    expect(withoutComments('a.ts', "const a = 'http://x'; import('node:sqlite');")).toMatch(/import\(['"]node:sqlite['"]\)/);
     // The probe's node:sqlite is one, so the check above has run.
     expect(literalImports).toBeGreaterThan(0);
   });

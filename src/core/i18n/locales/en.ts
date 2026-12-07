@@ -1876,6 +1876,7 @@ export const en = {
   'assistant.http.portHelp': 'A new port is picked at random each time Local HTTP is switched off. While it’s off you can type another, from 1024 to 65535.',
   'assistant.http.portWrong': 'The port must be a whole number from 1024 to 65535.',
   'assistant.http.portInUse': 'Port {port} is in use on this computer. Type another port, or switch Local HTTP on again to try a new one.',
+  'assistant.http.portInUseTyped': 'Port {port} is in use on this computer: choose another port. If Storiiboard’s own server is still running there, stop it first.',
   'assistant.http.token': 'Token',
   'assistant.http.tokenOnce': 'Copy it now: it won’t be shown again.',
   'assistant.http.tokenHidden': 'The token was shown once, when Local HTTP was switched on. If you no longer have it, make a new one.',

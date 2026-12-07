@@ -11,6 +11,7 @@ import {
   PORT_TRIES,
   portAllowed,
   PortInUse,
+  portInUseKey,
   quotedPath,
   RANDOM_PORTS,
   randomPort,
@@ -154,6 +155,36 @@ describe('the Local HTTP switch (7.10)', () => {
     expect(t('assistant.http.portInUse', { port: '23000' })).toContain('El puerto 23000 está en uso');
   });
 
+  it('says to choose another port when a typed one is in use, and to switch on again when a random one is (round 4)', async () => {
+    const store: McpHttpStore = {
+      read: () => Promise.resolve({ on: false, port: null }),
+      write: (change) => (change.on ? Promise.reject(new Error(PORT_IN_USE)) : Promise.resolve({ on: false, port: null })),
+    };
+    const caught = (work: Promise<unknown>) =>
+      work.then(
+        () => null,
+        (error: unknown) => error,
+      );
+    const typed = await caught(switchOnFree(store, 23000, false, () => 31000));
+    const random = await caught(switchOnFree(store, 21000, true, () => 31000));
+    expect(typed).toBeInstanceOf(PortInUse);
+    expect(random).toBeInstanceOf(PortInUse);
+    expect((typed as PortInUse).typed).toBe(true);
+    expect((random as PortInUse).typed).toBe(false);
+    expect(portInUseKey(typed as PortInUse)).toBe('assistant.http.portInUseTyped');
+    expect(portInUseKey(random as PortInUse)).toBe('assistant.http.portInUse');
+    expect(t(portInUseKey(typed as PortInUse), { port: '23000' })).toBe(
+      'Port 23000 is in use on this computer: choose another port. If Storiiboard’s own server is still running there, stop it first.',
+    );
+    expect(t(portInUseKey(typed as PortInUse), { port: '23000' })).not.toContain('switch Local HTTP on again');
+    expect(t(portInUseKey(random as PortInUse), { port: '31000' })).toContain('switch Local HTTP on again to try a new one');
+    setLocale('es');
+    expect(t(portInUseKey(typed as PortInUse), { port: '23000' })).toBe(
+      'El puerto 23000 está en uso en esta computadora: elige otro puerto. Si el propio servidor de Storiiboard sigue en marcha ahí, detenlo primero.',
+    );
+    expect(t(portInUseKey(random as PortInUse), { port: '31000' })).toContain('vuelve a activar HTTP local para probar uno nuevo');
+  });
+
   it('shows the switch, off, with its line and the port, in English and Spanish', () => {
     const { store } = fakeStore();
     const html = renderToString(createElement(LocalHttpPanel, { store })).replaceAll('<!-- -->', '');
@@ -235,6 +266,10 @@ describe('the start command shows a path only when every character is in its saf
     'Harbor\u200bLights.sbd',
     'Harbor\u2066.sbd',
     'Harbor\u00ad.sbd',
+    // Round 4: invisible, yet a mark (U+034F, U+FE0F) or a letter (U+3164) by category.
+    'Harbor\u034fLights.sbd',
+    'Harbor\ufe0f.sbd',
+    'Harbor\u3164Lights.sbd',
   ];
 
   it('shows the placeholder for every one, on Windows and on a Mac', () => {
@@ -262,6 +297,14 @@ describe('the start command shows a path only when every character is in its saf
     const decomposed = '/Users/robin/Shoots/Café.sbd';
     expect(quotedPath(decomposed, 'posix')).toBe(`'${decomposed}'`);
     expect(quotedPath(decomposed.normalize('NFC'), 'posix')).toBe(`'${decomposed.normalize('NFC')}'`);
+  });
+
+  it('still shows an NFD accented name once invisible characters are refused (round 4)', () => {
+    const nfd = '/Users/robin/Shoots/Café Niño.sbd'.normalize('NFD');
+    expect(nfd).toContain('e\u0301');
+    expect(quotedPath(nfd, 'posix')).toBe(`'${nfd}'`);
+    const windows = 'C:\\Users\\robin\\Shoots\\Café Niño.sbd'.normalize('NFD');
+    expect(quotedPath(windows, 'powershell')).toBe(`"${windows}"`);
   });
 
   it('takes each system’s separators only: `\\` and `:` on Windows, never on a Mac; and no `\\` before the closing quote', () => {

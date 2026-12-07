@@ -201,8 +201,10 @@ wrong or old token is answered 401: make a new token in Settings and set the var
 Once the body is read, just before the transport sees the request, the file is read once more: switched off, moved to
 another port or given a new token meanwhile, the request is refused with 503 (off means off mid-request). It is read
 once more after the tool has run, just before its answer is written (round 3): changed while the tool ran, the answer
-is dropped and 503 sent instead, so off means off for the answer too. A refusal's
-body is a short fixed line, never anything from the request. POST carries the calls and DELETE ends a session; GET (a
+is dropped and 503 sent instead, so off means off for the answer too. What the tool did is not undone: a propose tool
+may already have written its change file, so the review shows that suggestion once, and a client that retries the call
+once Local HTTP is on again may add another (round 4). A session begun by a dropped initialize is closed and forgotten
+at once, since no client ever learns its id. A refusal's body is a short fixed line, never anything from the request. POST carries the calls and DELETE ends a session; GET (a
 standing event stream) is answered 405, and a body over 4 MiB 413. node:http's limits: at most 32 connections at once,
 10 s for a request's headers, 30 s for the whole request. Sessions are kept in memory, at most 8, each with its own
 server so a change file names the client that wrote it (as over stdio).
