@@ -322,7 +322,10 @@ decided before an assistant can read it.
     letters; one with a spelled-out dot, or after a spaced `@` (where a dot is `.` or ` . `, never `. ` alone), ends in
     a common top-level domain (`COMMON_TLDS`: com, net, org, edu, gov, io, co, uk, es, fr, de, mx and others), never
     an English word (in, by, on, to, it, me, at, be, is, us, no, so, do, go, as), so `Eyeline at the dot on the
-    C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. An email in quotes or before `'s` is taken out, the
+    C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. After ` at `, a plain-dot domain whose last part is a
+    capitalised word ends an email only when the part before it is title-cased too, or is a lower-case word other than
+    a common top-level domain after another part, so `robin at Harbor.Studio` and `robin at mail.harbor.Studio` are
+    taken out and `Mara looks at camera.Then turns` stays. An email in quotes or before `'s` is taken out, the
     quotes kept; the spelled ` at ` form never runs on into an apostrophe (`Meet at St.Mary's` stays). A handle
     (`@harbor.lights`) stays;
   - coordinate pairs (two decimals of 4 or more places, one within 90 and the other within 180, either way round, so

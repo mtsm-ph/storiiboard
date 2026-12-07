@@ -337,7 +337,6 @@ const ROUND_4_AROUND: readonly (readonly [string, string])[] = [
 /** Dec 7: text with no space after a full stop, after " at ", that only looks like a spelled-out email. */
 const SPELLED_AT_KEPT = [
   'Mara looks at camera.Then turns',
-  'arrives at St.Mary church',
   'Eyes at frame.Left',
   'Cut at 10.Then',
   'aim at C-stand.Next',
@@ -364,6 +363,23 @@ const SPELLED_AT_SCRUBBED = [
   'robin.a.vale at example.org',
   'robin_vale+crew at harbor.example',
 ];
+
+/** Dec 7, round 2: a title-cased domain spelled with " at " goes, whatever its last part (.studio, .film, .media). */
+const SPELLED_AT_TITLE_CASED_SCRUBBED = [
+  'robin at Harbor.Studio',
+  'robin at HarborLights.Film',
+  'robin.vale at Vale.Media',
+  'robin at Harbor.Example',
+  'robin at Example.Com',
+  'Robin At Harbor.Co.Uk',
+  'robin at mail.harbor.Studio',
+  'Robin at Harbor dot Co.Uk',
+  // Was in round 1's SPELLED_AT_KEPT: "St" is title-cased, so it reads as a domain; privacy wins over a kept word.
+  'arrives at St.Mary',
+];
+
+/** Dec 7, round 2: after a lower-case part, a capitalised word is a sentence's next one, even a top-level domain. */
+const SPELLED_AT_SENTENCE_KEPT = ['stares at window.Cat jumps', 'Waits at door.Dev enters', 'at goal.Net'];
 
 describe('the assistant view', () => {
   it('says, for every prop of every record type, whether an assistant is given it or why not', () => {
@@ -505,6 +521,13 @@ describe('the assistant view', () => {
     expect(withoutContacts('Write robin at example.com.Then call')).toBe(`Write ${TAKEN_OUT}.Then call`);
     // The "@" forms are as they were: a capitalised last part still ends an email.
     expect(withoutContacts('robin@harbor.Example')).toBe(TAKEN_OUT);
+  });
+
+  it('takes out a title-cased domain spelled with " at ", and keeps a capitalised word after a lower-case part (Dec 7, round 2)', () => {
+    for (const value of SPELLED_AT_TITLE_CASED_SCRUBBED) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+    for (const value of SPELLED_AT_SENTENCE_KEPT) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
+    expect(withoutContacts('Mail robin at Harbor.Studio please')).toBe(`Mail ${TAKEN_OUT} please`);
+    expect(withoutContacts('arrives at St.Mary church')).toBe(`${TAKEN_OUT} church`);
   });
 
   it('scrubs every case of round 3 and round 2, and keeps the film text that only looks like a contact (round 3)', () => {
