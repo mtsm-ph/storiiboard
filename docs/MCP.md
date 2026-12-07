@@ -324,11 +324,12 @@ decided before an assistant can read it.
     an English word (in, by, on, to, it, me, at, be, is, us, no, so, do, go, as), so `Eyeline at the dot on the
     C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. After ` at `, the one exception is a sentence begun
     with no space after its full stop: one label of lower-case letters, `.`, then a capitalised word other than com,
-    org, net, edu, gov, io, uk, biz, info or co, so `Mara looks at camera.Then turns` stays and `robin at gmail.Com`,
-    `robin at Harbor.Studio` and `robin at mail.harbor.Studio` are taken out; a known leak, accepted, is a lower-case
-    one-label domain with another capitalised ending (`robin at harbor.Studio` stays). An email in quotes or before `'s` is taken out, the
-    quotes kept; the spelled ` at ` form never runs on into an apostrophe (`Meet at St.Mary's` stays). A handle
-    (`@harbor.lights`) stays;
+    org, net, edu, gov, io, uk, biz, info, co or a country code that never opens a sentence (mx, fr, jp, cl and others;
+    `NEVER_A_SENTENCE_WORD`), so `Mara looks at camera.Then turns` stays and `robin at gmail.Com`,
+    `robin at productora.Mx`, `robin at Harbor.Studio` and `robin at mail.harbor.Studio` are taken out; a known leak,
+    accepted, is a lower-case one-label domain with another capitalised ending (`robin at harbor.Studio` stays). An
+    email in quotes or before `'s` is taken out, the quotes kept; the spelled ` at ` form never runs on into an
+    apostrophe (`Meet at St.Mary's` stays). A handle (`@harbor.lights`) stays;
   - coordinate pairs (two decimals of 4 or more places, one within 90 and the other within 180, either way round, so
     `-118.2437, 34.0522` is one and frame rates such as `23.976, 29.970` stay; a pair that isn't on Earth leaves its
     second number to pair with the next) and degrees-minutes-seconds;

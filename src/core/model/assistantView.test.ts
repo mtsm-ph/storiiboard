@@ -555,6 +555,19 @@ describe('the assistant view', () => {
     expect(withoutContacts('Mail robin at harbor.Studio now')).toBe('Mail robin at harbor.Studio now');
   });
 
+  it('takes out a one-label domain ending in a country code that never opens a sentence (Dec 7, round 4)', () => {
+    for (const value of ['robin at productora.Mx', 'robin at harbor.Fr', 'robin at studio.Jp', 'robin at estudio.Cl'])
+      expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+    // Codes that can open a sentence stay off the list.
+    for (const value of ['Waits at door.Dev enters', 'stares at window.Cat jumps'])
+      expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
+  });
+
+  it('reads U+0345 as the iota v2’s case folding made it, so an email holding one goes whole (Dec 7, round 4)', () => {
+    for (const value of ['robin at harbͅor.com', 'robͅin at harbor.com'])
+      expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+  });
+
   it('scrubs every case of round 3 and round 2, and keeps the film text that only looks like a contact (round 3)', () => {
     for (const value of [...ROUND_2_SCRUBBED, ...ROUND_3_SCRUBBED]) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
     for (const value of [...ROUND_2_KEPT, ...ROUND_3_KEPT]) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);

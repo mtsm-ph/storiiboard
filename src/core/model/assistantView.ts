@@ -420,9 +420,13 @@ function namesDepartment(value: JsonValue | undefined, hidden: ReadonlySet<strin
 /** The words put where a contact detail was taken out of free text. */
 export const TAKEN_OUT = '[contact left out]';
 
-/** Text without format characters, normalised (NFKC): what every rule here reads. */
+/**
+ * Text without format characters, normalised (NFKC), with U+0345 (the combining ypogegrammeni) as the iota it case-folds
+ * to: what every rule here reads. Round 4: v2's `i` flag folded U+0345 into "ι", so a letter class matched it; the
+ * patterns read without `i` now, so it is mapped here instead.
+ */
 export function normalText(text: string): string {
-  return text.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/\p{Cf}/gu, '');
+  return text.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/ͅ/gu, 'ι');
 }
 
 // What may sit right before a link: nothing, a space, a quote or a bracket.
@@ -484,15 +488,20 @@ const domain = (end: string, dot = DOT, tld = COMMON_TLD) =>
   String.raw`(?:${LABEL}(?:\.${LABEL})*\.\p{L}{2,}${end}|${LABEL}(?:${dot}${LABEL})*${dot}${tld}${end})`;
 /**
  * A word in either case without the `i` flag, which would fold `\p{Lu}` and `\p{Ll}` into each other. The same as `i`
- * for these words: the text is NFKC first, which turns the only other forms `i` would match ("ſ", the Kelvin sign) into
- * "s" and "k".
+ * for these words: the text is NFKC first, which turns the other forms `i` would match ("ſ", the Kelvin sign) into "s"
+ * and "k", and normalText maps U+0345, which `i` folded into "ι", to "ι" itself.
  */
 const anyCase = (word: string) => Array.from(word, (char) => `[${char.toLowerCase()}${char.toUpperCase()}]`).join('');
 const SPELLED_DOT_ANY_CASE = String.raw`(?:\s+${anyCase('dot')}\s+|\s*[([{]\s*${anyCase('dot')}\s*[)\]}]\s*)`;
 const DOT_ANY_CASE = String.raw`(?:\.|${SPELLED_DOT_ANY_CASE})`;
 const COMMON_TLD_ANY_CASE = String.raw`(?:${COMMON_TLDS.map(anyCase).join('|')})`;
 /** Endings that are never a sentence's next word after " at " (Dec 7, round 3): "robin at gmail.Com" is an email. */
-const NEVER_A_SENTENCE_WORD = ['com', 'org', 'net', 'edu', 'gov', 'io', 'uk', 'biz', 'info', 'co'];
+// Round 4: the country and other codes in COMMON_TLDS that never open an English or Spanish sentence joined it (not es,
+// de, se, cat, dev, tv, ve, bo, ca, au, pe, ie, pr, cr: each can).
+const NEVER_A_SENTENCE_WORD = [
+  'com', 'org', 'net', 'edu', 'gov', 'io', 'uk', 'biz', 'info', 'co', 'mil', 'mx', 'fr', 'ar', 'cl', 'nz', 'pt', 'br',
+  'nl', 'ch', 'dk', 'fi', 'pl', 'jp', 'cn', 'kr', 'ru', 'eu', 'za', 'uy', 'ec', 'py', 'gt', 'sv', 'hn', 'cu',
+];
 // The one thing after " at " that isn't an email although it reads as one (Dec 7, round 3): a sentence begun with no
 // space after its full stop, "looks at camera.Then turns". The whole would-be domain is one label of lower-case letters
 // only, a plain ".", then a capitalised word not on NEVER_A_SENTENCE_WORD, with no letter, digit, dot, hyphenated part
