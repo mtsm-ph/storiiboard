@@ -466,7 +466,8 @@ const isTrashed = (record: SbdRecord | null): boolean => record !== null && reco
  *
  * Decided by the picture's last write in the group, whatever its kind (round 4): a History restore writes `revert`s, a
  * plain edit can write the picture twice. That write keeps the picture's Trash fields as they are now, so no write of it
- * in the group leaves it trashed; a write that then changes nothing is left out.
+ * in the group leaves it trashed; a write that then changes nothing is left out. A last write that deletes it (round 5)
+ * writes it as it is now instead, or nothing when that changes nothing.
  */
 async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Promise<PendingOp[]> {
   // The last write per record in the group: what the redo leaves each as.
@@ -499,7 +500,15 @@ async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Pr
   for (const [i, op] of ops.entries()) if (keep.has(op.recordId)) lastAt.set(op.recordId, i);
   return ops.flatMap((op, i) => {
     const is = keep.get(op.recordId);
-    if (is === undefined || lastAt.get(op.recordId) !== i || op.after === null || !isTrashed(op.after)) return [op];
+    if (is === undefined || lastAt.get(op.recordId) !== i) return [op];
+    if (op.after === null) {
+      // A write that deletes it (round 5: a History restore to a point before the picture was made) keeps it as it is
+      // now, like a trash does; left out when the picture already reads so before this write.
+      if (sameAs(is, op.before)) return [];
+      const kind: OpKind = op.kind === 'revert' ? 'revert' : op.before === null ? 'create' : 'update';
+      return [{ ...op, kind, after: is }];
+    }
+    if (!isTrashed(op.after)) return [op];
     const after: SbdRecord = { ...op.after, trashedAt: is.trashedAt, trashedBy: is.trashedBy };
     // Nothing left to write: the picture reads as it did before this write.
     if (sameAs(after, op.before)) return [];

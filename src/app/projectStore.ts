@@ -241,18 +241,35 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
     const mendShownPictures = async (project: Project) => {
       const shown = picturesShownInTrash(Object.values(get().records));
       if (shown.length === 0) return;
+      let touched: Touched;
       try {
-        const touched = await commit(() => apply(project.file, shown.map((id) => ({ kind: 'restore', id }) as const), { author: author() }));
-        if (touched.size > 0) set({ savedAt: new Date().toISOString(), saveFailed: null });
-        await merge(project, touched);
-        showOpenNote(tn('trash.mendedShown', shown.length));
+        // `apply` itself, never `commit` (round 5): a write that fails here leaves `saveFailed` as the open set it, so a
+        // read-only file doesn't open saying "Not saved" before any edit.
+        touched = await apply(project.file, shown.map((id) => ({ kind: 'restore', id }) as const), { author: author() });
       } catch (error) {
         // Quiet (round 4): the project opens as it would have, and the next open tries again. A file that can't be
         // written (read-only, say) would otherwise show an error at every open for a step the person never asked for.
         // A file replaced on disk is still said, as for any write.
         const message = error instanceof Error ? error.message : String(error);
         if (message === CHANGED_ON_DISK) set({ changedOnDisk: true });
+        return;
       }
+      if (touched.size > 0) set({ savedAt: new Date().toISOString(), saveFailed: null });
+      try {
+        await merge(project, touched);
+      } catch {
+        // The step is in the file; a merge that fails after it re-reads the records rather than leave the store behind
+        // the file. If that read fails too, the next edit's merge or the next open catches up.
+        try {
+          const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+          const stacks = await history(project.file);
+          const slateNumbers = await newSlateNumbers(project).catch(() => get().slateNumbers);
+          if (get().project === project) set({ records, slateNumbers, ...stacks });
+        } catch {
+          // Left as it is: see above.
+        }
+      }
+      showOpenNote(tn('trash.mendedShown', shown.length));
     };
 
     return {

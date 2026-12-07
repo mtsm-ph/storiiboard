@@ -607,6 +607,47 @@ describe('redo after Clean up old pictures (Kevin, Dec 7)', () => {
     expect(back?.props).toEqual(bBefore?.props);
   });
 
+  it('keeps the picture live when the redone History restore deletes it (made after the restore’s point; round 5)', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    // G0: 4A gets A, undone; then a new edit gives 4A B, which didn't exist at G0.
+    const a = await withPicture('4A', 6);
+    const aFile = await fileOf(a);
+    const g0 = await newest();
+    await undo(project.file);
+    expect(await getRecord(project.file, a)).toBeNull();
+    const b = await withPicture('4A', 5);
+    const bFile = await fileOf(b);
+    const bBefore = await getRecord(project.file, b);
+    // History → Restore to here on G0: 4A back on A, and B deleted. Undone; then Clean up takes A's bytes.
+    expect(await restoreTo(project.file, g0)).not.toBeNull();
+    expect(await mediaOf('4A')).toBe(a);
+    expect(await getRecord(project.file, b)).toBeNull();
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+
+    // ⌘⇧Z: the restore comes back, A shown as removed, and B stays live under 4A.
+    await redo(project.file);
+    expect((await log(project.file)).at(-1)?.kind).toBe('redo');
+    expect(await mediaOf('4A')).toBe(a);
+    const kept = await getRecord(project.file, b);
+    expect(kept).not.toBeNull();
+    expect(kept?.trashedAt).toBeNull();
+    expect(kept?.parentId).toBe('4A');
+    await emptyTrash(project.file);
+    expect(await getRecord(project.file, b)).not.toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // ⌘Z undoes the redo exactly: 4A on B, B as it was, A gone as before.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    const back = await getRecord(project.file, b);
+    expect(back?.trashedAt).toBeNull();
+    expect(back?.props).toEqual(bBefore?.props);
+    expect(await getRecord(project.file, a)).toBeNull();
+  });
+
   it('a redo whose new picture has its bytes trashes the old one as always', async () => {
     await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
     const b = await withPicture('4A', 5);

@@ -401,6 +401,8 @@ describe('opening a project with a frame showing a picture in the Trash (Kevin, 
     expect(store.getState().records.pb?.trashedAt).not.toBeNull();
     expect(store.getState().error).toBeNull();
     expect(store.getState().changedOnDisk).toBe(false);
+    // Round 5: nor does the status bar say "Not saved" for a step the person never asked for.
+    expect(store.getState().saveFailed).toBeNull();
     expect(noticeStore.getState().message).toBeNull();
     expect((await log(store.getState().project?.file ?? project.file)).length).toBe(steps);
     await store.getState().close();
