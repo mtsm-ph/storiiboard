@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { settledThrough, settleUndone } from '../../app/undoSettle';
-import type { PreparedImage } from '../../core/media/store';
+import { readOriginal, type PreparedImage } from '../../core/media/store';
 import type { SbdRecord } from '../../core/model/record';
 import { apply, bringBack, cleanUpPictures, emptyTrash, getRecord, loadRecords, log, redo, restoreTo, stepBefore, undo, type Change, type KeptEdit, type OpGroup } from '../../core/ops/ops';
 import { nodeDriver } from '../../core/storage/nodeDriver';
@@ -466,6 +466,76 @@ describe('a frame on the board never shows a picture in the Trash (Kevin, Dec 7)
     expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
     expect(why(done?.kept)).toEqual([[b, null, 'shown']]);
     expect(notice(done)).toContain('4A’s picture came out of the Trash: 4A still shows it.');
+  });
+});
+
+describe('redo after Clean up old pictures (Kevin, Dec 7)', () => {
+  const mediaOf = async (id: string) => {
+    const media = (await getRecord(project.file, id))?.props.media_id;
+    if (typeof media !== 'string') throw new Error(`no picture on ${id}`);
+    return media;
+  };
+  const withPicture = async (shotId: string, seed: number) => {
+    const edit = setPicture(await records(), shotId, picture(seed), project.file.path);
+    await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite });
+    return mediaOf(shotId);
+  };
+  const fileOf = async (mediaId: string) => {
+    const sha = (await getRecord(project.file, mediaId))?.props.file;
+    if (typeof sha !== 'string') throw new Error(`no file on ${mediaId}`);
+    return sha;
+  };
+
+  it('keeps the frame’s old picture live when the redone picture’s bytes were cleaned up, and ⌘Z puts it back', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    const bFile = await fileOf(b);
+    // Replaced with A (B to the Trash), undone (B back), and A's bytes cleaned up: only the redo stack showed them.
+    const a = await withPicture('4A', 6);
+    const aFile = await fileOf(a);
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+
+    await redo(project.file);
+    const redone = await newest();
+    // The step comes back with A shown as removed, as before; B stays out of the Trash, under its frame.
+    expect(await mediaOf('4A')).toBe(a);
+    expect(await readOriginal(project.file, aFile)).toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect((await getRecord(project.file, b))?.parentId).toBe('4A');
+
+    // Empty Trash can't take B.
+    await emptyTrash(project.file);
+    expect(await getRecord(project.file, b)).not.toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // ⌘Z puts 4A back on B, shown.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+    expect(await readOriginal(project.file, bFile)).not.toBeNull();
+
+    // The log stays true: right after the redo, B was live, so a restore to that point leaves it live.
+    await restoreTo(project.file, redone);
+    expect(await mediaOf('4A')).toBe(a);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
+  });
+
+  it('a redo whose new picture has its bytes trashes the old one as always', async () => {
+    await apply(project.file, [scene('sc4', '4'), shot('4A', 'sc4', { number: '4A' })]);
+    const b = await withPicture('4A', 5);
+    const a = await withPicture('4A', 6);
+    await undo(project.file);
+    await redo(project.file);
+    expect(await mediaOf('4A')).toBe(a);
+    expect(await readOriginal(project.file, await fileOf(a))).not.toBeNull();
+    expect((await getRecord(project.file, b))?.trashedAt).not.toBeNull();
+    // And ⌘Z brings it back out, as always.
+    await undo(project.file);
+    expect(await mediaOf('4A')).toBe(b);
+    expect((await getRecord(project.file, b))?.trashedAt).toBeNull();
   });
 });
 

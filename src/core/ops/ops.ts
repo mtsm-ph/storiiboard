@@ -382,8 +382,16 @@ export async function undo(file: ProjectFile, options: OpOptions = {}): Promise<
   const { undoTop, redoTop } = await tops(file);
   if (undoTop === null) return null;
   const [target] = await file.query('SELECT stack_below FROM op_groups WHERE id = ?', [undoTop]);
+  // What the group last wrote: its newest redo's ops when it was redone, since a redo can leave a write out (a frame's
+  // old picture kept out of the Trash: keepShownOnRedo). They are the group's own otherwise, so undo reads as before,
+  // and the log stays true: each op's `before` is the record as it was.
+  const [lastRedo] = await file.query(
+    "SELECT id FROM op_groups WHERE kind = 'redo' AND target_group_id = ? ORDER BY seq DESC LIMIT 1",
+    [undoTop],
+  );
+  const applied = text(lastRedo?.id) ?? undoTop;
   // Backwards through the group, each op swapped: the last write per record is its state before the group began.
-  const ops = (await groupOps(file, undoTop)).reverse().map((op) => ({ ...op, before: op.after, after: op.before }));
+  const ops = (await groupOps(file, applied)).reverse().map((op) => ({ ...op, before: op.after, after: op.before }));
   await commit(
     file,
     {
@@ -410,7 +418,7 @@ export async function redo(file: ProjectFile, options: OpOptions = {}): Promise<
     "SELECT stack_below FROM op_groups WHERE kind = 'undo' AND target_group_id = ? ORDER BY seq DESC LIMIT 1",
     [redoTop],
   );
-  const ops = await groupOps(file, redoTop);
+  const ops = await keepShownOnRedo(file, await groupOps(file, redoTop));
   await commit(
     file,
     {
@@ -425,6 +433,43 @@ export async function redo(file: ProjectFile, options: OpOptions = {}): Promise<
     await stepTime(file, now),
   );
   return touchedBy(ops);
+}
+
+const isTrashed = (record: SbdRecord | null): boolean => record !== null && record.trashedAt !== null;
+
+/**
+ * Redo after Clean up old pictures (Kevin, Dec 7): Clean up may take the bytes of a picture only the redo stack shows,
+ * and redo still brings that step back, its picture shown as removed. When that step replaced a frame's picture, it
+ * also moved the old one into the Trash, and with no frame naming it there Empty Trash would delete it for good. So a
+ * redo whose frame gets a picture with no bytes leaves out the trash of the picture that frame names now: it stays live
+ * under its frame, ⌘Z brings it back on the frame, and Empty Trash never takes it. Nothing else changes; a picture
+ * whose bytes are there is replaced and trashed as always. Undo reads the redo's own ops, so it puts back exactly this.
+ */
+async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Promise<PendingOp[]> {
+  // The last write per record in the group: what the redo leaves each as.
+  const last = new Map<string, SbdRecord | null>();
+  for (const op of ops) last.set(op.recordId, op.after);
+  const framed = [...last].flatMap(([id, after]) => {
+    const media = after?.type === 'shot' ? after.props.media_id : undefined;
+    return typeof media === 'string' && media !== '' ? [{ id, media }] : [];
+  });
+  if (framed.length === 0) return [...ops];
+  const fileOf = async (mediaId: string): Promise<string | null> => {
+    const record = last.has(mediaId) ? (last.get(mediaId) ?? null) : await getRecord(file, mediaId);
+    const sha = record?.type === 'media' ? record.props.file : undefined;
+    return typeof sha === 'string' ? sha : null;
+  };
+  const files = await Promise.all(framed.map(({ media }) => fileOf(media)));
+  const stored = await storedPictures(file, files.filter((sha): sha is string => sha !== null));
+  const keep = new Set<string>();
+  for (const [i, { id, media }] of framed.entries()) {
+    const sha = files[i];
+    if (sha === null || sha === undefined || stored.has(sha)) continue;
+    const named = (await getRecord(file, id))?.props.media_id;
+    if (typeof named === 'string' && named !== media) keep.add(named);
+  }
+  if (keep.size === 0) return [...ops];
+  return ops.filter((op) => !(keep.has(op.recordId) && op.kind === 'trash' && !isTrashed(op.before) && isTrashed(op.after)));
 }
 
 /**
