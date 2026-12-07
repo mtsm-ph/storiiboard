@@ -511,15 +511,19 @@ describe('the MCP server over stdio', () => {
     }
   });
 
-  it('is built into one file that imports only Node’s fs, path and sqlite, the SDK’s stdio server and zod', () => {
+  it('is built into one file that imports only Node’s crypto, fs, http, path and sqlite, the SDK’s stdio and web-standard HTTP servers and zod', () => {
     const bundle = readFileSync(server, 'utf8');
     const imports = [...bundle.matchAll(/^import\b.*?from\s*"([^"]+)";?$/gm)].map((m) => m[1]);
     expect([...new Set(imports)].sort()).toEqual([
       '@modelcontextprotocol/sdk/server/mcp.js',
       '@modelcontextprotocol/sdk/server/stdio.js',
+      // Local HTTP (7.10): the web-standard transport, without @hono/node-server.
+      '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js',
       // The call request's schema (round 2): calls are answered by the server's own argument check.
       '@modelcontextprotocol/sdk/types.js',
+      'node:crypto',
       'node:fs',
+      'node:http',
       'node:path',
       'node:sqlite',
       'zod',

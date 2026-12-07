@@ -2,6 +2,7 @@ import { t } from '../../core/i18n';
 import { ASSISTANT_TOOL_KINDS, ASSISTANT_TOOLS, type AssistantToolKind } from '../../core/model/assistantTools';
 import { ASSISTANT_SCOPE, scopeWords } from '../../core/model/suggestionScope';
 import { useProject } from '../projectStore';
+import { LocalHttpPanel } from './LocalHttpPanel';
 
 // Settings → AI assistant (7.6, Phase 7 decision 14): what the MCP server reads and writes, said plainly. Every tool with
 // one line, from the one list the server registers (src/core/model/assistantTools.ts); what the assistant can suggest,
@@ -52,6 +53,7 @@ export function AssistantTab() {
           ))}
         </ul>
       </section>
+      <LocalHttpPanel />
     </div>
   );
 }

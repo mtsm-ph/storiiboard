@@ -1,0 +1,297 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+
+// Local HTTP (7.10, Phase 7 decision 15): the same server and tools as stdio, for an assistant on this computer that
+// connects by URL instead of starting the server itself. The one module in mcp/src that may import node:http and
+// node:crypto (mcp/test/boundary.test.ts): it listens, on 127.0.0.1 only, and never makes a request.
+//
+// The switch is the app's (Settings → AI assistant), in `mcp-http.json` in the app's data folder (src-tauri/src/
+// mcp_http.rs): on, with the port and the SHA-256 of a token the page showed once; the token itself is stored nowhere.
+// Every request, before anything of MCP is read, reads that file again and is refused unless it comes from this
+// computer, names 127.0.0.1 or localhost at our port as its Host (a page that rebinds a DNS name to 127.0.0.1 can't),
+// carries no Origin at all (an assistant's app sends none; any web page's request does), and its bearer token hashes to
+// the file's hash, while the file still says on. A refusal is a short fixed text, never anything of the request, and
+// nothing is logged that holds a token or a path.
+
+/** The app's bundle identifier (src-tauri/tauri.conf.json): Tauri names the app's data folder by it. */
+export const APP_IDENTIFIER = 'app.storiiboard.desktop';
+/** The switch's file in that folder, as src-tauri/src/mcp_http.rs names it. */
+export const SETTINGS_FILE = 'mcp-http.json';
+/** The port Settings offers first: above the ranges other tools usually take, below the systems' ephemeral ones. */
+export const DEFAULT_PORT = 47821;
+/** The most a request's body may be, as the SDK's transport bounds it (4 MiB); a call's arguments are bounded far lower. */
+const MAX_BODY = 4 * 1024 * 1024;
+/** Sessions kept at once: past this, the oldest is closed. An assistant keeps one; a few restarts leave a few behind. */
+const MAX_SESSIONS = 8;
+
+/**
+ * Tauri's app data folder on this system (dirs::data_dir and the identifier): Windows' roaming AppData, a Mac's
+ * Application Support, XDG's data home elsewhere. Null when the environment doesn't say, and then `--settings` names
+ * the file. Read from the environment only, so the server never reads more of this computer than it needs.
+ */
+export function appDataFolder(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): string | null {
+  const absolute = (value: string | undefined) => (value !== undefined && value !== '' && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value)) ? value : null);
+  if (platform === 'win32') {
+    const roaming = absolute(env.APPDATA) ?? (absolute(env.USERPROFILE) === null ? null : join(env.USERPROFILE ?? '', 'AppData', 'Roaming'));
+    return roaming === null ? null : join(roaming, APP_IDENTIFIER);
+  }
+  const home = absolute(env.HOME);
+  if (platform === 'darwin') return home === null ? null : join(home, 'Library', 'Application Support', APP_IDENTIFIER);
+  const data = absolute(env.XDG_DATA_HOME) ?? (home === null ? null : join(home, '.local', 'share'));
+  return data === null ? null : join(data, APP_IDENTIFIER);
+}
+
+/** The switch as the server reads it: on with its port and hash, or off (missing, unreadable or any other shape). */
+export type Switch = { on: true; port: number; hash: Buffer } | { on: false };
+
+const OFF: Switch = { on: false };
+
+/** Reads the switch's file; anything but the shape the app writes reads as off. */
+export function readSwitch(path: string): Switch {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return OFF;
+  }
+  if (text.length > 4096) return OFF;
+  let file: unknown;
+  try {
+    file = JSON.parse(text);
+  } catch {
+    return OFF;
+  }
+  if (typeof file !== 'object' || file === null || Array.isArray(file)) return OFF;
+  const { on, port, token_sha256: hash } = file as Record<string, unknown>;
+  if (on !== true || typeof port !== 'number' || !Number.isInteger(port) || port < 1024 || port > 65535) return OFF;
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return OFF;
+  return { on: true, port, hash: Buffer.from(hash, 'hex') };
+}
+
+/** Whether a connection's remote address is this computer's own 127.0.0.1, as Node gives it (plain or IPv4-mapped). */
+export const fromLoopback = (address: string | undefined): boolean => address === '127.0.0.1' || address === '::ffff:127.0.0.1';
+
+/** Whether a Host header names this server: 127.0.0.1 or localhost at its port, and nothing else (DNS rebinding). */
+export const hostAllowed = (host: string | undefined, port: number): boolean =>
+  host !== undefined && (host.toLowerCase() === `127.0.0.1:${String(port)}` || host.toLowerCase() === `localhost:${String(port)}`);
+
+/** Whether an Authorization header's bearer token hashes to the file's hash, compared in constant time. */
+export function tokenMatches(authorization: string | undefined, hash: Buffer): boolean {
+  const token = /^Bearer ([A-Za-z0-9_-]{16,256})$/.exec(authorization ?? '')?.[1];
+  if (token === undefined) return false;
+  const given = createHash('sha256').update(token, 'utf8').digest();
+  return given.length === hash.length && timingSafeEqual(given, hash);
+}
+
+/** A refusal: its status and a short fixed body, the same whatever the request held. */
+export interface Refusal {
+  status: 401 | 403 | 503;
+  body: string;
+}
+
+const REFUSED = {
+  address: { status: 403, body: 'Refused: only this computer may connect.\n' },
+  host: { status: 403, body: 'Refused: the Host must be 127.0.0.1 or localhost at this port.\n' },
+  origin: { status: 403, body: 'Refused: requests from web pages are not accepted.\n' },
+  off: { status: 503, body: 'Local HTTP is off in Storiiboard’s Settings → AI assistant.\n' },
+  token: { status: 401, body: 'Refused: the token is missing or not the one Settings showed.\n' },
+} as const satisfies Record<string, Refusal>;
+
+/**
+ * Every check a request passes before MCP sees it, in order: where it comes from, its Host, no Origin, the switch on
+ * at this port, then its token. Null when it may go on.
+ */
+export function refusal(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string): Refusal | null {
+  if (!fromLoopback(request.address)) return REFUSED.address;
+  if (!hostAllowed(request.headers.host, port)) return REFUSED.host;
+  // Present at all, whatever it says ("null" included): a native assistant sends none.
+  if (request.headers.origin !== undefined) return REFUSED.origin;
+  const now = readSwitch(settings);
+  // Switched off, or on at another port than the one listened on: this server is no longer the one switched on.
+  if (!now.on || now.port !== port) return REFUSED.off;
+  const authorization = request.headers.authorization;
+  if (!tokenMatches(typeof authorization === 'string' ? authorization : undefined, now.hash)) return REFUSED.token;
+  return null;
+}
+
+function send(response: ServerResponse, status: number, body: string, headers: Record<string, string> = {}): void {
+  response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  response.end(body);
+}
+
+/** The request's body, at most MAX_BODY bytes; null when it is larger. */
+async function body(request: IncomingMessage): Promise<Buffer | null> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY) return null;
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts);
+}
+
+/** A node:http request as the web Request the SDK's transport reads. */
+function webRequest(request: IncomingMessage, port: number, bytes: Buffer | undefined): Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (value === undefined) continue;
+    headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+  }
+  const init: RequestInit = { method: request.method ?? 'GET', headers };
+  if (bytes !== undefined) init.body = new Uint8Array(bytes);
+  return new Request(`http://127.0.0.1:${String(port)}${request.url ?? '/'}`, init);
+}
+
+/** The transport's web Response written back through node:http, its body as it comes. */
+async function writeBack(answer: Response, response: ServerResponse): Promise<void> {
+  const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+  answer.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
+  response.writeHead(answer.status, headers);
+  if (answer.body === null) {
+    response.end();
+    return;
+  }
+  const reader = answer.body.getReader();
+  response.on('close', () => {
+    void reader.cancel().catch(() => undefined);
+  });
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    response.write(value);
+  }
+  response.end();
+}
+
+/** What a session's server is to this module: something to close. */
+interface Closable {
+  close(): Promise<void>;
+}
+
+interface Session {
+  transport: WebStandardStreamableHTTPServerTransport;
+  server: Closable;
+}
+
+export interface HttpOptions {
+  /** A new server with the tools on a session's transport (server.ts's serveOn for the projects given). */
+  serve: (transport: WebStandardStreamableHTTPServerTransport) => Promise<Closable>;
+  /** The switch's file. */
+  settings: string;
+  /** Where the server says it is listening, or why it won't start: words with no token and no path. */
+  log?: (line: string) => void;
+}
+
+/** Thrown when the switch isn't on: the server doesn't start. */
+export class HttpRefused extends Error {}
+
+/**
+ * Starts the server on 127.0.0.1 at the switch's port, or refuses (HttpRefused) when the switch is off. Resolves once
+ * it is listening, with node:http's server to close.
+ */
+export async function startHttp(options: HttpOptions): Promise<Server> {
+  const now = readSwitch(options.settings);
+  if (!now.on) throw new HttpRefused('Local HTTP is off: switch it on in Storiiboard’s Settings → AI assistant, then start the server again.');
+  const port = now.port;
+  const sessions = new Map<string, Session>();
+
+  const closeSession = (id: string) => {
+    const session = sessions.get(id);
+    if (!session) return;
+    sessions.delete(id);
+    void session.server.close().catch(() => undefined);
+  };
+
+  const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const refused = refusal({ address: request.socket.remoteAddress, headers: request.headers }, port, options.settings);
+    if (refused) {
+      // Nothing of the request is read further: its body is left unread, and the connection closes after the answer.
+      send(response, refused.status, refused.body, refused.status === 401 ? { 'WWW-Authenticate': 'Bearer', Connection: 'close' } : { Connection: 'close' });
+      return;
+    }
+    // POST carries the calls and DELETE ends a session; no standing stream is offered (GET), as the transport allows.
+    if (request.method !== 'POST' && request.method !== 'DELETE') {
+      send(response, 405, 'Only POST and DELETE.\n', { Allow: 'POST, DELETE' });
+      return;
+    }
+    const bytes = request.method === 'POST' ? await body(request) : undefined;
+    if (bytes === null) {
+      send(response, 413, 'The request is too large.\n', { Connection: 'close' });
+      return;
+    }
+    const id = request.headers['mcp-session-id'];
+    let session = typeof id === 'string' ? sessions.get(id) : undefined;
+    if (typeof id === 'string' && session === undefined) {
+      send(response, 404, 'No such session: start again.\n');
+      return;
+    }
+    if (session === undefined) {
+      // The session is kept once the transport says it began, which is while it answers, after serve has resolved.
+      const made: { session?: Session } = {};
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+        enableJsonResponse: true,
+        onsessioninitialized: (sessionId) => {
+          if (made.session) sessions.set(sessionId, made.session);
+          while (sessions.size > MAX_SESSIONS) closeSession(sessions.keys().next().value ?? sessionId);
+        },
+        onsessionclosed: (sessionId) => {
+          closeSession(sessionId);
+        },
+      });
+      made.session = { transport, server: await options.serve(transport) };
+      session = made.session;
+    }
+    const answer = await session.transport.handleRequest(webRequest(request, port, bytes));
+    // A first request that started no session (anything but initialize) leaves nothing behind.
+    if (session.transport.sessionId === undefined) void session.server.close().catch(() => undefined);
+    await writeBack(answer, response);
+  };
+
+  const server = createServer((request, response) => {
+    handle(request, response).catch(() => {
+      // Said plainly, never with the error's own words (they could name a path).
+      if (!response.headersSent) send(response, 500, 'The request couldn’t be answered.\n');
+      else response.destroy();
+    });
+  });
+  server.on('close', () => {
+    for (const id of [...sessions.keys()]) closeSession(id);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    // 127.0.0.1 itself, never 0.0.0.0, :: or a name to resolve.
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  options.log?.(`Storiiboard's MCP server is listening on http://127.0.0.1:${String(port)}/mcp`);
+  return server;
+}
+
+/** The command line: `--http` and `--settings <path>`, and the project files. */
+export interface Started {
+  http: boolean;
+  settings: string | null;
+  projects: string[];
+}
+
+export function parseArgs(argv: readonly string[]): Started {
+  const started: Started = { http: false, settings: null, projects: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? '';
+    if (arg === '--http') started.http = true;
+    else if (arg === '--settings') {
+      started.settings = argv[i + 1] ?? '';
+      i += 1;
+    } else started.projects.push(arg);
+  }
+  return started;
+}
