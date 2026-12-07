@@ -928,8 +928,8 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
     scoped[record.id] = record;
     // A suggestion is read without the switch, its data and its words: it came from a change file anyone could have
     // written, and a suggestion never touches contact details (decision 4). Round 4: of the project records, only the
-    // one opened has its client and company opened.
-    const opens = contacts && record.type !== 'suggestion' && (record.type !== 'project' || record.id === projectId);
+    // one opened has its client and company opened; round 5: only its own people and locations theirs.
+    const opens = contacts && record.type !== 'suggestion' && inOpenedProject(record, projectId);
     const props = givenProps(record.type, record.props, opens);
     if (record.type === 'suggestion' && record.props.data !== undefined) props.data = suggestionData(suggestionType(records, record), record.props.data);
     // Who trashed it is a name the op log keeps, as an author is; given with the time.
@@ -1075,8 +1075,9 @@ export function contactGuard(records: Records, options: ContactGuardOptions = {}
   for (const record of Object.values(records)) {
     if (!isRecordType(record.type)) continue;
     const rule = ASSISTANT_PROPS[record.type];
-    // Of the project records, only the one opened has its client and company opened (round 4).
-    const open = opened && (record.type !== 'project' || record.id === projectId);
+    // Of the project records, only the one opened has its client and company opened (round 4); of the people and
+    // locations, only the opened project's own (round 5).
+    const open = opened && inOpenedProject(record, projectId);
     const opens = open ? (CONTACT_SWITCH_GIVES[record.type] ?? {}) : {};
     for (const [key, why] of Object.entries(rule.leftOut)) {
       // Given with the switch on: the assistant reads it anyway.
@@ -1122,35 +1123,64 @@ function coordinatesIn(text: string): number[] {
 }
 
 /**
+ * Whether a record's contact props are the opened project's: its own record (round 4), and the people and locations
+ * directly under it, the only ones the tools list (round 5). Other types have none the switch opens.
+ */
+function inOpenedProject(record: SbdRecord, projectId: string | null): boolean {
+  if (record.type === 'project') return record.id === projectId;
+  if (record.type === 'person' || record.type === 'location') return projectId !== null && record.parentId === projectId;
+  return true;
+}
+
+/**
  * Every contact value the switch gives (CONTACT_SWITCH_GIVES), exactly (round 4): phones as their full digit strings
  * (each number of a field, and each phone the free-text rule finds in it), texts and the emails in them as `guardText`
- * writes them, coordinates as stored. Of the project records, only the opened one's client and company (round 4).
+ * writes them, coordinates as stored, and each value as stored (`strings`). Only the opened project's own records
+ * (round 5), and only what the tools give (round 5): a string, or a finite number for a coordinate; an array or an
+ * object a hand-edited file put there counts for nothing, nor does a client's or company's key holding one.
  */
-function openedValues(records: Records, projectId: string | null): { phones: ReadonlySet<string>; texts: ReadonlySet<string>; coordinates: ReadonlySet<number> } {
+function openedValues(
+  records: Records,
+  projectId: string | null,
+): { phones: ReadonlySet<string>; texts: ReadonlySet<string>; coordinates: ReadonlySet<number>; strings: ReadonlySet<string> } {
   const phones = new Set<string>();
   const texts = new Set<string>();
   const coordinates = new Set<number>();
+  const strings = new Set<string>();
+  const add = (text: string) => {
+    strings.add(text);
+    for (const digits of phoneNumbersIn(text)) phones.add(digits);
+    for (const run of phonesIn(text)) if (run.length >= 7) phones.add(run);
+    texts.add(guardText(text));
+    for (const email of emailsIn(text)) texts.add(guardText(email));
+  };
   for (const record of Object.values(records)) {
     if (!isRecordType(record.type)) continue;
-    if (record.type === 'project' && record.id !== projectId) continue;
+    if (!inOpenedProject(record, projectId)) continue;
     const opens = CONTACT_SWITCH_GIVES[record.type];
     if (!opens) continue;
     for (const [key, rule] of Object.entries(opens)) {
       const stored = record.props[key];
-      if (stored === undefined) continue;
-      const value = typeof rule === 'object' && typeof stored === 'object' && stored !== null && !Array.isArray(stored)
-        ? Object.fromEntries(Object.entries(stored).filter(([inner]) => rule.keys.includes(inner)))
-        : stored;
-      if (typeof value === 'number' && Number.isFinite(value)) coordinates.add(value);
-      for (const text of stringsOf(value)) {
-        for (const digits of phoneNumbersIn(text)) phones.add(digits);
-        for (const run of phonesIn(text)) if (run.length >= 7) phones.add(run);
-        texts.add(guardText(text));
-        for (const email of emailsIn(text)) texts.add(guardText(email));
-      }
+      if (typeof rule === 'object') {
+        if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) continue;
+        for (const inner of rule.keys) {
+          const value = Object.hasOwn(stored, inner) ? stored[inner] : undefined;
+          if (typeof value === 'string') add(value);
+        }
+      } else if (typeof stored === 'string') add(stored);
+      else if (/latitude|longitude/.test(key) && typeof stored === 'number' && Number.isFinite(stored)) coordinates.add(stored);
     }
   }
-  return { phones, texts, coordinates };
+  return { phones, texts, coordinates, strings };
+}
+
+/**
+ * The values the switch gives, each exactly as stored (round 5): the server's last check lets a string under a key where
+ * a tool puts them (mcp/src/guard.ts) through unchecked when it is one of these, as the tool gave it. Only with the
+ * opened project's switch on; empty otherwise.
+ */
+export function openedContactValues(records: Records, projectId: string | null = rootProjectId(records)): ReadonlySet<string> {
+  return contactDetailsAllowed(records, projectId) ? openedValues(records, projectId).strings : new Set();
 }
 
 /** A digit group run in text as the guard reads it: digits joined by spaces, dashes, dots, slashes, brackets or a plus. */

@@ -1,4 +1,4 @@
-import { contactDetailsAllowed, contactGuard, isUuid, rootProjectId, TAKEN_OUT, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
+import { contactDetailsAllowed, contactGuard, isUuid, openedContactValues, rootProjectId, TAKEN_OUT, withoutStoredContacts, type ContactGuard } from '../../src/core/model/assistantView';
 import type { Records } from './project';
 
 // The server's last check before an answer leaves (7.5): every contact-shaped value the project holds (assistantView.ts's
@@ -19,6 +19,10 @@ import type { Records } from './project';
 //   note, its author, its target, its kind and source, its data, its flags' words all come from or name what a change
 //   file wrote, which anyone could have written): all of it gets the full guard, whatever the contact switch.
 // Past the depth limit a value is replaced, never returned unchecked.
+//
+// Round 5: with the switch on, a string under a key where a tool puts the values the switch opens (OPENED_KEYS) that is
+// exactly one of those values as stored passes unchecked, even when a left-out field holds the same number written
+// another way: the tool gave it on purpose. Typed text holding it is still checked.
 
 /** Keys whose strings are slate or scene numbers. */
 const NUMBERS = new Set(['number', 'scene']);
@@ -32,6 +36,11 @@ const DEPTH = 32;
  * change file's (and a slate number keeps its NUMBERS skip).
  */
 const SUGGESTION_OWN = new Set(['id', 'status', 'suggested_at', 'decided_at', 'trashed_at', 'number']);
+/**
+ * The keys the tools put the values the contact switch opens under (tools.ts names them to `out`): a person's `phone`
+ * and `email`, and a location's or the summary's `contact_details`, all of it.
+ */
+const OPENED_KEYS = new Set(['contact_details', 'phone', 'email']);
 
 interface At {
   /** The key the value sits under (an array's items read as their array's key). */
@@ -40,6 +49,8 @@ interface At {
   untrusted: boolean;
   /** Inside a list of suggestions. */
   inSuggestions: boolean;
+  /** Under one of OPENED_KEYS. */
+  opened?: boolean;
 }
 
 /**
@@ -51,12 +62,15 @@ interface At {
 interface Guards {
   full: ContactGuard;
   given: ContactGuard;
+  /** The values the switch opens, exactly as stored (round 5); empty with it off. */
+  openedValues: ReadonlySet<string>;
 }
 
 /** A string with the guard's values replaced, as the key it sits under says. */
 function checked(guards: Guards, value: string, at: At): string {
   const { key } = at;
   if (at.untrusted) return withoutStoredContacts(guards.full, value);
+  if (at.opened === true && guards.openedValues.has(value)) return value;
   const guard = guards.given;
   if (key === null) return withoutStoredContacts(guard, value);
   if (NUMBERS.has(key)) return value;
@@ -75,7 +89,12 @@ function guarded(guard: Guards, value: unknown, at: At, depth: number): unknown 
     Object.entries(value).map(([key, inner]) => {
       // A suggestion's own field (the list's item): untrusted unless the project wrote it.
       const fromFile = at.inSuggestions && at.key === 'suggestions' && !SUGGESTION_OWN.has(key);
-      const next: At = { key, untrusted: at.untrusted || fromFile, inSuggestions: at.inSuggestions || key === 'suggestions' };
+      const next: At = {
+        key,
+        untrusted: at.untrusted || fromFile,
+        inSuggestions: at.inSuggestions || key === 'suggestions',
+        opened: at.opened === true || OPENED_KEYS.has(key),
+      };
       return [key, guarded(guard, inner, next, depth + 1)];
     }),
   );
@@ -87,7 +106,7 @@ function guarded(guard: Guards, value: unknown, at: At, depth: number): unknown 
  */
 export function guardText(records: Records, text: string): string {
   const full = contactGuard(records);
-  return checked({ full, given: full }, text, { key: 'text', untrusted: false, inSuggestions: false });
+  return checked({ full, given: full, openedValues: new Set() }, text, { key: 'text', untrusted: false, inSuggestions: false });
 }
 
 /**
@@ -106,12 +125,16 @@ export function guardedAnswer(records: Records, answer: unknown, guardedWhole: r
   const opened = projectId ?? rootProjectId(records);
   const full = contactGuard(records);
   const on = contactDetailsAllowed(records, opened);
-  const guard: Guards = { full, given: on ? contactGuard(records, { opened: true, projectId: opened }) : full };
+  const guard: Guards = {
+    full,
+    given: on ? contactGuard(records, { opened: true, projectId: opened }) : full,
+    openedValues: on ? openedContactValues(records, opened) : new Set(),
+  };
   const root: At = { key: null, untrusted: false, inSuggestions: false };
   if (guardedWhole.length === 0 || typeof answer !== 'object' || answer === null || Array.isArray(answer)) return guarded(guard, answer, root, 0);
   return Object.fromEntries(
     Object.entries(answer).map(([key, inner]) =>
-      guardedWhole.includes(key) && typeof inner === 'string' ? [key, inner] : [key, guarded(guard, inner, { key, untrusted: false, inSuggestions: key === 'suggestions' }, 1)],
+      guardedWhole.includes(key) && typeof inner === 'string' ? [key, inner] : [key, guarded(guard, inner, { key, untrusted: false, inSuggestions: key === 'suggestions', opened: OPENED_KEYS.has(key) }, 1)],
     ),
   );
 }

@@ -369,7 +369,7 @@ describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6
       expect(actionSent(project, 'Owner: 555 0177.')).toBe(`Owner: ${TAKEN_OUT}.`);
     });
 
-    it('sends a location’s phone, opened by the switch, wherever it is typed, even when a left-out field holds it too', () => {
+    it('gives a location’s phone, opened by the switch, in its own field, and takes it out typed as stored in an action, even when a left-out field holds it too', () => {
       const project = onWith(robinWith({ notes: `Pier office ${CONTACTS.contactPhone}` }));
       // round 4: typed text is always scrubbed
       expect(actionSent(project, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${TAKEN_OUT}.`);
@@ -377,6 +377,15 @@ describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6
       const pier = (listLocations({ data: project }, {}) as { locations: { id: string; contact_details?: { contact: { phone: string } } }[] }).locations.find((l) => l.id === IDS.pier);
       const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { contact_details: { contact: { phone: string } } };
       expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+    });
+
+    // Round 5: an opened value, exactly as stored, under the key a tool puts it, is never redacted by the last check.
+    it('gives the pier’s phone as stored when a left-out field holds the same number written another way; typed in an action, it is taken out', () => {
+      const project = onWith(robinWith({ notes: 'pier 555 0107' }));
+      const pier = (listLocations({ data: project }, {}) as { locations: { id: string }[] }).locations.find((l) => l.id === IDS.pier);
+      const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { contact_details: { contact: { phone: string } } };
+      expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+      expect(actionSent(project, 'Pier office 5550107.')).toBe(`Pier office ${TAKEN_OUT}.`);
     });
 
     it('changes nothing with it off', () => {

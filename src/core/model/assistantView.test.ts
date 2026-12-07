@@ -14,6 +14,7 @@ import {
   givenProps,
   LEFT_OUT_WITH_CONTACTS_ON,
   MEDIA_KIND_GIVEN,
+  openedContactValues,
   suggestionFieldsLeftOut,
   TAKEN_OUT,
   withoutContacts,
@@ -732,10 +733,12 @@ describe('the project’s contact switch (Kevin, Dec 6; decision 14)', () => {
   });
 
   it('gives a person’s and a location’s contacts through the view in both states, and keeps the rest left out', () => {
-    const person = { ...record('person', { name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com', notes: 'Home 555 0161', custom: { Agent: 'Kim' }, contact_on_sheet: true }), id: 'robin' };
+    // Round 5 opens only the opened project's own people and locations: Robin and the pier sit under it.
+    const person = { ...record('person', { name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com', notes: 'Home 555 0161', custom: { Agent: 'Kim' }, contact_on_sheet: true }), id: 'robin', parentId: 'p' };
     const location = {
       ...record('location', { name: 'Pier 9', address: '1200 Ocean Avenue', notes: 'Gate: call 555 0107', custom: { Owner: 'Dana' }, map_name: 'Pier 9 Ferry Terminal', latitude: 40.867712 }),
       id: 'pier',
+      parentId: 'p',
     };
     const shot = { ...record('shot', { number: '4A', action: 'Robin dials 555 0123', custom: { Drone: 'Mavic' } }), id: 'shot' };
     const photo = { ...record('media', { kind: 'image', taken_at: '2026-10-02T07:41:09', gps_latitude: 40.8 }), id: 'photo' };
@@ -757,7 +760,8 @@ describe('the project’s contact switch (Kevin, Dec 6; decision 14)', () => {
     // Given, as stored; free text as typed.
     expect(view.given.robin?.props).toEqual({ name: 'Robin Vale', phone: '+1 555 0123', email: 'robin.vale@example.com' });
     // Round 4 (the session's decision, Dec 7): the switch opens the contact fields, never typed text, so the pier's
-    // notes are scrubbed with it on too. This expectation alone changed; it was 'Gate: call 555 0107'.
+    // notes are scrubbed with it on too. Two expectations changed in this test, both in round 4: this one (it was
+    // 'Gate: call 555 0107') and the frame's action below (it was 'Robin dials 555 0123').
     expect(view.given.pier?.props).toEqual({ name: 'Pier 9', address: '1200 Ocean Avenue', notes: `Gate: call ${TAKEN_OUT}`, latitude: 40.867712 });
     // round 4: typed text is always scrubbed
     expect(view.given.shot?.props).toEqual({ number: '4A', action: `Robin dials ${TAKEN_OUT}` });
@@ -832,8 +836,9 @@ describe('the contact switch, round 3', () => {
   it('builds the last check from what the switch leaves out only, less what an opened prop also holds', () => {
     const records = {
       p: { ...record('project', { assistant_contact_details: true, client: { name: 'Bayport', phone: '+1 555 0142', notes: 'Night line 555 0155' } }), id: 'p' },
-      robin: { ...record('person', { phone: '+1 555 0123', notes: 'Home 555 0161, pier 555 0107, robin.home@example.org', custom: { Cell: '555 0162' } }), id: 'robin' },
-      pier: { ...record('location', { contact_phone: '+1 555 0107', address: '1200 Ocean Avenue', latitude: 40.867712, custom: { Owner: '555 0177' } }), id: 'pier' },
+      // Round 5 opens only the opened project's own people and locations: Robin and the pier sit under it.
+      robin: { ...record('person', { phone: '+1 555 0123', notes: 'Home 555 0161, pier 555 0107, robin.home@example.org', custom: { Cell: '555 0162' } }), id: 'robin', parentId: 'p' },
+      pier: { ...record('location', { contact_phone: '+1 555 0107', address: '1200 Ocean Avenue', latitude: 40.867712, custom: { Owner: '555 0177' } }), id: 'pier', parentId: 'p' },
       photo: { ...record('media', { kind: 'image', gps_latitude: 40.8655512 }), id: 'photo' },
     };
     const off = contactGuard(records);
@@ -951,5 +956,37 @@ describe('the contact switch, round 4: typed text is always scrubbed; the switch
     // And that typed text is always scrubbed.
     expect(en['assistant.privacyOn']).toContain('Text people type is always sent with phone numbers, emails, coordinates and map links taken out');
     expect(es['assistant.privacyOn']).toContain('El texto que escribe la gente se envía siempre sin los teléfonos, correos, coordenadas y enlaces de mapas');
+  });
+});
+
+describe('the contact switch, round 5: the opened project’s own people and locations; only what the tools give', () => {
+  const at = (id: string, type: RecordType, props: Props, parentId: string | null): SbdRecord => ({ ...record(type, props), id, parentId });
+
+  it('never opens a person under another root project: their phone typed in the opened project is taken out', () => {
+    const records = {
+      a: at('a', 'project', { assistant_contact_details: true }, null),
+      b: at('b', 'project', {}, null),
+      sam: at('sam', 'person', { name: 'Sam Reyes', phone: '+1 555 0188' }, 'b'),
+      shot: at('shot', 'shot', { number: '1A', action: 'Sam 5550188' }, 'a'),
+    };
+    const on = contactGuard(records, { opened: true, projectId: 'a' });
+    expect(on.phones).toContain('5550188');
+    expect(withoutStoredContacts(on, 'Sam 5550188')).toBe(`Sam ${TAKEN_OUT}`);
+    expect(openedContactValues(records, 'a').has('+1 555 0188')).toBe(false);
+    const view = assistantView(records, { projectId: 'a' });
+    expect(view.contacts).toBe(true);
+    expect(view.given.sam?.props).toEqual({ name: 'Sam Reyes' });
+  });
+
+  it('counts an opened prop only as the tools give it: a hand-edited array in it opens nothing', () => {
+    const records = {
+      p: at('p', 'project', { assistant_contact_details: true }, null),
+      robin: at('robin', 'person', { name: 'Robin Vale', notes: 'Owner 555 0177' }, 'p'),
+      pier: at('pier', 'location', { name: 'Pier 9', contact_phone: ['5550177'] }, 'p'),
+    };
+    const on = contactGuard(records, { opened: true, projectId: 'p' });
+    expect(on.phones).toContain('5550177');
+    expect(withoutStoredContacts(on, 'Ring 5550177')).toBe(`Ring ${TAKEN_OUT}`);
+    expect(openedContactValues(records, 'p').size).toBe(0);
   });
 });
