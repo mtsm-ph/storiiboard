@@ -2,26 +2,26 @@ import { useEffect, useId, useState } from 'react';
 import { localizeError, t } from '../../core/i18n';
 import { Button } from '../../ui/Button';
 import { TextField, Toggle } from '../../ui/fields';
-import { DEFAULT_PORT, mcpHttp, portAllowed, switchOff, switchOn, type McpHttpState, type McpHttpStore } from '../mcpHttp';
+import { commandShellFor, mcpHttp, portAllowed, randomPort, startCommand, switchOff, switchOn, type McpHttpState, type McpHttpStore } from '../mcpHttp';
 import { useProject } from '../projectStore';
 
 // Settings → AI assistant → Local HTTP (7.10, Phase 7 decision 15): this computer's switch for the MCP server's local
 // HTTP. On makes a new token, writes only its hash (mcpHttp.ts) and shows the token here once, with Copy, the URL and the
 // command that starts the server; leaving Settings forgets it. Off clears the file, so the token stops working. New token
-// is off then on. The app never starts the server.
+// is off then on, at a new port. The port is picked at random whenever the switch is off (round 2: never a fixed
+// default), and the person may type another before switching on. The app never starts the server.
 
 type Copy = 'ready' | 'copied' | 'failed';
 
 const reasonOf = (error: unknown) => localizeError(typeof error === 'string' ? error : error instanceof Error ? error.message : String(error));
 
-/** The command line, with the open project's path when there is one: a command, not words to translate. */
-const commandFor = (path: string) => `node mcp/dist/server.js --http "${path}"`;
+const userAgent = () => (typeof navigator === 'undefined' ? '' : navigator.userAgent);
 
 export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | null }) {
   const aboutId = useId();
   const projectPath = useProject((s) => s.project?.file.path ?? null);
   const [state, setState] = useState<McpHttpState | null>(null);
-  const [port, setPort] = useState(String(DEFAULT_PORT));
+  const [port, setPort] = useState(() => String(randomPort()));
   // The token just made, held only while this panel is open: never stored, never shown again.
   const [token, setToken] = useState<string | null>(null);
   const [copy, setCopy] = useState<Copy>('ready');
@@ -70,14 +70,15 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
     );
   };
 
-  const turnOn = async () => {
-    const wanted = Number(port.trim());
-    if (port.trim() === '' || !portAllowed(wanted)) {
+  const turnOn = async (typed: string) => {
+    const wanted = Number(typed.trim());
+    if (typed.trim() === '' || !portAllowed(wanted)) {
       setProblem(t('assistant.http.portWrong'));
       return;
     }
     const made = await switchOn(store, wanted);
     setState(made.state);
+    if (made.state.port !== null) setPort(String(made.state.port));
     setToken(made.token);
     setCopy('ready');
   };
@@ -86,11 +87,15 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
     setState(await switchOff(store));
     setToken(null);
     setCopy('ready');
+    // Off, a fresh port is ready for the next switch on.
+    setPort(String(randomPort()));
   };
 
   const on = state?.on === true;
-  const shownPort = state?.port ?? DEFAULT_PORT;
+  const shownPort = state?.port ?? Number(port);
   const url = `http://127.0.0.1:${String(shownPort)}/mcp`;
+  const shell = commandShellFor(userAgent());
+  const start = startCommand(projectPath, t('assistant.http.projectPlaceholder'), shell);
 
   return (
     <section aria-label={t('assistant.http.switch')} className="flex flex-col gap-2 border-t border-border pt-3" data-local-http="">
@@ -100,7 +105,13 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
         disabled={state === null || busy}
         describedBy={aboutId}
         onChange={(checked) => {
-          run(checked ? turnOn : turnOff);
+          run(
+            checked
+              ? async () => {
+                  await turnOn(port);
+                }
+              : turnOff,
+          );
         }}
       />
       <p id={aboutId} className="text-[13px]">
@@ -156,6 +167,9 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
                 </Button>
               </div>
               <p className="text-[13px] font-semibold">{copy === 'failed' ? t('assistant.http.notCopied') : t('assistant.http.tokenOnce')}</p>
+              <p className="text-[12px] text-text-muted" data-local-http-clipboard="">
+                {t('assistant.http.clearClipboard')}
+              </p>
             </div>
           ) : (
             <p className="text-[13px]">{t('assistant.http.tokenHidden')}</p>
@@ -165,12 +179,20 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
             <code className="font-mono text-[12px] select-all" data-local-http-url="">
               {url}
             </code>
+            <p className="text-[12px] text-text-muted" data-local-http-off-when-stopped="">
+              {t('assistant.http.offWhenStopped')}
+            </p>
           </div>
           <div className="flex flex-col gap-1">
-            <span className="sb-label">{t('assistant.http.command')}</span>
+            <span className="sb-label">{shell === 'powershell' ? t('assistant.http.commandPowerShell') : t('assistant.http.command')}</span>
             <code className="font-mono text-[12px] break-all select-all" data-local-http-command="">
-              {commandFor(projectPath ?? t('assistant.http.projectPlaceholder'))}
+              {start.command}
             </code>
+            {start.unsafe && (
+              <p className="text-[12px] font-semibold" data-local-http-path-unsafe="">
+                {t('assistant.http.pathUnsafe')}
+              </p>
+            )}
             <p className="text-[12px] text-text-muted">{t('assistant.http.commandHelp')}</p>
           </div>
           <Button
@@ -179,7 +201,8 @@ export function LocalHttpPanel({ store = mcpHttp }: { store?: McpHttpStore | nul
             onClick={() => {
               run(async () => {
                 await turnOff();
-                await turnOn();
+                // A new token comes with a new port: whatever took the old one can't keep waiting for it.
+                await turnOn(String(randomPort()));
               });
             }}
           >

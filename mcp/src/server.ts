@@ -10,7 +10,7 @@ import { clientName } from './changeFile';
 import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
-import { appDataFolder, HttpRefused, parseArgs, SETTINGS_FILE, startHttp } from './http';
+import { appDataFolder, HttpRefused, parseArgs, SETTINGS_FILE, settingsFileRefused, startHttp } from './http';
 import { readProject } from './project';
 import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
@@ -481,11 +481,25 @@ export async function main(argv: readonly string[]): Promise<void> {
     process.exitCode = 2;
     return;
   }
+  // A test-only override (docs/MCP.md): on macOS and Linux it must be the person's own file, writable by no one else.
+  const untrusted = started.settings !== null ? settingsFileRefused(settings) : null;
+  if (untrusted !== null) {
+    say(untrusted);
+    process.exitCode = 2;
+    return;
+  }
   try {
     await startHttp({ serve: (transport) => serveOn(projects, transport), settings, log: say });
   } catch (error) {
     // Said plainly: a port already taken, or the switch off; never the error's own words, which could name a path.
-    say(error instanceof HttpRefused ? error.message : `Local HTTP couldn't start: ${error instanceof Error && 'code' in error && error.code === 'EADDRINUSE' ? 'the port is taken.' : 'see Settings → AI assistant.'}`);
+    // Taken: something else may be waiting there for the token, so the way out is a new token, which picks a new port.
+    say(
+      error instanceof HttpRefused
+        ? error.message
+        : error instanceof Error && 'code' in error && error.code === 'EADDRINUSE'
+          ? 'Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.'
+          : "Local HTTP couldn't start: see Settings → AI assistant.",
+    );
     process.exitCode = 1;
   }
 }

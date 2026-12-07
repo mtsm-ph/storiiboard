@@ -68,4 +68,40 @@ describe('the MCP server’s boundary', () => {
     expect([...listener.matchAll(/\.listen\s*\(/g)]).toHaveLength(1);
     expect(listener).not.toMatch(/\brequest\s*\(|\bget\s*\(\s*['"`]?https?:|\bhttps?\.get\s*\(|\bfetch\s*\(|\bconnect\s*\(|new\s+Socket\b/);
   });
+
+  it('can’t reach a module the imports don’t show (round 2): no getBuiltinModule, createRequire, process.binding or computed import', () => {
+    const files = [...sourceFiles(join(root, 'mcp', 'src')), ...sourceFiles(join(root, 'mcp', 'probe'))];
+    let literalImports = 0;
+    for (const path of files) {
+      const text = readFileSync(path, 'utf8');
+      const where = relative(root, path);
+      expect(text, where).not.toMatch(/getBuiltinModule|createRequire|process\s*\.\s*binding|process\s*\[|_linkedBinding/);
+      // A dynamic import names its module as one plain string literal, so the scan above sees it.
+      for (const call of text.matchAll(/\bimport\s*\(/g)) {
+        const rest = text.slice(call.index + call[0].length);
+        expect(rest, where).toMatch(/^\s*(['"])[^'"`$\\]+\1\s*\)/);
+        literalImports += 1;
+      }
+    }
+    // The probe's node:sqlite is one, so the check above has run.
+    expect(literalImports).toBeGreaterThan(0);
+  });
+
+  it('takes only createServer, and types, from node:http in the listener (round 2)', () => {
+    const listener = readFileSync(LISTENER, 'utf8');
+    // A type-only import brings nothing at run time, so only the others are read.
+    const statements = [...listener.matchAll(/^import\s+([^;]*?)\s+from\s+['"](?:node:)?http['"]/gm)].map((m) => m[1] ?? '').filter((clause) => !clause.startsWith('type '));
+    expect(statements).toHaveLength(1);
+    const clause = statements[0] ?? '';
+    // Named only: no default, no namespace, so nothing else of node:http can be reached through it.
+    expect(clause).toMatch(/^\{[^}]*\}$/);
+    const values = clause
+      .slice(1, -1)
+      .split(',')
+      .map((name) => name.trim())
+      .filter((name) => name !== '' && !name.startsWith('type '));
+    expect(values).toEqual(['createServer']);
+    // And no other way in: require or a dynamic import of it.
+    expect(listener).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
+  });
 });

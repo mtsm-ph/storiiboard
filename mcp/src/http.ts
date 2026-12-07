@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -11,21 +11,25 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 // The switch is the app's (Settings → AI assistant), in `mcp-http.json` in the app's data folder (src-tauri/src/
 // mcp_http.rs): on, with the port and the SHA-256 of a token the page showed once; the token itself is stored nowhere.
 // Every request, before anything of MCP is read, reads that file again and is refused unless it comes from this
-// computer, names 127.0.0.1 or localhost at our port as its Host (a page that rebinds a DNS name to 127.0.0.1 can't),
-// carries no Origin at all (an assistant's app sends none; any web page's request does), and its bearer token hashes to
-// the file's hash, while the file still says on. A refusal is a short fixed text, never anything of the request, and
-// nothing is logged that holds a token or a path.
+// computer, names 127.0.0.1 at our port as its Host (a page that rebinds a DNS name to 127.0.0.1 can't; `localhost` is
+// refused too, since a client that resolves it to ::1 could reach something else listening there), carries no Origin
+// at all (an assistant's app sends none; any web page's request does), and its bearer token hashes to the file's hash,
+// while the file still says on; the switch is read once more after the body, just before MCP sees it (round 2). A
+// refusal is a short fixed text, never anything of the request, and nothing is logged that holds a token or a path.
 
 /** The app's bundle identifier (src-tauri/tauri.conf.json): Tauri names the app's data folder by it. */
 export const APP_IDENTIFIER = 'app.storiiboard.desktop';
 /** The switch's file in that folder, as src-tauri/src/mcp_http.rs names it. */
 export const SETTINGS_FILE = 'mcp-http.json';
-/** The port Settings offers first: above the ranges other tools usually take, below the systems' ephemeral ones. */
-export const DEFAULT_PORT = 47821;
 /** The most a request's body may be, as the SDK's transport bounds it (4 MiB); a call's arguments are bounded far lower. */
 const MAX_BODY = 4 * 1024 * 1024;
 /** Sessions kept at once: past this, the oldest is closed. An assistant keeps one; a few restarts leave a few behind. */
 const MAX_SESSIONS = 8;
+/**
+ * node:http's limits (round 2): an assistant keeps one or two connections, so 32 at once is plenty, and a client that
+ * trickles its headers or its body can't hold one open for long.
+ */
+export const LIMITS = { maxConnections: 32, headersTimeout: 10_000, requestTimeout: 30_000 } as const;
 
 /**
  * Tauri's app data folder on this system (dirs::data_dir and the identifier): Windows' roaming AppData, a Mac's
@@ -74,9 +78,11 @@ export function readSwitch(path: string): Switch {
 /** Whether a connection's remote address is this computer's own 127.0.0.1, as Node gives it (plain or IPv4-mapped). */
 export const fromLoopback = (address: string | undefined): boolean => address === '127.0.0.1' || address === '::ffff:127.0.0.1';
 
-/** Whether a Host header names this server: 127.0.0.1 or localhost at its port, and nothing else (DNS rebinding). */
-export const hostAllowed = (host: string | undefined, port: number): boolean =>
-  host !== undefined && (host.toLowerCase() === `127.0.0.1:${String(port)}` || host.toLowerCase() === `localhost:${String(port)}`);
+/**
+ * Whether a Host header names this server: 127.0.0.1 at its port, and nothing else (DNS rebinding). Not `localhost`
+ * (round 2): the one address Settings shows is 127.0.0.1, so a client is never sent to a name that may resolve to ::1.
+ */
+export const hostAllowed = (host: string | undefined, port: number): boolean => host === `127.0.0.1:${String(port)}`;
 
 /** Whether an Authorization header's bearer token hashes to the file's hash, compared in constant time. */
 export function tokenMatches(authorization: string | undefined, hash: Buffer): boolean {
@@ -88,33 +94,97 @@ export function tokenMatches(authorization: string | undefined, hash: Buffer): b
 
 /** A refusal: its status and a short fixed body, the same whatever the request held. */
 export interface Refusal {
-  status: 401 | 403 | 503;
+  status: 400 | 401 | 403 | 503;
   body: string;
 }
 
 const REFUSED = {
   address: { status: 403, body: 'Refused: only this computer may connect.\n' },
-  host: { status: 403, body: 'Refused: the Host must be 127.0.0.1 or localhost at this port.\n' },
+  host: { status: 403, body: 'Refused: the Host must be 127.0.0.1 at this port.\n' },
   origin: { status: 403, body: 'Refused: requests from web pages are not accepted.\n' },
   off: { status: 503, body: 'Local HTTP is off in Storiiboard’s Settings → AI assistant.\n' },
   token: { status: 401, body: 'Refused: the token is missing or not the one Settings showed.\n' },
+  target: { status: 400, body: 'Refused: the request must name a path on this server.\n' },
 } as const satisfies Record<string, Refusal>;
+
+type Checked = { refused: Refusal } | { refused: null; hash: Buffer };
+
+/** The checks behind `refusal`, handing back the hash the token matched so the switch can be read again later. */
+function check(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string): Checked {
+  if (!fromLoopback(request.address)) return { refused: REFUSED.address };
+  if (!hostAllowed(request.headers.host, port)) return { refused: REFUSED.host };
+  // Present at all, whatever it says ("null" included): a native assistant sends none.
+  if (request.headers.origin !== undefined) return { refused: REFUSED.origin };
+  const now = readSwitch(settings);
+  // Switched off, or on at another port than the one listened on: this server is no longer the one switched on.
+  if (!now.on || now.port !== port) return { refused: REFUSED.off };
+  const authorization = request.headers.authorization;
+  if (!tokenMatches(typeof authorization === 'string' ? authorization : undefined, now.hash)) return { refused: REFUSED.token };
+  return { refused: null, hash: now.hash };
+}
 
 /**
  * Every check a request passes before MCP sees it, in order: where it comes from, its Host, no Origin, the switch on
  * at this port, then its token. Null when it may go on.
  */
 export function refusal(request: { address: string | undefined; headers: IncomingMessage['headers'] }, port: number, settings: string): Refusal | null {
-  if (!fromLoopback(request.address)) return REFUSED.address;
-  if (!hostAllowed(request.headers.host, port)) return REFUSED.host;
-  // Present at all, whatever it says ("null" included): a native assistant sends none.
-  if (request.headers.origin !== undefined) return REFUSED.origin;
+  return check(request, port, settings).refused;
+}
+
+/**
+ * Whether the switch still says what it said when the request's token was checked: on, at this port, with the same
+ * hash. Read once more after a body that may have taken its time (round 2), so off means off mid-request.
+ */
+export function stillOn(settings: string, port: number, hash: Buffer): boolean {
   const now = readSwitch(settings);
-  // Switched off, or on at another port than the one listened on: this server is no longer the one switched on.
-  if (!now.on || now.port !== port) return REFUSED.off;
-  const authorization = request.headers.authorization;
-  if (!tokenMatches(typeof authorization === 'string' ? authorization : undefined, now.hash)) return REFUSED.token;
+  return now.on && now.port === port && now.hash.equals(hash);
+}
+
+/**
+ * The request's URL on this server, or null when its target isn't a path here (round 2): absolute-form
+ * (`http://elsewhere/…`), `*`, or a path that a URL parser would read as another host (`//host`, `/\host`).
+ */
+export function targetUrl(target: string | undefined, port: number): URL | null {
+  if (target === undefined || !target.startsWith('/') || target.startsWith('//') || target.startsWith('/\\')) return null;
+  const base = `http://127.0.0.1:${String(port)}`;
+  let url: URL;
+  try {
+    url = new URL(target, base);
+  } catch {
+    return null;
+  }
+  return url.origin === base ? url : null;
+}
+
+/**
+ * Whether a `--settings` file may be trusted (round 2; on macOS and Linux, as ssh judges its own files): owned by the
+ * one running the server and writable by no one else, so another account can't switch Local HTTP on with its own
+ * token's hash. Null when it may be read, else the reason, in words with no path. On Windows a file's owner and access
+ * list aren't in what node:fs's stat gives (its mode bits are made up from the read-only flag), so there is nothing
+ * honest to check there; `--settings` is a test-only override (docs/MCP.md), and the app's own file sits in the
+ * person's own AppData.
+ */
+export function settingsFileRefusal(
+  stat: { uid: number; mode: number } | null,
+  platform: string = process.platform,
+  uid: number | undefined = process.getuid?.(),
+): string | null {
+  if (platform === 'win32') return null;
+  if (stat === null) return null; // A missing file reads as off: the server then says it won't start.
+  if (uid !== undefined && stat.uid !== uid) return 'The --settings file belongs to another user: it is not read.';
+  if ((stat.mode & 0o022) !== 0) return 'The --settings file can be changed by other users: it is not read (chmod go-w).';
   return null;
+}
+
+/** settingsFileRefusal for a path on this computer. */
+export function settingsFileRefused(path: string): string | null {
+  let stat: { uid: number; mode: number } | null;
+  try {
+    stat = statSync(path);
+  } catch {
+    stat = null;
+  }
+  return settingsFileRefusal(stat);
 }
 
 function send(response: ServerResponse, status: number, body: string, headers: Record<string, string> = {}): void {
@@ -135,7 +205,7 @@ async function body(request: IncomingMessage): Promise<Buffer | null> {
 }
 
 /** A node:http request as the web Request the SDK's transport reads. */
-function webRequest(request: IncomingMessage, port: number, bytes: Buffer | undefined): Request {
+function webRequest(request: IncomingMessage, url: URL, bytes: Buffer | undefined): Request {
   const headers = new Headers();
   for (const [name, value] of Object.entries(request.headers)) {
     if (value === undefined) continue;
@@ -143,7 +213,7 @@ function webRequest(request: IncomingMessage, port: number, bytes: Buffer | unde
   }
   const init: RequestInit = { method: request.method ?? 'GET', headers };
   if (bytes !== undefined) init.body = new Uint8Array(bytes);
-  return new Request(`http://127.0.0.1:${String(port)}${request.url ?? '/'}`, init);
+  return new Request(url, init);
 }
 
 /** The transport's web Response written back through node:http, its body as it comes. */
@@ -209,10 +279,16 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
   };
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    const refused = refusal({ address: request.socket.remoteAddress, headers: request.headers }, port, options.settings);
-    if (refused) {
+    const checked = check({ address: request.socket.remoteAddress, headers: request.headers }, port, options.settings);
+    if (checked.refused) {
       // Nothing of the request is read further: its body is left unread, and the connection closes after the answer.
+      const refused = checked.refused;
       send(response, refused.status, refused.body, refused.status === 401 ? { 'WWW-Authenticate': 'Bearer', Connection: 'close' } : { Connection: 'close' });
+      return;
+    }
+    const url = targetUrl(request.url, port);
+    if (url === null) {
+      send(response, REFUSED.target.status, REFUSED.target.body, { Connection: 'close' });
       return;
     }
     // POST carries the calls and DELETE ends a session; no standing stream is offered (GET), as the transport allows.
@@ -231,6 +307,7 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
       send(response, 404, 'No such session: start again.\n');
       return;
     }
+    const isNew = session === undefined;
     if (session === undefined) {
       // The session is kept once the transport says it began, which is while it answers, after serve has resolved.
       const made: { session?: Session } = {};
@@ -248,7 +325,13 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
       made.session = { transport, server: await options.serve(transport) };
       session = made.session;
     }
-    const answer = await session.transport.handleRequest(webRequest(request, port, bytes));
+    // The body may have come slowly: switched off (or a new token made) meanwhile means this request isn't answered.
+    if (!stillOn(options.settings, port, checked.hash)) {
+      if (isNew) void session.server.close().catch(() => undefined);
+      send(response, REFUSED.off.status, REFUSED.off.body, { Connection: 'close' });
+      return;
+    }
+    const answer = await session.transport.handleRequest(webRequest(request, url, bytes));
     // A first request that started no session (anything but initialize) leaves nothing behind.
     if (session.transport.sessionId === undefined) void session.server.close().catch(() => undefined);
     await writeBack(answer, response);
@@ -261,6 +344,9 @@ export async function startHttp(options: HttpOptions): Promise<Server> {
       else response.destroy();
     });
   });
+  server.maxConnections = LIMITS.maxConnections;
+  server.headersTimeout = LIMITS.headersTimeout;
+  server.requestTimeout = LIMITS.requestTimeout;
   server.on('close', () => {
     for (const id of [...sessions.keys()]) closeSession(id);
   });

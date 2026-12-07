@@ -1,14 +1,29 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { Socket, type AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { ASSISTANT_TOOLS } from '../../src/core/model/assistantTools';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
-import { appDataFolder, fromLoopback, hostAllowed, HttpRefused, parseArgs, readSwitch, refusal, startHttp, tokenMatches } from '../src/http';
-import { serveOn } from '../src/server';
+import {
+  appDataFolder,
+  fromLoopback,
+  hostAllowed,
+  HttpRefused,
+  LIMITS,
+  parseArgs,
+  readSwitch,
+  refusal,
+  settingsFileRefusal,
+  settingsFileRefused,
+  startHttp,
+  stillOn,
+  targetUrl,
+  tokenMatches,
+} from '../src/http';
+import { main, serveOn } from '../src/server';
 import { CONTACTS, writeHarborLights } from './fixture';
 
 // Local HTTP (7.10, Phase 7 decision 15): a real node:http server on 127.0.0.1, its switch in a temp settings file as the
@@ -43,9 +58,9 @@ interface Raw {
 }
 
 /** A request as anything on this computer could send it, every header as given (a browser's Origin, a rebound Host). */
-function raw(port: number, headers: Record<string, string>, body = '{}', method = 'POST'): Promise<Raw> {
+function raw(port: number, headers: Record<string, string>, body = '{}', method = 'POST', path = '/mcp'): Promise<Raw> {
   return new Promise((resolve, reject) => {
-    const asked = request({ host: '127.0.0.1', port, method, path: '/mcp', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers } }, (answer) => {
+    const asked = request({ host: '127.0.0.1', port, method, path, headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers } }, (answer) => {
       let text = '';
       answer.setEncoding('utf8');
       answer.on('data', (chunk: string) => (text += chunk));
@@ -55,6 +70,34 @@ function raw(port: number, headers: Record<string, string>, body = '{}', method 
     });
     asked.on('error', reject);
     asked.end(body);
+  });
+}
+
+/**
+ * A POST whose body comes in two parts: the headers and the first half, then, once the server has checked them and is
+ * reading the body, `meanwhile` (the switch changed in Settings), then the rest.
+ */
+function slow(port: number, headers: Record<string, string>, body: string, meanwhile: () => void): Promise<Raw> {
+  return new Promise((resolve, reject) => {
+    const asked = request(
+      { host: '127.0.0.1', port, method: 'POST', path: '/mcp', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'Content-Length': String(Buffer.byteLength(body)), ...headers } },
+      (answer) => {
+        let text = '';
+        answer.setEncoding('utf8');
+        answer.on('data', (chunk: string) => (text += chunk));
+        answer.on('end', () => {
+          resolve({ status: answer.statusCode ?? 0, body: text, headers: answer.headers });
+        });
+      },
+    );
+    asked.on('error', reject);
+    const half = Math.floor(body.length / 2);
+    asked.write(body.slice(0, half));
+    // Long enough for the server to have read the headers and passed every check; the body is still unfinished.
+    setTimeout(() => {
+      meanwhile();
+      asked.end(body.slice(half));
+    }, 300);
   });
 }
 
@@ -80,17 +123,56 @@ beforeAll(async () => {
   await writeHarborLights(project);
 });
 
+/**
+ * The server listens and never asks (round 2): every socket connect and every fetch while a test runs is seen, and one
+ * whose stack passes through the server's code (mcp/src, or the SDK's server side) is the server asking. The test's own
+ * client (node:http's request, the SDK's client) asks from the test's frames, so it is counted but never the server's.
+ */
+const SERVER_SIDE = /[\\/]mcp[\\/]src[\\/]|[\\/]@modelcontextprotocol[\\/]sdk[\\/]dist[\\/][^\\/]+[\\/]server[\\/]/;
+const asked = { connect: 0, fetch: 0, byServer: [] as string[] };
+let spies: MockInstance[] = [];
+
+function note(kind: 'connect' | 'fetch'): void {
+  asked[kind] += 1;
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 100;
+  const stack = new Error().stack ?? '';
+  Error.stackTraceLimit = limit;
+  if (SERVER_SIDE.test(stack)) asked.byServer.push(`${kind}: ${stack}`);
+}
+
 beforeEach(async () => {
   port = await freePort();
   token = newToken();
   switchOn(port, token);
   logged.length = 0;
+  asked.connect = 0;
+  asked.fetch = 0;
+  asked.byServer = [];
+  // Held to be called with the socket as `this`, below.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const realConnect = Socket.prototype.connect;
+  const realFetch = globalThis.fetch;
+  spies = [
+    vi.spyOn(Socket.prototype, 'connect').mockImplementation(function (this: Socket, ...args: unknown[]) {
+      note('connect');
+      return (realConnect as (...a: unknown[]) => Socket).apply(this, args);
+    }),
+    vi.spyOn(globalThis, 'fetch').mockImplementation((...args: Parameters<typeof fetch>) => {
+      note('fetch');
+      return realFetch(...args);
+    }),
+  ];
 });
 
 afterEach(async () => {
+  for (const spy of spies) spy.mockRestore();
+  spies = [];
   const s = server;
   server = null;
   if (s) await new Promise<void>((resolve) => s.close(() => { resolve(); }));
+  // Whatever the test did, the server made no connection and no fetch of its own.
+  expect(asked.byServer).toEqual([]);
 });
 
 afterAll(() => {
@@ -128,6 +210,13 @@ describe('local HTTP (7.10)', () => {
     } finally {
       await c.close();
     }
+    // The spies saw the test's own client connect and fetch, and nothing of the server's (round 2).
+    expect(asked.connect).toBeGreaterThan(0);
+    expect(asked.fetch).toBeGreaterThan(0);
+    expect(asked.byServer).toEqual([]);
+    expect(SERVER_SIDE.test('    at handle (file:///C:/Users/robin/storiiboard/mcp/src/http.ts:250:7)')).toBe(true);
+    expect(SERVER_SIDE.test('    at x (/home/robin/storiiboard/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js:1:1)')).toBe(true);
+    expect(SERVER_SIDE.test('    at x (/home/robin/storiiboard/mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js:1:1)')).toBe(false);
   });
 
   it('refuses any Origin at all, a web page’s or the app’s own, with 403', async () => {
@@ -157,14 +246,89 @@ describe('local HTTP (7.10)', () => {
     expect((await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(200);
   });
 
-  it('refuses a Host other than 127.0.0.1 or localhost at its port with 403 (DNS rebinding)', async () => {
+  it('refuses a Host other than 127.0.0.1 at its port with 403 (DNS rebinding), localhost included (round 2)', async () => {
     await start();
-    for (const host of ['evil.example', `evil.example:${String(port)}`, '127.0.0.1', `127.0.0.1:${String(port + 1)}`, `[::1]:${String(port)}`, `0.0.0.0:${String(port)}`]) {
+    for (const host of [
+      'evil.example',
+      `evil.example:${String(port)}`,
+      '127.0.0.1',
+      `127.0.0.1:${String(port + 1)}`,
+      `[::1]:${String(port)}`,
+      `0.0.0.0:${String(port)}`,
+      `localhost:${String(port)}`,
+      `LOCALHOST:${String(port)}`,
+    ]) {
       const answer = await raw(port, { Host: host, Authorization: `Bearer ${token}` }, INITIALIZE);
       expect(answer.status, host).toBe(403);
-      expect(answer.body).toBe('Refused: the Host must be 127.0.0.1 or localhost at this port.\n');
+      expect(answer.body).toBe('Refused: the Host must be 127.0.0.1 at this port.\n');
     }
-    expect((await raw(port, { Host: `localhost:${String(port)}`, Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(200);
+    expect((await raw(port, { Host: `127.0.0.1:${String(port)}`, Authorization: `Bearer ${token}` }, INITIALIZE)).status).toBe(200);
+  });
+
+  it('refuses a request whose target isn’t a path here with a fixed 400, after the checks (round 2)', async () => {
+    await start();
+    for (const target of [`http://127.0.0.1:${String(port)}/mcp`, 'http://evil.example/mcp', '//evil.example/mcp', '/\\evil.example/mcp', '*']) {
+      const answer = await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE, 'POST', target);
+      expect(answer.status, target).toBe(400);
+      expect(answer.body, target).toBe('Refused: the request must name a path on this server.\n');
+    }
+    // A bare word isn't a request target at all: node:http's parser answers 400 itself before the server sees it.
+    expect((await raw(port, { Authorization: `Bearer ${token}` }, INITIALIZE, 'POST', 'mcp')).status).toBe(400);
+    // Without the token, the token's refusal comes first, as for every request.
+    expect((await raw(port, {}, INITIALIZE, 'POST', 'http://evil.example/mcp')).status).toBe(401);
+    expect(targetUrl('/mcp?x=1', port)?.href).toBe(`http://127.0.0.1:${String(port)}/mcp?x=1`);
+    for (const target of [undefined, '', 'mcp', '*', '//evil.example', '/\\evil.example', 'http://127.0.0.1/mcp']) expect(targetUrl(target, port), String(target)).toBeNull();
+  });
+
+  it('refuses with 503 when switched off or given a new token while the body was still coming (round 2)', async () => {
+    await start();
+    const changes = [
+      () => {
+        writeFileSync(settings, JSON.stringify({ on: false }));
+      },
+      () => {
+        switchOn(port, newToken());
+      },
+    ];
+    for (const change of changes) {
+      switchOn(port, token);
+      const { status, body } = await slow(port, { Authorization: `Bearer ${token}` }, INITIALIZE, change);
+      expect(status).toBe(503);
+      expect(body).toBe('Local HTTP is off in Storiiboard’s Settings → AI assistant.\n');
+    }
+    // Left on throughout, the same slow request is answered.
+    switchOn(port, token);
+    expect((await slow(port, { Authorization: `Bearer ${token}` }, INITIALIZE, () => undefined)).status).toBe(200);
+  });
+
+  it('sets node:http’s limits: 32 connections, 10 s for the headers, 30 s for the request (round 2)', async () => {
+    const s = await start();
+    expect(LIMITS).toEqual({ maxConnections: 32, headersTimeout: 10_000, requestTimeout: 30_000 });
+    expect(s.maxConnections).toBe(32);
+    expect(s.headersTimeout).toBe(10_000);
+    expect(s.requestTimeout).toBe(30_000);
+  });
+
+  it('says what to do when something else holds the port, and exits non-zero (round 2)', async () => {
+    // The person's own file, whatever this machine's umask (main checks a --settings file on macOS and Linux).
+    chmodSync(settings, 0o600);
+    const squatter = createServer();
+    await new Promise<void>((resolve) => squatter.listen(port, '127.0.0.1', resolve));
+    const said: string[] = [];
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      said.push(String(chunk));
+      return true;
+    });
+    const before = process.exitCode;
+    try {
+      await main(['--http', '--settings', settings, project]);
+      expect(said).toEqual(['Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.\n']);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      write.mockRestore();
+      process.exitCode = before;
+      await new Promise<void>((resolve) => squatter.close(() => { resolve(); }));
+    }
   });
 
   it('refuses every request with 503 once the switch is off or its file is gone, before reading the token', async () => {
@@ -217,7 +381,9 @@ describe('local HTTP’s checks, each on its own', () => {
 
   it('reads the Host, the token and the file exactly', () => {
     expect(hostAllowed('127.0.0.1:47821', 47821)).toBe(true);
-    expect(hostAllowed('LOCALHOST:47821', 47821)).toBe(true);
+    // Not localhost, whatever its case (round 2): a client may resolve it to ::1, where something else could listen.
+    expect(hostAllowed('LOCALHOST:47821', 47821)).toBe(false);
+    expect(hostAllowed('localhost:47821', 47821)).toBe(false);
     expect(hostAllowed('localhost', 47821)).toBe(false);
     expect(hostAllowed(undefined, 47821)).toBe(false);
     const t = newToken();
@@ -233,6 +399,47 @@ describe('local HTTP’s checks, each on its own', () => {
     }
     writeFileSync(file, JSON.stringify({ on: true, port: 47821, token_sha256: 'a'.repeat(64) }));
     expect(readSwitch(file)).toEqual({ on: true, port: 47821, hash: Buffer.from('a'.repeat(64), 'hex') });
+    // Read again before MCP sees a request (round 2): on, at this port, with the same hash.
+    const a = Buffer.from('a'.repeat(64), 'hex');
+    expect(stillOn(file, 47821, a)).toBe(true);
+    expect(stillOn(file, 47822, a)).toBe(false);
+    expect(stillOn(file, 47821, Buffer.from('b'.repeat(64), 'hex'))).toBe(false);
+    writeFileSync(file, JSON.stringify({ on: false }));
+    expect(stillOn(file, 47821, a)).toBe(false);
+  });
+
+  it('reads a --settings file on macOS and Linux only when it is the person’s own and no one else can change it (round 2)', () => {
+    expect(settingsFileRefusal({ uid: 501, mode: 0o100600 }, 'darwin', 501)).toBeNull();
+    expect(settingsFileRefusal({ uid: 501, mode: 0o100644 }, 'linux', 501)).toBeNull();
+    expect(settingsFileRefusal({ uid: 502, mode: 0o100600 }, 'darwin', 501)).toBe('The --settings file belongs to another user: it is not read.');
+    expect(settingsFileRefusal({ uid: 501, mode: 0o100664 }, 'linux', 501)).toBe('The --settings file can be changed by other users: it is not read (chmod go-w).');
+    expect(settingsFileRefusal({ uid: 501, mode: 0o100602 }, 'darwin', 501)).toBe('The --settings file can be changed by other users: it is not read (chmod go-w).');
+    // Windows' stat has no owner and made-up mode bits: nothing honest to check (http.ts says why).
+    expect(settingsFileRefusal({ uid: 0, mode: 0o100666 }, 'win32', undefined)).toBeNull();
+  });
+
+  // POSIX only: Windows has no group and other write bits for chmod to set (settingsFileRefusal's comment says why).
+  it.skipIf(process.platform === 'win32')('refuses a real --settings file others can write, and the server won’t start from it (round 2)', async () => {
+    const file = folder.path('shared-mcp-http.json');
+    writeFileSync(file, JSON.stringify({ on: true, port, token_sha256: sha256(token) }));
+    chmodSync(file, 0o600);
+    expect(settingsFileRefused(file)).toBeNull();
+    chmodSync(file, 0o666);
+    expect(settingsFileRefused(file)).toBe('The --settings file can be changed by other users: it is not read (chmod go-w).');
+    const said: string[] = [];
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      said.push(String(chunk));
+      return true;
+    });
+    const before = process.exitCode;
+    try {
+      await main(['--http', '--settings', file, project]);
+      expect(said).toEqual(['The --settings file can be changed by other users: it is not read (chmod go-w).\n']);
+      expect(process.exitCode).toBe(2);
+    } finally {
+      write.mockRestore();
+      process.exitCode = before;
+    }
   });
 
   it('finds the app’s data folder as Tauri names it, or says it can’t', () => {

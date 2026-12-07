@@ -116,45 +116,70 @@ server and the same tools as stdio, through the SDK's web-standard Streamable HT
 1. The page makes a token (32 random bytes from `crypto.getRandomValues`, as base64url: 43 characters), hashes it with
    SHA-256 and hands only the hash, with the port, to Rust (`mcp_http_write`, src-tauri/src/mcp_http.rs).
 2. Rust writes `mcp-http.json` in the app's data folder, beside `recent.json`:
-   `{ "on": true, "port": 47821, "token_sha256": "<64 hex>" }`. The token itself is stored nowhere.
-3. Settings shows the token once, with Copy ("Copy it now: it won't be shown again."), the address
-   (`http://127.0.0.1:47821/mcp`) and the command that starts the server. Closing Settings forgets it.
+   `{ "on": true, "port": <port>, "token_sha256": "<64 hex>" }`. The token itself is stored nowhere.
+3. Settings shows the token once, with Copy ("Copy it now: it won't be shown again." and "Clear it from clipboard
+   history after pasting."), the address (`http://127.0.0.1:<port>/mcp`, the only address: never `localhost`, which a
+   client may resolve to `::1`, where something else could be listening) and the command that starts the server.
+   Closing Settings forgets it.
 
-Off writes `{ "on": false }`. New token is off, then on: the old token stops working at its next request. The port is
-47821 unless you change it (1024 to 65535; switch off to change it).
+Off writes `{ "on": false }`. New token is off, then on: the old token stops working at its next request. There is no
+fixed port (round 2): one is picked at random from 40000 to 59999 (`crypto.getRandomValues`) whenever the switch is
+off, so each switch-on gets a fresh one, and New token picks a new one too. While the switch is off the person may type
+another (1024 to 65535).
+
+**The token goes to whatever answers at that address, so switch Local HTTP off when the server isn't running.**
 
 **You start the server; the app never does.** From the repo folder, after building it:
 
 ```sh
-node mcp/dist/server.js --http "/Users/robin/Shoots/Harbor Lights.sbd"
+node mcp/dist/server.js --http '/Users/robin/Shoots/Harbor Lights.sbd'
 ```
+
+Settings writes the command with the open project's path in single quotes, so nothing in a file name runs where it is
+pasted (`$(…)`, backticks, `%VAR%`): on Windows for PowerShell (and says so), each `'` doubled (PowerShell's curly
+single quotes too); on a Mac and Linux for a POSIX shell, each `'` written `'\''`. A path with a newline or another
+control character, a line separator or a mark that reorders text on screen (or, on Windows, a `"`) is never put in the
+command: the placeholder is shown instead, with a line saying to type the path in single quotes.
 
 It finds `mcp-http.json` where Tauri keeps the app's data (`app.storiiboard.desktop` is the app's identifier):
 `%APPDATA%\app.storiiboard.desktop` on Windows, `~/Library/Application Support/app.storiiboard.desktop` on a Mac,
-`$XDG_DATA_HOME/app.storiiboard.desktop` (else `~/.local/share/…`) elsewhere. `--settings <path>` names the file
-instead (the tests use it). It refuses to start while the file says off, and binds `127.0.0.1` at the file's port,
-never `0.0.0.0`, `::` or a name to resolve. It says where it listens on standard error, and nothing else: no token,
-no path.
+`$XDG_DATA_HOME/app.storiiboard.desktop` (else `~/.local/share/…`) elsewhere. `--settings <path>` is a test-only
+override that names the file instead: on macOS and Linux it is refused unless it belongs to the user running the server
+and no group or other user can write it, as ssh judges its own files (on Windows, node's stat gives no owner and only
+made-up mode bits, so there is nothing honest to check). It refuses to start while the file says off, and binds
+`127.0.0.1` at the file's port, never `0.0.0.0`, `::` or a name to resolve. It says where it listens on standard error,
+and nothing else: no token, no path. When something else already holds the port, it says "Something else is using this
+port. Make a new token in Settings (it picks a new port), then start the server again." and exits with 1.
 
-The assistant sends `Authorization: Bearer <token>` with every request. For example, with Claude Code:
+The assistant sends `Authorization: Bearer <token>` with every request. Keep the token out of a command line (other
+programs on the computer can read a process's arguments, and shells keep a history): give it to the assistant through
+an environment variable its config expands. With Claude Code, set `STORIIBOARD_MCP_TOKEN` in the environment Claude
+Code starts from, then add the server to your own user-scoped config, which holds only the variable's name:
 
 ```sh
-claude mcp add --transport http storiiboard http://127.0.0.1:47821/mcp --header "Authorization: Bearer <token>"
+claude mcp add-json --scope user storiiboard '{"type":"http","url":"http://127.0.0.1:<port>/mcp","headers":{"Authorization":"Bearer ${STORIIBOARD_MCP_TOKEN}"}}'
 ```
+
+Never put the token in a project-scoped config (a `.mcp.json` in a repo) or anything else that can be committed. A
+wrong or old token is answered 401: make a new token in Settings and set the variable again.
 
 **Every request**, before anything of MCP is read, reads the file again and is refused unless all of these hold:
 
 | Check | Refused with | Why |
 | --- | --- | --- |
 | The connection comes from 127.0.0.1 (or `::ffff:127.0.0.1`) | 403 | Only this computer. |
-| `Host` is exactly `127.0.0.1:<port>` or `localhost:<port>` | 403 | A web page that points its own name at 127.0.0.1 (DNS rebinding) sends its own name as the Host. |
+| `Host` is exactly `127.0.0.1:<port>` | 403 | A web page that points its own name at 127.0.0.1 (DNS rebinding) sends its own name as the Host; `localhost` is refused too, so a client is never pointed at a name that may resolve to `::1`. |
 | No `Origin` header at all | 403 | An assistant's app sends none; every request a web page makes carries one, whatever it says. |
 | The file says on, at this server's port | 503 | Switched off (or the file gone, unreadable or of another shape): nothing is answered. |
 | The bearer token's SHA-256 equals the file's hash, compared with `timingSafeEqual` | 401 | Only whoever copied the token from Settings; a new token ends the old one. |
+| The request target is a path on this server (`/…`, not `//…`, `/\…`, absolute-form or `*`) | 400 | The URL handed to the transport is built with `new URL(target, base)` and must stay on `http://127.0.0.1:<port>`. |
 
-A refusal's body is a short fixed line, never anything from the request. POST carries the calls and DELETE ends a
-session; GET (a standing event stream) is answered 405, and a body over 4 MiB 413. Sessions are kept in memory, at
-most 8, each with its own server so a change file names the client that wrote it (as over stdio).
+Once the body is read, just before the transport sees the request, the file is read once more: switched off, moved to
+another port or given a new token meanwhile, the request is refused with 503 (off means off mid-request). A refusal's
+body is a short fixed line, never anything from the request. POST carries the calls and DELETE ends a session; GET (a
+standing event stream) is answered 405, and a body over 4 MiB 413. node:http's limits: at most 32 connections at once,
+10 s for a request's headers, 30 s for the whole request. Sessions are kept in memory, at most 8, each with its own
+server so a change file names the client that wrote it (as over stdio).
 
 ## Read-only, and how that is known
 
