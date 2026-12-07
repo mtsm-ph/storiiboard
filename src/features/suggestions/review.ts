@@ -6,7 +6,8 @@ import { keptFor, recordsOfType } from '../../core/model/recordIndex';
 import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
-import { cleanText, keptSuggestion, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { breakdownListOf, sameLine } from '../../core/model/breakdown';
+import { cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { ASSISTANT_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
@@ -119,8 +120,9 @@ export function groupReviews(records: Records, projectId: string, group: Suggest
 
 /**
  * What "Apply the rest" takes (decision 5): the group's pending creates, in the file's order, that carry no flag at all,
- * but for waiting on another create the rest takes before it (a new scene's frames follow it). Never a deletion, a move
- * or an update, and never anything else flagged: changed since, can't be applied, gone, and every other flag.
+ * but for waiting on another create the rest takes before it (a new scene's frames follow it); and (7.7) updates that
+ * only add lines to a scene's breakdown lists, with no flag at all. Never a deletion, a move or any other update, and
+ * never anything else flagged: changed since, can't be applied, gone, and every other flag.
  */
 export function restToApply(group: SuggestionGroup, reviews: ReadonlyMap<string, SuggestionReview>): string[] {
   const taken: string[] = [];
@@ -128,7 +130,12 @@ export function restToApply(group: SuggestionGroup, reviews: ReadonlyMap<string,
   const has = new Set<string>();
   for (const id of group.pending) {
     const review = reviews.get(id);
-    if (review?.suggestion.kind !== 'create' || review.suggestion.status !== 'pending') continue;
+    if (review?.suggestion.status !== 'pending') continue;
+    if (onlyAddsLines(review.suggestion)) {
+      if (review.flags.length === 0 && review.canApply) taken.push(id);
+      continue;
+    }
+    if (review.suggestion.kind !== 'create') continue;
     const clean = review.flags.length === 0 ? review.canApply : review.flags.every((flag) => (flag.kind === 'waiting' || flag.kind === 'waiting_after') && has.has(flag.on));
     if (clean) {
       taken.push(id);
@@ -346,6 +353,24 @@ export interface FieldRow {
   suggested: Part;
   /** Set when the field changed since it was suggested: what the suggester saw. */
   then: Part | null;
+  /**
+   * A scene's breakdown list (7.7): the lines it adds, and those it takes off (null for none), against what the suggester
+   * saw. Only on those rows: the list is shown by what changes in it.
+   */
+  lines?: { added: Part; removed: Part | null };
+}
+
+/** A breakdown list's lines, the text ones. */
+const textLines = (value: JsonValue | undefined): string[] => (Array.isArray(value) ? value.filter((line): line is string => typeof line === 'string') : []);
+
+/** The lines a breakdown list's update adds and takes off, against what the suggester saw, each as the review shows them. */
+function lineChanges(suggested: JsonValue, saw: JsonValue | undefined): { added: Part; removed: Part | null } {
+  const after = textLines(suggested);
+  const before = textLines(saw);
+  const added = after.filter((line) => !before.some((was) => sameLine(was, line)));
+  const removed = before.filter((line) => !after.some((kept) => sameLine(kept, line)));
+  const said = (lines: string[]) => cut(lines.map((line) => cleanText(line, 200)).join(', '));
+  return { added: added.length === 0 ? '—' : said(added), removed: removed.length === 0 ? null : said(removed) };
 }
 
 /** An update's fields, each with now and suggested, and with then where it changed since (the flag's three values). */
@@ -362,7 +387,9 @@ export function updateRows(records: Records, review: SuggestionReview): FieldRow
     const stored = record?.props[field];
     // A call sheet's calls and times are edited key by key: only the keys named are shown.
     const now = was ? was.now : isObject(value) && isObject(stored) ? Object.fromEntries(Object.keys(value).map((key) => [key, Object.hasOwn(stored, key) ? (stored[key] ?? null) : null])) : (stored ?? null);
-    return { field, label: fieldLabel(suggestion.targetType, field), now: fieldValue(records, field, now), suggested: fieldValue(records, field, value), then: was ? fieldValue(records, field, was.then) : null };
+    const row: FieldRow = { field, label: fieldLabel(suggestion.targetType, field), now: fieldValue(records, field, now), suggested: fieldValue(records, field, value), then: was ? fieldValue(records, field, was.then) : null };
+    if (suggestion.targetType === 'scene' && breakdownListOf(field) !== null) row.lines = lineChanges(value, suggestion.data?.kind === 'update' ? suggestion.data.before.get(field) : undefined);
+    return row;
   });
 }
 

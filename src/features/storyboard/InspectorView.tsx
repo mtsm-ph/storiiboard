@@ -165,6 +165,8 @@ export interface InspectorViewProps {
   onDepartmentStatus?: (edit: (now: DepartmentStatuses) => DepartmentStatuses | null) => void;
   /** The scene's department approvals (3.6b), in a section of their own after the scene's. */
   approvals?: ReactNode;
+  /** The scene's breakdown lists (7.7), in a section of their own right after the scene's; left out, nothing shows. */
+  breakdown?: ReactNode;
   /** The gear the frame needs (3.9b), after its departments. */
   gear?: ReactNode;
   /** Your departments first, the rest under Rest of crew (3.6c); null or left out for the full view. */
@@ -565,6 +567,7 @@ export function InspectorView({
   customHidden = [],
   onCustomChange,
   approvals,
+  breakdown,
   gear,
   focus = null,
   onOpenDepartment,
@@ -1051,6 +1054,8 @@ export function InspectorView({
           />
         </div>
       </Section>
+
+      {breakdown && <Section title={t('breakdown.title')}>{breakdown}</Section>}
 
       {approvals && <Section title={t('sceneApproval.title', { scene: sceneLabel(s.number) })}>{approvals}</Section>}
 

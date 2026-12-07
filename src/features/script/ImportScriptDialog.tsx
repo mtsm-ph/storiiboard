@@ -2,14 +2,17 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useLocale } from '../../ui/useLocale';
 import { useScrollLane } from '../../ui/scrollLane';
 import { isMac } from '../../app/shell/undoShortcuts';
-import { showInfo } from '../../app/notice';
+import { showInfo, showNotice } from '../../app/notice';
 import { projectStore, useProject } from '../../app/projectStore';
+import { sizeLabel } from '../../core/model/attachment';
 import { pageLabel } from '../../core/model/storyboard';
 import { Button } from '../../ui/Button';
 import { headingOf } from '../storyboard/ScenesView';
 import { selectionStore } from '../storyboard/selection';
 import { closeImport, usePendingImport, type PendingImport } from './importStore';
-import { importChanges, planImport, type PlannedStatus } from './importScript';
+import { planImport, type PlannedStatus } from './importScript';
+import { keptTextHash, writeImport } from './keepScript';
+import { projectScript } from '../../core/model/keptScript';
 import { labels, t, tn } from '../../core/i18n';
 
 // The script import preview (1.17): every scene the script has, with its number, heading, length and speaking
@@ -47,6 +50,22 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
   const plan = useMemo(() => planImport(records, projectId, pending.script), [records, projectId, pending.script]);
   const fresh = plan.scenes.filter((s) => s.status === 'new');
   const undoKey = isMac() ? '⌘Z' : 'Ctrl+Z';
+  // A revision with the same headings and other words (7.7): no new scene, yet its text is kept as the latest revision.
+  // Its hash is worked out once; until then (and over 5 MB, which isn't kept) it counts as the same text.
+  const [textHash, setTextHash] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void keptTextHash(pending.text)
+      .then((hash) => {
+        if (live) setTextHash(hash);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [pending.text]);
+  const liveFile = useMemo(() => projectScript(records, projectId)?.props.file ?? null, [records, projectId]);
+  const textOnly = fresh.length === 0 && textHash !== null && textHash !== liveFile;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -58,21 +77,22 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
 
   const run = () => {
     setImporting(true);
-    let made: string[] = [];
-    void projectStore
-      .getState()
-      // Planned again from the records as they are when it lands, so an edit made meanwhile is never undone by it.
-      .applyWith((now) => {
-        const changes = importChanges(now, projectId, planImport(now, projectId, pending.script));
-        made = changes.flatMap((c) => (c.kind === 'create' && c.record.type === 'scene' && c.record.id ? [c.record.id] : []));
-        return { changes };
-      })
-      .then((written) => {
+    // Planned again from the records as they are when it lands, so an edit made meanwhile is never undone by it; the
+    // script's text is kept in the same op group as its scenes (7.7), so one undo takes both.
+    void writeImport(projectStore, projectId, pending)
+      .then(({ written, made, tooBig, scriptKept, hadScript }) => {
         closeImport();
-        if (!written || made.length === 0) return;
+        if (!written) return;
+        if (made.length === 0) {
+          if (scriptKept) showInfo(t('script.revisionKept', { name: pending.fileName, undo: undoKey }), { step: true });
+          return;
+        }
         selectionStore.getState().selectScene(made[0] ?? null);
-        showInfo(t('script.imported', { scenes: tn('count.scenes', made.length), name: pending.fileName, undo: undoKey }), { step: true });
+        const words = { scenes: tn('count.scenes', made.length), name: pending.fileName, undo: undoKey };
+        const notKept = hadScript ? 'script.importedNotKeptEarlierStays' : 'script.importedNotKept';
+        showInfo(tooBig === null ? t('script.imported', words) : t(notKept, { ...words, size: sizeLabel(tooBig) }), { step: true });
       })
+      .catch(showNotice)
       .finally(() => {
         setImporting(false);
       });
@@ -103,6 +123,7 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
         </h2>
         <p className="text-[13px]">{counts.join(' · ')}</p>
         {fresh.length === 0 && <p className="text-[13px]">{t('importScriptDialog.everySceneInThisScript')}</p>}
+        {textOnly && <p className="text-[13px]">{t('script.textOnly')}</p>}
         <div ref={table} className="min-h-0 overflow-auto border border-border">
           <table className="w-full border-collapse text-left text-[13px]">
             <caption className="sr-only">{t('importScriptDialog.scenesInTheScript')}</caption>
@@ -155,8 +176,12 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
           <Button disabled={importing} onClick={closeImport}>
             {t('importScriptDialog.cancel')}
           </Button>
-          <Button variant="primary" disabled={fresh.length === 0 || importing} onClick={run}>
-            {fresh.length === 0 ? t('script.nothingToImport') : t('script.importCount', { scenes: tn('count.scenes', fresh.length) })}
+          <Button variant="primary" disabled={(fresh.length === 0 && !textOnly) || importing} onClick={run}>
+            {fresh.length > 0
+              ? t('script.importCount', { scenes: tn('count.scenes', fresh.length) })
+              : textOnly
+                ? t('script.importText')
+                : t('script.nothingToImport')}
           </Button>
         </div>
       </div>

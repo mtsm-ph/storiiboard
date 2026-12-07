@@ -97,6 +97,12 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       characters: tx,
       numbers_locked: v,
       room_id: v,
+      // 7.7: the breakdown lists (decision 9), lines people type: as free text, contacts taken out.
+      breakdown_props: tx,
+      breakdown_wardrobe: tx,
+      breakdown_vehicles: tx,
+      breakdown_stunts: tx,
+      breakdown_vfx: tx,
     },
     leftOut: { department_approvals: 'bookkeeping', palette: 'look' },
   },
@@ -132,7 +138,7 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
   stroke: all('not_read', ['tool', 'points', 'width', 'pressures']),
   // Pictures, videos, PDFs, links and scout photos: no tool returns a file in 7.5, and a photo's place and time are
   // contact details (question 20). The readers that need them (a light reference's sun, an issued sheet's version) read
-  // `scoped`, and tools return only what they work out.
+  // `scoped`, and tools return only what they work out. The kept script (7.7) has its own rule (MEDIA_KIND_GIVEN).
   media: {
     given: {},
     leftOut: {
@@ -171,6 +177,9 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       issued_zone: 'file',
       fingerprint: 'bookkeeping',
       fingerprint_version: 'bookkeeping',
+      // The kept script's (7.7): given for that kind only (MEDIA_KIND_GIVEN).
+      format: 'file',
+      imported_at: 'file',
     },
   },
   location: {
@@ -670,6 +679,20 @@ export function viewText(value: JsonValue): JsonValue {
   return value;
 }
 
+/**
+ * A `media` kind whose own rule replaces the type's (7.7): the kept script (keptScript.ts) gives its name, format, size
+ * and when it was imported; its text (`file`) only through `read_script`, scrubbed; nothing else of it.
+ */
+export const MEDIA_KIND_GIVEN: Readonly<Record<string, Readonly<Record<string, Given>>>> = {
+  script: { kind: v, source_name: tx, format: v, byte_size: v, imported_at: v },
+};
+
+/** The rule a record's props are given by: its type's, or for a media kind with a rule of its own, that kind's. */
+function givenRule(type: string, props: Props): Readonly<Record<string, Given>> | undefined {
+  if (type === 'media' && typeof props.kind === 'string' && Object.hasOwn(MEDIA_KIND_GIVEN, props.kind)) return MEDIA_KIND_GIVEN[props.kind];
+  return isRecordType(type) ? ASSISTANT_PROPS[type].given : undefined;
+}
+
 /** A prop's value as given by its rule, or undefined when it is left out. */
 function givenValue(rule: Given | undefined, value: JsonValue): JsonValue | undefined {
   if (rule === undefined) return undefined;
@@ -682,12 +705,12 @@ function givenValue(rule: Given | undefined, value: JsonValue): JsonValue | unde
 
 /** The props of a record of this type that the assistant is given. A type this version doesn't know gives none. */
 export function givenProps(type: string, props: Props): Props {
-  const rule = isRecordType(type) ? ASSISTANT_PROPS[type] : undefined;
+  const rule = givenRule(type, props);
   if (!rule) return {};
   const out: Props = {};
   for (const [key, value] of Object.entries(props)) {
-    if (!Object.hasOwn(rule.given, key)) continue;
-    const given = givenValue(rule.given[key], value);
+    if (!Object.hasOwn(rule, key)) continue;
+    const given = givenValue(rule[key], value);
     if (given !== undefined) out[key] = given;
   }
   return out;

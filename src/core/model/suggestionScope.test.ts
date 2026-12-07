@@ -18,7 +18,11 @@ describe('the assistant’s row', () => {
         kinds: ['trash', 'update', 'create', 'reorder'],
         fields: ['title', 'size', 'lens_mm', 't_stop', 'support', 'height', 'move', 'status', 'action', 'dialogue', 'location_id', 'shoot_day_id', 'gear_ids'],
       },
-      scene: { kinds: ['trash', 'update', 'create'], fields: ['name', 'int_ext', 'day_night', 'location_id', 'page_eighths'] },
+      // 7.7: the five breakdown lists joined the scene's fields, and nothing else.
+      scene: {
+        kinds: ['trash', 'update', 'create'],
+        fields: ['name', 'int_ext', 'day_night', 'location_id', 'page_eighths', 'breakdown_props', 'breakdown_wardrobe', 'breakdown_vehicles', 'breakdown_stunts', 'breakdown_vfx'],
+      },
       note: { kinds: ['trash', 'update', 'create', 'reorder'], fields: ['text'] },
       shoot_day: { kinds: ['update'], fields: ['gear_ids', 'call_time', 'wrap_time'] },
       callsheet: { kinds: ['update'], fields: ['notes', 'safety_notes', 'department_calls', 'person_times'] },
@@ -127,13 +131,48 @@ describe('each field’s shape and stored bound (7.6 round 5)', () => {
   });
 });
 
+describe('a scene’s breakdown lists (7.7)', () => {
+  const at = '2026-12-06T10:00:00.000Z';
+  const scene = (props: SbdRecord['props']): SbdRecord => ({ id: 'sc', type: 'scene', parentId: 'p', sortKey: 'a', props, trashedAt: null, trashedBy: null, createdAt: at, updatedAt: at });
+  const fields = ['breakdown_props', 'breakdown_wardrobe', 'breakdown_vehicles', 'breakdown_stunts', 'breakdown_vfx'];
+
+  it('takes lines of at most 200 characters on one line, at most 200 of them; null or [] takes the list off', () => {
+    const entry = ASSISTANT_SCOPE.types.scene;
+    for (const name of fields) {
+      const field = entry && scopeField(entry, name);
+      if (!field) throw new Error(name);
+      expect(field.stored).toEqual({ kind: 'lines', most: 200, max: 200 });
+      expect(field.shape(['Ticket stub', 'Brass lantern'])).toBeNull();
+      expect(field.shape(['x'.repeat(200)])).toBeNull();
+      expect(field.shape(Array.from({ length: 200 }, (_, i) => `Line ${String(i)}`))).toBeNull();
+      // A line repeated isn't refused: Apply adds it once.
+      expect(field.shape(['Lantern', 'lantern'])).toBeNull();
+      expect(field.shape(['x'.repeat(201)])).toBe('too_long');
+      expect(field.shape(Array.from({ length: 201 }, (_, i) => `Line ${String(i)}`))).toBe('too_many');
+      expect(field.shape(['Two\nlines'])).toBe('type');
+      expect(field.shape(['Tab\there'])).toBe('type');
+      expect(field.shape([`Half ${String.fromCharCode(0xd800)} pair`])).toBe('type');
+      expect(field.shape([3])).toBe('type');
+      expect(field.shape('Lantern')).toBe('type');
+      expect(field.takesOff(null)).toBe(true);
+      expect(field.takesOff([])).toBe(true);
+      expect(field.takesOff(['Lantern'])).toBe(false);
+      // A list stored as anything but a list (a newer version's) is never written over.
+      expect(field.check(['Lantern'], { records: {}, record: scene({ [name]: { newer: true } }) })).toBe('unreadable');
+      expect(field.check(['Lantern'], { records: {}, record: scene({ [name]: ['Rope'] }) })).toBeNull();
+      expect(field.check(['Lantern'], { records: {}, record: scene({}) })).toBeNull();
+    }
+  });
+});
+
 describe('What the assistant can suggest, in words', () => {
   it('names every allowed field and nothing else, from the table', () => {
     const words = scopeWords(ASSISTANT_SCOPE);
     expect(words.title).toBe('What the assistant can suggest');
     expect(words.lines).toEqual([
       'Frames: move to the Trash, change, add and reorder. Fields: title, size, lens, T-stop, support, height, move, status, action, dialogue, location, shoot day and gear.',
-      'Scenes: move to the Trash, change and add. Fields: name, INT/EXT, time of day, location and length.',
+      // 7.7: the scene's five breakdown lists joined the row.
+      'Scenes: move to the Trash, change and add. Fields: name, INT/EXT, time of day, location, length, props, wardrobe, vehicles, stunts and VFX.',
       'Notes: move to the Trash, change, add and reorder. Fields: text.',
       'Shoot days: change. Fields: gear, call and wrap.',
       'Call sheets: change. Fields: general notes, safety notes, department calls and times.',

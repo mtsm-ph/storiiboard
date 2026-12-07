@@ -91,7 +91,7 @@ of them when a call names only the shared name. A number whose label is another 
 real `Harbor Lights (2).sbd` beside them, the two are `(1)` and `(3)`), and a path given twice is one project. It never
 tells the assistant a folder's name, which can name a person or a client.
 
-Quit Claude Desktop and open it again; the seventeen Storiiboard tools are listed under the tools button.
+Quit Claude Desktop and open it again; the nineteen Storiiboard tools are listed under the tools button.
 
 ## Connect Claude Code
 
@@ -149,7 +149,9 @@ existing file.
   stored list that isn't an id (a number, an object) is kept out of `before` rather than refused: it names no live
   record, so *changed since* reads the same. Then every size (round 5): the file as it would be with each `before`
   value at a fixed reserve, the largest its field's stored bound lets it be as UTF-8 JSON at its worst (`stored` in the
-  scope row: a text's characters at 6 bytes each, a list of ids at 2,000 UUIDs, a short value at 20 characters), and
+  scope row: a text's characters at 6 bytes each, a list of ids at 2,000 UUIDs, a short value at 20 characters; 7.7: a
+  breakdown list at as many lines as it holds, each 200 characters at 3 bytes, the most a line within its rule can be,
+  and the stored lines a suggested list starts with likewise), and
   the project's name at a fixed stand-in (round 6: 100 UTF-16 units at 6 bytes each, the most 7.1's reader takes, so the
   size never turns on the name's length), read by the app's own change-file reader (7.1, src/core/storage/changeFile.ts)
   within its bounds (5 MB, 256 KB a suggestion, 10,000 characters a string, 2,000 suggestions), so whether the call is
@@ -346,7 +348,8 @@ decided before an assistant can read it.
   field only when it is a known prop, and counts the rest ("2 unknown fields"); its `type` only as text of at most 100
   characters, or null, and its `parent_id` and `after_id` only as UUIDs, or null. Its kind, target type and source are
   scrubbed and kept to 64 characters.
-- **Files**: no picture, video, PDF, link or script, and no file path. A frame says only whether it has a picture.
+- **Files**: no picture, video, PDF or link, and no file path. A frame says only whether it has a picture. The one
+  exception is the kept script's text (7.7), and only through `read_script`, scrubbed as any text (below).
 - **The Trash**, unless a call asks with `include_trashed: true`; each trashed item is then marked `trashed`.
 - **Board items, sketches, settings presets and availability**: no tool returns them (run_checks reads availability
   for its own check, and says only who is called while away).
@@ -417,7 +420,9 @@ Lengths are metres, angles degrees, times `HH:mm` on a 24-hour clock in the plac
 
 `{ project, include_trashed? }` → `{ scenes: [{ id, number, label, name, int_ext, day_night, location: { id, name } |
 null, pages, page_eighths, numbers_locked, characters: [{ id, name }], frames, setups: [{ id, number, name }],
-trashed? }] }`, in board order. `number` is the slate's ("12", "4A"); `label` is the board's ("SC 12").
+breakdown: { props, wardrobe, vehicles, stunts, vfx }, trashed? }] }`, in board order. `number` is the slate's ("12",
+"4A"); `label` is the board's ("SC 12"). Each breakdown list (7.7) is its lines in order, as typed, with contacts taken
+out as from any text; an empty list is `[]`.
 
 ### list_shots
 
@@ -539,6 +544,56 @@ what a hidden value is, and Apply stays open either way. Round 5: such a suggest
 work done (and so the time taken) never depends on whether a value it sent is the one stored; `can_apply` is whether
 it is pending with every flag one a person may apply over, as the full review gives it.
 
+### read_script
+
+`{ project, offset?, limit?, include_trashed? }` (7.7, Phase 7 decisions 8 and 16): the script the project keeps
+(docs/SBD_FORMAT.md "The kept script"), a part at a time. `offset` and `limit` are in characters (UTF-16 code units,
+as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left out and at most 200,000. →
+
+```
+{ kept: true, source_name, format, imported_at, byte_size, total_chars, offset, limit, next_offset, text,
+  scenes: [{ number, heading, at }], trashed?, trashed_at? }
+```
+
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML (`format: "fdx"`), or
+  a PDF's text laid out as the page sets it (`format: "pdf"`: each line at its column, a form feed alone on a line
+  between pages), from its first scene heading on (round 2, decision 14: no street address in any read tool). The
+  title page is never given: a Fountain file's key/value title block, a Final Draft file's `<TitlePage>` and a PDF's
+  text before the first heading; the text starts at the start of the heading's line (a Final Draft heading at its
+  `<Paragraph>` tag). Round 3: the text never starts before the parser's own body, so a title written like a heading
+  (`INT. KITCHEN - NIGHT` or `.KITCHEN` as a title value) is never taken for the scene: a Fountain title page is found
+  as the parser finds it (notes and the boneyard above it taken out first), and a PDF's text starts after its cover
+  when the layout reader takes the first page for one (short, with no heading at the margin). A Final Draft file gives
+  its raw XML from the first heading's `<Paragraph>` tag to its script's `</Content>`, found with the import's own tag
+  scanner: no `<HeaderAndFooter>`, `<SmartType>`, revisions or anything after `</Content>`, and a `<TitlePage>` inside
+  that stretch (nested ones too, to the outer one's end; round 4) is cut out however its tag or text is written. With
+  no heading at all: the text after a Fountain title block or a PDF's cover, a Final Draft file's whole `<Content>`,
+  else the whole text. Round 4: where the text starts, and the scenes, are decided on the text as stored, exactly as the
+  import reads it (scrubbing first could make a title page's line blank and end it early); a Fountain title page ends
+  no earlier than its first blank line as written, so a line holding only a note or the boneyard doesn't end it.
+  `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8 bytes of the text
+  returned (whole, scrubbed and guarded, not only this part).
+- `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
+  keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
+  written, `at` the offset where it starts in the text returned (null when it can't be placed), so a part can start at
+  a scene. `next_offset` is where the next part starts, null after the last.
+- The whole text goes through the free-text rule and then the server's last guard (the stored contacts) once, before
+  any part is cut from it, and the server doesn't guard the part again: the redaction is decided on the whole text, so
+  a part is exactly that slice of the whole answer wherever it is cut, and its edge can never split a phone number,
+  or make a stored address match or miss. `total_chars`, the offsets and `at` all count the text returned (a heading
+  whose place can't be told once something is taken out has `at: null`); a scene's `number` and `heading` go through
+  the same two rules. Parts are cut on code points: an `offset` inside a character written as two code units (an
+  emoji) moves back to it, an end inside one moves back before it, or past it when that would give nothing, so
+  `next_offset` always moves forward. An offset past the end gives `text: ""`.
+- A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed`, when no live one is
+  there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
+  names a script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say):
+  the type and the stored length are asked of the file before any byte is read.
+- Nothing in the answer, its refusals or its timing depends on comparing what the call sent with the project: `offset`
+  and `limit` only cut the text, and every call scrubs and parses the whole text.
+- Left out: the text's hash (`file`) and anything not above; the text itself goes nowhere else (no other tool returns
+  it).
+
 ### run_checks
 
 `{ project }` → every check over the project, from the function the app's Project checks tile runs (`allChecks`,
@@ -582,7 +637,9 @@ Fields are named and valued as the app names and values them (the assistant's sc
 src/core/model/suggestionScope.ts; docs/SBD_FORMAT.md "What a suggestion may touch"): a frame's `title`, `size`
 (`EWS`, `WS`, `MS`, `MCU`, `CU`, `ECU`, `INSERT`), `lens_mm`, `t_stop`, `support`, `height`, `move`, `status`
 (`have`, `need`, `source`), `action`, `dialogue`, `location_id`, `shoot_day_id`, `gear_ids`; a scene's `name`,
-`int_ext`, `day_night`, `location_id`, `page_eighths`. Plain values are taken where a person would use them:
+`int_ext`, `day_night`, `location_id`, `page_eighths` (and its breakdown lists: through `suggest_breakdown` for a
+scene the project has, and on `suggest_new_shots`' new scene too, under the same line rule, each line kept once
+ignoring case). Plain values are taken where a person would use them:
 `location` (or `location_id`) by the location's name, `shoot_day` by a date or a day number, `gear` by the items'
 names. Shot and scene numbers are never suggested: the project's own rule gives them.
 
@@ -622,9 +679,41 @@ wrap. Times `HH:MM`; `null` clears one.
 `{ project, items: [{ frame: "12A" } | { scene: "12" } | { scene: "12", note: 1 }], note? }`: a `trash` for each, never
 a deletion; applied, it is the board's own move to the Trash.
 
+### suggest_breakdown
+
+7.7 (Phase 7 decisions 9 and 16). `{ project, scenes: [{ scene: "12" | "<scene id>", props?: ["Ticket stub"],
+wardrobe?: [...], vehicles?: [...], stunts?: [...], vfx?: [...] }], note? }`: lines for the scenes' breakdown lists
+(docs/SBD_FORMAT.md, Scene breakdown), at most 200 scenes a call. A scene by its number as on the slate, or its id; one
+in the Trash, or not there, is refused as the other tools refuse it ("There's no scene numbered …"), and a scene named
+twice is refused. An `update` for each scene and each list that gains a line, so a person can apply or reject a list
+at a time: its `before` the list as stored, its `props` that list followed by the new lines. A line the list already
+holds as `list_scenes` shows it (contacts taken out, as there), or given twice in the call, ignoring case, the
+spaces around it and the joiners, isn't added again; a list that gains nothing makes no suggestion, and a call where none does is
+refused ("Nothing to suggest."). Applied, it is the details' own edit, adding the lines at the end.
+
+Answers as the other propose tools do; each suggestion `says` "Add 2 lines to SC 12’s props.".
+
+Refused in words, nothing written, by what was sent alone, before any scene is looked up: a list that isn't a list of
+text, more than 200 lines in one list, an empty line, a line longer than 200 characters (after trimming), a line with
+a line break, another control character or a format character ("a line can't hold a control or format character (the
+zero-width joiners aside)": U+200C and U+200D are text, which Persian, Devanagari and emoji sequences need; a bidi
+control is refused), a line that reads as a contact detail, or no lines at all. Then, by what the tools show: a list
+that would hold more than 200 lines with the new ones ("SC 12’s props would hold more than 200 lines (it holds 195):
+suggest fewer."), a count `list_scenes` shows. A stored list that isn't a list of text (a newer version's: not a list,
+or an entry that isn't text) is refused in fixed words, whatever was sent ("Nothing was written. SC 12:
+breakdown_props was made by a newer version of Storiiboard and can't be changed here."), as the app never writes over
+it. A stored list past its own bound (a hand-edited file: more than 200 lines, a line past 200 characters or holding a
+control or format character) is refused in the fixed words of round 5, whatever was sent. Every size is decided from
+what was sent and the reserves (The one write, above): a list's `before`, and the stored lines its `props` starts
+with, count as many lines as the list holds, each at 200 characters of 3 bytes, so a stored line's text never decides
+a size. The free-text rule reads only the new lines, so a contact a person typed into a list never stops the
+assistant adding to it.
+
+Round 4, the joiners: a sent line is trimmed of spaces and of joiners at its ends, as the app keeps it, so a line of
+joiners alone is an empty line; and lines are the same (on the list or twice in the call) ignoring the joiners too.
+
 ## Later
 
-- 7.7: `read_script` and `suggest_breakdown` (it needs the scene's breakdown lists, decision 9).
 - With the room review: `suggest_room` (plan items join the assistant's scope row then).
 - Settings → AI assistant's switch "Let the assistant read contact details" (decision 14) waits for a project prop
   Kevin hasn't approved; until it is built, these tools never send contact details.
