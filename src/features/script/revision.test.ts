@@ -309,6 +309,100 @@ describe('matching a revised script against the board', () => {
     expect(planRevision(records(), p(), parseFountain(v2), previous).rows.find((r) => r.number === '5')?.status).toBe('taken');
   });
 
+  // Kevin, Dec 8: a revision's claim holds only while the scene has the number the revision saw (`data.at`).
+  it('records the number the revision saw in its update, and that claim holds while the scene keeps it', async () => {
+    const v2 = DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#');
+    await writeImport(projectStore, p(), fountain(v2));
+    const update = Object.values(records()).find((r) => r.type === 'suggestion' && r.props.kind === 'update');
+    expect(update?.props.data).toMatchObject({ at: '2', props: { name: 'PIER' } });
+    // Read as the app's own key: nothing unknown, no "needs a newer Storiiboard".
+    expect(readSuggestion(update ?? ({} as SbdRecord)).unknown).toEqual([]);
+    expect(reviewSuggestion(records(), p(), update?.id ?? '')?.flags.some((f) => f.kind === 'newer')).toBe(false);
+    // Still scene 2: kept v2's PIER claims the board's DECK, so cutting #2# drops it.
+    const cut2 = v2.replace(/EXT\. PIER - NIGHT #2#[\s\S]*?(?=INT\. ENGINE ROOM)/, '');
+    expect(planRevision(records(), p(), parseFountain(cut2), parseFountain(v2).scenes).dropped.map((sc) => sceneFields(sc.props).number)).toEqual(['2']);
+  });
+
+  it('never claims a scene a revision touched that was renumbered by hand since: it reads as Number taken', async () => {
+    // v2 moves #2# to the pier (pending: the board still reads DECK) and adds an outside PIER scene as #8#, not applied.
+    const v2 = `${DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#')}\nEXT. PIER - DAY #8#\n\nTEO\nRopes!\n`;
+    await writeImport(projectStore, p(), fountain(v2));
+    const deck = sceneNamed('2');
+    if (!deck) throw new Error('no scene 2');
+    expect(suggestions().some((s) => s.kind === 'update' && s.targetId === deck.id)).toBe(true);
+    // By hand, DECK becomes 8: kept #8# is PIER, the heading the update proposed, but the update saw the scene as 2.
+    await projectStore.getState().apply([{ kind: 'update', id: deck.id, set: { number: '8' } }]);
+    const previous = parseFountain(v2).scenes;
+    const on = (plan: ReturnType<typeof planRevision>) => [...plan.changed.map((c) => c.sceneId), ...plan.dropped.map((x) => x.id)];
+    // The same script again: #8# reads as Number taken, and nothing is suggested for DECK.
+    const same = planRevision(records(), p(), parseFountain(v2), previous);
+    expect(same.rows.find((r) => r.number === '8')?.status).toBe('taken');
+    expect(on(same)).not.toContain(deck.id);
+    // A change to #8# (Mara joins it) and a cut of #8#: nothing lands on DECK either.
+    const joined = planRevision(records(), p(), parseFountain(v2.replace('TEO\nRopes!', 'TEO\nRopes!\n\nMARA\nGot them.')), previous);
+    expect(joined.rows.find((r) => r.number === '8')?.status).toBe('taken');
+    expect(on(joined)).not.toContain(deck.id);
+    expect(on(planRevision(records(), p(), parseFountain(v2.replace(/EXT\. PIER - DAY #8#[\s\S]*$/, '')), previous))).not.toContain(deck.id);
+  });
+
+  it('claims nothing by an update without the number it saw, or with one that isn’t text', async () => {
+    const v2 = DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#');
+    await writeImport(projectStore, p(), fountain(v2));
+    const update = Object.values(records()).find((r) => r.type === 'suggestion' && r.props.kind === 'update');
+    if (!update || typeof update.props.data !== 'object' || update.props.data === null || Array.isArray(update.props.data)) throw new Error('no update');
+    const { at, ...rest } = update.props.data;
+    expect(at).toBe('2');
+    const cut2 = v2.replace(/EXT\. PIER - NIGHT #2#[\s\S]*?(?=INT\. ENGINE ROOM)/, '');
+    const plan = () => planRevision(records(), p(), parseFountain(cut2), parseFountain(v2).scenes);
+    // One written before Dec 8 (no `at`): the board's DECK under kept PIER reads as Number taken, and is never dropped.
+    await projectStore.getState().apply([{ kind: 'update', id: update.id, set: { data: rest } }]);
+    expect(plan().dropped).toEqual([]);
+    expect(planRevision(records(), p(), parseFountain(v2), parseFountain(v2).scenes).rows.find((r) => r.number === '2')?.status).toBe('taken');
+    // A number that isn't text: nothing either.
+    await projectStore.getState().apply([{ kind: 'update', id: update.id, set: { data: { ...rest, at: 2 } } }]);
+    expect(plan().dropped).toEqual([]);
+    // The right number from anything but the app (a change file's source): nothing.
+    await projectStore.getState().apply([{ kind: 'update', id: update.id, set: { data: { ...rest, at: '2' }, source: 'change_file' } }]);
+    expect(plan().dropped).toEqual([]);
+    // Control: the same record back as the app's claims again.
+    await projectStore.getState().apply([{ kind: 'update', id: update.id, set: { source: 'app' } }]);
+    expect(plan().dropped.map((sc) => sceneFields(sc.props).number)).toEqual(['2']);
+  });
+
+  it('applies an update that records the number it saw without writing that number to the scene', async () => {
+    const v2 = DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. DECK - DAY #2#');
+    await writeImport(projectStore, p(), fountain(v2));
+    const deck = sceneNamed('2');
+    const update = suggestions().find((s) => s.kind === 'update' && s.targetId === deck?.id);
+    expect(records()[update?.id ?? '']?.props.data).toMatchObject({ at: '2' });
+    const before = records()[deck?.id ?? '']?.props ?? {};
+    expect(await applyOne(update?.id ?? '')).toBe(true);
+    const after = records()[deck?.id ?? '']?.props ?? {};
+    expect(Object.hasOwn(after, 'at')).toBe(false);
+    // Only the field the update named changed.
+    expect(after).toEqual({ ...before, day_night: 'DAY' });
+  });
+
+  it('reads `at` as an unknown key on any update but a revision’s by the app: a change file’s can’t claim', () => {
+    const at = (props: Record<string, string>) =>
+      readSuggestion({
+        id: '88888888-8888-4888-8888-888888888888',
+        type: 'suggestion',
+        parentId: p(),
+        sortKey: 'a',
+        props: { kind: 'update', target_id: sceneNamed('2')?.id ?? '', target_type: 'scene', status: 'pending', data: { props: { name: 'PIER' }, at: '2' }, ...props },
+        trashedAt: null,
+        trashedBy: null,
+        createdAt: '2026-12-08T10:00:00.000Z',
+        updatedAt: '2026-12-08T10:00:00.000Z',
+      }).unknown;
+    expect(at({ source: 'app', scope: 'script_revision' })).toEqual([]);
+    expect(at({ source: 'change_file' })).toEqual(['data.at']);
+    expect(at({ source: 'mcp' })).toEqual(['data.at']);
+    expect(at({ source: 'app' })).toEqual(['data.at']);
+    expect(at({ source: 'change_file', scope: 'script_revision' })).toEqual(['data.at']);
+  });
+
   it('only adds characters with no previous scene to compare with: one added by hand is never taken off', async () => {
     const rosa = '77777777-7777-4777-8777-777777777777';
     await projectStore.getState().apply([{ kind: 'create', record: { id: rosa, type: 'character', parentId: p(), sortKey: 'z', props: { name: 'ROSA' } } }]);

@@ -240,9 +240,24 @@ function fieldMap(value: JsonValue | undefined): Map<string, JsonValue> | null {
 /** `null`, or an id: what `parent_id` and `after_id` hold. Undefined when it's something else. */
 const placeId = (value: JsonValue | undefined): string | null | undefined => (value === null ? null : (idText(value) ?? undefined));
 
-function readData(kind: SuggestionKind, value: JsonValue | undefined, unknown: string[]): { data: SuggestionData | null; problem: string | null } {
+/**
+ * A revised script's update of a scene records the scene's number as it saw it, in `data.at` (Kevin, Dec 8): known only on
+ * a `script_revision` update by the app, which reads it to claim the scene (src/features/script/revision.ts); anywhere
+ * else it is an unknown key, as before. It is never part of `data` as read, so Apply never writes it.
+ */
+export const REVISION_AT = 'at';
+
+function readData(
+  kind: SuggestionKind,
+  value: JsonValue | undefined,
+  unknown: string[],
+  revision: boolean,
+): { data: SuggestionData | null; problem: string | null } {
   if (!isObject(value)) return { data: null, problem: 'data' };
-  for (const key of Object.keys(value)) if (!DATA_KEYS[kind].includes(key)) unknown.push(`data.${key}`);
+  for (const key of Object.keys(value)) {
+    if (DATA_KEYS[kind].includes(key) || (revision && kind === 'update' && key === REVISION_AT)) continue;
+    unknown.push(`data.${key}`);
+  }
   switch (kind) {
     case 'trash':
       return { data: { kind }, problem: null };
@@ -287,7 +302,8 @@ export function readSuggestion(record: SbdRecord): Suggestion {
   const unknown: string[] = Object.keys(props).filter((key) => !KNOWN_PROPS.has(key));
   const kind = isSuggestionKind(props.kind) ? props.kind : null;
   const author = isObject(props.author) ? props.author : {};
-  const read = kind ? readData(kind, props.data, unknown) : { data: null, problem: null };
+  const revision = props.source === APP_SOURCE && props.scope === SCRIPT_REVISION;
+  const read = kind ? readData(kind, props.data, unknown, revision) : { data: null, problem: null };
   const status = SUGGESTION_STATUSES.find((s) => s === props.status) ?? null;
   return {
     id: record.id,
