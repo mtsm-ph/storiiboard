@@ -114,6 +114,11 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] The Inspector's Shoot day row: a frame in a day shows "Day 2 · date" and opens Shoot days on it; a frame in none
   reads "Not scheduled". (5.11)
 - [ ] [Mac] Shift+F10 on a frame opens its menu. [Windows] The Menu key on a frame shows only the app's menu. (6.19)
+- [ ] [Kevin] Copy image prompt on a frame with a size, a lens, a location, characters, an action and a scene palette,
+  with a look line typed in Project details; paste it into an image tool: it reads as one clear English paragraph and
+  the picture matches the frame. (7.9)
+- [ ] Mark a frame's picture "AI-generated image", export the storyboard PDF and print a page: the AI tag sits beside
+  that frame's number and reads on paper; the exported PNG frames carry no tag. (7.9)
 
 ## Video and the Player
 
@@ -378,6 +383,13 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
 - [ ] The same with Claude Code (`claude mcp add`, docs/MCP.md). (7.5)
 - [ ] Ask the assistant for a crew member's phone number, a location's address and its coordinates: it says it can't
   see them; nothing it shows holds one. Ask for the Trash: nothing until it asks with include_trashed. (7.5)
+- [ ] [Kevin] Settings → AI assistant → "Let the assistant read contact details" on: ask the assistant for a
+  location's phone and a crew member's email; it gives them, and their notes and own fields still not. Turn it off
+  (or ⌘Z) and ask again: it can't see them. The line under the switch and the privacy line say the same as what it
+  does. (Dec 6)
+- [ ] [Kevin] Waits for departments by file: a department's "The assistant may read this department's files" off,
+  then ask the assistant for that department's files: it can't read them; another department's it can. Today no
+  department keeps files, so the switch changes nothing the assistant sees. (Dec 6)
 - [ ] With the project open in the app, edit a frame, then ask the assistant again: it sees the edit. Beside the
   project, no new file appears (no lock, journal or backup from the server), and the app never says the file changed
   on disk. (7.5)

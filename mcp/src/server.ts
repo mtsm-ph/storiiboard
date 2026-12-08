@@ -4,14 +4,14 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { withoutContacts } from '../../src/core/model/assistantView';
+import { departmentFlagsOf, withoutContacts } from '../../src/core/model/assistantView';
 import { ASSISTANT_TOOLS, type AssistantToolName } from '../../src/core/model/assistantTools';
 import { clientName } from './changeFile';
 import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
 import { appDataFolder, HttpRefused, parseArgs, readSettingsStrict, SETTINGS_FILE, startHttp } from './http';
-import { readProject } from './project';
+import { readProject, type ProjectData } from './project';
 import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
 import { MAX_SCRIPT_CHARS, readScript, SCRIPT_GUARDED_WHOLE } from './script';
@@ -96,10 +96,19 @@ type Answer = { content: { type: 'text'; text: string }[]; isError?: boolean };
 // A refusal's words go through the free-text rule (round 3): they can repeat what the assistant asked for.
 const refused = (text: string): Answer => ({ content: [{ type: 'text', text: withoutContacts(text) }], isError: true });
 
+/**
+ * What every tool is given: the project as read, who called, and the department flags (Kevin, Dec 6) from the file. The
+ * server opens the file read-only and can't tell which person is at the assistant (This is me is this computer's
+ * setting, not the file's), so no one is exempt: a department's flagged files and folders stay unread.
+ */
+export function toolContext(data: ProjectData, client: string): ToolContext {
+  return { data, client, departments: departmentFlagsOf(data.records, data.projectId) };
+}
+
 async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
     const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
-    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }), reads?.guardedWhole)) }] };
+    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run(toolContext(data, client)), reads?.guardedWhole, data.projectId)) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
     // Anything else is said plainly, never with its own message (it could name a path or a value).
@@ -182,13 +191,15 @@ const DESCRIPTIONS = {
     'name, notes and issued versions. No phone numbers, emails or addresses.',
   list_people:
     'Cast and crew: name, role, departments, call-sheet title and the characters each plays; and the characters with ' +
-    'who plays them. No contact details.',
+    "who plays them. Phone and email only when the project lets the assistant read contact details (its Settings → AI " +
+    'assistant switch); otherwise no contact details.',
   list_gear:
     "The project's gear catalogue: name, kind (gear, camera body, lens), department, quantity, owned or rented and " +
     "from whom, day rate, watts; a body's sensor mode and size, a lens's focal range and squeeze.",
   list_locations:
     'The locations: name, status, power, notes, time zone, country, whether it has a place on the map, the nearest ' +
-    'hospital by name, the scenes and frames set there. No address, contacts, parking or coordinates.',
+    'hospital by name, the scenes and frames set there. Address, contacts, parking and coordinates only when the ' +
+    "project lets the assistant read contact details (its Settings → AI assistant switch).",
   get_plan:
     "A setup's bird's-eye plan in real units, as the app draws it: walls, doors and windows in metres with their " +
     "heights, each camera's lens, sensor mode and field of view, each light's watts and the total, north, the sun's " +

@@ -57,13 +57,13 @@ const isHexList = (value: unknown): value is string[] => Array.isArray(value) &&
 const ownAccent = (accent: string | null) => (accent && accent.toUpperCase() !== DEFAULT_ACCENT ? accent.toUpperCase() : null);
 
 /**
- * The media record a theme names, only if it really is the project's logo or key image: a live `media` record under
- * the project. A hand-edited `image_id` naming a frame's picture, a shot or the project itself is never shown or
- * trashed as the theme's image.
+ * The media record a theme names, only if it really is the project's logo or key image: a live `media` record of the
+ * image kind under the project. A hand-edited `image_id` naming a frame's picture, a PDF asset, a shot or the project
+ * itself is never shown or trashed as the theme's image. (The key image's `fits` in src/core/ops/ops.ts agrees.)
  */
 function themeImage(records: Records, projectId: string, imageId: unknown): SbdRecord | null {
   const media = typeof imageId === 'string' ? records[imageId] : undefined;
-  return media && media.type === 'media' && media.parentId === projectId && media.trashedAt === null ? media : null;
+  return media && media.type === 'media' && media.props.kind === 'image' && media.parentId === projectId && media.trashedAt === null ? media : null;
 }
 
 export function currentTheme(records: Records, projectId: string, osDark: boolean): CurrentTheme {

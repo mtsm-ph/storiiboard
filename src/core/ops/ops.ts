@@ -1,3 +1,4 @@
+import { COMPANY_LOGO_ROLE } from '../model/company';
 import { isRecordType, type Props, type RecordType, type SbdRecord } from '../model/record';
 import { forgetSeenStatement } from '../storage/seen';
 import type { ProjectFile, Row, SqlValue, Statement } from '../storage/driver';
@@ -485,6 +486,7 @@ const isTrashed = (record: SbdRecord | null): boolean => record !== null && reco
  * redo whose frame gets a picture with no bytes leaves out the trash of the picture that frame names now: it stays live
  * under its frame, ⌘Z brings it back on the frame, and Empty Trash never takes it. Nothing else changes; a picture
  * whose bytes are there is replaced and trashed as always. Undo reads the redo's own ops, so it puts back exactly this.
+ * The project's key image and company logo are replaced the same way, and kept the same way (picturesNamed).
  *
  * Decided by the picture's last write in the group, whatever its kind (round 4): a History restore writes `revert`s, a
  * plain edit can write the picture twice. That write keeps the picture's Trash fields as they are now, so no write of it
@@ -495,10 +497,8 @@ async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Pr
   // The last write per record in the group: what the redo leaves each as.
   const last = new Map<string, SbdRecord | null>();
   for (const op of ops) last.set(op.recordId, op.after);
-  const framed = [...last].flatMap(([id, after]) => {
-    const media = after?.type === 'shot' ? after.props.media_id : undefined;
-    return typeof media === 'string' && media !== '' ? [{ id, media }] : [];
-  });
+  // Every pointer a picture is shown by (picturesNamed): a frame's, the key image, the company logo.
+  const framed = [...last].flatMap(([id, after]) => picturesNamed(after).map(({ pointer, id: media }) => ({ id, pointer, media })));
   if (framed.length === 0) return [...ops];
   const fileOf = async (mediaId: string): Promise<string | null> => {
     const record = last.has(mediaId) ? (last.get(mediaId) ?? null) : await getRecord(file, mediaId);
@@ -509,11 +509,11 @@ async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Pr
   const stored = await storedPictures(file, files.filter((sha): sha is string => sha !== null));
   // Each picture a frame names now, live now, that the frame's new picture (with no bytes) would replace.
   const keep = new Map<string, SbdRecord>();
-  for (const [i, { id, media }] of framed.entries()) {
+  for (const [i, { id, pointer, media }] of framed.entries()) {
     const sha = files[i];
     if (sha === null || sha === undefined || stored.has(sha)) continue;
-    const named = (await getRecord(file, id))?.props.media_id;
-    if (typeof named !== 'string' || named === media || keep.has(named)) continue;
+    const named = pointerOf(await getRecord(file, id), pointer);
+    if (named === null || named === media || keep.has(named)) continue;
     const picture = await getRecord(file, named);
     if (picture !== null && !isTrashed(picture)) keep.set(named, picture);
   }
@@ -726,8 +726,8 @@ export function stepBefore<G extends Pick<OpGroup, 'seq'>>(groups: readonly G[],
  * - `named`: a record that stays, `other`, names it (a frame's location, its picture);
  * - `holds`: something under it, `other`, stays;
  * - `picture`: its picture's bytes were cleaned up (Clean up old pictures) since;
- * - `shown`: a picture a frame on the board, `other`, still shows: it stays out of the Trash, or comes out of it (as it
- *   is now, in the Trash) (Kevin, Dec 7).
+ * - `shown`: a picture a frame on the board, `other`, still shows, or the project, `other`, as its key image or company
+ *   logo: it stays out of the Trash, or comes out of it (as it is now, in the Trash) (Kevin, Dec 7).
  */
 export type KeptWhy = 'later' | 'removed' | 'gone' | 'trashed' | 'number' | 'slated' | 'named' | 'holds' | 'picture' | 'shown';
 
@@ -784,9 +784,9 @@ const frameOnBoard = (record: SbdRecord | null | undefined, read: (id: string) =
  * - a record the run brought in, if a record that stays is under it or names it (namedBy, as restoreTo keeps them);
  * - a shot's or scene's number that another live one holds, or that a slate holds for another shot in a locked scene,
  *   and a scene's lock while one of its frames holds a number slated with another shot (1.26, as locking does);
- * - a picture whose bytes Clean up old pictures deleted since, and a frame's pointer to it.
- * And a frame on the board never shows a picture in the Trash: the picture it shows stays out of the Trash, or comes out
- * of it, and is listed in `kept` (`shown`).
+ * - a picture whose bytes Clean up old pictures deleted since, and a pointer to it (a frame's, the key image, the logo).
+ * And a frame on the board never shows a picture in the Trash, nor the project its key image or company logo
+ * (picturesShown): the picture stays out of the Trash, or comes out of it, and is listed in `kept` (`shown`).
  *
  * On the stacks it is an edit: ⌘Z undoes it, and it empties ⌘⇧Z's stack. Null when the group isn't the newest of a run,
  * is settled, or was brought back already; nothing is written when every field already reads as it would (`written` 0).
@@ -907,6 +907,38 @@ export async function bringBack(
     if (is !== null && sameAs({ ...record, props }, is)) final.delete(id);
     else final.set(id, { ...record, props });
   };
+  /**
+   * Sets a company's logo (`logo_id`, `logo_source`) back to how it is now, each taken off where it has none now, and
+   * leaves the rest of the write's company as it is; named as the logo kept (`picture`). When the write's company is
+   * another company profile than the one now (`profile_id` differs, or only one has one), the whole company stays as
+   * it is now: another company's name never prints under this one's logo.
+   */
+  const keepLogo = (id: string, prop: string) => {
+    const record = final.get(id);
+    if (!record) return;
+    const is = nowOf(id);
+    // Props are JSON, so an object prop's values are too.
+    const nowStored = objectProp(is?.props[prop]) as Props | null;
+    const written = (objectProp(record.props[prop]) ?? {}) as Props;
+    if (nowStored !== null && nowStored.profile_id !== written.profile_id) {
+      keepField(id, prop, 'picture');
+      return;
+    }
+    const nowCompany = nowStored ?? {};
+    const logo = ['logo_id', 'logo_source'];
+    // In the write's own key order (a record is compared by its JSON), each logo field as it is now; one the write lacks
+    // but the company has now goes at the end.
+    const company: Props = Object.fromEntries(
+      [...Object.keys(written), ...logo.filter((key) => !(key in written))].flatMap((key) => {
+        const value = logo.includes(key) ? nowCompany[key] : written[key];
+        return value === undefined ? [] : [[key, value] as const];
+      }),
+    );
+    const next: SbdRecord = { ...record, props: { ...record.props, [prop]: company } };
+    note(is ?? record, prop, 'picture');
+    if (is !== null && sameAs(next, is)) final.delete(id);
+    else final.set(id, next);
+  };
   // Whether a write puts a number on the board that isn't there as the record is now (one made, moved, renumbered or
   // out of the Trash).
   const givesNumber = (id: string): boolean => {
@@ -986,31 +1018,39 @@ export async function bringBack(
         changed = true;
       }
     }
+    // Every pointer to a picture (picturesNamed: a frame's or an underlay's `media_id`, the key image, the company logo)
+    // stays as it is now when the picture it would name isn't there. A frame's and the theme's whole prop stays (the
+    // theme's colours are worked out from its image); the company keeps only its logo's two fields as they are now, and
+    // the rest of the run's company (its name, phone, brand kit) comes back, unless the run's company is another company
+    // profile (its `profile_id`), when the whole company stays as it is now.
     for (const [id, record] of [...final]) {
-      const media = record?.props.media_id;
-      if (typeof media !== 'string' || media === '' || media === nowOf(id)?.props.media_id || after(media) !== null) continue;
-      keepField(id, 'media_id', 'picture');
-      changed = true;
+      for (const { pointer, prop, id: media } of picturesNamed(record, true)) {
+        if (media === pointerOf(nowOf(id), pointer) || after(media) !== null) continue;
+        if (pointer === 'company_logo') keepLogo(id, prop);
+        else keepField(id, prop, 'picture');
+        changed = true;
+      }
     }
-    // A frame on the board never shows a picture in the Trash (Kevin, Dec 7): a write that would trash the picture a
-    // frame still shows keeps it out of the Trash as it is now, and one in the Trash now comes out, as Restore does. Once
-    // per picture, so this adds at most one write each and the loop still ends.
+    // A live record never shows a picture in the Trash (Kevin, Dec 7): a frame on the board, the project's key image and
+    // its company logo (picturesShown). A write that would trash a picture still shown keeps it out of the Trash as it is
+    // now, and one in the Trash now comes out, as Restore does. Once per picture, so this adds at most one write each and
+    // the loop still ends.
     for (const id of ids()) {
-      const frame = after(id);
-      if (!frameOnBoard(frame, after)) continue;
-      const mediaId = frame.props.media_id;
-      if (typeof mediaId !== 'string' || mediaId === '' || shownOut.has(mediaId)) continue;
-      const media = after(mediaId);
-      if (media?.type !== 'media' || media.trashedAt === null) continue;
-      const had = final.has(mediaId);
-      const prior = final.get(mediaId) ?? null;
-      const is = nowOf(mediaId);
-      const next: SbdRecord = { ...(prior ?? media), trashedAt: null, trashedBy: null, updatedAt: at };
-      if (is !== null && sameAs(next, is)) final.delete(mediaId);
-      else final.set(mediaId, next);
-      // Said as `shown`, even where an earlier check named the picture as a whole (a later step changed it, say).
-      shownOut.set(mediaId, { had, prior, own: final.get(mediaId), replaced: noteShown(is ?? media, frame) });
-      changed = true;
+      const holder = after(id);
+      for (const { id: mediaId } of picturesShown(holder, after)) {
+        if (!holder || shownOut.has(mediaId)) continue;
+        const media = after(mediaId);
+        if (media === null || media.trashedAt === null) continue;
+        const had = final.has(mediaId);
+        const prior = final.get(mediaId) ?? null;
+        const is = nowOf(mediaId);
+        const next: SbdRecord = { ...(prior ?? media), trashedAt: null, trashedBy: null, updatedAt: at };
+        if (is !== null && sameAs(next, is)) final.delete(mediaId);
+        else final.set(mediaId, next);
+        // Said as `shown`, even where an earlier check named the picture as a whole (a later step changed it, say).
+        shownOut.set(mediaId, { had, prior, own: final.get(mediaId), replaced: noteShown(is ?? media, holder) });
+        changed = true;
+      }
     }
     // Numbers (1.26, as restoreTo keeps them): never two live shots or scenes on one number; in a locked scene, never a
     // number a slate holds for another shot.
@@ -1047,6 +1087,25 @@ export async function bringBack(
       changed = true;
     }
   }
+  // A frame's AI mark belongs to its picture (7.9, decision 13), so it moves with `media_id`, never field by field: a
+  // picture that comes back brings the mark it had then (none when it had none), and a picture kept as it is now keeps
+  // the mark it has now. When the run's picture is the one the frame shows now, the mark was a change of its own (a
+  // mark or an unmark alone), so the field-by-field result stands. A frame made again comes back whole, mark and all,
+  // but never with a mark and no picture (its picture's bytes cleaned up).
+  for (const [id, record] of [...final]) {
+    const is = nowOf(id);
+    if (record?.type !== 'shot') continue;
+    let mark = record.props.picture_ai;
+    if (is !== null && wanted.get(id)?.props.media_id !== is.props.media_id) {
+      mark = (record.props.media_id === is.props.media_id ? is : wanted.get(id))?.props.picture_ai;
+    }
+    const media = record.props.media_id;
+    if (typeof media !== 'string' || media === '') mark = undefined;
+    if (JSON.stringify(mark) === JSON.stringify(record.props.picture_ai)) continue;
+    const props = Object.fromEntries([...Object.entries(record.props).filter(([key]) => key !== 'picture_ai'), ...(mark === undefined ? [] : [['picture_ai', mark] as const])]);
+    if (is !== null && sameAs({ ...record, props }, is)) final.delete(id);
+    else final.set(id, { ...record, props });
+  }
   // A picture brought out for a frame whose own write a later check dropped (its number taken, say): with no frame on
   // the board showing it as the result leaves it, the guard's write is taken back (the run's own write for it, if it had
   // one, or none), and its line goes (or names a frame that does show it). Only while the guard's write is still the
@@ -1054,7 +1113,9 @@ export async function bringBack(
   // check's result stands, since the write taken back could be one that check refused. A write taken back only puts a
   // picture back in the Trash as the run had it, which no other check looks at, so nothing more needs checking.
   for (const [mediaId, { had, prior, own, replaced }] of shownOut) {
-    const showing = [...ids()].map(after).find((r): r is SbdRecord => frameOnBoard(r, after) && r.props.media_id === mediaId);
+    // As the guard read it (picturesShown, `fits` and all): a hand-edited pointer naming another record's picture never
+    // counts as showing it.
+    const showing = [...ids()].map(after).find((r): r is SbdRecord => picturesShown(r, after).some((n) => n.id === mediaId));
     const at = kept.findIndex((k) => k.why === 'shown' && k.record.id === mediaId && k.prop === null);
     const line = kept[at];
     if (showing) {
@@ -1114,32 +1175,123 @@ export function trashedRoots(records: readonly SbdRecord[]): string[] {
 }
 
 /**
- * The records a record names in its props, which a restore keeps with it: a frame's picture, a scene's location and
- * its characters (3.13), a character's cast member, the theme's image. (A frame's shoot day and gear aren't among them
- * yet: kept as now, a frame can point at a day the restore leaves in the Trash, and reads as unscheduled.)
+ * The records a record names in its props, which a restore keeps with it: every picture pointer (picturesNamed: a
+ * frame's or an underlay's picture, the key image, the company logo), a scene's location and its characters (3.13), a
+ * character's cast member. (A frame's shoot day and gear aren't among them yet: kept as now, a frame can point at a day
+ * the restore leaves in the Trash, and reads as unscheduled.)
  */
 function namedBy(record: SbdRecord): string[] {
   const { props } = record;
-  const theme = props.theme && typeof props.theme === 'object' && !Array.isArray(props.theme) ? (props.theme as Record<string, unknown>) : null;
   const characters = Array.isArray(props.character_ids) ? props.character_ids : [];
-  return [props.media_id, props.location_id, props.cast_id, theme?.image_id, ...characters].filter((id): id is string => typeof id === 'string' && id !== '');
+  // The pointer list, read whatever the record's type, so a pointer added there is kept here too (the logo was missed).
+  const pictures = picturesNamed(record, true).map((named) => named.id);
+  return [...pictures, props.location_id, props.cast_id, ...characters].filter((id): id is string => typeof id === 'string' && id !== '');
+}
+
+/** Which pointer a live record names a picture by (picturesNamed). */
+export type PicturePointer = 'frame' | 'key_image' | 'company_logo';
+
+/** A picture a record names: by which pointer, the record's top-level prop that holds it, and the picture's id. */
+export interface NamedPicture {
+  pointer: PicturePointer;
+  prop: string;
+  id: string;
+}
+
+const objectProp = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/**
+ * Every pointer by which a live record shows a picture (Kevin, Dec 7): a frame's `media_id`, the project's key image
+ * (`theme.image_id`, themeEdits.ts) and its company logo (`company.logo_id`, companyEdits.ts). Each is replaced and its
+ * old picture trashed in one step, so each needs the same guards: Bring back, redo, Empty Trash and the mend at open all
+ * read this list, and a new pointer is one line here. `holder` is the record type that shows it; `prop` the top-level
+ * prop that holds it (what a Bring back keeps as it is now); `fits` whether the picture is one the app really shows for
+ * it, as themeImage and companyLogo read them, so a hand-edited id naming another record's picture is never brought out
+ * of the Trash for it. (A location's light reference isn't one: naming a trashed photo is a state it is designed for.)
+ */
+const PICTURE_POINTERS: readonly {
+  pointer: PicturePointer;
+  holder: RecordType;
+  prop: string;
+  read: (props: Props) => unknown;
+  fits: (picture: SbdRecord, holder: SbdRecord) => boolean;
+}[] = [
+  { pointer: 'frame', holder: 'shot', prop: 'media_id', read: (p) => p.media_id, fits: () => true },
+  {
+    pointer: 'key_image',
+    holder: 'project',
+    prop: 'theme',
+    read: (p) => objectProp(p.theme)?.image_id,
+    // An image under the project, as themeImage reads it: a hand-edited id naming a PDF asset there is never kept for it.
+    fits: (picture, holder) => picture.parentId === holder.id && picture.props.kind === 'image',
+  },
+  {
+    pointer: 'company_logo',
+    holder: 'project',
+    prop: 'company',
+    read: (p) => objectProp(p.company)?.logo_id,
+    fits: (picture, holder) => picture.parentId === holder.id && picture.props.role === COMPANY_LOGO_ROLE,
+  },
+];
+
+/**
+ * The pictures a record names by those pointers, live or not. `anyType`: whatever the record's type (Bring back's check
+ * for a picture whose bytes are gone reads a `media_id` on any record, as an underlay's, not only a frame's).
+ */
+export function picturesNamed(record: SbdRecord | null | undefined, anyType = false): NamedPicture[] {
+  if (!record) return [];
+  return PICTURE_POINTERS.flatMap(({ pointer, holder, prop, read }) => {
+    if (!anyType && record.type !== holder) return [];
+    const id = read(record.props);
+    return typeof id === 'string' && id !== '' ? [{ pointer, prop, id }] : [];
+  });
+}
+
+/** The picture `record` names by `pointer`, or null. */
+const pointerOf = (record: SbdRecord | null | undefined, pointer: PicturePointer): string | null =>
+  picturesNamed(record, true).find((n) => n.pointer === pointer)?.id ?? null;
+
+/** Whether a record is live as a picture's holder, as `read` gives records: a frame on the board, else out of the Trash. */
+const holderLive = (record: SbdRecord | null | undefined, read: (id: string) => SbdRecord | null | undefined): record is SbdRecord =>
+  record !== null && record !== undefined && (record.type === 'shot' ? frameOnBoard(record, read) : record.trashedAt === null);
+
+/**
+ * The pictures a live record shows, as `read` gives records: a frame on the board (its scene out of the Trash too), the
+ * project out of the Trash; each picture a `media` record that fits its pointer. In the Trash or not.
+ */
+function picturesShown(record: SbdRecord | null | undefined, read: (id: string) => SbdRecord | null | undefined): NamedPicture[] {
+  if (!holderLive(record, read)) return [];
+  return picturesNamed(record).filter((named) => {
+    const picture = read(named.id);
+    const fits = PICTURE_POINTERS.find((p) => p.pointer === named.pointer)?.fits;
+    return picture?.type === 'media' && fits !== undefined && fits(picture, record);
+  });
 }
 
 /**
- * Pictures in the Trash that a frame on the board still shows (its `media_id` names them), by id (Kevin, Dec 7). A live
- * frame never shows a picture in the Trash: Empty Trash keeps these back, and opening a project brings them out of it.
+ * Pictures in the Trash that a live record still shows (picturesShown): a frame on the board's, the project's key image
+ * and its company logo (Kevin, Dec 7), each with the pointer that names it, a picture once (by the first that names it).
+ */
+export function picturesShownInTrashBy(records: readonly SbdRecord[]): NamedPicture[] {
+  const byId = new Map(records.map((r) => [r.id, r] as const));
+  const read = (id: string) => byId.get(id);
+  const found = new Map<string, NamedPicture>();
+  for (const record of records) {
+    for (const named of picturesShown(record, read)) {
+      if (!found.has(named.id) && read(named.id)?.trashedAt !== null) found.set(named.id, named);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * Pictures in the Trash that a live record still shows, by id (Kevin, Dec 7): a frame on the board's (its `media_id`),
+ * the project's key image and its company logo. None of them is ever in the Trash while shown: Empty Trash keeps these
+ * back, and opening a project brings them out of it.
  */
 export function picturesShownInTrash(records: readonly SbdRecord[]): string[] {
-  const byId = new Map(records.map((r) => [r.id, r] as const));
-  const found = new Set<string>();
-  for (const record of records) {
-    if (!frameOnBoard(record, (id) => byId.get(id))) continue;
-    const media = record.props.media_id;
-    if (typeof media !== 'string' || media === '') continue;
-    const picture = byId.get(media);
-    if (picture?.type === 'media' && picture.trashedAt !== null) found.add(media);
-  }
-  return [...found];
+  return picturesShownInTrashBy(records).map((named) => named.id);
 }
 
 /**
@@ -1285,21 +1437,22 @@ export async function loggedRewrite(
  * Empty Trash (1.21, docs/SBD_FORMAT.md): deletes every trashed record and everything under it for good, in one
  * transaction. Their data goes from older ops too, so neither undo nor a History restore can bring back half of one;
  * the purge is recorded as an `empty_trash` group of `purge` ops, and the undo and redo stacks end there. Stored
- * pictures nothing left refers to are deleted with them. A picture a frame on the board still shows comes out of the
- * Trash first, as one restore step of its own, the same change opening such a project makes (`broughtOut` counts them;
+ * pictures nothing left refers to are deleted with them. A picture a frame on the board still shows (or the project, as
+ * its key image or company logo) comes out of the Trash first, as one restore step of its own, the same change opening such a project makes (`broughtOut` counts them;
  * picturesShownInTrash), and is never deleted. Null when the Trash is empty; the purge is written only when something
  * else is in it.
  */
 export async function emptyTrash(
   file: ProjectFile,
   options: OpOptions & { only?: ReadonlySet<string>; alsoPurge?: AlsoPurge } = {},
-): Promise<{ touched: Touched; removed: number; freed: number; pictures: string[]; broughtOut: number } | null> {
+): Promise<{ touched: Touched; removed: number; freed: number; pictures: string[]; broughtOut: number; broughtOutBy: PicturePointer[] } | null> {
   const { author = 'local', now = () => new Date(), only, alsoPurge } = options;
   const before = await loadRecords(file);
   // A picture a frame on the board still shows is never deleted, whatever put it in the Trash (Kevin, Dec 7): it would
   // empty the frame for good. Unless what it sits in goes anyway, so nothing is left hanging from a deleted record.
   const parentOf = new Map(before.map((r) => [r.id, r.parentId] as const));
-  const shown = new Set(picturesShownInTrash(before));
+  const shownBy = picturesShownInTrashBy(before);
+  const shown = new Set(shownBy.map((named) => named.id));
   for (let purged = purgeIds(before, only, shown); ; purged = purgeIds(before, only, shown)) {
     const gone = new Set(purged);
     const hanging = [...shown].filter((id) => gone.has(parentOf.get(id) ?? ''));
@@ -1327,6 +1480,8 @@ export async function emptyTrash(
   };
   const all = restored.size === 0 ? before : before.map((r) => restored.get(r.id) ?? r);
   const broughtOut = shown.size;
+  // Which pointer each picture brought out is for, so the words name a key image or a logo as such (broughtOutLine).
+  const broughtOutBy = shownBy.filter((named) => shown.has(named.id)).map((named) => named.pointer);
   // `keep` as a last guard: the pictures just brought out are no longer in the Trash, so it changes nothing.
   const purged = purgeIds(all, only, shown);
   // Records a feature names to go with what is deleted (a board's connectors joined to a deleted item), live or not, worked
@@ -1342,7 +1497,7 @@ export async function emptyTrash(
     const restore = await restoreStatements(await logTop(file));
     // Tagged with the restore step's id, as any edit's write is (failedGroupId).
     if (restore.groupId !== null) await groupTx(file, restore.groupId, restore.statements);
-    return { touched: restored, removed: 0, freed: 0, pictures: [], broughtOut };
+    return { touched: restored, removed: 0, freed: 0, pictures: [], broughtOut, broughtOutBy };
   }
   // Read before the restore step is written: it only takes pictures that stay out of the Trash, so what goes, and what
   // History alone still holds, reads the same either way.
@@ -1384,6 +1539,7 @@ export async function emptyTrash(
     freed: pictures.reduce((sum, p) => sum + p.bytes, 0),
     pictures: pictures.map((p) => p.sha256),
     broughtOut,
+    broughtOutBy,
   };
 }
 

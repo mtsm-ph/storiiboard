@@ -398,7 +398,8 @@ function restoreUnchecked(records: Records, projectId: string, id: string, slate
       return [
         ...(parent.trashedAt !== null ? withScene(parent.parentId ? records[parent.parentId] : undefined, parent.id) : []),
         { kind: 'restore', id },
-        { kind: 'update', id: parent.id, set: { media_id: id }, unset: ['crop'] },
+        // Another picture back in the frame: the AI mark (7.9) was the one it shows now, so it goes with it.
+        { kind: 'update', id: parent.id, set: { media_id: id }, unset: current === id ? ['crop'] : ['crop', 'picture_ai'] },
         ...(showing && showing.id !== id && showing.trashedAt === null ? [{ kind: 'trash' as const, id: showing.id }] : []),
       ];
     }
@@ -455,7 +456,9 @@ const isCompanyLogo = (record: SbdRecord) => record.type === 'media' && record.p
  * it counts them, to be offered while they're all there is, and to say so.
  */
 export function oldCompanyLogos(records: Records, projectId: string): number {
-  return Object.values(records).filter((r) => r.trashedAt !== null && r.parentId === projectId && isCompanyLogo(r)).length;
+  // The logo the project still uses is never deleted (Kevin, Dec 7): Empty Trash brings it out, so it isn't counted.
+  const shown = new Set(picturesShownInTrash(Object.values(records)));
+  return Object.values(records).filter((r) => r.trashedAt !== null && r.parentId === projectId && isCompanyLogo(r) && !shown.has(r.id)).length;
 }
 
 /** How many of these Trash rows are gone from the project: what an Empty Trash deleted, counted as the Trash lists it. */
