@@ -558,7 +558,7 @@ describe('the assistant view', () => {
     for (const word of ['in', 'by', 'on', 'to', 'it', 'me', 'at', 'be', 'is', 'us', 'no', 'so', 'do', 'go', 'as'])
       for (const text of [`Look at the dot ${word} the left`, `robin at example dot ${word}`, `robin@example dot ${word}`, `robin @ example . ${word}`])
         expect(withoutContacts(text), text).toBe(text);
-    // The plain forms still end in any two or more letters, the " at " form still not before an apostrophe.
+    // The plain forms still end in any two or more letters, the " at " form still not before a possessive.
     expect(withoutContacts('robin@harbor.example')).toBe(TAKEN_OUT);
     expect(withoutContacts("Meet at St.Mary's")).toBe("Meet at St.Mary's");
   });
@@ -614,6 +614,11 @@ describe('the assistant view', () => {
       expect(withoutContacts(text), text).toBe(text);
     // #296's sentence case with a closing quote after it: the quote follows "turns", not the would-be domain, so it stays.
     expect(withoutContacts("Mara looks at camera.Then turns'")).toBe("Mara looks at camera.Then turns'");
+    // Round 2: a digit after the quote opens no possessive, so the email goes.
+    expect(withoutContacts("'robin at gmail.com'2")).toBe(`'${TAKEN_OUT}'2`);
+    // Recorded, accepted (round 2): a place whose possessive ends in "s'" reads as a spelled email, as "arrives at
+    // St.Mary church" already does; keeping it would let "'robin at harbor.es'" through.
+    expect(withoutContacts("Meet at St.Thomas' Hospital")).toBe(`${TAKEN_OUT}' Hospital`);
   });
 
   it('reads U+0345 as the iota v2’s case folding made it, so an email holding one goes whole (Dec 7, round 4)', () => {

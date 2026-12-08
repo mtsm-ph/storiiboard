@@ -439,7 +439,7 @@ decided before an assistant can read it.
     `robin at productora.Mx`, `robin at Harbor.Studio` and `robin at mail.harbor.Studio` are taken out; a known leak,
     accepted, is a lower-case one-label domain with another capitalised ending (`robin at harbor.Studio` stays). An
     email in quotes or before `'s` is taken out, the quotes kept; the spelled ` at ` form never runs on into a
-    possessive, an apostrophe with a letter or digit after it (`Meet at St.Mary's` stays), but before a closing quote
+    possessive, an apostrophe with a letter after it (`Meet at St.Mary's` stays), but before a closing quote
     it is taken out (`'robin at gmail.com'`). A handle (`@harbor.lights`) stays;
   - coordinate pairs (two decimals of 4 or more places, one within 90 and the other within 180, either way round, so
     `-118.2437, 34.0522` is one and frame rates such as `23.976, 29.970` stay; a pair that isn't on Earth leaves its
