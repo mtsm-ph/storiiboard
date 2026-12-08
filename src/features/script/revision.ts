@@ -22,8 +22,8 @@ import { board, trashedLocationNamed } from '../storyboard/board';
 // Which board scenes are the script's (round 2): the previous kept script is numbered against the board as the first
 // import numbered it, and a board scene is the script's where that previous scene matches it (`same`), or (round 3)
 // where it matches under another heading (`taken`) but a revision's update of that scene, in any status, proposed
-// that kept scene's heading or replaced it (rounds 3 and 4). Any other scene under a number the script printed (`taken`) is never the script's: it is never changed and
-// never dropped, and a new script's row under that number says "Number taken on the board", as the first import's does.
+// that kept scene's heading or replaced it (rounds 3 and 4). Any other scene under a number the script printed
+// (`taken`) is never the script's: it is never changed and never dropped, and a new script's row under that number says "Number taken on the board", as the first import's does.
 //
 // - Changed: a live scene of the script's whose INT/EXT, place, time of day, name or characters the script changed
 //   (against the previous kept script, field by field) and the board doesn't already hold: one `update` of only those

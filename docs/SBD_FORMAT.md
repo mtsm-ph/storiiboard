@@ -2136,7 +2136,8 @@ update of that scene (a `script_revision` update by the app, pending, applied or
 not in the Trash) proposed the kept scene's heading or replaced it: the heading proposed is its `data.props`'
 `int_ext` and `name`, the one replaced its `data.before`'s, each field the update doesn't hold read from the board as it
 is now, and headings are compared as the import matches them (INT/EXT and place, whatever the case). An update of
-characters alone claims nothing. Any other scene is never the script's: one the import flagged *Number taken*, one
+characters alone claims nothing, and a hand change of such a scene's INT/EXT or place ends its claim (it then reads as
+*Number taken*, so nothing is suggested for it: the safe side). Any other scene is never the script's: one the import flagged *Number taken*, one
 added by hand, one renamed by hand that no revision has touched, one a revision touched that has since taken this
 number by hand. Only the script's scenes are changed or dropped; a new script's scene under another scene's number is
 shown as *Number taken* and gets nothing. A field is suggested only where the new script differs from the kept one
