@@ -10,7 +10,7 @@ import { apply, childrenBefore, log, restoreTo, undo, undoTops, type Change } fr
 // What a move's line reads (childrenBefore, steps.ts): the records its target held just before the step. The top bar's
 // Undo names the step ⌘Z would take after every edit, and after many undos that step sits deep in the log (#241's
 // review). Measured on the end-to-end tests' driver (sql.js); the numbers print with SB_PERF=1, and the 50,000-write
-// runs only then (`SB_PERF=1 npx vitest run src/core/ops/childrenBefore.test.ts`), as perf.test.ts does.
+// runs only then (`SB_PERF=1 npm run test:unit -- src/core/ops/childrenBefore.test.ts`), as perf.test.ts does.
 const wasm = createRequire(import.meta.url).resolve('sql.js/dist/sql-wasm.wasm');
 
 let project: Project;

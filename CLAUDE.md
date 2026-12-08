@@ -585,6 +585,9 @@
 - Ask before adding a dependency or changing the .sbd schema or the MCP tools.
 - Update the status in docs/PLAN.md at the end of each PR.
 - A doc says a thing is built only once it is merged (Kevin, Dec 8): never ahead of the merge.
+- Vitest runs through `npm test` or `npm run test:unit -- <paths>`, never `npx vitest` (Dec 8): started from a path
+  with a lowercase drive (`c:\…`), Vitest on Windows loads its runner twice and every file fails; scripts/vitest.mjs
+  starts it with an uppercase drive.
 - Who does what (Kevin, Nov 9; models Nov 13): the main session plans each milestone, writes the briefs, diagnoses
   what a builder can't fix, judges review findings, does all of git (commits, PRs, merges), runs the CI checkpoints,
   keeps CLAUDE.md, PLAN.md and HANDOFF.md and writes Kevin's reports. The builder (.claude/agents/builder.md) writes
