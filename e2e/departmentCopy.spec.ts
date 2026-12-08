@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { SCHEMA_VERSION } from '../src/core/storage/migrations';
 import { SETTINGS_KEY } from '../src/core/storage/settings';
 import { skipOnboarding } from './onboarding';
 
@@ -117,4 +119,90 @@ test('the Department copy window in Spanish', async ({ page }) => {
   await expect(copy.getByRole('switch', { name: 'Dejar fuera los datos de contacto' })).toBeVisible();
   await expect(copy.getByRole('switch', { name: 'Dejar fuera diálogos y acción' })).toBeVisible();
   await expect(copy.getByRole('button', { name: 'Guardar copia…' })).toBeEnabled();
+});
+
+/**
+ * Harbor Lights as Project data (JSON), for Import project data…: Mara (wardrobe, a phone) on day 1, a frame on that day at
+ * Pier 9 (a contact) with its own fields, and day 1's issued call sheet. Made by hand, as the import reads any such file.
+ */
+function harborLightsJson(): Buffer {
+  const at = '2026-12-07T10:00:00.000Z';
+  const pdf = Buffer.from('%PDF-1.7 Day 1 call sheet');
+  const sha = createHash('sha256').update(pdf).digest('hex');
+  const record = (id: string, type: string, parent: string | null, props: Record<string, unknown>) => [id, type, parent, 'a', JSON.stringify(props), null, null, at, at];
+  const json = {
+    format: 'storiiboard-project',
+    format_version: 1,
+    schema_version: SCHEMA_VERSION,
+    app_version: '0.1.0',
+    exported_at: at,
+    contents: 'project_data',
+    tables: {
+      meta: {
+        columns: ['id', 'key', 'value', 'created_at', 'updated_at'],
+        rows: [
+          ['m1', 'schema_version', String(SCHEMA_VERSION), at, at],
+          ['m2', 'file_id', '10000000-0000-4000-8000-000000000001', at, at],
+        ],
+      },
+      media_files: {
+        columns: ['id', 'sha256', 'mime', 'width', 'height', 'byte_size', 'color_space', 'created_at', 'updated_at', 'bytes'],
+        rows: [['f1', sha, 'application/pdf', 0, 0, pdf.length, '', at, at, { base64: pdf.toString('base64') }]],
+      },
+      records: {
+        columns: ['id', 'type', 'parent_id', 'sort_key', 'props', 'trashed_at', 'trashed_by', 'created_at', 'updated_at'],
+        rows: [
+          record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
+          record('loc', 'location', 'p', { name: 'Pier 9', address: '9 Harbor Walk', contact_name: 'Lou', contact_phone: '555-0104' }),
+          record('sc1', 'scene', 'p', { number: '1', heading: 'EXT. PIER – NIGHT', location_id: 'loc' }),
+          record('s1', 'shot', 'sc1', { number: '1A', shoot_day_id: 'd1', custom: { Owner: 'Ida' } }),
+          record('mara', 'person', 'p', { name: 'Mara Vale', departments: ['wardrobe'], phone: '555-0101' }),
+          record('d1', 'shoot_day', 'p', { date: '2026-12-14', call_time: '06:00', people_ids: ['mara'] }),
+          record('cs1', 'callsheet', 'd1', {}),
+          record('i1', 'media', 'cs1', { kind: 'pdf', file: sha, mime: 'application/pdf', issue_version: 1, issued_at: at, source_name: 'Day 1.pdf' }),
+        ],
+      },
+    },
+  };
+  return Buffer.from(JSON.stringify(json));
+}
+
+test('the list says each thing that goes: a person’s contact, a location’s, own fields and the issued sheet, in English and in Spanish', async ({ page }) => {
+  await start(page);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import project data…' }).click();
+  page.once('dialog', (dialog) => void dialog.accept('Harbor Lights'));
+  await (await chooser).setFiles({ name: 'Harbor Lights project data.json', mimeType: 'application/json', buffer: harborLightsJson() });
+  await expect(sidebar(page).getByRole('button', { name: /^Project: Harbor Lights/ })).toBeVisible();
+
+  await openCopyWindow(page);
+  const copy = copyWindow(page);
+  await copy.getByRole('switch', { name: 'Wardrobe' }).click();
+  const list = copy.locator('[data-department-copy-list]');
+  await expect(list.locator('[data-copy-own]')).toHaveText('Own: Wardrobe');
+  await expect(list.locator('[data-copy-view-only]')).toHaveText(
+    'View only (changes come back refused): 1 scene, 1 frame, 1 location, 1 person, 1 shoot day and 1 issued call sheet',
+  );
+  await expect(list.locator('[data-copy-contacts]')).toHaveText('The phone, email and notes of 1 person, by the call sheets’ rule');
+  await expect(list.locator('[data-copy-location-contacts]')).toHaveText('The contact of 1 location on these days');
+  await expect(list.locator('[data-copy-own-fields]')).toHaveText('Own fields of 1 frame or location');
+  await expect(list.locator('[data-copy-other-departments]')).toHaveText('Other departments’ boards, notes and ticks: left out');
+  await expect(list.locator('[data-copy-issued]')).toHaveText('Issued call sheets go as they were issued, with the phones they printed then.');
+  await expect(list.locator('[data-copy-left-out]')).toHaveText('Left out always: History, the Trash, searched addresses, read marks');
+  // With the switch on, none of it goes, and the list says so.
+  await copy.getByRole('switch', { name: 'Leave out contact details' }).click();
+  await expect(list.locator('[data-copy-contacts]')).toHaveText('No phone numbers or emails');
+  await expect(list.locator('[data-copy-location-contacts], [data-copy-own-fields], [data-copy-issued]')).toHaveCount(0);
+
+  // In Spanish: the same project, reopened from Recent.
+  await page.evaluate((key) => {
+    const stored = JSON.parse(window.localStorage.getItem(key) ?? '{}') as Record<string, unknown>;
+    window.localStorage.setItem(key, JSON.stringify({ ...stored, language: 'es' }));
+  }, SETTINGS_KEY);
+  await page.reload();
+  await page.getByRole('list', { name: 'Proyectos recientes' }).getByRole('button', { name: /^Harbor Lights/ }).first().click();
+  await openCopyWindow(page, 'Proyecto', 'Copia de departamento…');
+  const es = page.getByRole('dialog', { name: 'Copia de departamento' });
+  await es.getByRole('switch', { name: 'Vestuario' }).click();
+  await expect(es.locator('[data-copy-contacts]')).toHaveText('El teléfono, el correo y las notas de 1 persona, según la regla de las hojas de llamado');
 });

@@ -44,7 +44,7 @@ export const departmentCopyFormat: ExportFormat = {
   output: 'project',
   wholeProject: true,
   name: (title) => `${safeName(title)}.sbd`,
-  run: async ({ file, signal, progress, departmentCopy, records, projectId }) => {
+  run: async ({ file, signal, progress, departmentCopy, projectId }) => {
     if (!departmentCopy) throw new Error(t('departmentCopy.noChoice'));
     signal.throwIfAborted();
     progress(0, 1, t('departmentCopy.writing'));
@@ -61,8 +61,10 @@ export const departmentCopyFormat: ExportFormat = {
       throw error;
     }
     // A stored file whose bytes aren't the ones its name says was left out at the import's door (6.27b round 3): said
-    // as Import project data says it, by the places in the project that show it.
-    const warning = leftOutNote(records, projectId, written.report);
+    // as Import project data says it, by the places in the copy that show it (round 3, F7: the copy's own records, so a
+    // place left out of the copy is never named).
+    const copied = Object.fromEntries(written.contents.records.map((record) => [record.id, record]));
+    const warning = leftOutNote(copied, projectId, written.report);
     return { what: t('departmentCopy.what', { departments: departmentsLabel(departmentCopy.choice) }), ...(warning === '' ? {} : { warning }) };
   },
 };

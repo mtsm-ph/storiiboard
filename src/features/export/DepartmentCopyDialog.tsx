@@ -177,14 +177,17 @@ export function DepartmentCopyDialog() {
             </li>
             <li data-copy-view-only="">{t('departmentCopy.viewOnly', { items: shared.length > 0 ? list(shared) : t('departmentCopy.nothingElse') })}</li>
             {/* What actually goes, counted from the copy as written: people's and locations' (the company's never goes). */}
-            {!contents || contents.contacts.size + contents.locationContacts.size === 0 ? (
+            {/* "No phone numbers or emails" only when no contact of any kind goes (round 3, F1). */}
+            {!contents || (contents.contacts.size + contents.locationContacts.size + contents.ownFields.size === 0 && !contents.places) ? (
               <li data-copy-contacts="">{t('departmentCopy.noContacts')}</li>
             ) : (
               <>
                 {contents.contacts.size > 0 && <li data-copy-contacts="">{tn('departmentCopy.contacts', contents.contacts.size)}</li>}
                 {contents.locationContacts.size > 0 && <li data-copy-location-contacts="">{tn('departmentCopy.locationContacts', contents.locationContacts.size)}</li>}
+                {contents.ownFields.size > 0 && <li data-copy-own-fields="">{tn('departmentCopy.ownFields', contents.ownFields.size)}</li>}
               </>
             )}
+            {contents && contents.videosWithoutPath > 0 && <li data-copy-videos="">{t('departmentCopy.videosWithoutPath')}</li>}
             <li data-copy-other-departments="">{t('departmentCopy.otherDepartments')}</li>
             {contents && contents.issuedSheets > 0 && <li data-copy-issued="">{t('departmentCopy.issuedAsIssued')}</li>}
             {leaveOutText && <li>{t('departmentCopy.noText')}</li>}

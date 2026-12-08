@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ASSISTANT_PROPS } from './assistantView';
-import { CONTACT_PROPS, COPY_TYPES, copyContents, SCRIPT_TEXT_PROPS, type CopyChoice } from './departmentCopy';
+import { CONTACT_PROPS, COPY_TYPES, copyContents, dayLocations, relativePath, SCRIPT_TEXT_PROPS, type CopyChoice } from './departmentCopy';
 import { cameraBody } from './planCamera';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
@@ -195,6 +195,36 @@ describe('contacts by the call sheet’s print rule (decision 2)', () => {
     });
   });
 
+  it('keeps a shoot day’s own notes only on the copy’s days (round 3, F8)', () => {
+    const notes = harbor([
+      record('d1', 'shoot_day', 'p', { date: '2026-12-14', people_ids: ['mara', 'rosa'], notes: 'Rain cover' }),
+      record('d2', 'shoot_day', 'p', { date: '2026-12-15', people_ids: ['teo'], notes: 'Camera test', call_time: '07:00' }),
+    ]);
+    const copy = byId(copyContents(notes, 'p', WARDROBE));
+    expect(copy.get('d1')?.props.notes).toBe('Rain cover');
+    expect(copy.get('d2')?.props).toEqual({ date: '2026-12-15', people_ids: ['teo'], call_time: '07:00' });
+  });
+
+  it('counts only what goes: an eligible person or a day’s location with nothing set isn’t a contact (round 3, F2)', () => {
+    const bare = harbor([
+      record('mara', 'person', 'p', { name: 'Mara Vale', departments: ['wardrobe'] }),
+      record('loc', 'location', 'p', { name: 'Pier 9', contact_name: '', contact_phone: '' }),
+    ]);
+    const contents = copyContents(bare, 'p', WARDROBE);
+    expect(contents.contacts.size).toBe(0);
+    expect(contents.locationContacts.size).toBe(0);
+    // Pier 9 is a wardrobe day's location all the same.
+    expect(dayLocations(bare, 'p', contents.days, false).has('loc')).toBe(true);
+    expect(contents.ownFields.size).toBe(0);
+    expect(contents.places).toBe(false);
+    // With them set, each is counted: Mara, Pier 9's contact, and its own fields.
+    const full = copyContents(harbor(), 'p', WARDROBE);
+    expect([...full.contacts]).toEqual(['mara']);
+    expect([...full.locationContacts]).toEqual(['loc']);
+    expect([...full.ownFields]).toEqual(['loc']);
+    expect(copyContents(harbor(), 'p', { ...WARDROBE, leaveOutContacts: true }).ownFields.size).toBe(0);
+  });
+
   it('keeps a call sheet’s own notes only on the copy’s days', () => {
     const notes = harbor([
       record('cs1', 'callsheet', 'd1', { notes: 'Layers', safety_notes: 'Tide at 6', department_calls: { wardrobe: '05:30' } }),
@@ -297,7 +327,77 @@ describe('media in a copy (round 2: L3, L4)', () => {
   });
 });
 
+describe('the company, rebuilt (round 3, F4)', () => {
+  it('takes each kept value as its reader reads it: text as text, brand colours and fonts cleaned', () => {
+    const records = harbor([
+      record('p', 'project', null, {
+        company: {
+          name: 'Harbor Films',
+          profile_id: 'c1',
+          logo_id: 42,
+          logo_source: 'x',
+          brand_colors: ['#112233', 'red', '#112233'],
+          brand_fonts: ['Inter Tight', { family: 'Grotesk', path: 'C:/Users/robin/Fonts/Grotesk.ttf' }],
+        },
+      }),
+    ]);
+    expect(byId(copyContents(records, 'p', WARDROBE)).get('p')?.props.company).toEqual({
+      name: 'Harbor Films',
+      profile_id: 'c1',
+      logo_source: 'x',
+      brand_colors: ['#112233'],
+      brand_fonts: ['Inter Tight'],
+    });
+  });
+});
+
+describe('a file’s path (round 3, F5)', () => {
+  it('is kept only relative to the project', () => {
+    for (const kept of ['take3.mov', 'Media/take3.mov', 'Media\\take3.mov']) expect(relativePath(kept), kept).toBe(true);
+    for (const out of ['', '/Users/robin/take3.mov', '\\\\server\\share\\take3.mov', 'C:/Users/robin/take3.mov', 'c:take3.mov', '../take3.mov', 'Media/../../x.mov', '~/take3.mov', 'file:///x.mov']) {
+      expect(relativePath(out), out).toBe(false);
+    }
+  });
+
+  it('keeps a video’s relative path, leaves out an absolute one and counts the video to relink', () => {
+    const records = harbor([
+      record('sc', 'scene', 'p', { number: '1' }),
+      record('s1', 'shot', 'sc', { number: '1A' }),
+      record('near', 'media', 's1', { kind: 'video', source_name: 'a.mov', source_path: 'Media/a.mov' }),
+      record('far', 'media', 's1', { kind: 'video', source_name: 'b.mov', source_path: 'D:/Rushes/b.mov' }),
+    ]);
+    const contents = copyContents(records, 'p', WARDROBE);
+    const copy = byId(contents);
+    expect(copy.get('near')?.props).toEqual({ kind: 'video', source_name: 'a.mov', source_path: 'Media/a.mov' });
+    expect(copy.get('far')?.props).toEqual({ kind: 'video', source_name: 'b.mov' });
+    expect(contents.videosWithoutPath).toBe(1);
+  });
+});
+
 describe('another department’s gear (round 2, M3)', () => {
+  it('goes without what it costs, who owns it or its notes (round 3, F3)', () => {
+    const records = harbor([
+      record('cam', 'gear_item', 'p', {
+        name: 'Alexa Mini',
+        department: 'camera',
+        quantity: 1,
+        source: 'rented',
+        owner: 'Lou Rentals',
+        day_rate: 450,
+        notes: 'Insurance 4417',
+        kind: 'camera_body',
+        sensor_width_mm: 28.25,
+        sensor_height_mm: 18.17,
+        camera_letter: 'A',
+      }),
+      record('coat', 'gear_item', 'p', { name: 'Rain coat', department: 'wardrobe', day_rate: 20, owner: 'Rosa', notes: 'Size M' }),
+    ]);
+    const copy = byId(copyContents(records, 'p', WARDROBE));
+    expect(copy.get('cam')?.props).toEqual({ name: 'Alexa Mini', department: 'camera', quantity: 1, source: 'rented', kind: 'camera_body', sensor_width_mm: 28.25, sensor_height_mm: 18.17, camera_letter: 'A' });
+    // The copy's own gear keeps all of it.
+    expect(copy.get('coat')?.props).toEqual({ name: 'Rain coat', department: 'wardrobe', day_rate: 20, owner: 'Rosa', notes: 'Size M' });
+  });
+
   it('goes as view only, so a plan camera in a wardrobe copy reads the body it names, never another', () => {
     const records = harbor([
       record('bodyA', 'gear_item', 'p', { name: 'Alexa Mini', kind: 'camera_body', department: 'camera', sensor_width_mm: 28.25, sensor_height_mm: 18.17 }),

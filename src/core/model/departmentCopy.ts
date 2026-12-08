@@ -1,4 +1,5 @@
 import { DEPARTMENTS, isDepartment, type Department } from './department';
+import { cleanBrandColors, cleanBrandFonts } from './company';
 import { isObject } from './departmentStatus';
 import { isKeptScript } from './keptScript';
 import { contactOnSheet } from './person';
@@ -50,8 +51,10 @@ export type CopyProp =
   | 'company'
   /** A scout photo's place and time: out with "Leave out contact details". */
   | 'place_switch'
-  /** A call sheet's own notes: only on the copy's days. */
+  /** A call sheet's or a shoot day's own notes: only on the copy's days. */
   | 'day_notes'
+  /** A file's path: kept only when it is relative to the project (relativePath), never one naming a computer's folders. */
+  | 'relative_path'
   /** Dialogue or action: out with "Leave out dialogue and action" (decision 12). */
   | 'script_text'
   /** An object by department id: only the copy's departments' entries. */
@@ -73,6 +76,11 @@ export interface CopyTypeRule {
    * lens never falls back to another one in a copy).
    */
   readonly otherDepartments?: 'view_only' | 'left_out';
+  /**
+   * For a record in as view only: the props whose rule differs from `props` there (round 3, F3: another department's gear
+   * goes without what it costs and its notes).
+   */
+  readonly viewOnlyProps?: Readonly<Record<string, CopyProp>>;
   readonly props: Readonly<Record<string, CopyProp>>;
 }
 
@@ -139,7 +147,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       ...kept(['role', 'duration_frames', 'fps', 'start_timecode', 'sar', 'rotation', 'codec', 'has_audio', 'hdr', 'bit_depth']),
       ...kept(['poster', 'lut', 'from_video', 'taken_offset', 'issue_version', 'issued_at', 'issued_by', 'issued_zone']),
       ...kept(['fingerprint', 'fingerprint_version', 'format', 'imported_at']),
-      source_path: 'left_out',
+      // Kept only relative to the project (a video beside it); an absolute path names that computer's folders.
+      source_path: 'relative_path',
       url: 'left_out',
       taken_at: 'place_switch',
       gps_latitude: 'place_switch',
@@ -181,6 +190,7 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
     departmentBy: 'prop',
     noDepartment: 'shared',
     otherDepartments: 'view_only',
+    viewOnlyProps: { day_rate: 'left_out', notes: 'left_out', owner: 'left_out' },
     props: kept([
       'name',
       'department',
@@ -201,7 +211,7 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       'watts',
     ]),
   },
-  shoot_day: { class: 'shared', props: kept(['date', 'call_time', 'wrap_time', 'notes', 'crew', 'people_ids', 'gear_ids']) },
+  shoot_day: { class: 'shared', props: { ...kept(['date', 'call_time', 'wrap_time', 'crew', 'people_ids', 'gear_ids']), notes: 'day_notes' } },
   callsheet: { class: 'shared', props: { ...kept(['department_calls', 'person_times']), notes: 'day_notes', safety_notes: 'day_notes' } },
   plan: { class: 'shared', props: kept(['kind', 'name', 'location_id', 'ceiling_height_m']) },
   plan_item: {
@@ -387,6 +397,12 @@ export interface CopyContents {
   readonly days: ReadonlySet<string>;
   /** Issued call sheets that go (their PDFs). */
   readonly issuedSheets: number;
+  /** Frames and locations whose own fields (`contact_switch`) go, with one set. */
+  readonly ownFields: ReadonlySet<string>;
+  /** Whether any scout photo's place or time (`place_switch`) goes. */
+  readonly places: boolean;
+  /** Videos that go without the path to their file (an absolute one, left out): relinked in the copy. */
+  readonly videosWithoutPath: number;
 }
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -462,15 +478,45 @@ interface PropContext {
   contacts: ReadonlySet<string>;
   locations: ReadonlySet<string>;
   days: ReadonlySet<string>;
+  viewOnly: ReadonlySet<string>;
+}
+
+/**
+ * A path relative to the project (F5): not absolute, no drive (`C:`), no leading slash or backslash, no `..` segment and
+ * no scheme. Only such a path, beside the project, can go in a copy without naming a computer's folders.
+ */
+export function relativePath(value: JsonValue | undefined): value is string {
+  if (typeof value !== 'string' || value === '') return false;
+  if (/^[\\/]/.test(value) || /^[A-Za-z]:/.test(value) || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) || value.startsWith('~')) return false;
+  return !value.split(/[\\/]/).some((part) => part === '..');
+}
+
+/**
+ * The company as it goes (F4): rebuilt from the allow-list, each value read as its own reader reads it, never copied raw:
+ * text where text is kept, brand colours and fonts through company.ts's cleaners.
+ */
+function companyCopy(value: { [key: string]: JsonValue }): { [key: string]: JsonValue } {
+  const out: { [key: string]: JsonValue } = {};
+  for (const key of ['name', 'profile_id', 'logo_id', 'logo_source'] as const) {
+    const item = value[key];
+    if (typeof item === 'string') out[key] = item;
+  }
+  if (value.brand_colors !== undefined) out.brand_colors = cleanBrandColors(value.brand_colors);
+  if (value.brand_fonts !== undefined) out.brand_fonts = cleanBrandFonts(value.brand_fonts);
+  return out;
 }
 
 /** A record's props as they go in the copy. */
-function copyProps(record: SbdRecord, { choice, contacts, locations, days }: PropContext): Props {
+function copyProps(record: SbdRecord, { choice, contacts, locations, days, viewOnly }: PropContext): Props {
   const rule = COPY_TYPES[record.type];
   const wanted = new Set<string>(choice.departments);
   const out: Props = {};
+  const ruleFor = (prop: string): CopyProp | undefined => {
+    if (viewOnly.has(record.id) && rule.viewOnlyProps && Object.hasOwn(rule.viewOnlyProps, prop)) return rule.viewOnlyProps[prop];
+    return Object.hasOwn(rule.props, prop) ? rule.props[prop] : undefined;
+  };
   for (const [prop, value] of Object.entries(record.props)) {
-    const how = Object.hasOwn(rule.props, prop) ? rule.props[prop] : undefined;
+    const how = ruleFor(prop);
     switch (how) {
       case 'keep':
       case 'contact_public':
@@ -487,10 +533,16 @@ function copyProps(record: SbdRecord, { choice, contacts, locations, days }: Pro
         if (!choice.leaveOutContacts) out[prop] = value;
         break;
       case 'company':
-        if (isObject(value)) out[prop] = onlyKeys(value, COMPANY_KEYS);
+        if (isObject(value)) out[prop] = companyCopy(value);
         break;
-      case 'day_notes':
-        if (record.parentId !== null && days.has(record.parentId)) out[prop] = value;
+      case 'day_notes': {
+        // A shoot day is its own day; a call sheet's is its parent.
+        const day = record.type === 'shoot_day' ? record.id : record.parentId;
+        if (day !== null && days.has(day)) out[prop] = value;
+        break;
+      }
+      case 'relative_path':
+        if (relativePath(value)) out[prop] = value;
         break;
       case 'script_text':
         if (!choice.leaveOutText) out[prop] = value;
@@ -507,10 +559,6 @@ function copyProps(record: SbdRecord, { choice, contacts, locations, days }: Pro
     }
   }
   return out;
-}
-
-function onlyKeys(value: { [key: string]: JsonValue }, keys: readonly string[]): { [key: string]: JsonValue } {
-  return Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key)));
 }
 
 /** Whether any of these props is set to something other than empty text. */
@@ -571,12 +619,16 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
     return depth;
   };
   chosen.sort((a, b) => depthOf(a) - depthOf(b) || byText(a.sortKey, b.sortKey) || byText(a.id, b.id));
-  const context: PropContext = { choice, contacts: eligible, locations, days };
+  const context: PropContext = { choice, contacts: eligible, locations, days, viewOnly };
   const copied = chosen.map((record) => ({ ...record, props: copyProps(record, context) }));
   // What the list counts is what goes: a person or a location with a contact set, in the copy as written.
   const contacts = new Set(copied.filter((r) => r.type === 'person' && eligible.has(r.id) && holdsAny(r.props, ['phone', 'email', 'notes', 'custom'])).map((r) => r.id));
   const locationContacts = new Set(copied.filter((r) => r.type === 'location' && holdsAny(r.props, ['contact_name', 'contact_phone'])).map((r) => r.id));
-  return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets };
+  const ruled = (record: SbdRecord, how: CopyProp) => Object.entries(COPY_TYPES[record.type].props).filter(([, rule]) => rule === how).map(([prop]) => prop);
+  const ownFields = new Set(copied.filter((r) => (r.type === 'shot' || r.type === 'location') && holdsAny(r.props, ruled(r, 'contact_switch'))).map((r) => r.id));
+  const places = copied.some((r) => holdsAny(r.props, ruled(r, 'place_switch')));
+  const videosWithoutPath = copied.filter((r) => r.type === 'media' && r.props.kind === 'video' && r.props.source_path === undefined && typeof records[r.id]?.props.source_path === 'string' && records[r.id]?.props.source_path !== '').length;
+  return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets, ownFields, places, videosWithoutPath };
 }
 
 /** The departments in the call sheet's order, as the window lists them. */

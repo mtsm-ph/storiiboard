@@ -51,6 +51,9 @@ const MARKERS = {
   sourcePath: 'MARKER-SOURCE-PATH',
   videoUrl: 'MARKER-VIDEO-URL',
   boardSourcePath: 'MARKER-BOARD-SOURCE-PATH',
+  // Round 3: another department's view-only gear goes without its notes (F3); a day's notes only on the copy's days (F8).
+  otherGearNotes: 'MARKER-CAMERA-GEAR-NOTES',
+  dayNotesOffDay: 'MARKER-DAY-NOTES-OFF-DAY',
   sheetNotesOffDay: 'MARKER-SHEET-NOTES-OFF-DAY',
   safetyNotesOffDay: 'MARKER-SAFETY-OFF-DAY',
   phoneOffDay: 'MARKER-PHONE-OFF-DAY',
@@ -73,6 +76,13 @@ const SWITCH_MARKERS = {
   takenAt: 'MARKER-TAKEN-AT',
   gpsLatitude: '41.987654321',
   gpsLongitude: '-87.123456789',
+  // Round 3 (F6): an on-day person's email, notes and own fields; a day's location's contact name and own fields; a frame's own fields.
+  emailOnDay: 'MARKER-EMAIL-ON-DAY',
+  notesOnDay: 'MARKER-NOTES-ON-DAY',
+  customOnDay: 'MARKER-CUSTOM-ON-DAY',
+  locationName: 'MARKER-LOC-CONTACT-NAME',
+  locationCustom: 'MARKER-LOC-CUSTOM',
+  frameCustom: 'MARKER-FRAME-CUSTOM',
 } as const;
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -118,6 +128,7 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
         dialogue: MARKERS.dialogue,
         media_id: 'p1',
         shoot_day_id: 'd1',
+        custom: { Owner: SWITCH_MARKERS.frameCustom },
         department_status: { wardrobe: { working: true }, camera: { working: true, note: MARKERS.otherDepartment } },
       }),
       create('p1', 'media', 's1', { kind: 'image', file: picture, mime: 'image/png', width: 16, height: 16, source_name: 'pier.png', source_path: `C:/Users/robin/${MARKERS.sourcePath}/pier.png` }),
@@ -126,7 +137,14 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
       create('p2', 'media', 's2', { kind: 'image', file: trashedPicture, mime: 'image/png', width: 16, height: 16 }),
       // Only on Teo's (camera) day, at the boat shed.
       create('f9', 'shot', 'sc1', { number: '1C', shoot_day_id: 'd2', location_id: 'loc2' }, 'c'),
-      create('mara', 'person', root, { name: 'Mara Vale', departments: ['wardrobe'], phone: `${SWITCH_MARKERS.phoneOnDay} 555-0101`, email: 'mara@harbor.example' }),
+      create('mara', 'person', root, {
+        name: 'Mara Vale',
+        departments: ['wardrobe'],
+        phone: `${SWITCH_MARKERS.phoneOnDay} 555-0101`,
+        email: `${SWITCH_MARKERS.emailOnDay}@harbor.example`,
+        notes: SWITCH_MARKERS.notesOnDay,
+        custom: { Size: SWITCH_MARKERS.customOnDay },
+      }),
       create(
         'teo',
         'person',
@@ -136,7 +154,7 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
       ),
       create('rosa', 'person', root, { name: 'Rosa Diaz', departments: ['cast'], contact_on_sheet: false, phone: `${MARKERS.phoneOffSheet} 555-0103` }, 'c'),
       create('d1', 'shoot_day', root, { date: '2026-12-14', call_time: '06:00', people_ids: ['mara', 'rosa'] }),
-      create('d2', 'shoot_day', root, { date: '2026-12-15', call_time: '07:00', people_ids: ['teo'] }, 'b'),
+      create('d2', 'shoot_day', root, { date: '2026-12-15', call_time: '07:00', people_ids: ['teo'], notes: MARKERS.dayNotesOffDay }, 'b'),
       create('cs1', 'callsheet', 'd1', { notes: 'Bring layers.' }),
       create('i1', 'media', 'cs1', { kind: 'pdf', file: onDay, mime: 'application/pdf', issue_version: 1, source_name: 'Day 1.pdf' }),
       create('cs2', 'callsheet', 'd2', { notes: MARKERS.sheetNotesOffDay, safety_notes: MARKERS.safetyNotesOffDay }),
@@ -145,14 +163,15 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
         name: 'Pier 9',
         address: '9 Harbor Walk',
         parking: 'Lot B',
-        contact_name: 'Lou',
+        contact_name: `Lou ${SWITCH_MARKERS.locationName}`,
         contact_phone: `${SWITCH_MARKERS.locationOnDay} 555-0104`,
+        custom: { Gate: SWITCH_MARKERS.locationCustom },
         contact_email: `${MARKERS.locationEmail}@harbor.example`,
       }),
       create('scout', 'media', 'loc', { kind: 'image', taken_at: SWITCH_MARKERS.takenAt, gps_latitude: Number(SWITCH_MARKERS.gpsLatitude), gps_longitude: Number(SWITCH_MARKERS.gpsLongitude) }),
       create('loc2', 'location', root, { name: 'Boat shed', address: '2 Slip Lane', contact_name: 'Ida', contact_phone: `${MARKERS.locationOffDay} 555-0106` }, 'b'),
       create('coat', 'gear_item', root, { name: 'Rain coat', department: 'wardrobe', quantity: 2 }),
-      create('cam', 'gear_item', root, { name: 'Alexa Mini', department: 'camera', quantity: 1 }, 'b'),
+      create('cam', 'gear_item', root, { name: 'Alexa Mini', department: 'camera', quantity: 1, notes: MARKERS.otherGearNotes }, 'b'),
       create('cboard', 'board', root, { kind: 'board', department: 'camera', name: null }, 'c'),
       create('cnote', 'board_item', 'cboard', { kind: 'sticky', text: MARKERS.otherDepartmentBoard }),
       create('wboard', 'board', root, { kind: 'board', department: 'wardrobe', name: null }),
@@ -295,7 +314,15 @@ describe('a department’s copy opened as a project', () => {
       expect(props(project.projectId).theme).toEqual({ accent: '#2B6CB0', mode: 'image' });
       expect(props(project.projectId).client).toBeUndefined();
       // The frame: its shot data, its own department's entry only, no dialogue or action.
-      expect(props('s1')).toEqual({ number: '1A', size: 'WS', lens_mm: 35, media_id: 'p1', shoot_day_id: 'd1', department_status: { wardrobe: { working: true } } });
+      expect(props('s1')).toEqual({
+        number: '1A',
+        size: 'WS',
+        lens_mm: 35,
+        media_id: 'p1',
+        shoot_day_id: 'd1',
+        custom: { Owner: SWITCH_MARKERS.frameCustom },
+        department_status: { wardrobe: { working: true } },
+      });
       // Contacts by the print rule: Mara (on the day, crew) keeps hers; Teo (not on a wardrobe day) and Rosa (cast, off on
       // sheets) don't. The location's contact, address and parking stay.
       expect(props('mara').phone).toBe(`${SWITCH_MARKERS.phoneOnDay} 555-0101`);
