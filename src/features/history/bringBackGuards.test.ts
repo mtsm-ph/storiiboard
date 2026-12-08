@@ -950,4 +950,30 @@ describe('the key image and the company logo never point into the Trash (Kevin, 
     expect(why(done?.kept)).toContainEqual([project.projectId, 'company', 'picture']);
     expect(notice(done)).toContain('The company logo stays as it is: the one it had was cleaned up.');
   });
+
+  // Round 3: Replace with another company profile, never its name under this one's logo.
+  it('the whole company stays as it is now when the run’s company is another profile whose logo was cleaned up', async () => {
+    // Company A (logo LA); then Replace with company B (LB made, LA to the Trash).
+    await attach(company({ id: 'co-harbor', name: 'Harbor Lights Films', phone: '555-0101', logo: 'data:image/png;base64,7' }), 47);
+    const la = await logoNow();
+    await attach(
+      company({ id: 'co-tidewater', name: 'Tidewater Pictures', phone: '555-0177', brandColors: ['#2CA05A'], logo: 'data:image/png;base64,8' }),
+      48,
+    );
+    expect(inner(await projectProp('company'), 'profile_id')).toBe('co-tidewater');
+    expect((await getRecord(project.file, typeof la === 'string' ? la : ''))?.trashedAt).not.toBeNull();
+    // ⌘Z: LB gone, A and LA back; Clean up takes LB's bytes.
+    await undo(project.file);
+    const target = await newest();
+    const before = await projectProp('company');
+    expect(inner(before, 'profile_id')).toBe('co-harbor');
+    expect((await cleanUpPictures(project.file)).removed).toBe(1);
+
+    const done = await bringBack(project.file, target);
+    // A's whole company, logo included: never B's name under A's logo.
+    expect(await projectProp('company')).toEqual(before);
+    expect((await getRecord(project.file, typeof la === 'string' ? la : ''))?.trashedAt).toBeNull();
+    expect(why(done?.kept)).toContainEqual([project.projectId, 'company', 'picture']);
+    expect(notice(done)).toContain('The company logo stays as it is: the one it had was cleaned up.');
+  });
 });

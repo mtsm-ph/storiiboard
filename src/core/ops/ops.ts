@@ -909,16 +909,23 @@ export async function bringBack(
   };
   /**
    * Sets a company's logo (`logo_id`, `logo_source`) back to how it is now, each taken off where it has none now, and
-   * leaves the rest of the write's company as it is; named as the logo kept (`picture`).
+   * leaves the rest of the write's company as it is; named as the logo kept (`picture`). When the write's company is
+   * another company profile than the one now (`profile_id` differs, or only one has one), the whole company stays as
+   * it is now: another company's name never prints under this one's logo.
    */
   const keepLogo = (id: string, prop: string) => {
     const record = final.get(id);
     if (!record) return;
     const is = nowOf(id);
     // Props are JSON, so an object prop's values are too.
-    const nowCompany = (objectProp(is?.props[prop]) ?? {}) as Props;
-    const logo = ['logo_id', 'logo_source'];
+    const nowStored = objectProp(is?.props[prop]) as Props | null;
     const written = (objectProp(record.props[prop]) ?? {}) as Props;
+    if (nowStored !== null && nowStored.profile_id !== written.profile_id) {
+      keepField(id, prop, 'picture');
+      return;
+    }
+    const nowCompany = nowStored ?? {};
+    const logo = ['logo_id', 'logo_source'];
     // In the write's own key order (a record is compared by its JSON), each logo field as it is now; one the write lacks
     // but the company has now goes at the end.
     const company: Props = Object.fromEntries(
@@ -1014,7 +1021,8 @@ export async function bringBack(
     // Every pointer to a picture (picturesNamed: a frame's or an underlay's `media_id`, the key image, the company logo)
     // stays as it is now when the picture it would name isn't there. A frame's and the theme's whole prop stays (the
     // theme's colours are worked out from its image); the company keeps only its logo's two fields as they are now, and
-    // the rest of the run's company (its name, phone, brand kit) comes back.
+    // the rest of the run's company (its name, phone, brand kit) comes back, unless the run's company is another company
+    // profile (its `profile_id`), when the whole company stays as it is now.
     for (const [id, record] of [...final]) {
       for (const { pointer, prop, id: media } of picturesNamed(record, true)) {
         if (media === pointerOf(nowOf(id), pointer) || after(media) !== null) continue;
