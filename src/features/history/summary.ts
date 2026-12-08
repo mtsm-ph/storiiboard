@@ -190,6 +190,9 @@ const FIELD: Readonly<Record<string, string>> = labels({
   room_id: 'history.field.room',
   // A gear item's power (6.5).
   watts: 'history.field.watts',
+  // 7.9: the project's look line for image prompts, and a frame's picture marked AI-generated.
+  look: 'history.field.look',
+  picture_ai: 'history.field.pictureAi',
 });
 
 /** A kept script's props History never shows (7.7): its text's hash and its size in bytes. */

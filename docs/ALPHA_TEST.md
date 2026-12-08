@@ -110,6 +110,11 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] The Inspector's Shoot day row: a frame in a day shows "Day 2 · date" and opens Shoot days on it; a frame in none
   reads "Not scheduled". (5.11)
 - [ ] [Mac] Shift+F10 on a frame opens its menu. [Windows] The Menu key on a frame shows only the app's menu. (6.19)
+- [ ] [Kevin] Copy image prompt on a frame with a size, a lens, a location, characters, an action and a scene palette,
+  with a look line typed in Project details; paste it into an image tool: it reads as one clear English paragraph and
+  the picture matches the frame. (7.9)
+- [ ] Mark a frame's picture "AI-generated image", export the storyboard PDF and print a page: the AI tag sits beside
+  that frame's number and reads on paper; the exported PNG frames carry no tag. (7.9)
 
 ## Video and the Player
 

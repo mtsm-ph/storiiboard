@@ -14,6 +14,7 @@ import { callSheet, callSheetIssues } from '../../src/core/model/callsheet';
 import { bodyFields, frameLens, gearKind, lensFields } from '../../src/core/model/cameraGear';
 import { departmentStates, departmentStatuses } from '../../src/core/model/departmentStatus';
 import { gearFields, gearIdsOf, gearWatts, projectCurrency, projectGear } from '../../src/core/model/gear';
+import { projectLook } from '../../src/core/model/imagePrompt';
 import { frameLocationId, keptHospital, locationFields, locationPhotos, mapPlace, projectLocations } from '../../src/core/model/location';
 import { castOf, characterName, personFields, projectCharacters, projectPeople, sceneCharacters } from '../../src/core/model/person';
 import {
@@ -39,7 +40,7 @@ import { dayCrew, dayLocations, dayPeopleIds, dayScenes } from '../../src/core/m
 import { sceneSetups, frameSetup, type Setup } from '../../src/core/model/setup';
 import { dayFrames, dayLabel, dayTotals, frameDayId, projectShootDays, setupMinutes, unscheduledFrames, type ShootDay } from '../../src/core/model/shootDay';
 import { lightReferenceOf } from '../../src/core/model/scoutPhoto';
-import { pagesText, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../src/core/model/storyboard';
+import { pagesText, pictureIsAi, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../src/core/model/storyboard';
 import { keptSuggestion, reviewFlagWords, reviewSuggestion } from '../../src/core/model/suggestion';
 import { sunReadingOf, type SunReadingOf } from '../../src/core/model/sunSources';
 import { windowSunsOf } from '../../src/core/model/windowSun';
@@ -213,6 +214,8 @@ export function projectSummary(context: ToolContext): Obj {
       notes: text(project, 'notes'),
       company: typeof company === 'object' && company !== null && !Array.isArray(company) && typeof company.name === 'string' ? company.name : null,
       aspect_ratio: storyboard.aspectRatio,
+      // 7.9: the look line for image prompts, as given (free text), cut to 1,000 characters as the app reads it.
+      look: projectLook(project),
       currency: projectCurrency(r.scoped[r.projectId]?.props),
       minutes_per_setup: setupMinutes(r.scoped[r.projectId]?.props),
       deliverables: Array.isArray(project.deliverables)
@@ -345,6 +348,9 @@ export function listShots(context: ToolContext, args: { scene?: string; shoot_da
           }),
           departments: departmentStates(departmentStatuses(shot.props), r.data.seen[shot.id] ?? []).map((d) => ({ department: d.department, states: d.states })),
           has_picture: fields.mediaId !== null && r.scoped[fields.mediaId] !== undefined,
+          // 7.9: whether that picture is marked AI-generated; never the picture itself. A picture in the Trash carries no
+          // mark, with include_trashed or without (round 3), as the app reads it.
+          picture_ai: pictureIsAi(r.scoped, shot.props) && given.picture_ai === true,
           ...trashed(shot),
           // A frame still on the board's list but in a scene that is in the Trash (only listed with include_trashed).
           ...(shot.trashedAt === null && scene.trashedAt !== null ? { scene_trashed: true } : {}),

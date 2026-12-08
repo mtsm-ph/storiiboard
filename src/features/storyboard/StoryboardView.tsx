@@ -66,6 +66,8 @@ export interface FrameCard {
   seen?: readonly string[];
   /** Set when the frame plays part of a video (2.2b); `missing` when its file can't be found on this computer. */
   clip?: { missing: boolean };
+  /** Its picture is marked AI-generated (7.9): a small AI tag on the card. */
+  ai?: boolean;
 }
 
 const NOTHING_SEEN: readonly string[] = [];
@@ -606,6 +608,13 @@ export function StoryboardView({
               )}
             >
               {frame.clip.missing ? t('board.clipMissing') : t('board.clip')}
+            </span>
+          )}
+          {frame.ai && frame.picture && (
+            // 7.9: a tag (DESIGN.md: mono, 10px, uppercase, ink on paper, never orange), its words read in full.
+            <span data-ai-tag="" className="sb-label absolute right-1 bottom-1 border border-text bg-surface px-1 text-text">
+              <span aria-hidden="true">{t('board.aiTag')}</span>
+              <span className="sr-only">{t('board.aiImage')}</span>
             </span>
           )}
           {hovered && <DropMark label={frame.picture ? t('board.replacePicture') : t('board.setPicture')} />}
