@@ -2103,11 +2103,18 @@ Importing a script into a project that already keeps one (The kept script, 7.7) 
 the new script is compared with the kept one and with the board, and its changed, new and dropped scenes become pending
 suggestions, written by the app in one op group with the kept script's update, as Suggest coverage's are: `source`
 `app`, one `change_file_id` of their own for the group, the author as coverage's. A dropped scene is a `trash`, never a
-deletion. Only what the script itself changed is suggested (round 2): a board scene is the script's only where the
-first import matched it (never one it flagged *Number taken*, never one added or renamed by hand), and a field is
-suggested only where the new script differs from the kept one and the board doesn't hold the new value already, so a
-hand edit (a relinked location, an added character) stays. When the kept script can't be read, the comparison is with
-the board alone, nothing is suggested for the Trash, and the preview says so.
+deletion. Only what the script itself changed is suggested (rounds 2 and 3). The kept script's scenes are numbered
+against the board as it is now, by the import's own rule; a board scene is the script's where a kept scene matches it
+there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision has
+suggested an update of that scene before (a `script_revision` update by the app, pending, applied or rejected, whose
+record is in the file, not in the Trash). Any other scene is never the script's: one the import flagged *Number
+taken*, one added by hand, one renamed by hand that no revision has touched. Only the script's scenes are changed or dropped; a new script's
+scene under another scene's number is shown as *Number taken* and gets nothing. A field is suggested only where the new
+script differs from the kept one and the board doesn't hold the new value already, so a hand edit (a relinked
+location, an added character) stays; characters are the board's list plus what the script added, minus what it
+removed. For a scene the kept script didn't have, or when the kept script can't be read, the comparison is with the
+board alone and characters are only added, never taken off; when it can't be read, nothing is suggested for the Trash
+and the preview says so.
 Nothing applies without a person: one at a time, or Apply the rest behind its one confirmation, which takes, as today,
 only the group's creates that carry no flag (never an update or a trash).
 

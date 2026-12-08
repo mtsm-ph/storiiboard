@@ -13,7 +13,9 @@ import { createProject, type Project } from '../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { lineText, describeEdit } from '../history/summary';
 import { board, addSceneChanges, addShot, addNoteChanges } from '../storyboard/board';
-import { applyOne } from '../suggestions/decide';
+import { applyOne, rejectOne } from '../suggestions/decide';
+import { keptText } from '../suggestions/suggestCoverage';
+import { scriptScenesOf } from '../../core/model/coverage';
 import { restoreChanges } from '../trash/trash';
 import { writeImport, type ScriptToImport } from './keepScript';
 import { planRevision, revisionCounts, revisionNotice } from './revision';
@@ -195,6 +197,8 @@ describe('matching a revised script against the board', () => {
         ),
       };
     });
+    // This guards a regression; it can't fail on the round-1 rule: without printed numbers numberScriptScenes never
+    // returns `taken`, so the old and the new rule claim the same scenes here (round 3, L-a).
     const unnumbered = DRAFT.replace(/ #\d#/g, '');
     await writeImport(projectStore, p(), fountain(unnumbered));
     const office = sceneNamed('1');
@@ -209,6 +213,84 @@ describe('matching a revised script against the board', () => {
     const ticket = board(records(), p()).find(({ record }) => sceneFields(record.props).name === 'TICKET OFFICE')?.record;
     expect(night.changed.map((c) => [c.sceneId, Object.fromEntries(c.props)])).toEqual([[ticket?.id, { day_night: 'NIGHT' }]]);
     expect(night.dropped).toEqual([]);
+  });
+
+  it('keeps a scene the script claimed when its heading change wasn’t applied: pending or rejected', async () => {
+    // v2 moves scene 2 to the pier: the kept script is v2, the board still reads DECK.
+    const v2 = DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#');
+    const cut2 = DRAFT.replace(/EXT\. DECK - NIGHT #2#[\s\S]*?(?=INT\. ENGINE ROOM)/, '');
+    const kept = async () => {
+      const state = projectStore.getState();
+      const text = state.project ? await keptText(state.project.file, state.records, p()) : null;
+      return text ? scriptScenesOf(text) : null;
+    };
+    await writeImport(projectStore, p(), fountain(v2));
+    const update = suggestions().find((s) => s.kind === 'update' && s.targetType === 'scene');
+    expect(update?.status).toBe('pending');
+    expect(sceneFields(sceneNamed('2')?.props ?? {}).name).toBe('DECK');
+    // Pending: v3 cutting #2# drops scene 2.
+    expect(parseFountain(cut2).scenes.map((sc) => sc.number)).toEqual(['1', '3']);
+    expect(planRevision(records(), p(), parseFountain(cut2), await kept()).dropped.map((sc) => sceneFields(sc.props).number)).toEqual(['2']);
+    // v3 changing #2#'s time of day: that change is suggested, never "Number taken".
+    const day = planRevision(records(), p(), parseFountain(v2.replace('EXT. PIER - NIGHT #2#', 'EXT. PIER - DAY #2#')), await kept());
+    expect(day.changed.map((c) => [sceneFields(records()[c.sceneId]?.props ?? {}).number, Object.fromEntries(c.props)])).toEqual([['2', { day_night: 'DAY' }]]);
+    expect(day.rows.find((r) => r.number === '2')?.status).toBe('changed');
+    // Rejected: still the script's.
+    expect(await rejectOne(update?.id ?? '')).toBe(true);
+    expect(planRevision(records(), p(), parseFountain(cut2), await kept()).dropped.map((sc) => sceneFields(sc.props).number)).toEqual(['2']);
+  });
+
+  it('keeps a scene the script renamed from a revision too large to keep, once that rename is applied', async () => {
+    const v2 = `${DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#')}\n${'Waves against the hull. '.repeat(240_000)}\n`;
+    const done = await writeImport(projectStore, p(), fountain(v2));
+    expect(done.tooBig).not.toBeNull();
+    for (const s of suggestions()) expect(await applyOne(s.id), `${s.kindName} ${s.targetType}`).toBe(true);
+    expect(sceneFields(sceneNamed('2')?.props ?? {}).name).toBe('PIER');
+    // The kept script is still the draft (DECK), which the board no longer matches: the applied rename claims it.
+    const cut2 = DRAFT.replace(/EXT\. DECK - NIGHT #2#[\s\S]*?(?=INT\. ENGINE ROOM)/, '');
+    expect(revise(cut2).dropped.map((sc) => sceneFields(sc.props).number)).toEqual(['2']);
+  });
+
+  it('only adds characters with no previous scene to compare with: one added by hand is never taken off', async () => {
+    const rosa = '77777777-7777-4777-8777-777777777777';
+    await projectStore.getState().apply([{ kind: 'create', record: { id: rosa, type: 'character', parentId: p(), sortKey: 'z', props: { name: 'ROSA' } } }]);
+    // A scene 7 made by hand (EXT. ROOF) with Rosa; v2 adds #7# with only Mara: the previous script never had it.
+    await projectStore.getState().applyWith((now) => {
+      const made = addSceneChanges(now, p(), null);
+      return {
+        changes: made.changes.map((c) =>
+          c.kind === 'create' && c.record.id === made.id ? { ...c, record: { ...c.record, props: { ...c.record.props, number: '7', name: 'ROOF', int_ext: 'EXT', character_ids: [rosa] } } } : c,
+        ),
+      };
+    });
+    const v2 = `${DRAFT}\nEXT. ROOF - NIGHT #7#\n\nMARA\nUp here.\n`;
+    const roof = revise(v2).changed.find((c) => c.number === '7');
+    expect(roof && Object.fromEntries(roof.props).character_ids).toEqual(['ROSA', 'MARA']);
+    // The kept script unread: scene 2 given Rosa by hand, and a script that names only Teo there, keeps Mara and Rosa.
+    const sc2 = sceneNamed('2');
+    const mara = Object.values(records()).find((r) => r.type === 'character' && r.props.name === 'MARA')?.id ?? '';
+    await projectStore.getState().apply([{ kind: 'update', id: sc2?.id ?? '', set: { character_ids: [mara, rosa] } }]);
+    const onlyTeo = DRAFT.replace('EXT. DECK - NIGHT #2#\n\nMARA\nHold on.', "EXT. DECK - NIGHT #2#\n\nTEO\nI've got her.");
+    const unread = planRevision(records(), p(), parseFountain(onlyTeo), null).changed.find((c) => c.number === '2');
+    expect(unread && Object.fromEntries(unread.props).character_ids).toEqual(['MARA', 'ROSA', 'TEO']);
+  });
+
+  it('keeps a character in the Trash on the scene’s list, at its end, and back on the scene once restored', async () => {
+    const rosa = '77777777-7777-4777-8777-777777777777';
+    const sc2 = sceneNamed('2');
+    const mara = Object.values(records()).find((r) => r.type === 'character' && r.props.name === 'MARA')?.id ?? '';
+    await projectStore.getState().apply([{ kind: 'create', record: { id: rosa, type: 'character', parentId: p(), sortKey: 'z', props: { name: 'ROSA' } } }]);
+    await projectStore.getState().apply([{ kind: 'update', id: sc2?.id ?? '', set: { character_ids: [mara, rosa] } }]);
+    await projectStore.getState().apply([{ kind: 'trash', id: rosa }]);
+    await writeImport(projectStore, p(), fountain(REVISED));
+    const teoMade = suggestions().find((s) => s.kind === 'create' && s.targetType === 'character');
+    const update = suggestions().find((s) => s.kind === 'update' && s.targetType === 'scene');
+    expect(await applyOne(teoMade?.id ?? '')).toBe(true);
+    expect(await applyOne(update?.id ?? '')).toBe(true);
+    const teo = Object.values(records()).find((r) => r.type === 'character' && r.props.name === 'TEO')?.id;
+    expect(records()[sc2?.id ?? '']?.props.character_ids).toEqual([mara, teo, rosa]);
+    await projectStore.getState().apply([{ kind: 'restore', id: rosa }]);
+    expect(sceneCharacters(records(), records()[sc2?.id ?? ''] ?? ({} as SbdRecord)).map((c) => c.props.name)).toEqual(['MARA', 'TEO', 'ROSA']);
   });
 
   it('says when the earlier script can’t be read: it compares with the board and drops nothing', () => {

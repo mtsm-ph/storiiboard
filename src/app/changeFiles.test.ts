@@ -65,7 +65,7 @@ describe('change files in, in the app (7.1)', () => {
     expect(suggestions()).toHaveLength(0);
   });
 
-  it('refuses a file whose id is a group this app made, with the format’s words (7.11 round 2)', async () => {
+  it('refuses a file whose id is a group this app made, in its own words, also once that group is undone (7.11 rounds 2 and 3)', async () => {
     await projectStore.getState().apply([
       {
         kind: 'create',
@@ -79,9 +79,15 @@ describe('change files in, in the app (7.1)', () => {
       },
     ]);
     const outcome = await bringInBytes(project, bytes(project.projectId, [id(1)]));
-    expect(outcome).toEqual({ kind: 'refused', refusal: { kind: 'bad_field', at: { in: 'file', field: 'id' } } });
-    expect(outcomeWords(outcome)).toBe('This change file wasn’t brought in: id isn’t as the format says.');
+    expect(outcome).toEqual({ kind: 'refused', refusal: { kind: 'own_group' } });
+    expect(outcomeWords(outcome)).toBe('This change file wasn’t brought in: its id belongs to suggestions Storiiboard made itself.');
     expect(suggestions().map((r) => r.id)).toEqual([id(9)]);
+    // Undone, the group is in no record, but the log still names it.
+    await projectStore.getState().undo();
+    expect(suggestions()).toEqual([]);
+    const again = await bringInBytes(project, bytes(project.projectId, [id(1)]));
+    expect(again).toEqual({ kind: 'refused', refusal: { kind: 'own_group' } });
+    expect(suggestions()).toEqual([]);
   });
 
   it('writes nothing into a project other than the one it was asked for', async () => {

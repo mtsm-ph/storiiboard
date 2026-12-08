@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { t, tn } from '../core/i18n';
 import { cleanText } from '../core/model/suggestion';
-import { bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
+import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
 import type { Project } from '../core/storage/project';
 import { ask } from './ask';
@@ -94,12 +94,12 @@ const outcomeOf = (file: ChangeFile, broughtIn: BroughtIn): BringInOutcome =>
  * turn comes; null when nothing was written (the project switched, or the write refused). Only into the project it was
  * asked for.
  */
-async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?: ReadonlySet<string>): Promise<BroughtIn[] | null> {
+async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?: ReadonlySet<string>, appMade?: ReadonlySet<string>): Promise<BroughtIn[] | null> {
   const found: { value: BroughtIn[] | null } = { value: null };
   const written = await projectStore.getState().applyWith((records) => {
     // A project switched to while the file was read: nothing goes into it.
     if (projectStore.getState().project !== opened) return { changes: [] };
-    const many = bringInManyChanges(records, opened.projectId, files, skip);
+    const many = bringInManyChanges(records, opened.projectId, files, skip, appMade);
     found.value = many.each;
     return { changes: many.changes };
   });
@@ -115,7 +115,8 @@ async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?:
 export async function bringInBytes(opened: Project, bytes: Uint8Array): Promise<BringInOutcome> {
   const read = readChangeFile(bytes, opened.projectId);
   if (!read.ok) return { kind: 'refused', refusal: read.refusal };
-  const broughtIn = (await bringInRead(opened, [read.file]))?.[0];
+  // The groups this app made, from the log (7.11 round 3): one undone and redone is still refused.
+  const broughtIn = (await bringInRead(opened, [read.file], undefined, await appGroupsEver(opened.file)))?.[0];
   return broughtIn === undefined ? { kind: 'not_written' } : outcomeOf(read.file, broughtIn);
 }
 

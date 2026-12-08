@@ -4210,6 +4210,7 @@ export const es: Messages = {
   'changes.refused.badField': 'Este archivo de cambios no se incorporó: {field} no sigue el formato.',
   'changes.refused.badFieldField': 'Este archivo de cambios no se incorporó: un campo no sigue el formato.',
   'changes.refused.badFieldAt': 'Este archivo de cambios no se incorporó: en {at}, un campo no sigue el formato.',
+  'changes.refused.ownGroup': 'Este archivo de cambios no se trajo: su id pertenece a sugerencias que hizo el propio Storiiboard.',
   'changes.refused.suggestionTooLarge': 'Este archivo de cambios no se incorporó: la sugerencia {n} pesa más de 256 KB.',
   'changes.at.suggestion': 'la sugerencia {n}',
   'changes.at.person': 'la persona {n}',

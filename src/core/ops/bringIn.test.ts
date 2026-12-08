@@ -4,9 +4,9 @@ import type { JsonValue } from '../model/record';
 import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
-import { apply, getRecord, loadRecords, log, undo } from './ops';
+import { apply, getRecord, loadRecords, log, redo, undo } from './ops';
 import { readChangeFile, refusalWords } from '../storage/changeFile';
-import { bringInChangeFile, bringInManyChanges, everBroughtIn } from './suggestions';
+import { appGroupsEver, bringInChangeFile, bringInManyChanges, everBroughtIn } from './suggestions';
 
 // Bringing a change file in (7.1): one op group of suggestion records under the project, which one undo removes; the
 // same file again adds nothing and writes no op; a file sharing ids adds only what's new; an id another record has is
@@ -126,7 +126,7 @@ describe('bringing a change file in (7.1)', () => {
     expect(await suggestions()).toEqual([]);
   });
 
-  it('refuses a file whose id is a group this app made (a revised script’s), writing nothing (7.11 round 2)', async () => {
+  it('refuses a file whose id is a group this app made (a revised script’s), writing nothing (7.11 rounds 2 and 3)', async () => {
     // A revised script's suggestion: this app's own group, its `change_file_id` FILE_B.
     await apply(project.file, [
       {
@@ -142,7 +142,7 @@ describe('bringing a change file in (7.1)', () => {
     ]);
     const groups = (await log(project.file)).length;
     const result = await bringInChangeFile(project.file, project.projectId, changeFile(FILE_B, [id(1), id(2)]));
-    expect(result).toEqual({ ok: false, refusal: { kind: 'bad_field', at: { in: 'file', field: 'id' } } });
+    expect(result).toEqual({ ok: false, refusal: { kind: 'own_group' } });
     expect((await log(project.file)).length).toBe(groups);
     expect((await suggestions()).map((r) => r.id)).toEqual([id(9)]);
     // A file whose id is a change file's group (not this app's) is brought in as before.
@@ -152,9 +152,41 @@ describe('bringing a change file in (7.1)', () => {
     const read = readChangeFile(changeFile(FILE_B, [id(4)]), project.projectId);
     if (!read.ok) throw new Error('unread');
     expect(bringInManyChanges(Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r])), project.projectId, [read.file]).each[0]?.refusal).toEqual({
-      kind: 'bad_field',
-      at: { in: 'file', field: 'id' },
+      kind: 'own_group',
     });
-    expect(refusalWords({ kind: 'bad_field', at: { in: 'file', field: 'id' } })).toBe('This change file wasn’t brought in: id isn’t as the format says.');
+    expect(refusalWords({ kind: 'own_group' })).toBe('This change file wasn’t brought in: its id belongs to suggestions Storiiboard made itself.');
+    setLocale('es');
+    expect(refusalWords({ kind: 'own_group' })).toBe('Este archivo de cambios no se trajo: su id pertenece a sugerencias que hizo el propio Storiiboard.');
+    setLocale('en');
+  });
+
+  it('refuses a file naming an app group that was undone, and one undone and redone, from the op log (7.11 round 3)', async () => {
+    const FILE_C = '8d0f3c52-5a0e-4c47-9a7e-2b1f0c6e9a33';
+    await apply(project.file, [
+      {
+        kind: 'create',
+        record: {
+          id: id(8),
+          type: 'suggestion',
+          parentId: project.projectId,
+          sortKey: 'V',
+          props: { kind: 'trash', status: 'pending', source: 'app', scope: 'script_revision', change_file_id: FILE_C, target_id: 'b', target_type: 'scene', data: {} },
+        },
+      },
+    ]);
+    // Undone: no record names the group any more, yet the log does.
+    await undo(project.file);
+    expect(await suggestions()).toEqual([]);
+    expect(await appGroupsEver(project.file)).toEqual(new Set([FILE_C]));
+    expect(await bringInChangeFile(project.file, project.projectId, changeFile(FILE_C, [id(1)]))).toEqual({ ok: false, refusal: { kind: 'own_group' } });
+    // Redone, then undone again: still refused.
+    await redo(project.file);
+    expect((await suggestions()).map((r) => r.id)).toEqual([id(8)]);
+    await undo(project.file);
+    expect(await bringInChangeFile(project.file, project.projectId, changeFile(FILE_C, [id(1)]))).toEqual({ ok: false, refusal: { kind: 'own_group' } });
+    expect(await suggestions()).toEqual([]);
+    // A change file's own group, from another source, is never counted as the app's.
+    await bringInChangeFile(project.file, project.projectId, changeFile(FILE_A, [id(2)]));
+    expect(await appGroupsEver(project.file)).toEqual(new Set([FILE_C]));
   });
 });

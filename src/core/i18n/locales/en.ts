@@ -4219,6 +4219,7 @@ export const en = {
   'changes.refused.badField': 'This change file wasn’t brought in: {field} isn’t as the format says.',
   'changes.refused.badFieldField': 'This change file wasn’t brought in: a field isn’t as the format says.',
   'changes.refused.badFieldAt': 'This change file wasn’t brought in: in {at}, a field isn’t as the format says.',
+  'changes.refused.ownGroup': 'This change file wasn’t brought in: its id belongs to suggestions Storiiboard made itself.',
   'changes.refused.suggestionTooLarge': 'This change file wasn’t brought in: suggestion {n} is larger than 256 KB.',
   'changes.at.suggestion': 'suggestion {n}',
   'changes.at.person': 'person {n}',
