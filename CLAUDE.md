@@ -488,6 +488,15 @@
   issued sheets, and says "No phone numbers or emails" only when none go (Kevin, Dec 8). The gate: a test reads the
   copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO) and finds no marker of anything left out. The window says "left
   out" and "refused when changes come back", never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
+- D.3a (Dec 8): a row per department in the one scope table (`DEPARTMENT_ROWS`, src/core/model/suggestionScope.ts):
+  a frame's own Working on it and Done, its `department` record's assistant switch, its own gear (camera bodies and
+  lenses in the camera row only), its own lines on a day's gear list; never the project or people. The assistant's and
+  the script revision's rows are pinned field by field (suggestionScopePin.test.ts).
+- D.4a to D.4c (Dec 8): each copy has a key (`copy_key`; the project lists its copies in `copies`, meta rows, never an
+  op; Project data drops both); a copy's change file is version 2, signed with HMAC-SHA256, read by
+  src/core/storage/signedChangeFile.ts (refused whole at the first failing check, writing nothing); "Send my changes…"
+  in a copy (src/core/model/copyChanges.ts) sends its steps in effect since Copy made, kept to its rows, with what stays
+  counted in words. D.4d brings them in for review.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.

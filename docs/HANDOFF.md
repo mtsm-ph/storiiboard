@@ -384,7 +384,22 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 8, night: 7.11's data.at and D.3a merged; D.4a to D.4c and the Vitest fix open)
+### Next session: start here (Dec 8, late night: D.4a to D.4c and the Vitest fix merged on dec08-g)
+
+**`checkpoint/dec08-g`** (run 48159869275; v2 + #322 + #323, carrying #320 and #321): every job green. Linux 757, Mac
+WebKit 754, nothing failed or flaky; Rust 556 (Windows) and 569 (Mac); both launch checks passed strictly. The Mac
+installer was first not given a Mac by GitHub (third time today) and passed on its rerun.
+- **Merged:** #320 (D.4a, a key per copy), #321 (D.4b, reading a signed change file), #322 (D.4c, Send my changes…),
+  #323 (Vitest on Windows with an uppercase drive letter). `v2` = dec08-g's tree plus docs (#324).
+- dec08-f's Mac red `e2e/windowTab.spec.ts:35` passed here without #281, so it is the tile accent's (with
+  `e2e/spanish.spec.ts:91` and `e2e/tileAccent.spec.ts:118`).
+
+**Open PRs:** #281 (tile accent): waits for Kevin's choice on its titles (Only Kevin).
+
+**Next:** D.4d (bring a copy's changes in for review), brief from `private/D4D_NOTES.md`, SBD_FORMAT.md first and a
+break-it review; then D.5. Vitest: `npm test` or `npm run test:unit -- <paths>`, never `npx vitest`.
+
+### Earlier: start here (Dec 8, night: 7.11's data.at and D.3a merged; D.4a to D.4c and the Vitest fix open)
 
 **`checkpoint/dec08-e`** (run 48119319871; v2 + #317 + #318): every job green, both installers and both launch checks
 passed. Linux 756, Mac WebKit 752; one flaky, first time: `e2e/setups.spec.ts:330` "a deleted setup in the Trash, found
