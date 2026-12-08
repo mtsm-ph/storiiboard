@@ -1,6 +1,6 @@
 import { version as appVersion } from '../../../package.json';
 import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
-import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopyListed } from '../model/copyKeys';
+import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { loadRecords } from '../ops/ops';
@@ -241,16 +241,21 @@ const readable = (then = '1'): string => `(CASE WHEN typeof(meta.value) = 'text'
 const ENTRY_PATH = `(SELECT e.fullkey FROM json_each(meta.value, '$.copies') AS e WHERE json_extract(e.value, '$.copy_id') = ? LIMIT 1)`;
 
 /**
- * Why the row didn't take an entry: unreadable (anything readCopies can't read, a value that isn't text included, read
- * by its type first so no bytes or number ever come back as a row) or full.
+ * The open project's `copies` row, read by readCopies: read by its type first, so no bytes or number ever come back as a
+ * row (a value that isn't text is unreadable), and at most one character past the bound.
  */
-async function refusal(file: ProjectFile): Promise<Error> {
+export async function copiesOf(file: ProjectFile): Promise<CopiesRead> {
   const [row] = await file.query(
     `SELECT typeof(value) AS kind, CASE WHEN typeof(value) = 'text' THEN substr(value, 1, ${String(MAX_COPIES_LENGTH + 1)}) END AS value FROM meta WHERE key = ?`,
     [COPIES_META_KEY],
   );
-  const read = row === undefined || row.kind !== 'text' ? { kind: 'unreadable' as const } : readCopies(row.value);
-  return new Error(read.kind === 'list' ? COPIES_FULL : COPIES_UNREADABLE);
+  if (row === undefined) return readCopies(undefined);
+  return row.kind === 'text' ? readCopies(row.value) : { kind: 'unreadable' };
+}
+
+/** Why the row didn't take an entry: unreadable (copiesOf) or full. */
+async function refusal(file: ProjectFile): Promise<Error> {
+  return new Error((await copiesOf(file)).kind === 'list' ? COPIES_FULL : COPIES_UNREADABLE);
 }
 
 /**

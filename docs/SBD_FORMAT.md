@@ -2380,6 +2380,52 @@ Rejecting a suggestion changes nothing in the project; the suggestion stays, `re
   answer `ENOTSUP`) gets the plain rename after the check instead, which a folder made in the moment between could be
   replaced by only if it is empty. Until it is renamed its files aren't brought in.
 
+### Version 2: a department copy's changes (D.4)
+
+Departments decisions 4 and 8 (Nov 16), and Kevin's answer 8: a department's copy sends its own work back as a change
+file of version 2, signed with the copy's key (`copy_key`, "A copy's key and the project's copies"). Version 1 (the
+assistant's, the web's) is unchanged and unsigned. A version 1 reader refuses version 2 as "made by a newer
+Storiiboard", as it refuses any version above its own.
+
+```json
+{
+  "format": "storiiboard.changes",
+  "version": 2,
+  "project_id": "0b6e2d0a-…",
+  "project_name": "Harbor Lights",
+  "copy_id": "6f1c…",
+  "body": "{\"format\":\"storiiboard.changes.body\",…}",
+  "mac": "<64 lowercase hex>"
+}
+```
+
+- `mac` is HMAC-SHA256 under the copy's key (its 32 bytes, base64url-decoded) over the UTF-8 bytes of
+  `storiiboard.changes/2` and a line feed, followed by the UTF-8 bytes of the `body` string as it decodes from the file.
+  The body is signed as text, so no canonical JSON is needed; a string that doesn't re-encode to the same bytes (a lone
+  surrogate) fails the check.
+- The header (`project_id`, `project_name`, `copy_id`) is read only to say why a file is refused. The body repeats
+  `project_id` and `copy_id`; after the check passes they must equal the header's, or the file is refused as changed.
+- The body: `{"format": "storiiboard.changes.body", "id", "project_id", "copy_id", "created_at", "created_by": "copy",
+  "sender": {"name", "person_id"?}, "changes": [...]}`. Each change is one op group of the copy, in the order made:
+  `{"group": "<the copy's op group id>", "at", "author", "ops": [{"kind": "create" | "update" | "trash", "target",
+  "data"}]}`, `target` and `data` as a suggestion's of the same kind (an update's `props` are the values after, its
+  `before` the values before).
+
+Reading one, in this order, refusing the whole file at the first that fails and writing nothing: the size (5 MB, as
+every change file); UTF-8 and JSON within the usual depth; `format`; `version`; `project_id` is this project's ("made for
+another project", with its name); `copy_id` is in this project's `copies` ("from a copy this project didn't make"); the
+copy isn't revoked ("from the … copy, which was revoked"); `mac` is 64 lowercase hex and checks out, compared in
+constant time (`crypto.subtle.verify`) ("changed after it was made"); the body parses within the same bounds and
+repeats the header's ids; no op group appears twice. A copy listed with `made` not true is refused as "from a copy
+this project didn't make" (never used). The outer object's keys appear once each, `__proto__` never ("changed after it
+was made"). Version 2's bounds, checked once the signature has passed: the body nests at most 18 deep (an op's `data`
+has the room a suggestion's `data` has in version 1); at most 2,000 changes and 2,000 ops in all; every change has at
+least one op, of kind `create`, `update` or `trash`; each op at most 256 KB as UTF-8 JSON; strings at most 10,000
+characters and keys 100. The sender's name and id and each change's author are cleaned as version 1 cleans names, and
+read as the copy's claim only: what a change may touch comes from the copy's departments in `copies`, never from them. Then each change is new, or already brought in, or already dealt
+with (applied or rejected here before: "Already dealt with"). D.4b reads and checks a file; D.4c writes one in the copy;
+D.4d brings its changes in for review.
+
 ## A department's copy (D.1)
 
 Department copy… in the project menu (src/features/export/DepartmentCopyDialog.tsx) writes a new .sbd for the
