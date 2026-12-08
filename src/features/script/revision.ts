@@ -3,7 +3,7 @@ import { sizeLabel } from '../../core/model/attachment';
 import { sceneCharacters } from '../../core/model/person';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { sceneFields, sceneLabel } from '../../core/model/storyboard';
-import { APP_SOURCE, cleanText, lastWritten } from '../../core/model/suggestion';
+import { APP_SOURCE, cleanText, lastWritten, REVISION_AT } from '../../core/model/suggestion';
 import { SCRIPT_REVISION } from '../../core/model/suggestionScope';
 import type { Change } from '../../core/ops/ops';
 import { keyAfter, keyAfterKeys } from '../../core/ops/order';
@@ -108,7 +108,10 @@ const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonV
  * The headings a revised script has given a board scene (7.11 rounds 3 and 4), by the scene's id, as the board matches a
  * heading (sceneKey): for every live `suggestion` the app made from a revision (`source` `app`, `scope`
  * `script_revision`), an `update` of a scene in any status, the heading it proposed (`data.props`' `int_ext` and
- * `name`) and the one it replaced (`data.before`'s), each field it doesn't hold read from the board as it is now.
+ * `name`) and the one it replaced (`data.before`'s), each field it doesn't hold read from the board as it is now. Only
+ * while the scene still has the number the revision saw (`data.at`, Kevin, Dec 8; matched as the import matches
+ * numbers, whatever the case): a scene renumbered by hand since, or an update without text there (one written before
+ * Dec 8), claims nothing, so it reads as Number taken (the safe side).
  */
 function revisionHeadings(records: Records, projectId: string): Map<string, Set<string>> {
   const headings = new Map<string, Set<string>>();
@@ -119,6 +122,8 @@ function revisionHeadings(records: Records, projectId: string): Map<string, Set<
     const scene = Object.hasOwn(records, id) ? records[id] : undefined;
     if (scene?.type !== 'scene' || !isObject(data)) continue;
     const now = sceneFields(scene.props);
+    const at = data[REVISION_AT];
+    if (typeof at !== 'string' || at === '' || at.toUpperCase() !== now.number.toUpperCase()) continue;
     const keys = headings.get(id) ?? new Set<string>();
     for (const side of [data.props, data.before]) {
       if (!isObject(side)) continue;
@@ -389,13 +394,16 @@ export function revisionChanges(
       const record = records[sceneId];
       if (Object.keys(props).length === 0 || !record) continue;
       const before = Object.fromEntries([...change.before].filter(([field]) => Object.hasOwn(props, field)));
+      // The number the scene has as this revision sees it (Kevin, Dec 8): its claim holds only while it keeps it. A
+      // scene without one (it can't be, since it was found by number) would record nothing, so it claims nothing.
+      const at = sceneFields(record.props).number;
       suggest({
         kind: 'update',
         target_id: sceneId,
         target_type: 'scene',
         target_label: cleanText(`${sceneLabel(change.number)} ${change.name}`, 200),
         target_updated_at: record.updatedAt,
-        data: { props, before },
+        data: { props, before, ...(at !== '' ? { [REVISION_AT]: at } : {}) },
       });
     } else if (row.status === 'new') {
       const index = newAt;
