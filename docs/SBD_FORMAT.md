@@ -2326,9 +2326,9 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   reads them: Need-to-shoot frames on the day, a frame's own location, else its scene's). Its `contact_email` never goes
   (no sheet prints it).
 - A location's and a frame's `custom`, and a scout photo's `taken_at`, `gps_latitude` and `gps_longitude`, go unless
-  "Leave out contact details" is on. With it on, no person's or location's phone, email or own fields go either, nor a
-  scout photo's place and time (a setup lit from a scout photo then can't draw its sun). Notes typed anywhere else
-  (a location's, the project's, a gear item's) go as typed either way.
+  "Leave out contact details" is on. With it on, no person's or location's phone, email or custom fields go either, nor
+  a scout photo's place and time (a setup lit from a scout photo then can't draw its sun). Notes typed on a location,
+  the project or the copy's own gear go as typed either way.
 - A location's `address` and `parking`, and the nearest hospital's details (`hospital_address` and `hospital_phone`
   among them: public, for safety), always go: every call sheet prints them.
 - The project's `company` is rebuilt from an allow-list, never copied raw: `name`, `profile_id`, `logo_id` and
@@ -2338,10 +2338,11 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   always.
 - Another department's gear (in as view only) goes without its `day_rate`, `owner` and `notes`; the copy's own gear
   keeps them.
-- A media record's `source_path` goes only when it is relative to the project (not absolute, no drive, no leading slash
-  or backslash, no `..` segment, no scheme); an absolute one names the computer's folders and never goes, and a video
-  without it is relinked in the copy. Its `url` (a video's cloud link) never goes; its `source_name` does. A board item's `source_path` (a board picture's original) never goes either;
-  the item keeps its stored picture and its `source_name`.
+- A media record's `source_path` goes only when it is relative to the project: no leading slash or backslash, no `~`,
+  no space at either end, no control or bidi character, and no segment that is `..` or holds a colon (a drive, a scheme,
+  a stream). An absolute one names the computer's folders and never goes, and a video without it is relinked in the
+  copy. Its `url` (a video's cloud link) never goes; its `source_name` does. A board item's `source_path` (a board
+  picture's original) never goes either; the item keeps its stored picture and its `source_name`.
 - "Leave out dialogue and action" takes a frame's `action` and `dialogue` out; frames keep their pictures, shot data and
   headings. A scene approved before the copy was made then reads "Changed since approval" in the copy, since an approval
   covers its frames' action and dialogue.

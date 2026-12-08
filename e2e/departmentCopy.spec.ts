@@ -125,11 +125,28 @@ test('the Department copy window in Spanish', async ({ page }) => {
  * Harbor Lights as Project data (JSON), for Import project data…: Mara (wardrobe, a phone) on day 1, a frame on that day at
  * Pier 9 (a contact) with its own fields, and day 1's issued call sheet. Made by hand, as the import reads any such file.
  */
-function harborLightsJson(): Buffer {
-  const at = '2026-12-07T10:00:00.000Z';
-  const pdf = Buffer.from('%PDF-1.7 Day 1 call sheet');
-  const sha = createHash('sha256').update(pdf).digest('hex');
-  const record = (id: string, type: string, parent: string | null, props: Record<string, unknown>) => [id, type, parent, 'a', JSON.stringify(props), null, null, at, at];
+const AT = '2026-12-07T10:00:00.000Z';
+const PDF = Buffer.from('%PDF-1.7 Day 1 call sheet');
+const PDF_SHA = createHash('sha256').update(PDF).digest('hex');
+type JsonRecord = [string, string, string | null, string, string, null, null, string, string];
+const record = (id: string, type: string, parent: string | null, props: Record<string, unknown>): JsonRecord => [id, type, parent, 'a', JSON.stringify(props), null, null, AT, AT];
+
+/** Harbor Lights with every kind of contact the list counts. */
+const HARBOR_LIGHTS: readonly JsonRecord[] = [
+  record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
+  record('loc', 'location', 'p', { name: 'Pier 9', address: '9 Harbor Walk', contact_name: 'Lou', contact_phone: '555-0104' }),
+  record('sc1', 'scene', 'p', { number: '1', heading: 'EXT. PIER – NIGHT', location_id: 'loc' }),
+  record('s1', 'shot', 'sc1', { number: '1A', shoot_day_id: 'd1', custom: { Owner: 'Ida' } }),
+  record('mara', 'person', 'p', { name: 'Mara Vale', departments: ['wardrobe'], phone: '555-0101' }),
+  record('d1', 'shoot_day', 'p', { date: '2026-12-14', call_time: '06:00', people_ids: ['mara'] }),
+  record('cs1', 'callsheet', 'd1', {}),
+  record('i1', 'media', 'cs1', { kind: 'pdf', file: PDF_SHA, mime: 'application/pdf', issue_version: 1, issued_at: AT, source_name: 'Day 1.pdf' }),
+];
+
+function harborLightsJson(records: readonly JsonRecord[] = HARBOR_LIGHTS): Buffer {
+  const at = AT;
+  const pdf = PDF;
+  const sha = PDF_SHA;
   const json = {
     format: 'storiiboard-project',
     format_version: 1,
@@ -151,23 +168,14 @@ function harborLightsJson(): Buffer {
       },
       records: {
         columns: ['id', 'type', 'parent_id', 'sort_key', 'props', 'trashed_at', 'trashed_by', 'created_at', 'updated_at'],
-        rows: [
-          record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
-          record('loc', 'location', 'p', { name: 'Pier 9', address: '9 Harbor Walk', contact_name: 'Lou', contact_phone: '555-0104' }),
-          record('sc1', 'scene', 'p', { number: '1', heading: 'EXT. PIER – NIGHT', location_id: 'loc' }),
-          record('s1', 'shot', 'sc1', { number: '1A', shoot_day_id: 'd1', custom: { Owner: 'Ida' } }),
-          record('mara', 'person', 'p', { name: 'Mara Vale', departments: ['wardrobe'], phone: '555-0101' }),
-          record('d1', 'shoot_day', 'p', { date: '2026-12-14', call_time: '06:00', people_ids: ['mara'] }),
-          record('cs1', 'callsheet', 'd1', {}),
-          record('i1', 'media', 'cs1', { kind: 'pdf', file: sha, mime: 'application/pdf', issue_version: 1, issued_at: at, source_name: 'Day 1.pdf' }),
-        ],
+        rows: records,
       },
     },
   };
   return Buffer.from(JSON.stringify(json));
 }
 
-test('the list says each thing that goes: a person’s contact, a location’s, own fields and the issued sheet, in English and in Spanish', async ({ page }) => {
+test('the list says each thing that goes: a person’s contact, a location’s, custom fields and the issued sheet, in English and in Spanish', async ({ page }) => {
   await start(page);
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Import project data…' }).click();
@@ -183,9 +191,9 @@ test('the list says each thing that goes: a person’s contact, a location’s, 
   await expect(list.locator('[data-copy-view-only]')).toHaveText(
     'View only (changes come back refused): 1 scene, 1 frame, 1 location, 1 person, 1 shoot day and 1 issued call sheet',
   );
-  await expect(list.locator('[data-copy-contacts]')).toHaveText('The phone, email and notes of 1 person, by the call sheets’ rule');
+  await expect(list.locator('[data-copy-contacts]')).toHaveText('The phone, email, notes and custom fields of 1 person, by the call sheets’ rule');
   await expect(list.locator('[data-copy-location-contacts]')).toHaveText('The contact of 1 location on these days');
-  await expect(list.locator('[data-copy-own-fields]')).toHaveText('Own fields of 1 frame or location');
+  await expect(list.locator('[data-copy-own-fields]')).toHaveText('Custom fields of 1 frame or location');
   await expect(list.locator('[data-copy-other-departments]')).toHaveText('Other departments’ boards, notes and ticks: left out');
   await expect(list.locator('[data-copy-issued]')).toHaveText('Issued call sheets go as they were issued, with the phones they printed then.');
   await expect(list.locator('[data-copy-left-out]')).toHaveText('Left out always: History, the Trash, searched addresses, read marks');
@@ -204,5 +212,38 @@ test('the list says each thing that goes: a person’s contact, a location’s, 
   await openCopyWindow(page, 'Proyecto', 'Copia de departamento…');
   const es = page.getByRole('dialog', { name: 'Copia de departamento' });
   await es.getByRole('switch', { name: 'Vestuario' }).click();
-  await expect(es.locator('[data-copy-contacts]')).toHaveText('El teléfono, el correo y las notas de 1 persona, según la regla de las hojas de llamado');
+  await expect(es.locator('[data-copy-contacts]')).toHaveText('El teléfono, el correo, las notas y los campos personalizados de 1 persona, según la regla de las hojas de llamado');
+});
+
+/** Imports these records as Harbor Lights and opens Department copy… with Wardrobe picked; resolves to the list. */
+async function listFor(page: Page, records: readonly JsonRecord[]) {
+  await start(page);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import project data…' }).click();
+  page.once('dialog', (dialog) => void dialog.accept('Harbor Lights'));
+  await (await chooser).setFiles({ name: 'Harbor Lights project data.json', mimeType: 'application/json', buffer: harborLightsJson(records) });
+  await expect(sidebar(page).getByRole('button', { name: /^Project: Harbor Lights/ })).toBeVisible();
+  await openCopyWindow(page);
+  await copyWindow(page).getByRole('switch', { name: 'Wardrobe' }).click();
+  return copyWindow(page).locator('[data-department-copy-list]');
+}
+
+test('only a frame’s custom fields go: their line, and never “No phone numbers or emails”', async ({ page }) => {
+  const list = await listFor(page, [
+    record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
+    record('sc1', 'scene', 'p', { number: '1' }),
+    record('s1', 'shot', 'sc1', { number: '1A', custom: { Owner: 'Ida' } }),
+  ]);
+  await expect(list.locator('[data-copy-own-fields]')).toHaveText('Custom fields of 1 frame or location');
+  await expect(list.locator('[data-copy-contacts], [data-copy-location-contacts], [data-copy-places]')).toHaveCount(0);
+});
+
+test('only a scout photo’s place and time go: their line, and never “No phone numbers or emails”', async ({ page }) => {
+  const list = await listFor(page, [
+    record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
+    record('loc', 'location', 'p', { name: 'Pier 9' }),
+    record('ph', 'media', 'loc', { kind: 'image', taken_at: '2026-12-01T16:00:00', gps_latitude: 41.88, gps_longitude: -87.62 }),
+  ]);
+  await expect(list.locator('[data-copy-places]')).toHaveText('The place and time of 1 scout photo');
+  await expect(list.locator('[data-copy-contacts], [data-copy-location-contacts], [data-copy-own-fields]')).toHaveCount(0);
 });

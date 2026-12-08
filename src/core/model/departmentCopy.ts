@@ -399,8 +399,8 @@ export interface CopyContents {
   readonly issuedSheets: number;
   /** Frames and locations whose own fields (`contact_switch`) go, with one set. */
   readonly ownFields: ReadonlySet<string>;
-  /** Whether any scout photo's place or time (`place_switch`) goes. */
-  readonly places: boolean;
+  /** Scout photos whose place or time (`place_switch`) goes. */
+  readonly places: ReadonlySet<string>;
   /** Videos that go without the path to their file (an absolute one, left out): relinked in the copy. */
   readonly videosWithoutPath: number;
 }
@@ -486,9 +486,13 @@ interface PropContext {
  * no scheme. Only such a path, beside the project, can go in a copy without naming a computer's folders.
  */
 export function relativePath(value: JsonValue | undefined): value is string {
-  if (typeof value !== 'string' || value === '') return false;
-  if (/^[\\/]/.test(value) || /^[A-Za-z]:/.test(value) || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) || value.startsWith('~')) return false;
-  return !value.split(/[\\/]/).some((part) => part === '..');
+  if (typeof value !== 'string' || value === '' || value !== value.trim()) return false;
+  // Round 4: no control character, and no bidi control that could make a path read as another.
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what's refused here
+  if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value)) return false;
+  if (/^[\\/]/.test(value) || value.startsWith('~')) return false;
+  // No segment holds a colon: a drive (`C:`), a scheme (`file:`) or an alternate stream (`a.mov:x`), anywhere in it.
+  return !value.split(/[\\/]/).some((part) => part === '..' || part.includes(':'));
 }
 
 /**
@@ -562,8 +566,15 @@ function copyProps(record: SbdRecord, { choice, contacts, locations, days, viewO
 }
 
 /** Whether any of these props is set to something other than empty text. */
-const holdsAny = (props: Props, names: readonly string[]): boolean =>
-  names.some((name) => props[name] !== undefined && props[name] !== null && props[name] !== '');
+const holdsAny = (props: Props, names: readonly string[]): boolean => names.some((name) => isSet(props[name]));
+
+/** A value that says something: not absent, null or empty text, and an object or a list only when one of its values does (round 4: `custom: {}`, `{ Owner: '' }`). */
+function isSet(value: JsonValue | undefined): boolean {
+  if (value === undefined || value === null || value === '') return false;
+  if (Array.isArray(value)) return value.some((item) => isSet(item));
+  if (typeof value === 'object') return Object.values(value).some((item) => isSet(item));
+  return true;
+}
 
 /**
  * What a partial copy for `choice` holds: one function, so what the Export window lists is what the file gets. Only the
@@ -626,7 +637,7 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
   const locationContacts = new Set(copied.filter((r) => r.type === 'location' && holdsAny(r.props, ['contact_name', 'contact_phone'])).map((r) => r.id));
   const ruled = (record: SbdRecord, how: CopyProp) => Object.entries(COPY_TYPES[record.type].props).filter(([, rule]) => rule === how).map(([prop]) => prop);
   const ownFields = new Set(copied.filter((r) => (r.type === 'shot' || r.type === 'location') && holdsAny(r.props, ruled(r, 'contact_switch'))).map((r) => r.id));
-  const places = copied.some((r) => holdsAny(r.props, ruled(r, 'place_switch')));
+  const places = new Set(copied.filter((r) => holdsAny(r.props, ruled(r, 'place_switch'))).map((r) => r.id));
   const videosWithoutPath = copied.filter((r) => r.type === 'media' && r.props.kind === 'video' && r.props.source_path === undefined && typeof records[r.id]?.props.source_path === 'string' && records[r.id]?.props.source_path !== '').length;
   return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets, ownFields, places, videosWithoutPath };
 }

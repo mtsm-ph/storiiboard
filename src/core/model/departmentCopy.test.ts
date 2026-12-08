@@ -95,6 +95,14 @@ describe('the copy table (D.1)', () => {
     ]);
   });
 
+  it('names in a view-only rule only props its type has (round 4)', () => {
+    for (const type of RECORD_TYPES) {
+      const rule = COPY_TYPES[type];
+      for (const prop of Object.keys(rule.viewOnlyProps ?? {})) expect(Object.hasOwn(rule.props, prop), `${type}.${prop}`).toBe(true);
+    }
+    expect(Object.keys(COPY_TYPES.gear_item.viewOnlyProps ?? {}).sort()).toEqual(['day_rate', 'notes', 'owner']);
+  });
+
   it('has every prop of every record type, the same props the assistant’s table decides', () => {
     for (const type of RECORD_TYPES) {
       const assistant = [...Object.keys(ASSISTANT_PROPS[type].given), ...Object.keys(ASSISTANT_PROPS[type].leftOut)].sort();
@@ -216,13 +224,24 @@ describe('contacts by the call sheet’s print rule (decision 2)', () => {
     // Pier 9 is a wardrobe day's location all the same.
     expect(dayLocations(bare, 'p', contents.days, false).has('loc')).toBe(true);
     expect(contents.ownFields.size).toBe(0);
-    expect(contents.places).toBe(false);
+    expect(contents.places.size).toBe(0);
     // With them set, each is counted: Mara, Pier 9's contact, and its own fields.
     const full = copyContents(harbor(), 'p', WARDROBE);
     expect([...full.contacts]).toEqual(['mara']);
     expect([...full.locationContacts]).toEqual(['loc']);
     expect([...full.ownFields]).toEqual(['loc']);
     expect(copyContents(harbor(), 'p', { ...WARDROBE, leaveOutContacts: true }).ownFields.size).toBe(0);
+  });
+
+  it('reads an own-fields object with nothing in it as unset (round 4)', () => {
+    const empty = harbor([
+      record('sc', 'scene', 'p', { number: '1' }),
+      record('s1', 'shot', 'sc', { number: '1A', custom: {} }),
+      record('s2', 'shot', 'sc', { number: '1B', custom: { Owner: '' } }),
+      record('s3', 'shot', 'sc', { number: '1C', custom: { Owner: 'Ida' } }),
+      record('loc', 'location', 'p', { name: 'Pier 9', custom: { Gate: '' } }),
+    ]);
+    expect([...copyContents(empty, 'p', WARDROBE).ownFields]).toEqual(['s3']);
   });
 
   it('keeps a call sheet’s own notes only on the copy’s days', () => {
@@ -356,6 +375,13 @@ describe('a file’s path (round 3, F5)', () => {
     for (const kept of ['take3.mov', 'Media/take3.mov', 'Media\\take3.mov']) expect(relativePath(kept), kept).toBe(true);
     for (const out of ['', '/Users/robin/take3.mov', '\\\\server\\share\\take3.mov', 'C:/Users/robin/take3.mov', 'c:take3.mov', '../take3.mov', 'Media/../../x.mov', '~/take3.mov', 'file:///x.mov']) {
       expect(relativePath(out), out).toBe(false);
+    }
+    // Round 4: space at either end, a colon in any segment, a control or a bidi character.
+    const BIDI = String.fromCharCode(0x202e);
+    const BELL = String.fromCharCode(7);
+    const ISOLATE = String.fromCharCode(0x2066);
+    for (const out of [' Media/a.mov', 'Media/a.mov ', 'Media/a:b.mov', 'a.mov:stream', 'Media/x:/a.mov', `Media/${BIDI}vom.a`, `Media/a${BELL}.mov`, `${ISOLATE}a.mov`, 'a.mov\n']) {
+      expect(relativePath(out), JSON.stringify(out)).toBe(false);
     }
   });
 

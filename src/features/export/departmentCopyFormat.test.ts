@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 describe('the Department copy format', () => {
-  it('warns of a damaged picture it left out, naming the frame that shows it missing in the copy', async () => {
+  it('warns of a damaged picture it left out, naming only the frame that shows it missing in the copy', async () => {
     const wrong = 'c'.repeat(64);
     const now = at().toISOString();
     const bytes = new TextEncoder().encode('not the bytes its name says');
@@ -43,6 +43,11 @@ describe('the Department copy format', () => {
         { kind: 'create', record: { id: 'sc1', type: 'scene', parentId: root, sortKey: 'a', props: { number: '1' } } },
         { kind: 'create', record: { id: 's1', type: 'shot', parentId: 'sc1', sortKey: 'a', props: { number: '1A', media_id: 'p1' } } },
         { kind: 'create', record: { id: 'p1', type: 'media', parentId: 's1', sortKey: 'a', props: { kind: 'image', file: wrong, mime: 'image/png' } } },
+        // The same picture on the camera board, which a Wardrobe copy leaves out: the warning never names a place the copy
+        // doesn't hold (round 4: without F7's fix it said "Board · Camera" too).
+        { kind: 'create', record: { id: 'cb', type: 'board', parentId: root, sortKey: 'b', props: { kind: 'board', department: 'camera', name: null } } },
+        { kind: 'create', record: { id: 'bi', type: 'board_item', parentId: 'cb', sortKey: 'a', props: { kind: 'picture', x: 0, y: 0, width: 100, height: 80 } } },
+        { kind: 'create', record: { id: 'bm', type: 'media', parentId: 'bi', sortKey: 'a', props: { kind: 'image', file: wrong, mime: 'image/png' } } },
       ],
       { author: 'Kevin', now: at },
     );
