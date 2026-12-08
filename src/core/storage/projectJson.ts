@@ -1,4 +1,5 @@
 import { version as appVersion } from '../../../package.json';
+import { COPY_KEY_META_KEY, SECRET_META_KEYS } from '../model/copyKeys';
 import { loadRecords, purgeIds } from '../ops/ops';
 import type { ProjectFile, Row, SqlDriver, SqlValue, Statement } from './driver';
 import { migrate, NewerProjectError } from './migrate';
@@ -223,11 +224,17 @@ async function projectData(file: ProjectFile): Promise<{ gone: ReadonlySet<strin
   return { gone, named };
 }
 
-/** Which rows Project data keeps: none of History's tables; none in the Trash, nor a frame's Seen with it; only the pictures what's left shows. */
+/**
+ * Which rows Project data keeps: none of History's tables; none in the Trash, nor a frame's Seen with it; only the
+ * pictures what's left shows; no copy's key and no list of copies (D.4).
+ */
 async function projectDataRows(file: ProjectFile): Promise<(table: string, row: Row) => boolean> {
   const { gone, named } = await projectData(file);
   return (table, row) => {
     if (LEFT_OUT_OF_PROJECT_DATA.has(table)) return false;
+    // A copy's key and the project's copies (D.4): a Project data file makes a twin with the same id, which must never
+    // take in the copies' change files.
+    if (table === 'meta') return !SECRET_META_KEYS.has(String(row.key));
     if (table === 'records') return !gone.has(String(row.id));
     if (table === 'shot_seen') return !gone.has(String(row.shot_id));
     if (table === 'media_files' || table === 'thumbnails') return named.has(String(row.sha256));
@@ -452,8 +459,11 @@ export function projectJsonTitle(data: ProjectJson): string | null {
   }
 }
 
-/** The statements that put the JSON's rows into a file built at its schema: every table emptied first, then filled. */
-function fillStatements(data: ProjectJson, schema: Map<string, Column[]>): Statement[] {
+/**
+ * The statements that put the JSON's rows into a file built at its schema: every table emptied first, then filled. A meta
+ * row `secret` refuses (a copy's key, the project's copies) is left out.
+ */
+function fillStatements(data: ProjectJson, schema: Map<string, Column[]>, secret: (key: string) => boolean): Statement[] {
   for (const [name, table] of Object.entries(data.tables)) {
     const columns = schema.get(name);
     // Exactly the table's columns, each once: a file at this schema holds nothing else.
@@ -472,6 +482,8 @@ function fillStatements(data: ProjectJson, schema: Map<string, Column[]>): State
     const key = table.columns.indexOf('key');
     const value = table.columns.indexOf('value');
     for (const row of table.rows) {
+      const metaKey = name === 'meta' ? row[key] : null;
+      if (typeof metaKey === 'string' && SECRET_META_KEYS.has(metaKey) && secret(metaKey)) continue;
       const params: SqlValue[] = row.map((cell, i) => {
         const column = table.columns[i] ?? '';
         if (cell !== null && typeof cell === 'object') {
@@ -618,6 +630,15 @@ function refusesData(error: unknown): boolean {
   return /constraint failed|cannot store|data ?type mismatch/i.test(message);
 }
 
+/** What only the app's own callers ask of an import, never a file. */
+export interface ImportOptions {
+  /**
+   * Keep the copy's own key (`copy_key`) though the JSON is Project data: a department's copy is written through this
+   * import (departmentCopy.ts) and is the one Project data that carries a key, its own, put there by the app.
+   */
+  copyKey?: boolean;
+}
+
 /**
  * Makes a new .sbd at `path` holding exactly the JSON's project, at the JSON's schema; opening it then upgrades it as
  * any older file is (project.ts). Refuses a path that's taken. The rows go in in one transaction, so none or all of
@@ -626,7 +647,7 @@ function refusesData(error: unknown): boolean {
  * match (hand-edited, or not one Storiiboard wrote) is refused, and nothing is left at `path` either.
  * A stored file whose bytes don't match its name is left out (leaveOutDamagedFiles); the report says which.
  */
-export async function importProjectJson(driver: SqlDriver, path: string, json: ProjectJson, now = new Date()): Promise<ImportReport> {
+export async function importProjectJson(driver: SqlDriver, path: string, json: ProjectJson, now = new Date(), options: ImportOptions = {}): Promise<ImportReport> {
   if (json.schema_version > MIGRATIONS.length) throw new NewerProjectError(json.schema_version, MIGRATIONS.length);
   const { data, report } = await leaveOutDamagedFiles(json);
   // Whole or not there (Kevin, Dec 8): written under a staged name beside the path and given its name only once every
@@ -634,7 +655,11 @@ export async function importProjectJson(driver: SqlDriver, path: string, json: P
   // project at the person's chosen path.
   await driver.createWhole(path, async (file) => {
     await migrate(file, { isNew: true, migrations: MIGRATIONS.slice(0, data.schema_version), now: () => now });
-    const statements = fillStatements(data, await schemaOf(file));
+    // Project data never brings in a copy's key or a list of copies (D.4), however the file was made: it makes a twin with
+    // the project's id, which must never take in the copies' change files. A full archive (or a file from before 3.14,
+    // which has no `contents`) keeps them: it is the .sbd as JSON.
+    const secret = (key: string) => json.contents === 'project_data' && !(options.copyKey === true && key === COPY_KEY_META_KEY);
+    const statements = fillStatements(data, await schemaOf(file), secret);
     try {
       // Imported: the pictures as the project stored them, an older build's included (their SHA-256 is their name), so
       // past the door every other write keeps (driver.ts, TxOptions).

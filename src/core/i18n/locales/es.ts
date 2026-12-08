@@ -638,7 +638,7 @@ export const es: Messages = {
   'export.json.what': 'los datos del proyecto',
   'export.json.tooLarge': 'Este proyecto es demasiado grande para exportarlo como un archivo JSON que se pueda volver a importar: las imágenes que muestra pasan de unos 300 MB.',
   'export.archive.label': 'Archivo completo (JSON)',
-  'export.archive.description': 'Todo, con la papelera y el historial, en un archivo que se importa como un proyecto nuevo. Puede guardar material borrado y los nombres de todos. Los videos se quedan donde están.',
+  'export.archive.description': 'Todo, con la papelera y el historial, en un archivo que se importa como un proyecto nuevo. Puede guardar material borrado y los nombres de todos, y la clave de cada copia de departamento hecha desde este proyecto: quien tenga el archivo puede enviar cambios como esos departamentos. Los videos se quedan donde están.',
   'export.archive.fileWord': 'archivo completo',
   'export.archive.what': 'el archivo completo',
   'export.archive.tooLarge': 'Este proyecto es demasiado grande para exportarlo como un archivo JSON que se pueda volver a importar: sus imágenes y su historial pasan de unos 300 MB.',
@@ -4297,6 +4297,8 @@ export const es: Messages = {
   'error.mcpHttpOff': 'Desactivado no lleva puerto ni token.',
   'error.copyProjectId': 'El id de este proyecto no se puede escribir en una copia.',
   'error.copyEntryCheck': 'La descripción de la copia no pasó su propia revisión, así que no se escribió nada.',
+  'error.copiesUnreadable': 'La lista de copias de este proyecto no se puede leer, así que no se hizo ninguna copia.',
+  'error.copiesFull': 'La lista de copias de este proyecto está llena, así que no se hizo ninguna copia.',
   // src/features/suggestions: la pantalla de revisión (7.2)
   'changes.review': 'Revisar',
   'notifications.suggestions.one': '{count} sugerencia de {from}',
