@@ -2134,7 +2134,8 @@ deletion. Only what the script itself changed is suggested (rounds 2 to 4). The 
 against the board as it is now, by the import's own rule; a board scene is the script's where a kept scene matches it
 there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision's
 update of that scene (a `script_revision` update by the app, pending, applied or rejected, whose record is in the file,
-not in the Trash) proposed the kept scene's heading or replaced it: the heading proposed is its `data.props`'
+not in the Trash, and whose `data.at` is the number the scene has now) proposed the kept scene's heading or replaced
+it: the heading proposed is its `data.props`'
 `int_ext` and `name`, the one replaced its `data.before`'s, each field the update doesn't hold read from the board as it
 is now, and headings are compared as the import matches them (INT/EXT and place, whatever the case). An update of
 characters alone claims nothing, and a hand change of such a scene's INT/EXT or place ends its claim (it then reads as
@@ -2158,6 +2159,12 @@ person imported):
 |---|---|
 | scope | Absent: the assistant's row, as every suggestion before 7.11. `script_revision`: the script revision's row, read only when `source` is `app` |
 
+- A revision's update of a scene also records, in `data.at`, the scene's number as the revision saw it (Kevin, Dec 8):
+  text, the board scene's `number` when the group was written. Its claim holds only while the scene still has that
+  number, so a scene renumbered by hand since claims nothing (it reads as *Number taken*: the safe side). An update
+  without `data.at` (one written before Dec 8), or with one that isn't text, claims nothing. `data.at` is read only on
+  a `script_revision` update by the app; anywhere else it is an unknown key, as before, and applying an update never
+  writes it to the scene.
 - Every suggestion of a revision carries `scope: script_revision`, even one the assistant's row could apply (a changed
   name, a dropped scene's trash), so an older version applies none of the group rather than the half it knows.
 - Read: no `scope`, the assistant's row; `script_revision` with `source` `app`, the revision's row; any other value, or
@@ -2478,6 +2485,34 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
 The entry is additive: no schema change. A version before D.1 opens a copy as an ordinary project with the records it
 holds. Its History shows one step worded "a step" (a group kind it doesn't know), with nothing to undo; the `copy` entry
 is kept as it is and never read.
+
+## What a department may change (D.3)
+
+The one scope table (src/core/model/suggestionScope.ts, departments decision 5, Nov 16) gains a row per department
+beside the assistant's and the script revision's, so the words a person reads ("What Wardrobe can change") and the
+rule a change is checked by are one list. D.3a adds the rows and their words only: nothing in a file names a department
+row yet, so the file format doesn't change. D.4's signed change file will be the one way a change reaches a row.
+
+A department's row (`department:<id>`, as `wardrobe` or `grip-electric`), each record checked as it is before the
+change and as it would be after it, so nothing can be moved into or out of a department by the change itself:
+- a frame (`shot`): its own entry in `department_status`, Working on it and Done only. Priority, Seen (not a record
+  prop), other departments' entries and approvals (the director's or the DP's, on the scene) are outside it.
+- its `department` record: "The assistant may read this department's files" (`assistant_may_read`), and creating that
+  record when the department has none.
+- its gear (`gear_item` whose `department` is its own): create, update and trash. A gear item with no department is no
+  department's. Camera bodies and lenses (`kind` and the camera fields) only in the camera department's row, since
+  every department's pickers read them.
+- a shoot day's gear list (`gear_ids`): adding and removing its own gear's ids, never another department's, held both to
+  what the sender saw and to the list as stored now, so a stale or forged "before" can't take another's line off.
+
+Never in any department's row: the project record (so never the project's "Let the assistant read contact details") and
+people (so never a person's "May let the assistant read every department"). The assistant's row and the script
+revision's are unchanged, field by field (a test pins both).
+
+Later rows, each with Kevin's answer first where it changes the format: plan items of the department's layer, its
+board and its items, its people's availability, its own notes on a frame, files in its folder (D.7). A change from a
+copy will also be held to what that copy held (D.1's table and its switches), so nothing a department couldn't see is
+overwritten.
 
 ## A copy's key and the project's copies (D.4)
 

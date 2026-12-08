@@ -389,7 +389,8 @@
   - A revised script (7.11, Dec 7; src/features/script/revision.ts): importing into a project that keeps a script
     shows "N changed, N new, N dropped" first, then writes them as suggestions (`source: app`, `scope:
     script_revision`, never from a change file) in one op group with the new kept script; only what the script itself
-    changed since the kept one, on scenes that are the script's (docs/SBD_FORMAT.md, 7.11). A dropped scene is a
+    changed since the kept one, on scenes that are the script's (docs/SBD_FORMAT.md, 7.11; a revision's update claims
+    its scene only while the scene keeps the number it saw, `data.at`, Dec 8). A dropped scene is a
     suggested trash; History restores the board as it was in one step.
 - 3D set (Phase 10): react-three-fiber blockout built from the bird's-eye plan; look through any camera.
   - Export glTF (.glb) with cameras and KHR_lights_punctual lights.
