@@ -4,12 +4,19 @@ import { MAX_SCRIPT_BYTES, projectScript, SCRIPT_MIME, type ScriptFormat } from 
 import { textFileStatement } from '../../core/media/store';
 import type { Script } from '../../core/script/script';
 import type { Statement } from '../../core/storage/driver';
+import type { Change } from '../../core/ops/ops';
+import { scriptScenesOf } from '../../core/model/coverage';
+import { coverageAuthor, keptText } from '../suggestions/suggestCoverage';
 import { importChanges, keptScriptChanges, planImport, type KeptScriptText } from './importScript';
+import { planRevision, revisionChanges, revisionCounts, revisionSuggests } from './revision';
 
 // The imported script kept with its scenes (7.7, Phase 7 decision 8; docs/SBD_FORMAT.md "The kept script"): its UTF-8
 // bytes and their SHA-256, stored in the same transaction as the import's one op group, whose record is made or
 // replaced in place, so one undo takes the scenes and the script together. Over 5 MB the scenes still import, the
 // script isn't kept (an earlier one stays), and the import says so.
+//
+// Into a project that keeps a script already, an import is a revision (7.11, ./revision.ts): the same op group holds the
+// new kept script and the revision's suggestions, and makes no scene, place or character.
 
 export type PreparedScript = { kept: KeptScriptText; statement: Statement } | { tooBig: number };
 
@@ -56,6 +63,11 @@ export interface ImportWritten {
   scriptKept: boolean;
   /** Whether the project had a live kept script before this import (one over 5 MB leaves it as it is). */
   hadScript: boolean;
+  /**
+   * A revision (7.11: the project kept a script already): what it suggested, and its group (`change_file_id`), null when
+   * it suggested nothing. Null for a first import.
+   */
+  revision: { changed: number; new: number; dropped: number; groupId: string | null } | null;
 }
 
 /**
@@ -66,14 +78,29 @@ export interface ImportWritten {
  */
 export async function writeImport(store: StoreApi<ProjectState>, projectId: string, pending: ScriptToImport, now = new Date()): Promise<ImportWritten> {
   const prepared = await prepareScript(pending.text, pending.format, pending.fileName, now);
+  // A revision (7.11) drops only what the previous kept script had: its text is read before the group is built.
+  const state = store.getState();
+  const previous = state.project ? await keptText(state.project.file, state.records, projectId) : null;
   let made: string[] = [];
   let scriptKept = false;
   let hadScript = false;
+  let revision: ImportWritten['revision'] = null;
   const tooBig = 'tooBig' in prepared ? prepared.tooBig : null;
   const written = await store.getState().applyWith((records) => {
-    const changes = importChanges(records, projectId, planImport(records, projectId, pending.script));
-    made = changes.flatMap((c) => (c.kind === 'create' && c.record.type === 'scene' && c.record.id ? [c.record.id] : []));
     hadScript = projectScript(records, projectId) !== null;
+    let changes: Change[];
+    if (hadScript) {
+      // Into a project that keeps a script: its changed, new and dropped scenes become suggestions, never edits (7.11).
+      const plan = planRevision(records, projectId, pending.script, previous ? scriptScenesOf(previous) : null);
+      const group = revisionSuggests(plan) ? revisionChanges(records, projectId, plan, { author: coverageAuthor(records, projectId), now }) : null;
+      changes = group?.changes ?? [];
+      revision = { ...revisionCounts(plan), groupId: group?.groupId ?? null };
+      made = [];
+    } else {
+      changes = importChanges(records, projectId, planImport(records, projectId, pending.script));
+      made = changes.flatMap((c) => (c.kind === 'create' && c.record.type === 'scene' && c.record.id ? [c.record.id] : []));
+      revision = null;
+    }
     if ('tooBig' in prepared) return { changes };
     const script = keptScriptChanges(records, projectId, prepared.kept);
     scriptKept = script.length > 0;
@@ -82,5 +109,5 @@ export async function writeImport(store: StoreApi<ProjectState>, projectId: stri
     const all = [...changes, ...script];
     return all.length > 0 ? { changes: all, alsoWrite: [prepared.statement] } : { changes };
   });
-  return { written, made, tooBig, scriptKept: written && scriptKept, hadScript };
+  return { written, made, tooBig, scriptKept: written && scriptKept, hadScript, revision };
 }

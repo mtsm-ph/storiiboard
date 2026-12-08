@@ -92,6 +92,10 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
   feature pdf.js used; every test passed because Playwright's WebKit has it). The launch check now reads a small PDF
   in the built app at every checkpoint; a real screenplay is still worth one look. (6.27p)
 - [ ] A Spanish script: INT./EXT. headings in Spanish read as scenes. (P7)
+- [ ] [Kevin] Import a real revision of one of your scripts into the project that keeps its earlier draft: the preview
+  counts its changed, new and dropped scenes as you'd count them, names any number in the Trash, and the Suggestions
+  tile reads each one right (a changed scene's fields, a new scene's number and place, a dropped scene with its frames).
+  Apply some, then restore History to just before the import: the board is back as it was. (7.11)
 - [ ] [Kevin] The Phase 1 gate: board a real scene in one sitting, from script import to finished frames, and export
   it as a PDF. (Phase 1)
 

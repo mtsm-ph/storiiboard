@@ -2011,7 +2011,8 @@ decision 3: it never writes the .sbd). Its props:
 | target_label | The target as the suggester saw it, shown as text |
 | target_updated_at | The target's `updated_at` when it was suggested |
 | status | `pending`, then `approved` (applied) or `rejected` |
-| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage) |
+| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage; 7.11, a revised script) |
+| scope | The scope row it is read under (7.11): absent for the assistant's; `script_revision` for a revised script's, read only when `source` is `app`; any other value is flagged outside the scope |
 | change_file_id | The change file's id; for one made in the app, the id of the group it was made in |
 | author | `{ "name", "role", "person_id"? }`, copied from the file's `people`; never contact details |
 | note | The suggester's words, shown as text |
@@ -2216,7 +2217,7 @@ A file is refused whole, nothing stored, with words that say why (never a stack 
 - holding a suggestion that isn't an object, has no lowercase UUID `id`, or shares its `id` with another in the file; a
   person with no `id` or one shared; or a suggestion field named as one of the record's own props (`status`, `source`,
   `change_file_id`, `target_id`, `target_type`, `target_label`, `target_updated_at`, `suggested_at`, `decided_by`,
-  `decided_at`, `created_id`, `after_suggestion`), which only the app sets;
+  `decided_at`, `created_id`, `after_suggestion`, and from 7.11 `scope`), which only the app sets;
 - holding a target field `target.<x>` this version doesn't map whose record prop, `target_<x>`, is already a field of
   the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused.
 

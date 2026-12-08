@@ -9,7 +9,7 @@ import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
 import { breakdownListOf, sameLine } from '../../core/model/breakdown';
 import { APP_SOURCE, cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
-import { ASSISTANT_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
+import { SCRIPT_REVISION_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
 
@@ -122,7 +122,8 @@ export function groupReviews(records: Records, projectId: string, group: Suggest
 
 /**
  * What "Apply the rest" takes (decision 5): the group's pending creates, in the file's order, that carry no flag at all,
- * but for waiting on another create the rest takes before it (a new scene's frames follow it); and (7.7) updates that
+ * but for waiting on another create the rest takes before it (a new scene's frames follow it; 7.11: a revised script's
+ * new scene, the new characters and place it names); and (7.7) updates that
  * only add lines to a scene's breakdown lists, with no flag at all. Never a deletion, a move or any other update, and
  * never anything else flagged: changed since, can't be applied, gone, and every other flag.
  */
@@ -138,7 +139,7 @@ export function restToApply(group: SuggestionGroup, reviews: ReadonlyMap<string,
       continue;
     }
     if (review.suggestion.kind !== 'create') continue;
-    const clean = review.flags.length === 0 ? review.canApply : review.flags.every((flag) => (flag.kind === 'waiting' || flag.kind === 'waiting_after') && has.has(flag.on));
+    const clean = review.flags.length === 0 ? review.canApply : review.flags.every((flag) => (flag.kind === 'waiting' || flag.kind === 'waiting_after' || flag.kind === 'waiting_link') && has.has(flag.on));
     if (clean) {
       taken.push(id);
       has.add(id);
@@ -268,6 +269,11 @@ export function headline(records: Records, suggestion: Suggestion): Line {
   if (suggestion.kind === 'update') return line('review.what.update', { item: join(item) });
   if (suggestion.kind === 'reorder') return line('review.what.reorder', { item: join(item) });
   if (data?.kind !== 'create') return line('review.what.createItem', { label: suggestion.targetLabel || t('history.suggestion.anItem') });
+  // A revised script's new character or place (7.11), by the name it would have, as text.
+  if (data.type === 'character' || data.type === 'location') {
+    const name = cleanText(data.props.get('name'), 200) || t(data.type === 'character' ? 'history.aCharacter' : 'history.aLocation');
+    return line(data.type === 'character' ? 'review.what.createCharacter' : 'review.what.createLocation', { name });
+  }
   const key = Object.hasOwn(CREATE_WORD, data.type) ? CREATE_WORD[data.type] : undefined;
   if (!key) return line('review.what.createItem', { label: cleanText(data.type, 40) || t('history.suggestion.anItem') });
   const where = data.type === 'scene' ? sceneWhere(records, data.afterId) : wherePlace(records, suggestion, data.parentId, data.afterId);
@@ -284,7 +290,7 @@ function lineOfParts(parts: Line): Part {
 export const plain = (parts: Line): string => parts.map((part) => (typeof part === 'string' ? part : part.mono)).join('');
 
 /** Fields whose values are technical, set in mono. */
-const MONO_FIELDS: ReadonlySet<string> = new Set(['lens_mm', 't_stop', 'call_time', 'wrap_time', 'department_calls', 'person_times', 'page_eighths']);
+const MONO_FIELDS: ReadonlySet<string> = new Set(['lens_mm', 't_stop', 'call_time', 'wrap_time', 'department_calls', 'person_times', 'page_eighths', 'number']);
 
 const PERSON_TIME_WORD = { call: 'callSheet.call', hmu_ready: 'callSheet.hmuReady', on_set: 'callSheet.onSet' } as const;
 
@@ -298,7 +304,13 @@ const cut = (text: string): string => (text.length > MAX_SHOWN ? `${text.slice(0
 /** A field's value in the board's words: ids by their records' names, a call sheet's calls and times by whose. */
 export function fieldValue(records: Records, field: string, value: JsonValue | undefined): Part {
   if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) return '—';
+  if (field === 'character_ids' && Array.isArray(value)) {
+    const names = value.map((id) => (typeof id === 'string' ? (toAdd(records, id) ?? cleanText(live(recordOf(records, id), 'character')?.props.name, 200)) : '') || t('history.aCharacter'));
+    return cut(names.join(', '));
+  }
   if (field === 'location_id' && typeof value === 'string') {
+    const adding = toAdd(records, value);
+    if (adding !== null) return adding;
     const location = live(recordOf(records, value), 'location');
     return location ? cleanText(location.props.name, 200) || t('history.aLocation') : t('history.aLocation');
   }
@@ -338,9 +350,24 @@ export function fieldValue(records: Records, field: string, value: JsonValue | u
   return MONO_FIELDS.has(field) && text !== '—' ? mono(text) : text;
 }
 
+/**
+ * A revised script's new character or place another suggestion adds (7.11), named by the name it would have: "Teo (to
+ * add)" while pending, the record's own name once applied. Null when the id names no such suggestion.
+ */
+function toAdd(records: Records, id: string): string | null {
+  const by = recordOf(records, id);
+  if (by?.type !== 'suggestion') return null;
+  const other = suggestionOf(by);
+  if (other.data?.kind !== 'create' || (other.data.type !== 'character' && other.data.type !== 'location')) return null;
+  const made = live(recordOf(records, other.createdId), other.data.type);
+  if (made) return cleanText(made.props.name, 200) || t(other.data.type === 'character' ? 'history.aCharacter' : 'history.aLocation');
+  return t('review.toAdd', { name: cleanText(other.data.props.get('name'), 200) || t(other.data.type === 'character' ? 'history.aCharacter' : 'history.aLocation') });
+}
+
 /** A field's name as a heading: the scope row's (History's words, which run in a sentence), with a capital; else as text. */
 export function fieldLabel(targetType: string, field: string): string {
-  const entry = scopeType(ASSISTANT_SCOPE, targetType);
+  // The script revision's row (7.11) holds every field of the assistant's, under the same names.
+  const entry = scopeType(SCRIPT_REVISION_SCOPE, targetType);
   const rule = entry ? scopeField(entry, field) : null;
   if (!rule) return cleanText(field, 40) || '?';
   const name = t(rule.label);

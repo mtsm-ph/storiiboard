@@ -108,7 +108,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
   suggestion: {
     given: [
       'kind target_id target_type target_label target_updated_at status source change_file_id author note data',
-      'suggested_at decided_by decided_at created_id after_suggestion',
+      'suggested_at decided_by decided_at created_id after_suggestion scope',
     ],
     leftOut: [],
   },
