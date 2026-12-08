@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ASSISTANT_PROPS } from './assistantView';
 import { CONTACT_PROPS, COPY_TYPES, copyContents, SCRIPT_TEXT_PROPS, type CopyChoice } from './departmentCopy';
+import { cameraBody } from './planCamera';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
 // What a department's copy holds (D.1): every record type and every prop in the table, held to the assistant's table
@@ -36,7 +37,23 @@ function harbor(extra: SbdRecord[] = []): Record<string, SbdRecord> {
     record('i2', 'media', 'cs2', { kind: 'pdf', issue_version: 1 }),
     record('cs1', 'callsheet', 'd1', {}),
     record('i1', 'media', 'cs1', { kind: 'pdf', issue_version: 1 }),
-    record('loc', 'location', 'p', { name: 'Pier 9', address: '9 Harbor Walk', parking: 'Lot B', contact_name: 'Lou', contact_phone: '555-0104', custom: { Gate: '4417' } }),
+    record('loc', 'location', 'p', {
+      name: 'Pier 9',
+      address: '9 Harbor Walk',
+      parking: 'Lot B',
+      contact_name: 'Lou',
+      contact_phone: '555-0104',
+      contact_email: 'lou@harbor.example',
+      custom: { Gate: '4417' },
+      hospital_name: 'Bay General',
+      hospital_phone: '555-0111',
+      hospital_address: '3 Bay Road',
+    }),
+    record('loc2', 'location', 'p', { name: 'Boat shed', address: '2 Slip Lane', contact_name: 'Ida', contact_phone: '555-0105' }),
+    // Day 1 shoots at Pier 9 (by the scene's location), day 2 at the boat shed (by the frame's own).
+    record('sc9', 'scene', 'p', { number: '9', location_id: 'loc' }),
+    record('f1', 'shot', 'sc9', { number: '9A', shoot_day_id: 'd1' }),
+    record('f2', 'shot', 'sc9', { number: '9B', shoot_day_id: 'd2', location_id: 'loc2' }),
     ...extra,
   ]);
 }
@@ -86,20 +103,22 @@ describe('the copy table (D.1)', () => {
   });
 
   it('lists every prop that holds contact details, and every prop that holds dialogue or action', () => {
-    expect([...CONTACT_PROPS].sort()).toEqual(
-      [
-        'project.company',
-        'shot.custom',
-        'location.contact_name',
-        'location.contact_phone',
-        'location.contact_email',
-        'location.custom',
-        'person.phone',
-        'person.email',
-        'person.notes',
-        'person.custom',
-      ].sort(),
-    );
+    expect(CONTACT_PROPS).toEqual({
+      'project.company': 'company',
+      'project.client': 'left_out',
+      'shot.custom': 'contact_switch',
+      'location.contact_name': 'contact_location',
+      'location.contact_phone': 'contact_location',
+      'location.contact_email': 'left_out',
+      'location.custom': 'contact_switch',
+      // Public, and printed in every call sheet's safety box: they always go.
+      'location.hospital_address': 'contact_public',
+      'location.hospital_phone': 'contact_public',
+      'person.phone': 'contact_print',
+      'person.email': 'contact_print',
+      'person.notes': 'contact_print',
+      'person.custom': 'contact_print',
+    });
     expect(SCRIPT_TEXT_PROPS).toEqual(['shot.action', 'shot.dialogue']);
     // The client's contact is never in a partial copy: no call sheet prints it.
     expect(COPY_TYPES.project.props.client).toBe('left_out');
@@ -143,17 +162,47 @@ describe('contacts by the call sheet’s print rule (decision 2)', () => {
     for (const id of ['mara', 'rosa', 'teo']) {
       for (const prop of ['phone', 'email', 'notes', 'custom']) expect(copy.get(id)?.props[prop], `${id}.${prop}`).toBeUndefined();
     }
-    expect(copy.get('loc')?.props).toEqual({ name: 'Pier 9', address: '9 Harbor Walk', parking: 'Lot B' });
+    expect(copy.get('loc')?.props).toEqual({ name: 'Pier 9', address: '9 Harbor Walk', parking: 'Lot B', hospital_name: 'Bay General', hospital_phone: '555-0111', hospital_address: '3 Bay Road' });
     expect(copy.get('p')?.props.company).toEqual({ name: 'Harbor Films' });
+    expect(contents.locationContacts.size).toBe(0);
     // An issued sheet prints its day's phones: none goes with the switch.
     expect(copy.has('i1')).toBe(false);
     expect(contents.issuedSheets).toBe(0);
   });
 
-  it('keeps a location’s contact and the company’s without the switch, as call sheets print them', () => {
-    const copy = byId(copyContents(harbor(), 'p', WARDROBE));
+  it('keeps a location’s contact name and phone only for the copy’s days’ locations, never its email, and the company only by its allow-list', () => {
+    const contents = copyContents(harbor(), 'p', WARDROBE);
+    const copy = byId(contents);
+    // Pier 9 is on a wardrobe day: its contact as the sheet prints it, never its email; its own fields stay (no switch).
     expect(copy.get('loc')?.props).toMatchObject({ contact_name: 'Lou', contact_phone: '555-0104', custom: { Gate: '4417' } });
-    expect(copy.get('p')?.props.company).toMatchObject({ phone: '555-0110' });
+    expect(copy.get('loc')?.props.contact_email).toBeUndefined();
+    // The boat shed is only on Teo's (camera) day: no contact.
+    expect(copy.get('loc2')?.props).toEqual({ name: 'Boat shed', address: '2 Slip Lane' });
+    expect([...contents.locationContacts]).toEqual(['loc']);
+    // The company: its name, never its address, phone, email or website, nor a key the list doesn't name.
+    const withLogo = harbor([
+      record('p', 'project', null, {
+        company: { name: 'Harbor Films', profile_id: 'c1', logo_id: 'logo', logo_source: 'x', brand_colors: ['#112233'], brand_fonts: [], phone: '555-0110', email: 'office@harbor.example', address: '1 Dock Road', website: 'harbor.example', later: 'y' },
+      }),
+    ]);
+    expect(byId(copyContents(withLogo, 'p', WARDROBE)).get('p')?.props.company).toEqual({
+      name: 'Harbor Films',
+      profile_id: 'c1',
+      logo_id: 'logo',
+      logo_source: 'x',
+      brand_colors: ['#112233'],
+      brand_fonts: [],
+    });
+  });
+
+  it('keeps a call sheet’s own notes only on the copy’s days', () => {
+    const notes = harbor([
+      record('cs1', 'callsheet', 'd1', { notes: 'Layers', safety_notes: 'Tide at 6', department_calls: { wardrobe: '05:30' } }),
+      record('cs2', 'callsheet', 'd2', { notes: 'Camera prep', safety_notes: 'Ropes', department_calls: { camera: '06:00' } }),
+    ]);
+    const copy = byId(copyContents(notes, 'p', WARDROBE));
+    expect(copy.get('cs1')?.props).toEqual({ notes: 'Layers', safety_notes: 'Tide at 6', department_calls: { wardrobe: '05:30' } });
+    expect(copy.get('cs2')?.props).toEqual({ department_calls: { camera: '06:00' } });
   });
 
   it('carries an issued call sheet only for a day with the copy’s department', () => {
@@ -180,6 +229,8 @@ describe('what a copy holds', () => {
     record('wb', 'board', 'p', { department: 'wardrobe' }),
     record('wbi', 'board_item', 'wb', { kind: 'sticky', text: 'Layers' }),
     record('free', 'board', 'p', { department: null, name: 'Mood' }),
+    record('cb', 'board', 'p', { department: 'camera' }),
+    record('cbi', 'board_item', 'cb', { kind: 'sticky', text: 'Lens list' }),
     record('freei', 'board_item', 'free', { kind: 'sticky' }),
     record('script', 'media', 'p', { kind: 'script' }),
     record('asset', 'media', 'loc', { kind: 'pdf' }),
@@ -193,9 +244,11 @@ describe('what a copy holds', () => {
     const contents = copyContents(harbor(extra), 'p', WARDROBE);
     const ids = contents.records.map((r) => r.id).sort();
     expect(ids).toEqual(
-      ['p', 'mara', 'rosa', 'teo', 'd1', 'd2', 'cs1', 'cs2', 'i1', 'loc', 'sc', 's1', 'st', 'coat', 'cable', 'wb', 'wbi', 'photo', 'pre'].sort(),
+      ['p', 'mara', 'rosa', 'teo', 'd1', 'd2', 'cs1', 'cs2', 'i1', 'loc', 'loc2', 'sc9', 'f1', 'f2', 'sc', 's1', 'st', 'coat', 'cam', 'cable', 'wb', 'wbi', 'photo', 'pre'].sort(),
     );
     expect([...contents.own].sort()).toEqual(['coat', 'wb', 'wbi']);
+    // Another department's gear goes as view only (round 2's ruling); its board doesn't.
+    expect([...contents.viewOnly]).toEqual(['cam']);
     // Parents before children.
     const at = (id: string) => contents.records.findIndex((r) => r.id === id);
     expect(at('p')).toBeLessThan(at('sc'));
@@ -213,7 +266,58 @@ describe('what a copy holds', () => {
 
   it('takes each department picked, and records with no department of their own as shared', () => {
     const contents = copyContents(harbor(extra), 'p', { ...WARDROBE, departments: ['wardrobe', 'camera'] });
-    expect([...contents.own].sort()).toEqual(['cam', 'coat', 'wb', 'wbi']);
+    expect([...contents.own].sort()).toEqual(['cam', 'cb', 'cbi', 'coat', 'wb', 'wbi']);
     expect(byId(contents).get('s1')?.props.department_status).toEqual({ wardrobe: { done: true }, camera: { working: true } });
+  });
+});
+
+describe('media in a copy (round 2: L3, L4)', () => {
+  const extra = [
+    record('sc', 'scene', 'p', { number: '1' }),
+    record('s1', 'shot', 'sc', { number: '1A', media_id: 'pic' }),
+    record('pic', 'media', 's1', { kind: 'image', file: 'a'.repeat(64), source_name: 'pier.jpg', source_path: 'C:/Users/robin/Pictures/pier.jpg' }),
+    record('vid', 'media', 's1', { kind: 'video', source_name: 'take3.mov', source_path: '/Users/robin/Movies/take3.mov', url: 'https://cloud.example/take3' }),
+    record('scout', 'media', 'loc', { kind: 'image', taken_at: '2026-12-01T16:00:00', taken_offset: '-05:00', gps_latitude: 41.88, gps_longitude: -87.62 }),
+    record('link', 'media', 'p', { kind: 'link', url: 'https://example.com' }),
+    record('later', 'media', 's1', { kind: 'model3d' }),
+    record('nokind', 'media', 's1', {}),
+    record('pdfOnShot', 'media', 's1', { kind: 'pdf' }),
+  ];
+
+  it('takes pictures and videos only, never a file’s path on the computer it came from nor a video’s cloud link', () => {
+    const copy = byId(copyContents(harbor(extra), 'p', WARDROBE));
+    for (const id of ['link', 'later', 'nokind', 'pdfOnShot']) expect(copy.has(id), id).toBe(false);
+    expect(copy.get('pic')?.props).toEqual({ kind: 'image', file: 'a'.repeat(64), source_name: 'pier.jpg' });
+    expect(copy.get('vid')?.props).toEqual({ kind: 'video', source_name: 'take3.mov' });
+  });
+
+  it('keeps a scout photo’s place and time, but not with the contacts switch', () => {
+    expect(byId(copyContents(harbor(extra), 'p', WARDROBE)).get('scout')?.props).toMatchObject({ taken_at: '2026-12-01T16:00:00', gps_latitude: 41.88, gps_longitude: -87.62 });
+    expect(byId(copyContents(harbor(extra), 'p', { ...WARDROBE, leaveOutContacts: true })).get('scout')?.props).toEqual({ kind: 'image', taken_offset: '-05:00' });
+  });
+});
+
+describe('another department’s gear (round 2, M3)', () => {
+  it('goes as view only, so a plan camera in a wardrobe copy reads the body it names, never another', () => {
+    const records = harbor([
+      record('bodyA', 'gear_item', 'p', { name: 'Alexa Mini', kind: 'camera_body', department: 'camera', sensor_width_mm: 28.25, sensor_height_mm: 18.17 }),
+      record('bodyB', 'gear_item', 'p', { name: 'Phone', kind: 'camera_body', sensor_width_mm: 36, sensor_height_mm: 24 }, null),
+      record('sc', 'scene', 'p', { number: '1' }),
+      record('su', 'setup', 'sc', { name: '' }),
+      record('pl', 'plan', 'su', { kind: 'setup' }),
+      record('camA', 'plan_item', 'pl', { kind: 'camera', x: 0, y: 0, width: 60, height: 40, rotation: 0, body_id: 'bodyA' }),
+    ]);
+    // B sorts first, so a copy without A would fall back to B (cameraBody's default body).
+    records.bodyB = { ...records.bodyB, sortKey: '0' } as SbdRecord;
+    const contents = copyContents(records, 'p', WARDROBE);
+    const copy = Object.fromEntries(contents.records.map((r) => [r.id, r]));
+    const camera = copy.camA;
+    if (!camera) throw new Error('the plan camera is in the copy');
+    const body = cameraBody(copy, camera);
+    expect(body?.record.id).toBe('bodyA');
+    expect(body?.isDefault).toBe(false);
+    expect(body?.fields.sensorWidthMm).toBe(28.25);
+    expect(contents.viewOnly.has('bodyA')).toBe(true);
+    expect(contents.own.has('bodyA')).toBe(false);
   });
 });

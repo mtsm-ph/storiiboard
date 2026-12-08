@@ -3,10 +3,12 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CopyChoice } from '../model/departmentCopy';
-import { apply, log } from '../ops/ops';
+import type { SbdRecord } from '../model/record';
+import { apply, loadRecords, log, restoreTo } from '../ops/ops';
 import { describeGroup } from '../../features/history/summary';
 import { COPY_MADE, readCopyMeta, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile, SqlDriver } from './driver';
+import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { createMemoryDriver } from './memoryDriver';
 import { nodeDriver } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
@@ -23,8 +25,10 @@ const at = () => new Date('2026-12-07T10:00:00.000Z');
 /** Bytes that aren't a picture by their first bytes, so the picture door lets them through as they are. */
 const PICTURE = new Uint8Array(256).map((_, i) => (i * 7 + 3) % 256);
 /** Issued call sheets' PDFs, as stand-ins: the one for a day without wardrobe prints Teo's phone. */
-const ISSUED_ON_DAY = new TextEncoder().encode('%PDF-1.7 Day 1 call sheet');
+const ISSUED_ON_DAY = new TextEncoder().encode('%PDF-1.7 Day 1 call sheet MARKER-ISSUED-ON-DAY 555-0101');
 const ISSUED_OFF_DAY = new TextEncoder().encode('%PDF-1.7 Day 2 call sheet MARKER-ISSUED-OFF-DAY 555-0102');
+/** A trashed frame's picture: bytes that aren't a picture by their first bytes, holding a marker. */
+const TRASHED_PICTURE = new TextEncoder().encode('not a picture MARKER-TRASHED-PICTURE');
 const SCRIPT = new TextEncoder().encode('EXT. PIER – NIGHT\n\nMARKER-SCRIPT Mara waits by the water.\n');
 
 /** Each kind of left-out thing, and the marker it holds. */
@@ -35,7 +39,20 @@ const MARKERS = {
   lookup: 'MARKER-LOOKUP',
   read: 'MARKER-READ',
   otherDepartment: 'MARKER-OTHER-DEPT',
-  otherDepartmentGear: 'MARKER-CAMERA-GEAR',
+  // Round 2: another department's gear goes as view only (M3), so its marker moved to another department's board.
+  otherDepartmentBoard: 'MARKER-OTHER-BOARD',
+  emailOffDay: 'MARKER-EMAIL-OFF-DAY',
+  notesOffDay: 'MARKER-NOTES-OFF-DAY',
+  customOffDay: 'MARKER-CUSTOM-OFF-DAY',
+  trashedPicture: 'MARKER-TRASHED-PICTURE',
+  locationOffDay: 'MARKER-LOC-OFF-DAY',
+  locationEmail: 'MARKER-LOC-EMAIL',
+  companyPhone: 'MARKER-COMPANY-PHONE',
+  sourcePath: 'MARKER-SOURCE-PATH',
+  videoUrl: 'MARKER-VIDEO-URL',
+  boardSourcePath: 'MARKER-BOARD-SOURCE-PATH',
+  sheetNotesOffDay: 'MARKER-SHEET-NOTES-OFF-DAY',
+  safetyNotesOffDay: 'MARKER-SAFETY-OFF-DAY',
   phoneOffDay: 'MARKER-PHONE-OFF-DAY',
   phoneOffSheet: 'MARKER-PHONE-OFF-SHEET',
   script: 'MARKER-SCRIPT',
@@ -46,6 +63,16 @@ const MARKERS = {
   suggestion: 'MARKER-SUGGESTION',
   client: 'MARKER-CLIENT',
   issuedOffDay: 'MARKER-ISSUED-OFF-DAY',
+} as const;
+
+/** What goes in a copy unless "Leave out contact details" is on: the second raw-bytes run finds none of it. */
+const SWITCH_MARKERS = {
+  locationOnDay: 'MARKER-LOC-ON-DAY',
+  phoneOnDay: 'MARKER-PHONE-ON-DAY',
+  issuedOnDay: 'MARKER-ISSUED-ON-DAY',
+  takenAt: 'MARKER-TAKEN-AT',
+  gpsLatitude: '41.987654321',
+  gpsLongitude: '-87.123456789',
 } as const;
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -68,7 +95,9 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
   const script = await sha256(SCRIPT);
   const onDay = await sha256(ISSUED_ON_DAY);
   const offDay = await sha256(ISSUED_OFF_DAY);
+  const trashedPicture = await sha256(TRASHED_PICTURE);
   await file.tx([
+    storeFile('f5', trashedPicture, 'image/png', TRASHED_PICTURE),
     storeFile('f1', picture, 'image/png', PICTURE),
     storeFile('f2', script, 'text/plain', SCRIPT),
     storeFile('f3', onDay, 'application/pdf', ISSUED_ON_DAY),
@@ -79,8 +108,8 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
   await apply(
     file,
     [
-      { kind: 'update', id: root, set: { title: 'Harbor Lights', theme: { accent: '#2B6CB0', mode: 'image' }, client: { name: MARKERS.client, phone: '555-0109' } } },
-      create('sc1', 'scene', root, { number: '1', heading: 'EXT. PIER – NIGHT', int_ext: 'EXT', day_night: 'NIGHT' }),
+      { kind: 'update', id: root, set: { title: 'Harbor Lights', theme: { accent: '#2B6CB0', mode: 'image' }, client: { name: MARKERS.client, phone: '555-0109' }, company: { name: 'Harbor Films', phone: MARKERS.companyPhone } } },
+      create('sc1', 'scene', root, { number: '1', heading: 'EXT. PIER – NIGHT', int_ext: 'EXT', day_night: 'NIGHT', location_id: 'loc' }),
       create('s1', 'shot', 'sc1', {
         number: '1A',
         size: 'WS',
@@ -88,23 +117,47 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
         action: MARKERS.historyBefore,
         dialogue: MARKERS.dialogue,
         media_id: 'p1',
+        shoot_day_id: 'd1',
         department_status: { wardrobe: { working: true }, camera: { working: true, note: MARKERS.otherDepartment } },
       }),
-      create('p1', 'media', 's1', { kind: 'image', file: picture, mime: 'image/png', width: 16, height: 16 }),
-      create('s2', 'shot', 'sc1', { number: '1B', action: MARKERS.trash }, 'b'),
-      create('mara', 'person', root, { name: 'Mara Vale', departments: ['wardrobe'], phone: '555-0101', email: 'mara@harbor.example' }),
-      create('teo', 'person', root, { name: 'Teo Park', departments: ['camera'], phone: `${MARKERS.phoneOffDay} 555-0102` }, 'b'),
+      create('p1', 'media', 's1', { kind: 'image', file: picture, mime: 'image/png', width: 16, height: 16, source_name: 'pier.png', source_path: `C:/Users/robin/${MARKERS.sourcePath}/pier.png` }),
+      create('v1', 'media', 's1', { kind: 'video', source_name: 'take3.mov', url: `https://cloud.example/${MARKERS.videoUrl}` }, 'b'),
+      create('s2', 'shot', 'sc1', { number: '1B', action: MARKERS.trash, media_id: 'p2' }, 'b'),
+      create('p2', 'media', 's2', { kind: 'image', file: trashedPicture, mime: 'image/png', width: 16, height: 16 }),
+      // Only on Teo's (camera) day, at the boat shed.
+      create('f9', 'shot', 'sc1', { number: '1C', shoot_day_id: 'd2', location_id: 'loc2' }, 'c'),
+      create('mara', 'person', root, { name: 'Mara Vale', departments: ['wardrobe'], phone: `${SWITCH_MARKERS.phoneOnDay} 555-0101`, email: 'mara@harbor.example' }),
+      create(
+        'teo',
+        'person',
+        root,
+        { name: 'Teo Park', departments: ['camera'], phone: `${MARKERS.phoneOffDay} 555-0102`, email: `${MARKERS.emailOffDay}@harbor.example`, notes: MARKERS.notesOffDay, custom: { Agent: MARKERS.customOffDay } },
+        'b',
+      ),
       create('rosa', 'person', root, { name: 'Rosa Diaz', departments: ['cast'], contact_on_sheet: false, phone: `${MARKERS.phoneOffSheet} 555-0103` }, 'c'),
       create('d1', 'shoot_day', root, { date: '2026-12-14', call_time: '06:00', people_ids: ['mara', 'rosa'] }),
       create('d2', 'shoot_day', root, { date: '2026-12-15', call_time: '07:00', people_ids: ['teo'] }, 'b'),
       create('cs1', 'callsheet', 'd1', { notes: 'Bring layers.' }),
       create('i1', 'media', 'cs1', { kind: 'pdf', file: onDay, mime: 'application/pdf', issue_version: 1, source_name: 'Day 1.pdf' }),
-      create('cs2', 'callsheet', 'd2', {}),
+      create('cs2', 'callsheet', 'd2', { notes: MARKERS.sheetNotesOffDay, safety_notes: MARKERS.safetyNotesOffDay }),
       create('i2', 'media', 'cs2', { kind: 'pdf', file: offDay, mime: 'application/pdf', issue_version: 1, source_name: 'Day 2.pdf' }),
-      create('loc', 'location', root, { name: 'Pier 9', address: '9 Harbor Walk', parking: 'Lot B', contact_name: 'Lou', contact_phone: '555-0104' }),
+      create('loc', 'location', root, {
+        name: 'Pier 9',
+        address: '9 Harbor Walk',
+        parking: 'Lot B',
+        contact_name: 'Lou',
+        contact_phone: `${SWITCH_MARKERS.locationOnDay} 555-0104`,
+        contact_email: `${MARKERS.locationEmail}@harbor.example`,
+      }),
+      create('scout', 'media', 'loc', { kind: 'image', taken_at: SWITCH_MARKERS.takenAt, gps_latitude: Number(SWITCH_MARKERS.gpsLatitude), gps_longitude: Number(SWITCH_MARKERS.gpsLongitude) }),
+      create('loc2', 'location', root, { name: 'Boat shed', address: '2 Slip Lane', contact_name: 'Ida', contact_phone: `${MARKERS.locationOffDay} 555-0106` }, 'b'),
       create('coat', 'gear_item', root, { name: 'Rain coat', department: 'wardrobe', quantity: 2 }),
-      create('cam', 'gear_item', root, { name: MARKERS.otherDepartmentGear, department: 'camera', quantity: 1 }, 'b'),
+      create('cam', 'gear_item', root, { name: 'Alexa Mini', department: 'camera', quantity: 1 }, 'b'),
+      create('cboard', 'board', root, { kind: 'board', department: 'camera', name: null }, 'c'),
+      create('cnote', 'board_item', 'cboard', { kind: 'sticky', text: MARKERS.otherDepartmentBoard }),
       create('wboard', 'board', root, { kind: 'board', department: 'wardrobe', name: null }),
+      // A picture on wardrobe's own board: it goes, but never its original's path on the computer it came from.
+      create('wpic', 'board_item', 'wboard', { kind: 'picture', x: 0, y: 0, width: 200, height: 150, source_name: 'coat-ref.jpg', source_path: `C:/Users/robin/${MARKERS.boardSourcePath}/coat-ref.jpg` }),
       create('fboard', 'board', root, { kind: 'board', department: null, name: MARKERS.freeBoard }, 'b'),
       create('script', 'media', root, { kind: 'script', file: script, mime: 'text/plain', source_name: 'Harbor Lights.fountain', format: 'fountain' }, 'z'),
       create('sug', 'suggestion', root, { kind: 'update', status: 'pending', note: MARKERS.suggestion }, 'y'),
@@ -133,8 +186,8 @@ async function fillProject(file: ProjectFile, root: string): Promise<void> {
 const WARDROBE: CopyChoice = { departments: ['wardrobe'], leaveOutContacts: false, leaveOutText: true };
 
 /** Where each marker is found in some bytes, as UTF-8 or UTF-16LE. */
-function found(bytes: Buffer): string[] {
-  return Object.values(MARKERS).filter((marker) => bytes.includes(Buffer.from(marker, 'utf8')) || bytes.includes(Buffer.from(marker, 'utf16le')));
+function found(bytes: Buffer, markers: Readonly<Record<string, string>> = MARKERS): string[] {
+  return Object.values(markers).filter((marker) => bytes.includes(Buffer.from(marker, 'utf8')) || bytes.includes(Buffer.from(marker, 'utf16le')));
 }
 
 let folder: TestFolder;
@@ -158,12 +211,17 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     await project.close();
 
     // The project itself holds every marker, so the search below can see them.
-    expect(found(readFileSync(folder.path('Harbor Lights.sbd')))).toEqual(Object.values(MARKERS));
+    const projectBytes = readFileSync(folder.path('Harbor Lights.sbd'));
+    expect(found(projectBytes)).toEqual(Object.values(MARKERS));
+    expect(found(projectBytes, SWITCH_MARKERS)).toEqual(Object.values(SWITCH_MARKERS));
 
     const copy = readFileSync(copyPath);
     expect(found(copy)).toEqual([]);
-    // And the copy holds what it should, so it isn't empty by mistake.
-    for (const kept of ['Rain coat', 'EXT. PIER', '555-0101', '9 Harbor Walk', 'Lot B', 'Pier 9']) expect(copy.includes(Buffer.from(kept, 'utf8')), kept).toBe(true);
+    // And the copy holds what it should, so it isn't empty by mistake: with the switch off, what it lets through is there.
+    for (const kept of ['Rain coat', 'Alexa Mini', 'EXT. PIER', '555-0101', '9 Harbor Walk', 'Lot B', 'Pier 9', 'Boat shed', 'pier.png', 'coat-ref.jpg']) {
+      expect(copy.includes(Buffer.from(kept, 'utf8')), kept).toBe(true);
+    }
+    expect(found(copy, SWITCH_MARKERS)).toEqual(Object.values(SWITCH_MARKERS));
 
     const vacuumed = folder.path('vacuumed.sbd');
     const db = new DatabaseSync(copyPath);
@@ -172,10 +230,39 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     expect(found(readFileSync(vacuumed))).toEqual([]);
   });
 
+  it('with "Leave out contact details" on, holds no contact either: a location’s, an on-day crew phone, the on-day issued sheet, a scout photo’s place and time', async () => {
+    const copyPath = folder.path('No contacts.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: { ...WARDROBE, leaveOutContacts: true }, madeBy: null, author: 'Kevin', now: at });
+    await project.close();
+    const copy = readFileSync(copyPath);
+    expect(found(copy, SWITCH_MARKERS)).toEqual([]);
+    expect(found(copy)).toEqual([]);
+    for (const kept of ['9 Harbor Walk', 'Lot B', 'Pier 9']) expect(copy.includes(Buffer.from(kept, 'utf8')), kept).toBe(true);
+    const vacuumed = folder.path('no contacts vacuumed.sbd');
+    const db = new DatabaseSync(copyPath);
+    db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    db.close();
+    const again = readFileSync(vacuumed);
+    expect([...found(again), ...found(again, SWITCH_MARKERS)]).toEqual([]);
+  });
+
   it('keeps the dialogue and action when the switch is off, and still leaves out every other marker', async () => {
     const copyPath = folder.path('With text.sbd');
     await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: { ...WARDROBE, leaveOutText: false }, madeBy: null, author: 'Kevin', now: at });
     expect(found(readFileSync(copyPath))).toEqual([MARKERS.dialogue, MARKERS.action]);
+  });
+
+  it('leaves out a stored picture whose bytes aren’t the ones its name says, and the notice says where (round 2, L5)', async () => {
+    const wrong = 'b'.repeat(64);
+    await project.file.tx([storeFile('bad', wrong, 'image/png', new TextEncoder().encode('not the bytes its name says'))]);
+    await apply(project.file, [{ kind: 'create', record: { id: 'p3', type: 'media', parentId: 's1', sortKey: 'c', props: { kind: 'image', file: wrong, mime: 'image/png' } } }], {
+      author: 'Kevin',
+      now: at,
+    });
+    const { report } = await writeDepartmentCopy(nodeDriver, folder.path('Damaged.sbd'), project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    expect(report.leftOut).toEqual([{ sha256: wrong, picture: true }]);
+    const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    expect(leftOutNote(records, project.projectId, report)).toBe('1 of 2 pictures was damaged and left out. It shows as missing in: SC 01 · Frame 1A.');
   });
 
   it('writes a new file only: a path that is taken is refused, and nothing is written over it', async () => {
@@ -201,20 +288,20 @@ describe('a department’s copy opened as a project', () => {
       expect(copy.projectId).toBe(project.projectId);
       const rows = await copy.file.query('SELECT id, type, props, trashed_at FROM records ORDER BY id');
       const ids = rows.map((r) => String(r.id));
-      expect(ids).toEqual(['coat', 'cs1', 'cs2', 'd1', 'd2', 'i1', 'loc', 'mara', 'p1', project.projectId, 'rosa', 's1', 'sc1', 'teo', 'wboard'].sort());
+      expect(ids).toEqual(['cam', 'coat', 'cs1', 'cs2', 'd1', 'd2', 'f9', 'i1', 'loc', 'loc2', 'mara', 'p1', project.projectId, 'rosa', 's1', 'sc1', 'scout', 'teo', 'v1', 'wboard', 'wpic'].sort());
       expect(rows.every((r) => r.trashed_at === null)).toBe(true);
       const props = (id: string) => JSON.parse(String(rows.find((r) => r.id === id)?.props)) as Record<string, unknown>;
       // Its theme travels; the client's contact doesn't.
       expect(props(project.projectId).theme).toEqual({ accent: '#2B6CB0', mode: 'image' });
       expect(props(project.projectId).client).toBeUndefined();
       // The frame: its shot data, its own department's entry only, no dialogue or action.
-      expect(props('s1')).toEqual({ number: '1A', size: 'WS', lens_mm: 35, media_id: 'p1', department_status: { wardrobe: { working: true } } });
+      expect(props('s1')).toEqual({ number: '1A', size: 'WS', lens_mm: 35, media_id: 'p1', shoot_day_id: 'd1', department_status: { wardrobe: { working: true } } });
       // Contacts by the print rule: Mara (on the day, crew) keeps hers; Teo (not on a wardrobe day) and Rosa (cast, off on
       // sheets) don't. The location's contact, address and parking stay.
-      expect(props('mara').phone).toBe('555-0101');
+      expect(props('mara').phone).toBe(`${SWITCH_MARKERS.phoneOnDay} 555-0101`);
       expect(props('teo').phone).toBeUndefined();
       expect(props('rosa').phone).toBeUndefined();
-      expect(props('loc')).toMatchObject({ address: '9 Harbor Walk', parking: 'Lot B', contact_phone: '555-0104' });
+      expect(props('loc')).toMatchObject({ address: '9 Harbor Walk', parking: 'Lot B', contact_phone: `${SWITCH_MARKERS.locationOnDay} 555-0104` });
       // Only the picture its frame shows and the issued sheet of a wardrobe day: never the script's text, nor another day's sheet.
       const files = await copy.file.query('SELECT mime FROM media_files');
       expect(files.map((f) => f.mime).sort()).toEqual(['application/pdf', 'image/png']);
@@ -259,6 +346,29 @@ describe('a department’s copy opened as a project', () => {
       // The edit's undo leaves the copy as made; nothing is left on the stack below it.
       const [row] = await copy.file.query('SELECT stack_below FROM op_groups WHERE kind = ?', ['edit']);
       expect(row?.stack_below).toBeNull();
+    } finally {
+      await copy.close();
+    }
+  });
+
+  it('goes back to the copy as made, never further, by Restore to the start or to “Copy made”', async () => {
+    const copy = await openedCopy(nodeDriver, folder.path('Restored copy.sbd'));
+    try {
+      const made = await loadRecords(copy.file);
+      const [group] = await copy.file.query('SELECT id FROM op_groups WHERE kind = ?', [COPY_MADE]);
+      const copyMadeId = String(group?.id);
+      for (const point of [null, copyMadeId]) {
+        await apply(copy.file, [{ kind: 'update', id: 's1', set: { size: 'MS' } }], { author: 'Mara', now: at });
+        await apply(copy.file, [{ kind: 'create', record: { id: `new-${String(point)}`, type: 'note', parentId: 'sc1', sortKey: 'z', props: { text: 'Wet down' } } }], {
+          author: 'Mara',
+          now: at,
+        });
+        await restoreTo(copy.file, point, { author: 'Mara', now: at });
+        const now = await loadRecords(copy.file);
+        // Every record as made, none taken away; the restore's own stamps aside.
+        const shape = (records: readonly SbdRecord[]) => records.map((r) => [r.id, r.type, r.parentId, r.sortKey, JSON.stringify(r.props), r.trashedAt]).sort();
+        expect(shape(now), String(point)).toEqual(shape(made));
+      }
     } finally {
       await copy.close();
     }

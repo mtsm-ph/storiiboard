@@ -4,6 +4,7 @@ import type { CopyChoice } from '../../core/model/departmentCopy';
 import type { SqlDriver } from '../../core/storage/driver';
 import { writeDepartmentCopy } from '../../core/storage/departmentCopy';
 import { ProjectJsonChangedError } from '../../core/storage/projectJson';
+import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { safeName } from './names';
 import type { ExportFormat } from './registry';
 
@@ -43,12 +44,13 @@ export const departmentCopyFormat: ExportFormat = {
   output: 'project',
   wholeProject: true,
   name: (title) => `${safeName(title)}.sbd`,
-  run: async ({ file, signal, progress, departmentCopy }) => {
+  run: async ({ file, signal, progress, departmentCopy, records, projectId }) => {
     if (!departmentCopy) throw new Error(t('departmentCopy.noChoice'));
     signal.throwIfAborted();
     progress(0, 1, t('departmentCopy.writing'));
+    let written: Awaited<ReturnType<typeof writeDepartmentCopy>>;
     try {
-      await writeDepartmentCopy(departmentCopy.driver, departmentCopy.path, file, {
+      written = await writeDepartmentCopy(departmentCopy.driver, departmentCopy.path, file, {
         choice: departmentCopy.choice,
         madeBy: departmentCopy.madeBy,
         author: departmentCopy.author,
@@ -58,6 +60,9 @@ export const departmentCopyFormat: ExportFormat = {
       if (error instanceof ProjectJsonChangedError) throw new Error(t('export.json.changing'));
       throw error;
     }
-    return { what: t('departmentCopy.what', { departments: departmentsLabel(departmentCopy.choice) }) };
+    // A stored file whose bytes aren't the ones its name says was left out at the import's door (6.27b round 3): said
+    // as Import project data says it, by the places in the project that show it.
+    const warning = leftOutNote(records, projectId, written.report);
+    return { what: t('departmentCopy.what', { departments: departmentsLabel(departmentCopy.choice) }), ...(warning === '' ? {} : { warning }) };
   },
 };

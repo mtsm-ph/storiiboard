@@ -57,8 +57,9 @@ test('Department copy… for Wardrobe lists what goes in, saves a new project, a
   await expect(list.locator('[data-copy-own]')).toHaveText('Own: Wardrobe');
   await expect(list.locator('[data-copy-view-only]')).toHaveText('View only (changes come back refused): 1 scene and 2 frames');
   await expect(list.locator('[data-copy-contacts]')).toHaveText('No phone numbers or emails');
+  await expect(list.locator('[data-copy-other-departments]')).toHaveText('Other departments’ boards, notes and ticks: left out');
   await expect(list.locator('[data-copy-left-out]')).toHaveText('Left out always: History, the Trash, searched addresses, read marks');
-  await expect(copy.getByRole('switch', { name: 'Leave out all contact details' })).toHaveAttribute('aria-checked', 'false');
+  await expect(copy.getByRole('switch', { name: 'Leave out contact details' })).toHaveAttribute('aria-checked', 'false');
   const text = copy.getByRole('switch', { name: 'Leave out dialogue and action' });
   await text.click();
   await expect(text).toHaveAttribute('aria-checked', 'true');
@@ -111,8 +112,9 @@ test('the Department copy window in Spanish', async ({ page }) => {
   await expect(copy.getByText('Elige al menos un departamento.')).toBeVisible();
   await copy.getByRole('switch', { name: 'Vestuario' }).click();
   await expect(copy.locator('[data-copy-own]')).toHaveText('Propio: Vestuario');
+  await expect(copy.locator('[data-copy-other-departments]')).toHaveText('Tableros, notas y marcas de otros departamentos: fuera');
   await expect(copy.locator('[data-copy-left-out]')).toHaveText('Siempre fuera: el Historial, la Papelera, las direcciones buscadas, las marcas de leído');
-  await expect(copy.getByRole('switch', { name: 'Dejar fuera todos los datos de contacto' })).toBeVisible();
+  await expect(copy.getByRole('switch', { name: 'Dejar fuera los datos de contacto' })).toBeVisible();
   await expect(copy.getByRole('switch', { name: 'Dejar fuera diálogos y acción' })).toBeVisible();
   await expect(copy.getByRole('button', { name: 'Guardar copia…' })).toBeEnabled();
 });

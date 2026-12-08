@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { appDriver } from '../../app/fileAccess';
-import { showInfo } from '../../app/notice';
+import { showInfo, showNotice } from '../../app/notice';
 import { pickNewProjectPath } from '../../app/projects/dialogs';
 import { useProject } from '../../app/projectStore';
 import { editAuthor, profileStore } from '../../app/settings/profileStore';
@@ -101,7 +101,7 @@ export function DepartmentCopyDialog() {
       const self = projectSelfStore.getState()[project.projectId] ?? null;
       const person = self ? records[self] : undefined;
       const madeBy = person?.type === 'person' && person.trashedAt === null && person.parentId === project.projectId ? person.id : null;
-      const { what } = await format.run({
+      const { what, warning } = await format.run({
         records,
         projectId: project.projectId,
         title,
@@ -115,7 +115,10 @@ export function DepartmentCopyDialog() {
         departmentCopy: { choice, driver: appDriver, path, madeBy, author: editAuthor(profileStore.getState()) },
       });
       closeExportDialog();
-      showInfo(t('export.done', { what, label: fileName(path) }));
+      const said = t('export.done', { what, label: fileName(path) });
+      // A stored file left out as damaged: a warning, so it reads as one and stays until it's dismissed.
+      if (warning) showNotice(t('export.doneWarning', { said, warning }));
+      else showInfo(said);
     } catch (error) {
       if (!controller.signal.aborted) setFailed(t('export.failed', { reason: localizeError(error instanceof Error ? error.message : String(error)) }));
     } finally {
@@ -173,9 +176,17 @@ export function DepartmentCopyDialog() {
                 : t('departmentCopy.own', { departments: departmentsLabel(choice) })}
             </li>
             <li data-copy-view-only="">{t('departmentCopy.viewOnly', { items: shared.length > 0 ? list(shared) : t('departmentCopy.nothingElse') })}</li>
-            <li data-copy-contacts="">
-              {contents && contents.contacts.size > 0 ? tn('departmentCopy.contacts', contents.contacts.size) : t('departmentCopy.noContacts')}
-            </li>
+            {/* What actually goes, counted from the copy as written: people's and locations' (the company's never goes). */}
+            {!contents || contents.contacts.size + contents.locationContacts.size === 0 ? (
+              <li data-copy-contacts="">{t('departmentCopy.noContacts')}</li>
+            ) : (
+              <>
+                {contents.contacts.size > 0 && <li data-copy-contacts="">{tn('departmentCopy.contacts', contents.contacts.size)}</li>}
+                {contents.locationContacts.size > 0 && <li data-copy-location-contacts="">{tn('departmentCopy.locationContacts', contents.locationContacts.size)}</li>}
+              </>
+            )}
+            <li data-copy-other-departments="">{t('departmentCopy.otherDepartments')}</li>
+            {contents && contents.issuedSheets > 0 && <li data-copy-issued="">{t('departmentCopy.issuedAsIssued')}</li>}
             {leaveOutText && <li>{t('departmentCopy.noText')}</li>}
           </ul>
         )}

@@ -3,7 +3,8 @@ import { isObject } from './departmentStatus';
 import { isKeptScript } from './keptScript';
 import { contactOnSheet } from './person';
 import type { JsonValue, Props, RecordType, SbdRecord } from './record';
-import { dayPeople } from './schedule';
+import { sheetFrames } from './callsheet';
+import { dayPeople, locationsOfFrames } from './schedule';
 import { projectShootDays } from './shootDay';
 
 // A department's copy as a file (D.1, private/DEPARTMENTS_DECISIONS.md, decisions 1, 2 and 12): a new .sbd built from
@@ -16,7 +17,7 @@ import { projectShootDays } from './shootDay';
 //   scenes, the storyboard's frames, notes and sketches, characters, the schedule, the days' call sheets, locations, the
 //   plans, people and the settings presets, decision 16), `department` (a record that belongs to one department, by the
 //   prop that says which: in a copy only for that department), or `never` (left out of every partial copy).
-// - Every prop of every type is listed too (copyTable.test.ts holds the list to the assistant's table, which is held to
+// - Every prop of every type is listed too (departmentCopy.test.ts holds the list to the assistant's table, which is held to
 //   the code, so a new prop fails until it's decided here). A prop the table doesn't name (a later version's, an
 //   import's) is left out: failing closed.
 // - Always left out, whatever is picked: History, the Trash (a trashed record and everything under it), the lookups
@@ -31,12 +32,26 @@ export type CopyClass = 'shared' | 'department' | 'never';
 export type CopyProp =
   /** Goes as stored. */
   | 'keep'
-  /** A person's contact: only by the call sheet's print rule (personContacts), never with "Leave out all contact details". */
+  /** A person's contact: only by the call sheet's print rule (personContacts), never with "Leave out contact details". */
   | 'contact_print'
-  /** A contact the call sheet prints for everyone (a location's contact): out only with "Leave out all contact details". */
+  /**
+   * A location's contact as call sheets print it (name and phone): only for a location of a frame on one of the copy's
+   * days (locationsOfFrames, as callSheet reads them), never with "Leave out contact details".
+   */
+  | 'contact_location'
+  /** Text that may hold a contact (a frame's or a location's own fields): out with "Leave out contact details". */
   | 'contact_switch'
-  /** An object holding a business's contact by key (the company): those keys out with "Leave out all contact details". */
-  | 'contact_keys'
+  /**
+   * Public safety details every call sheet prints for everyone (the nearest hospital's phone and address): contact-shaped,
+   * so listed with the contacts, but they always go, whatever the switch says.
+   */
+  | 'contact_public'
+  /** The project's company: only the keys on COMPANY_KEYS, never its address, phone, email or website. */
+  | 'company'
+  /** A scout photo's place and time: out with "Leave out contact details". */
+  | 'place_switch'
+  /** A call sheet's own notes: only on the copy's days. */
+  | 'day_notes'
   /** Dialogue or action: out with "Leave out dialogue and action" (decision 12). */
   | 'script_text'
   /** An object by department id: only the copy's departments' entries. */
@@ -52,6 +67,12 @@ export interface CopyTypeRule {
    */
   readonly departmentBy?: 'prop' | 'parent';
   readonly noDepartment?: 'shared' | 'never';
+  /**
+   * For a `department` record of a department not picked: left out (the default), or in as view only, its changes
+   * refused when they come back (gear: plans read bodies and lenses, and frames and day lists name gear, so a body or
+   * lens never falls back to another one in a copy).
+   */
+  readonly otherDepartments?: 'view_only' | 'left_out';
   readonly props: Readonly<Record<string, CopyProp>>;
 }
 
@@ -59,13 +80,16 @@ const k = 'keep' as const;
 /** Every prop of a type, kept. */
 const kept = (props: readonly string[]): Readonly<Record<string, CopyProp>> => Object.fromEntries(props.map((p) => [p, k]));
 
-/** The keys of a business's contact (the project's company) that "Leave out all contact details" takes off. */
-export const CONTACT_KEYS = ['address', 'phone', 'email', 'website'] as const;
+/**
+ * The company's keys that go in a copy (company.ts, `companyProp`): its name, which call sheets print, and its logo and
+ * brand. Its address, phone, email and website never go, and a key not listed (a later version's) never goes either.
+ */
+export const COMPANY_KEYS = ['name', 'profile_id', 'logo_id', 'logo_source', 'brand_colors', 'brand_fonts'] as const;
 
 /**
  * Every record type and every prop (docs/SBD_FORMAT.md describes each). D.1's choices where the decisions are silent:
- * free boards and decks are left out (only a department's own board goes, with that department); a gear item with no
- * department is shared; Assets' PDFs and links, the kept script (7.7), availability and suggestions are left out; the
+ * free boards and decks are left out (only a department's own board goes, with that department); every gear item goes,
+ * another department's as view only (round 2's ruling); Assets' PDFs and links, the kept script (7.7), availability and suggestions are left out; the
  * client's contact is left out (no call sheet prints it).
  */
 export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
@@ -75,7 +99,7 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       ...kept(['title', 'name', 'notes', 'state', 'stage', 'logline', 'format', 'runtime', 'deliverables', 'aspect_ratio']),
       ...kept(['shot_letters_allow_io', 'setup_minutes', 'hmu_minutes', 'currency', 'look', 'theme', 'watermark']),
       assistant_contact_details: k,
-      company: 'contact_keys',
+      company: 'company',
       client: 'left_out',
     },
   },
@@ -105,49 +129,22 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   note: { class: 'shared', props: kept(['text']) },
   character: { class: 'shared', props: kept(['name', 'cast_id']) },
   stroke: { class: 'shared', props: kept(['tool', 'points', 'width', 'pressures']) },
-  // Pictures, videos, scout photos and issued call sheets follow what they sit in; a kept script and Assets' PDFs and
-  // links never go (mediaGoes).
+  // By allow-list (mediaGoes): pictures and videos follow what they sit in, and an issued call sheet's PDF goes on the
+  // copy's days; nothing else (a kept script, Assets' PDFs and links, a kind a later version adds). A file's path on the
+  // computer it came from names that computer's user folders, and a video's cloud link opens it for anyone: both left out.
   media: {
     class: 'shared',
-    props: kept([
-      'kind',
-      'file',
-      'mime',
-      'width',
-      'height',
-      'color_space',
-      'source_name',
-      'source_path',
-      'source_size',
-      'byte_size',
-      'url',
-      'title',
-      'role',
-      'duration_frames',
-      'fps',
-      'start_timecode',
-      'sar',
-      'rotation',
-      'codec',
-      'has_audio',
-      'hdr',
-      'bit_depth',
-      'poster',
-      'lut',
-      'from_video',
-      'taken_at',
-      'taken_offset',
-      'gps_latitude',
-      'gps_longitude',
-      'issue_version',
-      'issued_at',
-      'issued_by',
-      'issued_zone',
-      'fingerprint',
-      'fingerprint_version',
-      'format',
-      'imported_at',
-    ]),
+    props: {
+      ...kept(['kind', 'file', 'mime', 'width', 'height', 'color_space', 'source_name', 'source_size', 'byte_size', 'title']),
+      ...kept(['role', 'duration_frames', 'fps', 'start_timecode', 'sar', 'rotation', 'codec', 'has_audio', 'hdr', 'bit_depth']),
+      ...kept(['poster', 'lut', 'from_video', 'taken_offset', 'issue_version', 'issued_at', 'issued_by', 'issued_zone']),
+      ...kept(['fingerprint', 'fingerprint_version', 'format', 'imported_at']),
+      source_path: 'left_out',
+      url: 'left_out',
+      taken_at: 'place_switch',
+      gps_latitude: 'place_switch',
+      gps_longitude: 'place_switch',
+    },
   },
   location: {
     class: 'shared',
@@ -155,11 +152,15 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       // Addresses and parking stay: every call sheet prints them for everyone.
       ...kept(['name', 'status', 'power', 'notes', 'time_zone', 'country_code', 'address', 'parking', 'latitude']),
       ...kept(['longitude', 'map_name', 'map_moved', 'light_photo_id']),
-      ...kept(['hospital_name', 'hospital_emergency', 'hospital_source', 'hospital_address', 'hospital_phone']),
-      ...kept(['hospital_latitude', 'hospital_longitude']),
-      contact_name: 'contact_switch',
-      contact_phone: 'contact_switch',
-      contact_email: 'contact_switch',
+      ...kept(['hospital_name', 'hospital_emergency', 'hospital_source', 'hospital_latitude', 'hospital_longitude']),
+      // Public and for safety: every call sheet's safety box prints them for everyone.
+      hospital_address: 'contact_public',
+      hospital_phone: 'contact_public',
+      // Printed on the sheets of the days the location is used, so only for those of the copy's days.
+      contact_name: 'contact_location',
+      contact_phone: 'contact_location',
+      // No call sheet prints it.
+      contact_email: 'left_out',
       custom: 'contact_switch',
     },
   },
@@ -179,6 +180,7 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
     class: 'department',
     departmentBy: 'prop',
     noDepartment: 'shared',
+    otherDepartments: 'view_only',
     props: kept([
       'name',
       'department',
@@ -200,7 +202,7 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
     ]),
   },
   shoot_day: { class: 'shared', props: kept(['date', 'call_time', 'wrap_time', 'notes', 'crew', 'people_ids', 'gear_ids']) },
-  callsheet: { class: 'shared', props: kept(['notes', 'safety_notes', 'department_calls', 'person_times']) },
+  callsheet: { class: 'shared', props: { ...kept(['department_calls', 'person_times']), notes: 'day_notes', safety_notes: 'day_notes' } },
   plan: { class: 'shared', props: kept(['kind', 'name', 'location_id', 'ceiling_height_m']) },
   plan_item: {
     class: 'shared',
@@ -259,44 +261,48 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
     class: 'department',
     departmentBy: 'parent',
     noDepartment: 'never',
-    props: kept([
-      'kind',
-      'x',
-      'y',
-      'width',
-      'height',
-      'rotation',
-      'text',
-      'title',
-      'label',
-      'color',
-      'fill',
-      'stroke',
-      'font_family',
-      'font_size',
-      'font_weight',
-      'font_italic',
-      'align',
-      'media_id',
-      'file',
-      'source_name',
-      'source_path',
-      'url',
-      'shot_id',
-      'scene_id',
-      'field',
-      'from',
-      'to',
-      'route',
-      'start_head',
-      'end_head',
-      'orientation',
-      'crop',
-      'border',
-      'border_color',
-      'border_width',
-      'poster',
-    ]),
+    // A picture's original path on the computer it came from names that computer's user folders: left out, as a
+    // media record's is; the stored picture and its `source_name` go.
+    props: {
+      source_path: 'left_out',
+      ...kept([
+        'kind',
+        'x',
+        'y',
+        'width',
+        'height',
+        'rotation',
+        'text',
+        'title',
+        'label',
+        'color',
+        'fill',
+        'stroke',
+        'font_family',
+        'font_size',
+        'font_weight',
+        'font_italic',
+        'align',
+        'media_id',
+        'file',
+        'source_name',
+        'url',
+        'shot_id',
+        'scene_id',
+        'field',
+        'from',
+        'to',
+        'route',
+        'start_head',
+        'end_head',
+        'orientation',
+        'crop',
+        'border',
+        'border_color',
+        'border_width',
+        'poster',
+      ]),
+    },
   },
   design: { class: 'never', props: {} },
   comment: { class: 'never', props: {} },
@@ -328,12 +334,25 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   settings_preset: { class: 'shared', props: kept(['name', 'settings']) },
 };
 
-/** Every prop that holds contact details, as `type.prop`, with the rule it follows. */
-export const CONTACT_PROPS: readonly string[] = Object.entries(COPY_TYPES).flatMap(([type, rule]) =>
-  Object.entries(rule.props)
-    .filter(([, how]) => how === 'contact_print' || how === 'contact_switch' || how === 'contact_keys')
-    .map(([prop]) => `${type}.${prop}`),
-);
+/** The prop rules that are about contact details. */
+const CONTACT_RULES: ReadonlySet<CopyProp> = new Set(['contact_print', 'contact_location', 'contact_switch', 'contact_public', 'company']);
+
+/** Contact props a partial copy never holds (`left_out` in the table), listed here so the contact list is whole. */
+const LEFT_OUT_CONTACTS = ['project.client', 'location.contact_email'] as const;
+
+/**
+ * Every prop that holds contact details, as `type.prop`, with the rule it follows. `contact_public` (the nearest
+ * hospital's phone and address) is listed though it always goes: it is public, and every call sheet's safety box prints
+ * it for everyone, so a crew member must always have it.
+ */
+export const CONTACT_PROPS: Readonly<Record<string, CopyProp>> = Object.fromEntries([
+  ...Object.entries(COPY_TYPES).flatMap(([type, rule]) =>
+    Object.entries(rule.props)
+      .filter(([, how]) => CONTACT_RULES.has(how))
+      .map(([prop, how]) => [`${type}.${prop}`, how] as const),
+  ),
+  ...LEFT_OUT_CONTACTS.map((name) => [name, 'left_out'] as const),
+]);
 
 /** Every prop that holds dialogue or action text, as `type.prop`. */
 export const SCRIPT_TEXT_PROPS: readonly string[] = Object.entries(COPY_TYPES).flatMap(([type, rule]) =>
@@ -346,7 +365,7 @@ export const SCRIPT_TEXT_PROPS: readonly string[] = Object.entries(COPY_TYPES).f
 export interface CopyChoice {
   /** The copy's own departments; at least one. */
   readonly departments: readonly Department[];
-  /** "Leave out all contact details". */
+  /** "Leave out contact details". */
   readonly leaveOutContacts: boolean;
   /** "Leave out dialogue and action". */
   readonly leaveOutText: boolean;
@@ -356,10 +375,14 @@ export interface CopyChoice {
 export interface CopyContents {
   /** The records that go, each with only its props that go, parents before children. */
   readonly records: readonly SbdRecord[];
-  /** The department records among them (gear items, boards and their items, department settings), the copy's own. */
+  /** The department records among them that are the copy's own (gear items, boards and their items, department settings). */
   readonly own: ReadonlySet<string>;
-  /** People whose phone and email go (the print rule). */
+  /** Other departments' records in it as view only (their gear). */
+  readonly viewOnly: ReadonlySet<string>;
+  /** People whose phone, email, notes or own fields go (the print rule), with at least one of them set. */
   readonly contacts: ReadonlySet<string>;
+  /** Locations whose contact's name or phone goes (the copy's days' locations), with one of them set. */
+  readonly locationContacts: ReadonlySet<string>;
   /** Shoot days with someone from the copy's departments on them. */
   readonly days: ReadonlySet<string>;
   /** Issued call sheets that go (their PDFs). */
@@ -393,7 +416,7 @@ export function departmentDays(records: Records, projectId: string, departments:
 /**
  * Whose phone and email go in a copy (the call sheet's print rule, decision 2): people on one of `days`, and only where
  * their record lets them print on call sheets (`contact_on_sheet`, else on for crew and off for cast). None with "Leave
- * out all contact details".
+ * out contact details".
  */
 export function personContacts(records: Records, projectId: string, days: ReadonlySet<string>, leaveOut: boolean): Set<string> {
   const people = new Set<string>();
@@ -406,20 +429,43 @@ export function personContacts(records: Records, projectId: string, days: Readon
 }
 
 /**
- * Whether a media record goes, given that what it sits in goes: never a kept script (7.7, decision 12: "the script file
- * itself is never in a department's copy unless chosen"; D.1 offers no choice), nor an Assets PDF or link. An issued call
- * sheet's PDF goes as issued, but only for a day the copy's contacts follow and never with "Leave out all contact
- * details", since it prints the phone numbers its day's sheet showed.
+ * The locations whose contact goes (decision 2, the print rule): those of the frames on `days`' call sheets, read as
+ * callSheet reads them (sheetFrames, then locationsOfFrames: a frame's own location, else its scene's). None with "Leave
+ * out contact details".
+ */
+export function dayLocations(records: Records, projectId: string, days: ReadonlySet<string>, leaveOut: boolean): Set<string> {
+  const locations = new Set<string>();
+  if (leaveOut) return locations;
+  for (const day of days) for (const { record } of locationsOfFrames(records, sheetFrames(records, projectId, day))) locations.add(record.id);
+  return locations;
+}
+
+/** The kinds of media a partial copy can hold: pictures and videos (round 2, L4). An issued call sheet's PDF is mediaGoes's. */
+const MEDIA_KINDS: ReadonlySet<string> = new Set(['image', 'video']);
+
+/**
+ * Whether a media record goes, given that what it sits in goes. By allow-list: a picture or a video, or an issued call
+ * sheet's PDF (a `pdf` under a `callsheet`) for one of the copy's days and never with "Leave out contact details", since
+ * it prints the phone numbers its day's sheet showed. Nothing else: never a kept script (7.7, decision 12: "the script
+ * file itself is never in a department's copy unless chosen"; D.1 offers no choice), an Assets PDF or link, or a kind a
+ * later version adds.
  */
 function mediaGoes(record: SbdRecord, parent: SbdRecord, days: ReadonlySet<string>, choice: CopyChoice): boolean {
-  if (isKeptScript(record)) return false;
-  if (parent.type === 'callsheet') return !choice.leaveOutContacts && parent.parentId !== null && days.has(parent.parentId);
   const kind = record.props.kind;
-  return kind !== 'pdf' && kind !== 'link' && kind !== 'script';
+  if (parent.type === 'callsheet') return kind === 'pdf' && !choice.leaveOutContacts && parent.parentId !== null && days.has(parent.parentId);
+  return typeof kind === 'string' && MEDIA_KINDS.has(kind) && !isKeptScript(record);
+}
+
+/** What copyProps reads besides the choice. */
+interface PropContext {
+  choice: CopyChoice;
+  contacts: ReadonlySet<string>;
+  locations: ReadonlySet<string>;
+  days: ReadonlySet<string>;
 }
 
 /** A record's props as they go in the copy. */
-function copyProps(record: SbdRecord, choice: CopyChoice, contacts: ReadonlySet<string>): Props {
+function copyProps(record: SbdRecord, { choice, contacts, locations, days }: PropContext): Props {
   const rule = COPY_TYPES[record.type];
   const wanted = new Set<string>(choice.departments);
   const out: Props = {};
@@ -427,16 +473,24 @@ function copyProps(record: SbdRecord, choice: CopyChoice, contacts: ReadonlySet<
     const how = Object.hasOwn(rule.props, prop) ? rule.props[prop] : undefined;
     switch (how) {
       case 'keep':
+      case 'contact_public':
         out[prop] = value;
         break;
       case 'contact_print':
         if (contacts.has(record.id)) out[prop] = value;
         break;
+      case 'contact_location':
+        if (locations.has(record.id)) out[prop] = value;
+        break;
       case 'contact_switch':
+      case 'place_switch':
         if (!choice.leaveOutContacts) out[prop] = value;
         break;
-      case 'contact_keys':
-        out[prop] = choice.leaveOutContacts && isObject(value) ? withoutKeys(value, CONTACT_KEYS) : value;
+      case 'company':
+        if (isObject(value)) out[prop] = onlyKeys(value, COMPANY_KEYS);
+        break;
+      case 'day_notes':
+        if (record.parentId !== null && days.has(record.parentId)) out[prop] = value;
         break;
       case 'script_text':
         if (!choice.leaveOutText) out[prop] = value;
@@ -455,9 +509,13 @@ function copyProps(record: SbdRecord, choice: CopyChoice, contacts: ReadonlySet<
   return out;
 }
 
-function withoutKeys(value: { [key: string]: JsonValue }, keys: readonly string[]): { [key: string]: JsonValue } {
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
+function onlyKeys(value: { [key: string]: JsonValue }, keys: readonly string[]): { [key: string]: JsonValue } {
+  return Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key)));
 }
+
+/** Whether any of these props is set to something other than empty text. */
+const holdsAny = (props: Props, names: readonly string[]): boolean =>
+  names.some((name) => props[name] !== undefined && props[name] !== null && props[name] !== '');
 
 /**
  * What a partial copy for `choice` holds: one function, so what the Export window lists is what the file gets. Only the
@@ -466,9 +524,11 @@ function withoutKeys(value: { [key: string]: JsonValue }, keys: readonly string[
 export function copyContents(records: Records, projectId: string, choice: CopyChoice): CopyContents {
   const wanted = new Set<string>(choice.departments.filter(isDepartment));
   const days = departmentDays(records, projectId, choice.departments);
-  const contacts = personContacts(records, projectId, days, choice.leaveOutContacts);
+  const eligible = personContacts(records, projectId, days, choice.leaveOutContacts);
+  const locations = dayLocations(records, projectId, days, choice.leaveOutContacts);
   const decided = new Map<string, boolean>();
   const own = new Set<string>();
+  const viewOnly = new Set<string>();
   let issuedSheets = 0;
   const goes = (record: SbdRecord, depth = 0): boolean => {
     const known = decided.get(record.id);
@@ -483,8 +543,14 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
           if (rule.class === 'shared') answer = record.type === 'media' ? mediaGoes(record, parent, days, choice) : true;
           else if (rule.class === 'department') {
             const department = ownDepartment(record, records);
-            answer = department === null ? rule.noDepartment === 'shared' : wanted.has(department);
-            if (answer && department !== null) own.add(record.id);
+            if (department === null) answer = rule.noDepartment === 'shared';
+            else if (wanted.has(department)) {
+              answer = true;
+              own.add(record.id);
+            } else if (rule.otherDepartments === 'view_only') {
+              answer = true;
+              viewOnly.add(record.id);
+            }
           }
           if (answer && record.type === 'media' && parent.type === 'callsheet') issuedSheets += 1;
         }
@@ -505,13 +571,12 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
     return depth;
   };
   chosen.sort((a, b) => depthOf(a) - depthOf(b) || byText(a.sortKey, b.sortKey) || byText(a.id, b.id));
-  return {
-    records: chosen.map((record) => ({ ...record, props: copyProps(record, choice, contacts) })),
-    own,
-    contacts,
-    days,
-    issuedSheets,
-  };
+  const context: PropContext = { choice, contacts: eligible, locations, days };
+  const copied = chosen.map((record) => ({ ...record, props: copyProps(record, context) }));
+  // What the list counts is what goes: a person or a location with a contact set, in the copy as written.
+  const contacts = new Set(copied.filter((r) => r.type === 'person' && eligible.has(r.id) && holdsAny(r.props, ['phone', 'email', 'notes', 'custom'])).map((r) => r.id));
+  const locationContacts = new Set(copied.filter((r) => r.type === 'location' && holdsAny(r.props, ['contact_name', 'contact_phone'])).map((r) => r.id));
+  return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets };
 }
 
 /** The departments in the call sheet's order, as the window lists them. */

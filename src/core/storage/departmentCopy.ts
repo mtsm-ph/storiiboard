@@ -3,7 +3,7 @@ import { copyContents, type CopyChoice, type CopyContents } from '../model/depar
 import type { SbdRecord } from '../model/record';
 import { loadRecords } from '../ops/ops';
 import type { ProjectFile, SqlDriver } from './driver';
-import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
+import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
 // A department's copy, written (D.1; the rules are src/core/model/departmentCopy.ts, the format docs/SBD_FORMAT.md,
@@ -56,6 +56,11 @@ export interface CopyRun {
 export interface CopyWritten {
   meta: CopyMeta;
   contents: CopyContents;
+}
+
+/** What was written, and what the import's door left out (a stored file whose bytes aren't the ones its name says). */
+export interface CopyWriteResult extends CopyWritten {
+  report: ImportReport;
 }
 
 /** How many times the read is tried again when an edit lands while it reads. */
@@ -192,14 +197,15 @@ function rowsFor(columns: string[], rows: Record<string, JsonValue>[]): JsonTabl
 
 /**
  * Writes a department's copy of the open project as a new .sbd at `path` (refused if one is there), through Import
- * project data's writer. Resolves to the `copy` entry it wrote and what went in.
+ * project data's writer. Resolves to the `copy` entry it wrote, what went in, and the import's report of stored files it
+ * left out as damaged (leftOutNote says them, as Import project data does).
  */
-export async function writeDepartmentCopy(driver: SqlDriver, path: string, file: ProjectFile, run: CopyRun): Promise<CopyWritten> {
+export async function writeDepartmentCopy(driver: SqlDriver, path: string, file: ProjectFile, run: CopyRun): Promise<CopyWriteResult> {
   if (run.choice.departments.length === 0) throw new Error('A department’s copy is for at least one department.');
   const { data, meta, contents } = await departmentCopyData(file, run);
   run.signal?.throwIfAborted();
-  await importProjectJson(driver, path, data, (run.now ?? (() => new Date()))());
-  return { meta, contents };
+  const report = await importProjectJson(driver, path, data, (run.now ?? (() => new Date()))());
+  return { meta, contents, report };
 }
 
 /** A file's `copy` entry, or null for a file that isn't a department's copy (or one this version can't read). */

@@ -2302,26 +2302,39 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
 ### Which records
 
 - Shared, for every department: the project, scenes, frames, note cards, sketch strokes, characters, setups, plans and
-  plan items, locations, people, shoot days and their call sheets, settings presets; the pictures and videos under them,
-  and a location's photos.
+  plan items, locations, people, shoot days and their call sheets, settings presets.
 - A department's, by the prop that says which: a `department` record and a `gear_item` by their `department`, a `board`
-  by its `department` and a `board_item` by its board's. Only the copy's departments' go. A gear item with no department
-  is shared; a board with none (a free board or a deck) isn't in a partial copy.
-- Never: suggestions, availability, comments, designs, the kept script (7.7: "the script file itself is never in a
-  department's copy unless chosen", and D.1 offers no choice), and Assets' PDFs and links.
-- An issued call sheet's PDF goes as issued only for a day with someone from one of the copy's departments on it, and
-  never with "Leave out all contact details", since it prints the phone numbers its day's sheet showed.
-- A frame's `department_status` and a scene's `department_approvals` keep only the copy's departments' entries.
+  by its `department` and a `board_item` by its board's. The copy's departments' go as its own. Another department's
+  gear goes as view only (plans read bodies and lenses, and frames and day lists name gear, so a body or lens never
+  falls back to another one); another department's `department` record, boards and board items don't go. A gear item
+  with no department is shared; a board with none (a free board or a deck) isn't in a partial copy.
+- Media by allow-list: a picture (`image`) or a video (`video`) under a record that goes, and an issued call sheet's PDF
+  (a `pdf` under a `callsheet`) as issued, only for a day with someone from one of the copy's departments on it and
+  never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
+  kept script (7.7: "the script file itself is never in a department's copy unless chosen", and D.1 offers no choice),
+  Assets' PDFs and links, or a kind a later version adds.
+- Never: suggestions, availability, comments, designs.
+- A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
+  copy's departments' entries.
 
-### Contact details and script text
+### Props
 
 - A person's `phone`, `email`, `notes` and `custom` go only by the call sheet's print rule: the person is on a shoot day
   (its `people_ids`, or everyone while it has none) that has someone from one of the copy's departments, and their record
   prints on call sheets (`contact_on_sheet`, else on for crew and off for cast).
-- A location's `contact_name`, `contact_phone`, `contact_email` and `custom`, a frame's `custom`, and the company's
-  `address`, `phone`, `email` and `website` go unless "Leave out all contact details" is on. A location's `address` and
-  `parking`, and the nearest hospital's details, always go: every call sheet prints them.
-- The project's `client` never goes.
+- A location's `contact_name` and `contact_phone` go only for the locations of those days' frames (as the call sheet
+  reads them: Need-to-shoot frames on the day, a frame's own location, else its scene's). Its `contact_email` never goes
+  (no sheet prints it).
+- A location's and a frame's `custom`, and a scout photo's `taken_at`, `gps_latitude` and `gps_longitude`, go unless
+  "Leave out contact details" is on. With it on, no person's, location's or company's phone or email goes either.
+- A location's `address` and `parking`, and the nearest hospital's details (`hospital_address` and `hospital_phone`
+  among them: public, for safety), always go: every call sheet prints them.
+- The project's `company` goes by an allow-list: `name`, `profile_id`, `logo_id`, `logo_source`, `brand_colors`,
+  `brand_fonts`. Its address, phone, email and website never go, nor a key not on the list. Its `client` never goes.
+- A call sheet's `notes` and `safety_notes` go only for the copy's days; its calls and times always.
+- A media record's `source_path` (a path on the computer it came from, with its user folders) and `url` (a video's cloud
+  link) never go; its `source_name` does. A board item's `source_path` (a board picture's original) never goes either;
+  the item keeps its stored picture and its `source_name`.
 - "Leave out dialogue and action" takes a frame's `action` and `dialogue` out; frames keep their pictures, shot data and
   headings. A scene approved before the copy was made then reads "Changed since approval" in the copy, since an approval
   covers its frames' action and dialogue.
