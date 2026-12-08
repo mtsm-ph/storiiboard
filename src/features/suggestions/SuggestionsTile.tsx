@@ -547,7 +547,8 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
   const { suggestion } = review;
   const reasonId = useId();
   const target = showTarget(records, suggestion);
-  const flags = review.flags.map((flag) => reviewFlagWords(flag, suggestion.targetType)).filter((words) => words !== '');
+  // Each line once: a scene waiting on two new characters has a flag for each, in the same words (7.11 round 2).
+  const flags = [...new Set(review.flags.map((flag) => reviewFlagWords(flag, suggestion.targetType)).filter((words) => words !== ''))];
   const blocked = !review.canApply;
   const suggestedAt = suggestion.suggestedAt ? localDateTime(new Date(suggestion.suggestedAt)) : '';
   const places = reorderPlaces(records, suggestion);

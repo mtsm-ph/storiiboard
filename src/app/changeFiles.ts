@@ -79,7 +79,9 @@ export type BringInOutcome =
 
 /** One file's outcome from what bringing it in found. */
 const outcomeOf = (file: ChangeFile, broughtIn: BroughtIn): BringInOutcome =>
-  file.suggestions.length === 0
+  broughtIn.refusal
+    ? { kind: 'refused', refusal: broughtIn.refusal }
+    : file.suggestions.length === 0
     ? { kind: 'empty' }
     : broughtIn.added > 0
       ? { kind: 'added', broughtIn }
@@ -531,9 +533,9 @@ async function pass(opened: Project, state: FolderState, handle: number, folder:
       added += broughtIn.added;
       files += 1;
       last = outcome;
-    } else if (outcome.kind === 'taken' || outcome.kind === 'empty') {
+    } else if (outcome.kind === 'taken' || outcome.kind === 'empty' || outcome.kind === 'refused') {
       const words = outcomeWords(outcome, entry.name);
-      if (words !== null) sayOnce(state, words, false);
+      if (words !== null) sayOnce(state, words, outcome.kind === 'refused');
     }
     // A file already brought in says nothing: the folder is read at every open.
   }

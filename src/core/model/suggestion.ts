@@ -22,7 +22,7 @@ import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
 import { isClockTime } from './shootDay';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from './shotNumbers';
-import { shotFields } from './storyboard';
+import { sceneLabel, shotFields } from './storyboard';
 import {
   ASSISTANT_SCOPE,
   isPersonTimeKey,
@@ -756,6 +756,9 @@ export function proposedChange(
     // A person adds a scene at the end of the board or after a scene ("/" menu), never before the first: neither does
     // Apply. On a board with no live scene, first and last are one place, where + Add Scene puts it (7.0 round 3).
     if (proposal.targetType === 'scene' && data.afterId === null && hasLiveScene(records, projectId)) flags.push({ kind: 'cant_apply', why: 'scene_first' });
+    // A new character or place (7.11) is its name: one with none is never made nameless (round 2). An empty one is
+    // flagged by its field's own check.
+    if ((proposal.targetType === 'character' || proposal.targetType === 'location') && !data.props.has('name')) flags.push({ kind: 'invalid', field: 'name', problem: 'empty' });
     if (!parent || !open(flags)) return none();
     const afterGone = data.afterId !== null && !liveSibling(records, parent.id, data.afterId, null);
     if (afterGone) flags.push({ kind: 'gone', what: 'after' });
@@ -911,16 +914,18 @@ function revisionLinks(
   records: Records,
   suggestion: Suggestion,
   props: ReadonlyMap<string, JsonValue>,
-): { props: Map<string, JsonValue>; own: Map<string, JsonValue>; waitingOn: string | null } {
+): { props: Map<string, JsonValue>; own: Map<string, JsonValue>; shown: Map<string, JsonValue>; waitingOn: string[] } {
   const out = new Map(props);
   const own = new Map(props);
-  let waitingOn: string | null = null;
+  const shown = new Map(props);
+  // Every pending link, each once (round 2): Apply the rest takes the scene only when it takes each of them before it.
+  const waitingOn: string[] = [];
   const follow = (id: string, type: 'character' | 'location'): { to: string | null; pending: boolean } | undefined => {
     const by = madeBy(records, id, suggestion.changeFileId, type);
     if (!by) return undefined;
     if (by.suggestion.status === 'approved' && by.suggestion.createdId !== null) return { to: by.suggestion.createdId, pending: false };
     if (by.suggestion.status === 'pending') {
-      waitingOn ??= id;
+      if (!waitingOn.includes(id)) waitingOn.push(id);
       return { to: null, pending: true };
     }
     return { to: null, pending: false };
@@ -929,19 +934,23 @@ function revisionLinks(
   if (Array.isArray(ids)) {
     const now: JsonValue[] = [];
     const checked: JsonValue[] = [];
+    const seen: JsonValue[] = [];
     for (const id of ids) {
       const link = typeof id === 'string' ? follow(id, 'character') : undefined;
       if (!link) {
         now.push(id);
         checked.push(id);
+        seen.push(id);
       } else if (link.to !== null) {
         now.push(link.to);
         checked.push(link.to);
-      }
+        seen.push(link.to);
+      } else if (link.pending) seen.push(id);
     }
     // Two entries can come to name one character (a new one linked to a name the project had): once each.
     out.set('character_ids', [...new Set(now)]);
     own.set('character_ids', [...new Set(checked)]);
+    shown.set('character_ids', [...new Set(seen)]);
   }
   const place = props.get('location_id');
   const link = typeof place === 'string' ? follow(place, 'location') : undefined;
@@ -949,12 +958,25 @@ function revisionLinks(
     if (link.to !== null) {
       out.set('location_id', link.to);
       own.set('location_id', link.to);
+      shown.set('location_id', link.to);
     } else {
       out.delete('location_id');
       own.delete('location_id');
+      if (!link.pending) shown.delete('location_id');
     }
   }
-  return { props: out, own, waitingOn };
+  return { props: out, own, shown, waitingOn };
+}
+
+/**
+ * A revised script's scene (7.11) as the review screen shows it (round 2): its links read as Apply reads them (an
+ * applied character or place as the record it made, a rejected one left out), but a pending one kept as its create's
+ * id, which the screen names "to add". Null for any other suggestion: its own data is what is shown.
+ */
+export function revisionShownProps(records: Records, suggestion: Suggestion): Map<string, JsonValue> | null {
+  const { data } = suggestion;
+  if (scopeRowFor(suggestion) !== SCRIPT_REVISION_SCOPE || suggestion.targetType !== 'scene' || (data?.kind !== 'create' && data?.kind !== 'update')) return null;
+  return revisionLinks(records, suggestion, data.props).shown;
 }
 
 /** Most links a chain of places is followed through; a longer one is left to wait, as one that doesn't loop. */
@@ -1062,7 +1084,7 @@ export function reviewSuggestion(
     let own = data;
     if (row === SCRIPT_REVISION_SCOPE && suggestion.targetType === 'scene' && (data.kind === 'create' || data.kind === 'update')) {
       const links = revisionLinks(records, suggestion, data.props);
-      if (links.waitingOn !== null) flags.push({ kind: 'waiting_link', on: links.waitingOn });
+      for (const on of links.waitingOn) flags.push({ kind: 'waiting_link', on });
       if (data.kind === 'create') own = { ...data, props: links.own };
       data = { ...data, props: links.props };
     }
@@ -1144,7 +1166,7 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
       return t(flag.what === 'kind' ? 'suggestion.flag.outsideKind' : flag.what === 'type' ? 'suggestion.flag.outsideType' : 'suggestion.flag.outsideField', { name: flag.name });
     case 'invalid':
       if (flag.problem === 'loop') return t('suggestion.flag.loop');
-      if (flag.problem === 'taken') return t(flag.inTrash ? 'suggestion.problem.takenTrash' : 'suggestion.problem.takenBoard', { number: flag.number ?? '' });
+      if (flag.problem === 'taken') return t(flag.inTrash ? 'suggestion.problem.takenTrash' : 'suggestion.problem.takenBoard', { scene: sceneLabel(flag.number ?? '') });
       return t(PROBLEM_WORDS[flag.problem], { field: fieldName(flag.field, targetType) });
     case 'gone':
       return t(flag.what === 'target' ? 'suggestion.flag.goneTarget' : flag.what === 'parent' ? 'suggestion.flag.goneParent' : 'suggestion.flag.goneAfter');

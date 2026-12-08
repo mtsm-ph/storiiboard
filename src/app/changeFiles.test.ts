@@ -65,6 +65,25 @@ describe('change files in, in the app (7.1)', () => {
     expect(suggestions()).toHaveLength(0);
   });
 
+  it('refuses a file whose id is a group this app made, with the format’s words (7.11 round 2)', async () => {
+    await projectStore.getState().apply([
+      {
+        kind: 'create',
+        record: {
+          id: id(9),
+          type: 'suggestion',
+          parentId: project.projectId,
+          sortKey: 'V',
+          props: { kind: 'trash', status: 'pending', source: 'app', scope: 'script_revision', change_file_id: FILE, target_id: 'b', target_type: 'scene', data: {} },
+        },
+      },
+    ]);
+    const outcome = await bringInBytes(project, bytes(project.projectId, [id(1)]));
+    expect(outcome).toEqual({ kind: 'refused', refusal: { kind: 'bad_field', at: { in: 'file', field: 'id' } } });
+    expect(outcomeWords(outcome)).toBe('This change file wasn’t brought in: id isn’t as the format says.');
+    expect(suggestions().map((r) => r.id)).toEqual([id(9)]);
+  });
+
   it('writes nothing into a project other than the one it was asked for', async () => {
     const elsewhere = await createProject(folder.path('Saltmarsh.sbd'), { driver: nodeDriver, backups: false });
     const outcome = await bringInBytes(elsewhere, bytes(elsewhere.projectId, [id(1)]));

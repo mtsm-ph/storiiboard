@@ -2100,9 +2100,14 @@ applied, the first is flagged (what it went after is gone) and Apply the rest, w
 ### Suggestions from a revised script (7.11)
 
 Importing a script into a project that already keeps one (The kept script, 7.7) is a revision (Phase 7 decision 17):
-the new script is compared with the board, and its changed, new and dropped scenes become pending suggestions, written
-by the app in one op group with the kept script's update, as Suggest coverage's are: `source` `app`, one
-`change_file_id` of their own for the group, the author as coverage's. A dropped scene is a `trash`, never a deletion.
+the new script is compared with the kept one and with the board, and its changed, new and dropped scenes become pending
+suggestions, written by the app in one op group with the kept script's update, as Suggest coverage's are: `source`
+`app`, one `change_file_id` of their own for the group, the author as coverage's. A dropped scene is a `trash`, never a
+deletion. Only what the script itself changed is suggested (round 2): a board scene is the script's only where the
+first import matched it (never one it flagged *Number taken*, never one added or renamed by hand), and a field is
+suggested only where the new script differs from the kept one and the board doesn't hold the new value already, so a
+hand edit (a relinked location, an added character) stays. When the kept script can't be read, the comparison is with
+the board alone, nothing is suggested for the Trash, and the preview says so.
 Nothing applies without a person: one at a time, or Apply the rest behind its one confirmation, which takes, as today,
 only the group's creates that carry no flag (never an update or a trash).
 

@@ -1,3 +1,5 @@
+import { t } from '../../core/i18n';
+import { sizeLabel } from '../../core/model/attachment';
 import { sceneCharacters } from '../../core/model/person';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { sceneFields, sceneLabel } from '../../core/model/storyboard';
@@ -17,20 +19,29 @@ import { board, trashedLocationNamed } from '../storyboard/board';
 // suggestions, never edits: one op group with the kept script's update, `source` `app` and `scope` `script_revision`, a
 // `change_file_id` of their own. A dropped scene is a suggested trash, never a deletion; frames are never touched.
 //
-// - Changed: the board has a live scene with that number, and its INT/EXT, place, time of day, name or characters differ:
-//   one `update` of only the fields that differ.
+// Which board scenes are the script's (round 2): the previous kept script is numbered against the board as the first
+// import numbered it, and a board scene is the script's only where that previous scene matched it (`same`). A scene
+// whose number the script printed but the board had for another heading (`taken`) is never the script's: it is never
+// changed and never dropped, and a new script's row under that number says "Number taken on the board", as the first
+// import's does.
+//
+// - Changed: a live scene of the script's whose INT/EXT, place, time of day, name or characters the script changed
+//   (against the previous kept script, field by field) and the board doesn't already hold: one `update` of only those
+//   fields. A field the script didn't change is never suggested, so a hand edit stays (a relinked place, a renamed
+//   scene, a character added by hand). Characters are sets: the board's list plus what the script added, minus what it
+//   removed. When the previous script can't be read, or didn't have the scene, it compares with the board as it is.
 // - New: a number the board doesn't have, live or in the Trash: one `create`, with the script's number, placed after
 //   the board's scene the script puts before it (or the group's create before it, else the board's last).
-// - Dropped: a live scene whose number the previous kept script had and the new one hasn't: one `trash`. A scene added
-//   by hand (its number not in the previous script) is never suggested for the Trash.
+// - Dropped: a live scene of the script's whose number the new script hasn't: one `trash`. A scene added by hand is
+//   never suggested for the Trash.
 // - A number in the Trash: nothing, named in the preview ("restore it yourself").
 // - A character the script names that the project has no live one of: its own `create` holding only its name; a place
 //   likewise, unless one of its name is in the Trash, which the scene names as it is (flagged until it's restored).
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
-/** What a revision does with one of the new script's scenes. */
-export type RevisionStatus = 'changed' | 'new' | 'same' | 'trashed';
+/** What a revision does with one of the new script's scenes; `taken`: its number is a board scene that isn't the script's. */
+export type RevisionStatus = 'changed' | 'new' | 'same' | 'taken' | 'trashed';
 
 export interface RevisionRow {
   scene: ScriptScene;
@@ -45,6 +56,11 @@ export interface ChangedScene {
   name: string;
   props: Map<string, JsonValue>;
   before: Map<string, JsonValue>;
+  /**
+   * For a change of characters: the board's characters it keeps, by id and in the board's order, and the names the
+   * script added (`props`' `character_ids` holds the names of both, as the preview and the tests read them).
+   */
+  characters?: { keep: string[]; add: string[] };
 }
 
 /** A scene the revision adds, its links by name until the group is written. */
@@ -63,6 +79,8 @@ export interface RevisionPlan {
   created: NewScene[];
   /** Live board scenes the previous kept script had and this one doesn't, in board order. */
   dropped: SbdRecord[];
+  /** Whether the previous kept script was read: when it wasn't, it compares with the board and drops nothing. */
+  previousRead: boolean;
   /** Numbers the new script has that are in the Trash: left alone. */
   inTrash: string[];
   /** Names of places the script names that the project has only in the Trash. */
@@ -114,6 +132,17 @@ export function planRevision(records: Records, projectId: string, script: Script
     }
   };
 
+  // The board scenes that are the script's: the previous kept script's scenes that the board matches (`same`), numbered
+  // against the board as the first import numbered them. One the board had for another heading (`taken`) isn't.
+  const ours = new Map<string, ScriptScene>();
+  if (previous) {
+    numberScriptScenes(records, projectId, previous).forEach((at, index) => {
+      const was = previous[index];
+      const key = at.number.toUpperCase();
+      if (was && at.status === 'same' && !ours.has(key)) ours.set(key, was);
+    });
+  }
+
   let after: { sceneId: string } | { created: number } | null = null;
   script.scenes.forEach((scene, index) => {
     const at = numbered[index];
@@ -137,10 +166,18 @@ export function planRevision(records: Records, projectId: string, script: Script
       charactersWanted(scene.characters);
       return;
     }
-    // On the board under this number (`same`, or `taken` by a scene whose heading changed): compared field by field.
+    // On the board under this number (`same`, or `taken` by a scene whose heading changed).
     const record = liveSceneNumbered(records, projectId, at.number);
     if (!record) return;
     after = { sceneId: record.id };
+    const was = ours.get(at.number.toUpperCase());
+    // A number the board has for a scene that was never the script's: left alone, as the first import left it.
+    if (at.status === 'taken' && !was) {
+      rows.push({ scene, number: at.number, status: 'taken' });
+      return;
+    }
+    // What the script had before: the previous kept script's scene, or (unread, or a scene it didn't have) the board as
+    // it is, so every field the board doesn't hold reads as changed by the script.
     const fields = sceneFields(record.props);
     const asked = new Map<string, JsonValue>();
     const before = new Map<string, JsonValue>();
@@ -148,38 +185,52 @@ export function planRevision(records: Records, projectId: string, script: Script
       asked.set(field, value);
       before.set(field, record.props[field] ?? null);
     };
-    if (scene.intExt !== null && scene.intExt !== fields.intExt) differs('int_ext', scene.intExt);
-    if (scene.dayNight !== fields.dayNight) differs('day_night', scene.dayNight);
+    // Each field is suggested only where the script changed it and the board doesn't hold the new value already.
+    if (scene.intExt !== null && (!was || was.intExt !== scene.intExt) && scene.intExt !== fields.intExt) differs('int_ext', scene.intExt);
+    if ((!was || was.dayNight !== scene.dayNight) && scene.dayNight !== fields.dayNight) differs('day_night', scene.dayNight);
     const name = scriptSceneName(scene);
-    if (name !== '' && name !== fields.name) differs('name', name);
+    if (name !== '' && (!was || scriptSceneName(was) !== name) && name !== fields.name) differs('name', name);
     const place = placeOf(scene);
+    const wasPlace = was ? placeOf(was) : null;
     const nowPlace = fields.locationId !== null && Object.hasOwn(records, fields.locationId) ? records[fields.locationId] : undefined;
     const nowName = nowPlace?.type === 'location' && typeof nowPlace.props.name === 'string' ? nowPlace.props.name : null;
-    if (place && (nowName === null || nameKey(nowName) !== nameKey(place))) {
+    if (place && (!was || wasPlace === null || nameKey(wasPlace) !== nameKey(place)) && (nowName === null || nameKey(nowName) !== nameKey(place))) {
       placeWanted(place);
       differs('location_id', place);
     }
-    // Characters as sets: the script's order is the speaking order, and an order alone isn't a change of characters.
+    // Characters as sets (the script's order is the speaking order, and an order alone isn't a change of characters):
+    // the board's, plus what the script added, minus what it removed. One added by hand is never taken off.
+    const onBoard = sceneCharacters(records, record);
+    const boardName = (c: SbdRecord): string => (typeof c.props.name === 'string' ? c.props.name : '');
+    const have = characterKeys(onBoard.map(boardName));
     const wanted = characterKeys(scene.characters);
-    const have = characterKeys(sceneCharacters(records, record).map((c) => (typeof c.props.name === 'string' ? c.props.name : '')));
-    if (wanted.length !== have.length || wanted.some((k) => !have.includes(k))) {
-      charactersWanted(scene.characters);
-      differs('character_ids', scene.characters);
+    const had = was ? characterKeys(was.characters) : have;
+    const removed = new Set(had.filter((k) => !wanted.includes(k)));
+    const adding = new Map<string, string>();
+    for (const n of scene.characters) {
+      const k = nameKey(n);
+      if (k !== '' && !had.includes(k) && !have.includes(k) && !adding.has(k)) adding.set(k, n.trim());
+    }
+    const added = [...adding.values()];
+    const keep = onBoard.filter((c) => !removed.has(nameKey(boardName(c))));
+    if (added.length > 0 || keep.length !== onBoard.length) {
+      charactersWanted(added);
+      differs('character_ids', [...keep.map(boardName), ...added]);
     }
     if (asked.size > 0) {
       rows.push({ scene, number: at.number, status: 'changed' });
-      changed.push({ sceneId: record.id, number: fields.number, name: fields.name, props: asked, before });
+      const characters = asked.has('character_ids') ? { keep: keep.map((c) => c.id), add: added } : undefined;
+      changed.push({ sceneId: record.id, number: fields.number, name: fields.name, props: asked, before, ...(characters ? { characters } : {}) });
     } else rows.push({ scene, number: at.number, status: 'same' });
   });
 
-  // Dropped: only what the previous kept script had (by the import's own numbering), never a scene added by hand.
+  // Dropped: only a board scene that is the script's (the previous kept script matched it), never one added by hand.
   const kept = new Set(numbered.map((n) => n.number.toUpperCase()));
-  const had = new Set(previous ? numberScriptScenes(records, projectId, previous).map((n) => n.number.toUpperCase()) : []);
   const dropped = board(records, projectId)
     .map((s) => s.record)
     .filter((record) => {
       const number = sceneFields(record.props).number.toUpperCase();
-      return number !== '' && had.has(number) && !kept.has(number);
+      return number !== '' && ours.has(number) && !kept.has(number);
     });
 
   return {
@@ -187,6 +238,7 @@ export function planRevision(records: Records, projectId: string, script: Script
     changed,
     created,
     dropped,
+    previousRead: previous !== null,
     inTrash,
     trashedPlaces: [...trashedPlaces.values()],
     newCharacters: [...newCharacters.values()],
@@ -203,6 +255,21 @@ export const revisionCounts = (plan: RevisionPlan): { changed: number; new: numb
 
 /** Whether a revision suggests anything. */
 export const revisionSuggests = (plan: RevisionPlan): boolean => plan.changed.length + plan.created.length + plan.dropped.length > 0;
+
+/**
+ * What the status line says once a revision is written: its counts, or the text kept alone; and, for a text over 5 MB,
+ * that it wasn't kept and the script kept before stays (round 2). Null when it says nothing.
+ */
+export function revisionNotice(
+  sent: { changed: number; new: number; dropped: number; groupId: string | null },
+  { scriptKept, tooBig, name, undo }: { scriptKept: boolean; tooBig: number | null; name: string; undo: string },
+): string | null {
+  let said: string | null = null;
+  if (sent.groupId !== null) said = t('script.revisionSent', { changed: sent.changed, new: sent.new, dropped: sent.dropped });
+  else if (scriptKept) said = t('script.revisionKept', { name, undo });
+  if (said === null) return null;
+  return tooBig === null ? said : `${said} ${t('script.revisionNotKept', { size: sizeLabel(tooBig) })}`;
+}
 
 /**
  * The suggestions' creates for a revision, in one group (`change_file_id`), under the project after its other
@@ -271,8 +338,11 @@ export function revisionChanges(
         if (field === 'location_id') {
           const id = typeof value === 'string' ? placeId(value) : null;
           if (id !== null) props.location_id = id;
-        } else if (field === 'character_ids') props.character_ids = characters(Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
-        else props[field] = value;
+        } else if (field === 'character_ids') {
+          // The board's own characters by their ids (a hand-added one, a namesake), then the script's added ones.
+          const named = change.characters ?? { keep: [], add: Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [] };
+          props.character_ids = [...new Set([...named.keep, ...characters(named.add)])];
+        } else props[field] = value;
       }
       const record = records[sceneId];
       if (Object.keys(props).length === 0 || !record) continue;

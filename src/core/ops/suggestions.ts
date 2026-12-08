@@ -1,6 +1,6 @@
 import type { JsonValue, SbdRecord } from '../model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../model/shotNumbers';
-import { readSuggestion, reviewSuggestion, sharedAuthor, type SuggestionReview } from '../model/suggestion';
+import { APP_SOURCE, readSuggestion, reviewSuggestion, sharedAuthor, type SuggestionReview } from '../model/suggestion';
 import { readChangeFile, type ChangeFile, type ChangeFileRefusal } from '../storage/changeFile';
 import type { ProjectFile } from '../storage/driver';
 import { loadSlateNumbers } from '../storage/slateNumbers';
@@ -99,6 +99,22 @@ export interface BroughtIn {
   taken: number;
   /** The authors' name when every one added shares one, as text; null for none or several. */
   authorName: string | null;
+  /**
+   * Set when the file was refused whole (7.11 round 2): its `id` is a group this app made (a revised script's), which no
+   * change file may stand in for. Nothing of it is written.
+   */
+  refusal?: ChangeFileRefusal;
+}
+
+/** Every group this app made (`source` `app`: a revised script's, Suggest coverage's), by its `change_file_id`. */
+function appGroups(records: Readonly<Record<string, SbdRecord>>, projectId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const record of Object.values(records)) {
+    if (record.type !== 'suggestion' || record.parentId !== projectId) continue;
+    const { source, change_file_id: id } = record.props;
+    if (source === APP_SOURCE && typeof id === 'string') ids.add(id);
+  }
+  return ids;
 }
 
 /**
@@ -135,7 +151,13 @@ export function bringInManyChanges(
   const changes: Change[] = [];
   const each: BroughtIn[] = [];
   const added = new Set<string>();
+  const ours = appGroups(records, projectId);
   for (const file of files) {
+    // A file naming a group this app made would join it, and its creates could stand in for the app's own: refused.
+    if (ours.has(file.id)) {
+      each.push({ changes: [], added: 0, already: 0, taken: 0, authorName: null, refusal: { kind: 'bad_field', at: { in: 'file', field: 'id' } } });
+      continue;
+    }
     const own: Change[] = [];
     const made: SbdRecord[] = [];
     let already = 0;
@@ -206,6 +228,7 @@ export async function bringInChangeFile(file: ProjectFile, projectId: string, by
   const read = readChangeFile(bytes, projectId);
   if (!read.ok) return read;
   const broughtIn = bringInChanges(await recordsOf(file), projectId, read.file);
+  if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
   if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, options);
   return { ok: true, broughtIn };
 }

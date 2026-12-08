@@ -8,7 +8,7 @@ import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
 import { breakdownListOf, sameLine } from '../../core/model/breakdown';
-import { APP_SOURCE, cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { APP_SOURCE, cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, revisionShownProps, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { SCRIPT_REVISION_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
@@ -305,10 +305,12 @@ const cut = (text: string): string => (text.length > MAX_SHOWN ? `${text.slice(0
 export function fieldValue(records: Records, field: string, value: JsonValue | undefined): Part {
   if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) return '—';
   if (field === 'character_ids' && Array.isArray(value)) {
-    const names = value.map((id) => (typeof id === 'string' ? (toAdd(records, id) ?? cleanText(live(recordOf(records, id), 'character')?.props.name, 200)) : '') || t('history.aCharacter'));
+    // A rejected new character made nothing: left out, as Apply leaves it out (7.11 round 2).
+    const names = value.filter((id) => typeof id !== 'string' || !rejectedAdd(records, id)).map((id) => (typeof id === 'string' ? (toAdd(records, id) ?? cleanText(live(recordOf(records, id), 'character')?.props.name, 200)) : '') || t('history.aCharacter'));
     return cut(names.join(', '));
   }
   if (field === 'location_id' && typeof value === 'string') {
+    if (rejectedAdd(records, value)) return '—';
     const adding = toAdd(records, value);
     if (adding !== null) return adding;
     const location = live(recordOf(records, value), 'location');
@@ -348,6 +350,14 @@ export function fieldValue(records: Records, field: string, value: JsonValue | u
   }
   const text = cut(valueText(field, value));
   return MONO_FIELDS.has(field) && text !== '—' ? mono(text) : text;
+}
+
+/** A revised script's new character or place (7.11) that was rejected: it made nothing, so a scene's list leaves it out. */
+function rejectedAdd(records: Records, id: string): boolean {
+  const by = recordOf(records, id);
+  if (by?.type !== 'suggestion') return false;
+  const other = suggestionOf(by);
+  return other.status === 'rejected' && other.data?.kind === 'create' && (other.data.type === 'character' || other.data.type === 'location');
 }
 
 /**
@@ -411,7 +421,8 @@ export function updateRows(records: Records, review: SuggestionReview): FieldRow
   const record = isSheet && target ? dayCallsheet(records, target.id) : target;
   const changed = new Map<string, { then: JsonValue; now: JsonValue }>();
   for (const flag of review.flags) if (flag.kind === 'changed_since') for (const field of flag.fields) changed.set(field.field, { then: field.then, now: field.now });
-  return [...suggestion.data.props].map(([field, value]): FieldRow => {
+  // A revised script's scene (7.11 round 2) is shown with its links read as Apply reads them: what is read is what is written.
+  return [...(revisionShownProps(records, suggestion) ?? suggestion.data.props)].map(([field, value]): FieldRow => {
     const was = changed.get(field);
     const stored = record?.props[field];
     // A call sheet's calls and times are edited key by key: only the keys named are shown.
@@ -426,7 +437,7 @@ export function updateRows(records: Records, review: SuggestionReview): FieldRow
 export function createRows(records: Records, suggestion: Suggestion): { field: string; label: string; value: Part }[] {
   if (suggestion.data?.kind !== 'create') return [];
   const type = suggestion.data.type;
-  return [...suggestion.data.props].map(([field, value]) => ({ field, label: fieldLabel(type, field), value: fieldValue(records, field, value) }));
+  return [...(revisionShownProps(records, suggestion) ?? suggestion.data.props)].map(([field, value]) => ({ field, label: fieldLabel(type, field), value: fieldValue(records, field, value) }));
 }
 
 /** What a trash takes with it: a scene's live frames, notes and setups, counted; null when nothing goes with it. */

@@ -140,7 +140,8 @@ describe('the script revision’s row', () => {
       }
       expect(flagsOf(on(harbor(), revision('s1', createNamed(type, { name: '  ' }))))).toContainEqual({ kind: 'invalid', field: 'name', problem: 'empty' });
       expect(flagsOf(on(harbor(), revision('s1', createNamed(type, { name: 'A\nB' }))))).toContainEqual({ kind: 'invalid', field: 'name', problem: 'type' });
-      expect(flagsOf(on(harbor(), revision('s1', createNamed(type, {}))))).toEqual([]);
+      // Round 2 (L3): one with no name at all is flagged as empty too, and never applied.
+      expect(flagsOf(on(harbor(), revision('s1', createNamed(type, {}))))).toContainEqual({ kind: 'invalid', field: 'name', problem: 'empty' });
       // No update and no trash of either: only a create.
       expect(flagsOf(on(harbor(), revision('s1', { kind: 'trash', target_id: 'pier', target_type: type, data: {} })))).toContainEqual({ kind: 'outside_scope', what: 'kind', name: 'trash' });
     }
@@ -155,10 +156,11 @@ describe('the script revision’s row', () => {
     expect(live).toContainEqual({ kind: 'invalid', field: 'number', problem: 'taken', number: '2', inTrash: false });
     const trashed = flagsOf(on(harbor(), revision('s1', createScene({ number: '9', name: 'GALLEY' }))));
     expect(trashed).toContainEqual({ kind: 'invalid', field: 'number', problem: 'taken', number: '9', inTrash: true });
-    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '2', inTrash: false })).toBe('Can’t be applied: there’s already a scene 2 on the board.');
-    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '9', inTrash: true })).toBe('Can’t be applied: scene 9 is in the Trash. Restore it there, or reject this one.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '2', inTrash: false })).toBe('Can’t be applied: SC 02 is on the board already.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '9', inTrash: true })).toBe('Can’t be applied: SC 09 is in the Trash. Restore that one instead, and reject this.');
     setLocale('es');
-    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '2', inTrash: false })).toBe('No se puede aplicar: ya hay una escena 2 en el storyboard.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '2', inTrash: false })).toBe('No se puede aplicar: ESC 02 ya está en el storyboard.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'number', problem: 'taken', number: '9', inTrash: true })).toBe('No se puede aplicar: ESC 09 está en la Papelera. Restaura esa en su lugar y rechaza esta.');
     setLocale('en');
     // Free when suggested, taken once a person adds a scene 12 by hand: caught at the next review.
     const free = on(harbor(), revision('s1', createScene({ number: '12', name: 'HARBOR DINER' })));
@@ -299,5 +301,53 @@ describe('a revised script’s new characters and places, linked within the grou
     const after = await records();
     expect(Object.values(after).some((r) => r.type === 'scene' && r.props.number === '2' && r.trashedAt === null)).toBe(true);
     expect(after[ids.update]?.props.status).toBe('pending');
+  });
+
+  it('flags every pending link, so Apply the rest counts only what it applies: a clean character, a place flagged existing', async () => {
+    await group();
+    // A place of that name made by hand meanwhile: the place's create is flagged `existing`, which Apply the rest never takes.
+    await apply(project.file, [make('diner', 'location', { name: 'harbor diner' }, 'z')]);
+    let now = await records();
+    expect(reviewSuggestion(now, p, ids.scene)?.flags).toEqual(
+      expect.arrayContaining([
+        { kind: 'waiting_link', on: ids.char },
+        { kind: 'waiting_link', on: ids.place },
+      ]),
+    );
+    expect(reviewSuggestion(now, p, ids.place)?.flags).toEqual([{ kind: 'existing', type: 'location', id: 'diner' }]);
+    const [found] = suggestionGroups(now, p);
+    if (!found) throw new Error('no group');
+    const rest = restToApply(found, groupReviews(now, p, found, NO_SLATE_NUMBERS));
+    // The scene waits on the place too, which the rest doesn't take: only the character, which is what it applies.
+    expect(rest).toEqual([ids.char]);
+    let applied = 0;
+    for (const id of rest) if ((await applySuggestion(project.file, p, id)).applied) applied += 1;
+    expect(applied).toBe(rest.length);
+    now = await records();
+    expect(now[ids.scene]?.props.status).toBe('pending');
+    expect(reviewSuggestion(now, p, ids.scene)?.flags).toEqual([{ kind: 'waiting_link', on: ids.place }]);
+  });
+
+  it('flags a new character or place with no name, or an empty one, and never applies it', async () => {
+    await group();
+    for (const [type, nameless, blank] of [
+      ['character', '55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666'],
+      ['location', '77777777-7777-4777-8777-777777777777', '88888888-8888-4888-8888-888888888888'],
+    ] as const) {
+      await apply(project.file, [
+        suggest(nameless, { kind: 'create', target_id: null, target_type: type, target_label: '', data: { type, parent_id: p, after_id: null, props: {} } }, `e${type}`),
+        suggest(blank, { kind: 'create', target_id: null, target_type: type, target_label: '', data: { type, parent_id: p, after_id: null, props: { name: '' } } }, `f${type}`),
+      ]);
+      const now = await records();
+      for (const id of [nameless, blank]) {
+        const review = reviewSuggestion(now, p, id);
+        expect(review?.flags, `${type} ${id}`).toContainEqual({ kind: 'invalid', field: 'name', problem: 'empty' });
+        expect(review?.canApply).toBe(false);
+        expect(review?.writes).toEqual([]);
+        expect((await applySuggestion(project.file, p, id)).applied).toBe(false);
+      }
+      const after = await records();
+      expect(Object.values(after).filter((r) => r.type === type && (r.props.name === undefined || r.props.name === ''))).toEqual([]);
+    }
   });
 });

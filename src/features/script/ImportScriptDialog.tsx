@@ -19,7 +19,7 @@ import { sceneFields, sceneLabel } from '../../core/model/storyboard';
 import type { ScriptScene } from '../../core/script/script';
 import { keptText } from '../suggestions/suggestCoverage';
 import { openSuggestions } from '../suggestions/suggestionsFocus';
-import { planRevision, revisionCounts, revisionSuggests, type RevisionStatus } from './revision';
+import { planRevision, revisionCounts, revisionNotice, revisionSuggests, type RevisionStatus } from './revision';
 
 // The script import preview (1.17): every scene the script has, with its number, heading, length and speaking
 // characters, and what the import will create. Nothing is written until Import, which is one op group: one undo takes
@@ -55,6 +55,7 @@ const REVISION_TAG: Readonly<Record<RevisionStatus, string>> = labels({
   changed: 'script.revisionChanged',
   new: 'script.revisionNew',
   same: 'script.onBoard',
+  taken: 'script.numberTaken',
   trashed: 'script.numberInTrash',
 });
 
@@ -123,11 +124,11 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
         closeImport();
         if (!written) return;
         if (sent) {
-          // A revision (7.11): its suggestions are reviewed in the Suggestions tile, which opens on them.
-          if (sent.groupId !== null) {
-            openSuggestions(sent.groupId, projectId);
-            showInfo(t('script.revisionSent', { changed: sent.changed, new: sent.new, dropped: sent.dropped }), { step: true });
-          } else if (scriptKept) showInfo(t('script.revisionKept', { name: pending.fileName, undo: undoKey }), { step: true });
+          // A revision (7.11): its suggestions are reviewed in the Suggestions tile, which opens on them. A text over 5 MB
+          // isn't kept, and the notice says so.
+          if (sent.groupId !== null) openSuggestions(sent.groupId, projectId);
+          const notice = revisionNotice(sent, { scriptKept, tooBig, name: pending.fileName, undo: undoKey });
+          if (notice !== null) showInfo(notice, { step: true });
           return;
         }
         if (made.length === 0) {
@@ -176,10 +177,13 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
         {revision !== null && (
           <div data-testid="script-revision" className="flex flex-col gap-1 text-[13px]">
             <p className="font-bold">{t('script.revisionCounts', revisionCounts(revision))}</p>
+            {!revision.previousRead && <p>{t('script.revisionNoPrevious')}</p>}
             {revision.dropped.length > 0 && (
               <p>{t('script.revisionDropped', { scenes: list(revision.dropped.map((scene) => sceneLabel(sceneFields(scene.props).number))) })}</p>
             )}
-            {revision.inTrash.length > 0 && <p>{t('script.revisionInTrash', { scenes: list(revision.inTrash.map((number) => sceneLabel(number))) })}</p>}
+            {revision.inTrash.length > 0 && (
+              <p>{tn('script.revisionInTrash', revision.inTrash.length, { scenes: list(revision.inTrash.map((number) => sceneLabel(number))) })}</p>
+            )}
             {revision.trashedPlaces.length > 0 && <p>{t('script.revisionTrashedPlace', { places: list(revision.trashedPlaces) })}</p>}
             {suggests && <p>{t('script.revisionReview')}</p>}
           </div>
@@ -207,8 +211,8 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
             <tbody>
               {(revision?.rows ?? plan.scenes).map((row, index) => {
                 const { scene, number } = row;
-                const note = 'note' in row ? row.note : null;
-                const tag = revision ? REVISION_TAG[row.status as RevisionStatus] : row.status !== 'new' ? LEFT_OUT[row.status as Exclude<PlannedStatus, 'new'>] : null;
+                const note = 'note' in row && typeof row.note === 'string' ? row.note : null;
+                const tag = revision ? REVISION_TAG[row.status] : row.status !== 'new' ? LEFT_OUT[row.status as Exclude<PlannedStatus, 'new'>] : null;
                 return (
                 // Scenes have no id until they're made; the script's order is their identity here.
                 <tr key={index} className="border-b border-border align-top last:border-b-0">

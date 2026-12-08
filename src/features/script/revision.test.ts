@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { projectStore } from '../../app/projectStore';
-import { setLocale } from '../../core/i18n';
+import { setLocale, t, tn } from '../../core/i18n';
 import { projectScript } from '../../core/model/keptScript';
 import { sceneCharacters } from '../../core/model/person';
 import type { SbdRecord } from '../../core/model/record';
@@ -16,7 +16,7 @@ import { board, addSceneChanges, addShot, addNoteChanges } from '../storyboard/b
 import { applyOne } from '../suggestions/decide';
 import { restoreChanges } from '../trash/trash';
 import { writeImport, type ScriptToImport } from './keepScript';
-import { planRevision, revisionCounts } from './revision';
+import { planRevision, revisionCounts, revisionNotice } from './revision';
 
 // A revised script (7.11, Phase 7 decision 17): importing into a project that keeps a script compares the new script
 // with the board and proposes its changed, new and dropped scenes as suggestions in one op group with the kept script,
@@ -110,11 +110,151 @@ describe('matching a revised script against the board', () => {
     expect(plan(DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#'))).toEqual([{ name: 'PIER', location_id: 'PIER' }]);
     expect(plan(DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. DECK - DAY #2#'))).toEqual([{ day_night: 'DAY' }]);
     expect(plan(REVISED.replace(/INT\. HARBOR DINER[\s\S]*$/, ''))).toEqual([{ character_ids: ['MARA', 'TEO'] }]);
-    // A name changed by hand on the board: the script's comes back as a suggestion.
+    // A name changed by hand on the board stays (round 2, M3): only what the script changed is suggested, and this script
+    // didn't rename the scene. (Renamed, the scene no longer matches the kept script's heading, so it reads as the
+    // board's own, as the first import would have read it: nothing is suggested for it, M1.)
     const sc2 = sceneNamed('2');
     if (!sc2) throw new Error('no scene 2');
     const renamed = { ...records(), [sc2.id]: { ...sc2, props: { ...sc2.props, name: 'DECK (STERN)' } } };
-    expect(planRevision(renamed, p(), parseFountain(DRAFT), parseFountain(DRAFT).scenes).changed.map((c) => Object.fromEntries(c.props))).toEqual([{ name: 'DECK' }]);
+    expect(planRevision(renamed, p(), parseFountain(DRAFT), parseFountain(DRAFT).scenes).changed.map((c) => Object.fromEntries(c.props))).toEqual([]);
+    // A scene the script renamed is suggested.
+    expect(plan(DRAFT.replace('INT. TICKET OFFICE - DAWN #1#', 'INT. BOX OFFICE - DAWN #1#'))).toEqual([{ name: 'BOX OFFICE', location_id: 'BOX OFFICE' }]);
+  });
+
+  it('suggests only what the script changed: a hand-relinked place and a hand-added character stay', async () => {
+    const sc2 = sceneNamed('2');
+    if (!sc2) throw new Error('no scene 2');
+    const pier = '66666666-6666-4666-8666-666666666666';
+    const rosa = '77777777-7777-4777-8777-777777777777';
+    const mara = Object.values(records()).find((r) => r.type === 'character' && r.props.name === 'MARA')?.id ?? '';
+    await projectStore.getState().apply([
+      { kind: 'create', record: { id: pier, type: 'location', parentId: p(), sortKey: 'z', props: { name: 'Pier 9' } } },
+      { kind: 'create', record: { id: rosa, type: 'character', parentId: p(), sortKey: 'z', props: { name: 'ROSA' } } },
+    ]);
+    await projectStore.getState().apply([{ kind: 'update', id: sc2.id, set: { location_id: pier, character_ids: [mara, rosa] } }]);
+    const plan = (text: string) => revise(text).changed.map((c) => Object.fromEntries(c.props));
+    // The script gave scene 2 Teo and didn't move it: the place stays Pier 9, and Rosa stays.
+    expect(plan(REVISED)).toEqual([{ character_ids: ['MARA', 'ROSA', 'TEO'] }]);
+    // The script moved scene 2: the new place is suggested.
+    expect(plan(DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. PIER - NIGHT #2#'))).toEqual([{ name: 'PIER', location_id: 'PIER' }]);
+    // The script took Mara out of scene 2 and gave it Teo: Mara is suggested off, Rosa stays.
+    const noMara = DRAFT.replace('EXT. DECK - NIGHT #2#\n\nMARA\nHold on.', "EXT. DECK - NIGHT #2#\n\nTEO\nI've got her.");
+    expect(plan(noMara)).toEqual([{ character_ids: ['ROSA', 'TEO'] }]);
+    // Written, the list keeps Rosa by her own record and names Teo by the group's new character.
+    await writeImport(projectStore, p(), fountain(noMara));
+    const update = suggestions().find((s) => s.kind === 'update');
+    const ids = update?.data?.kind === 'update' ? update.data.props.get('character_ids') : null;
+    const teo = suggestions().find((s) => s.kind === 'create' && s.targetType === 'character')?.id;
+    expect(ids).toEqual([rosa, teo]);
+  });
+
+  it('never takes a scene the script didn’t make as its own: a number taken on the board', async () => {
+    await projectStore.getState().close();
+    folder.remove();
+    folder = makeTestFolder();
+    project = await createProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
+    await projectStore.getState().open(project);
+    // A scene 5 made by hand (INT. OFFICE) with two frames, before the script.
+    await projectStore.getState().applyWith((now) => {
+      const made = addSceneChanges(now, p(), null);
+      return {
+        changes: made.changes.map((c) =>
+          c.kind === 'create' && c.record.id === made.id ? { ...c, record: { ...c.record, props: { ...c.record.props, number: '5', name: 'OFFICE', int_ext: 'INT' } } } : c,
+        ),
+      };
+    });
+    const office = sceneNamed('5');
+    for (let i = 0; i < 2; i += 1) await projectStore.getState().applyWith((now) => ({ changes: addShot(now, p(), office?.id ?? '', null, {}).changes }));
+    // The draft prints #5# as EXT. PARK: the first import leaves it out (Number taken on the board).
+    const draft = `${DRAFT}\nEXT. PARK - DAY #5#\n\nMARA\nOver here.\n`;
+    await writeImport(projectStore, p(), fountain(draft));
+    expect(sceneFields(sceneNamed('5')?.props ?? {}).name).toBe('OFFICE');
+    const previous = parseFountain(draft).scenes;
+    // A revision that keeps #5# (and changes it): nothing for scene 5, and its row says the number is taken.
+    const kept = planRevision(records(), p(), parseFountain(draft.replace('EXT. PARK - DAY #5#', 'EXT. PARK - NIGHT #5#')), previous);
+    expect(kept.changed).toEqual([]);
+    expect(kept.rows.find((r) => r.number === '5')?.status).toBe('taken');
+    // A revision that cuts #5#: no trash.
+    const cut = planRevision(records(), p(), parseFountain(DRAFT), previous);
+    expect(cut.dropped).toEqual([]);
+    expect(revisionCounts(cut)).toEqual({ changed: 0, new: 0, dropped: 0 });
+  });
+
+  it('numbers a previous script without printed numbers against the board, claiming only what the first import matched', async () => {
+    await projectStore.getState().close();
+    folder.remove();
+    folder = makeTestFolder();
+    project = await createProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
+    await projectStore.getState().open(project);
+    // A scene 1 made by hand (INT. OFFICE), before the script.
+    await projectStore.getState().applyWith((now) => {
+      const made = addSceneChanges(now, p(), null);
+      return {
+        changes: made.changes.map((c) =>
+          c.kind === 'create' && c.record.id === made.id ? { ...c, record: { ...c.record, props: { ...c.record.props, number: '1', name: 'OFFICE', int_ext: 'INT' } } } : c,
+        ),
+      };
+    });
+    const unnumbered = DRAFT.replace(/ #\d#/g, '');
+    await writeImport(projectStore, p(), fountain(unnumbered));
+    const office = sceneNamed('1');
+    expect(sceneFields(office?.props ?? {}).name).toBe('OFFICE');
+    const engine = board(records(), p()).find(({ record }) => sceneFields(record.props).name === 'ENGINE ROOM')?.record;
+    const previous = parseFountain(unnumbered).scenes;
+    // The revision cuts the engine room: that scene is dropped, never the hand-made scene 1.
+    const cut = planRevision(records(), p(), parseFountain(unnumbered.replace(/INT\. ENGINE ROOM[\s\S]*$/, '')), previous);
+    expect(cut.dropped.map((s) => s.id)).toEqual([engine?.id]);
+    // The revision moves the ticket office to night: that scene changes, never scene 1.
+    const night = planRevision(records(), p(), parseFountain(unnumbered.replace('INT. TICKET OFFICE - DAWN', 'INT. TICKET OFFICE - NIGHT')), previous);
+    const ticket = board(records(), p()).find(({ record }) => sceneFields(record.props).name === 'TICKET OFFICE')?.record;
+    expect(night.changed.map((c) => [c.sceneId, Object.fromEntries(c.props)])).toEqual([[ticket?.id, { day_night: 'NIGHT' }]]);
+    expect(night.dropped).toEqual([]);
+  });
+
+  it('says when the earlier script can’t be read: it compares with the board and drops nothing', () => {
+    const plan = planRevision(records(), p(), parseFountain(REVISED), null);
+    expect(plan.previousRead).toBe(false);
+    expect(plan.dropped).toEqual([]);
+    expect(plan.changed.map((c) => Object.fromEntries(c.props))).toEqual([{ character_ids: ['MARA', 'TEO'] }]);
+    expect(revise(REVISED).previousRead).toBe(true);
+    expect(t('script.revisionNoPrevious')).toBe('The earlier script can’t be read, so this compares with the board, and nothing is suggested for the Trash.');
+    setLocale('es');
+    expect(t('script.revisionNoPrevious')).toBe('El guion anterior no se puede leer, así que esto se compara con el storyboard, y no se sugiere nada para la Papelera.');
+  });
+
+  it('asks to restore one scene in the Trash, or several, in its own words', () => {
+    expect(tn('script.revisionInTrash', 1, { scenes: 'SC 02' })).toBe('In the Trash, left alone: SC 02. Restore it yourself.');
+    expect(tn('script.revisionInTrash', 2, { scenes: 'SC 02 and SC 03' })).toBe('2 scenes in the Trash, left alone: SC 02 and SC 03. Restore them yourself.');
+    setLocale('es');
+    expect(tn('script.revisionInTrash', 1, { scenes: 'ESC 02' })).toBe('En la Papelera, sin tocar: ESC 02. Restáurala tú.');
+    expect(tn('script.revisionInTrash', 2, { scenes: 'ESC 02 y ESC 03' })).toBe('2 escenas en la Papelera, sin tocar: ESC 02 y ESC 03. Restáuralas tú.');
+    expect(t('script.revisionTrashedPlace', { places: 'HARBOR DINER' })).toBe(
+      'Solo en la Papelera: HARBOR DINER. Una escena que nombre una se puede aplicar cuando restaures esa locación.',
+    );
+  });
+
+  it('says a revision over 5 MB isn’t kept, and the script kept before stays', () => {
+    const sent = { changed: 1, new: 1, dropped: 1, groupId: 'g1' };
+    const words = { scriptKept: false, name: 'Harbor Lights v2.fountain', undo: 'Ctrl+Z' };
+    expect(revisionNotice(sent, { ...words, tooBig: null })).toBe('Revised script imported: 1 changed, 1 new, 1 dropped. Review them in Suggestions.');
+    expect(revisionNotice(sent, { ...words, tooBig: 6 * 1024 * 1024 })).toMatch(
+      /^Revised script imported: 1 changed, 1 new, 1 dropped\. Review them in Suggestions\. Its text is .+, over the 5 MB a project keeps, so it isn’t kept in the project; the script kept before stays kept\.$/,
+    );
+    expect(revisionNotice({ ...sent, groupId: null }, { ...words, tooBig: null })).toBeNull();
+    setLocale('es');
+    expect(revisionNotice(sent, { ...words, tooBig: 6 * 1024 * 1024 })).toMatch(/el guion guardado antes se conserva\.$/);
+  });
+
+  it('a revision over 5 MB writes its suggestions, keeps the earlier script and says so', async () => {
+    const keptBefore = projectScript(records(), p())?.props.file;
+    const big = `${REVISED}\n${'Waves against the hull. '.repeat(240_000)}\n`;
+    const done = await writeImport(projectStore, p(), fountain(big));
+    expect(done.tooBig).not.toBeNull();
+    expect(done.revision).toMatchObject({ changed: 1, new: 1, dropped: 1 });
+    expect(projectScript(records(), p())?.props.file).toBe(keptBefore);
+    expect(revisionNotice(done.revision ?? { changed: 0, new: 0, dropped: 0, groupId: null }, { scriptKept: done.scriptKept, tooBig: done.tooBig, name: 'v2', undo: 'Ctrl+Z' })).toContain(
+      'the script kept before stays kept.',
+    );
   });
 
   it('finds a new scene by its printed number, and drops only what the previous kept script had', async () => {
