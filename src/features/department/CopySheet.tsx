@@ -1,0 +1,134 @@
+import { useEffect, useId } from 'react';
+import { flushSync } from 'react-dom';
+import { ask } from '../../app/ask';
+import { projectStore, useProject } from '../../app/projectStore';
+import { formatDate, list, t } from '../../core/i18n';
+import { copyMaker, copyPeople, type CopyEntry } from '../../core/model/copyEntry';
+import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
+import { ROLE_LABELS } from '../../core/model/role';
+import { Button } from '../../ui/Button';
+import { InAppWindow } from '../../ui/InAppWindow';
+import { closeCopySheet, copyStore, firstOpen, pickCopyPerson, readCopyState, showCopyAbout, useCopyView } from './copyOpen';
+
+// Opening a department's copy (D.2, decision 3), at the shell's root: the sheet that says what the copy is the first
+// time it opens on this computer, with "Who are you?" from its departments' people, and the same description, read-only,
+// from the status bar's tag. A copy whose entry this version can't read gets one line instead, once.
+
+const departmentsText = (departments: readonly Department[]): string => list(departments.map((d) => DEPARTMENT_LABELS[d]));
+
+/** Reads what the open project is as it opens, and shows the first open's sheet. Draws the sheet while it's up. */
+export function CopyHost() {
+  const project = useProject((s) => s.project);
+  useEffect(() => {
+    copyStore.setState({ project, state: { kind: 'none' }, sheet: null });
+    if (!project) return;
+    let live = true;
+    void readCopyState(project.file).then((read) => {
+      // A switch or a close meanwhile: what this read says is about a project no longer open.
+      if (!live || projectStore.getState().project !== project) return;
+      const first = firstOpen(read);
+      copyStore.setState({ project, state: read.state, sheet: first && read.state.kind === 'copy' ? 'first' : null });
+      if (first && read.state.kind === 'unreadable') {
+        void ask({
+          title: t('copySheet.unreadableTitle'),
+          text: t('copySheet.unreadable'),
+          choices: [{ id: 'ok', label: t('copySheet.ok') }],
+          cancel: 'ok',
+        });
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  const sheet = useCopyView((v) => v.sheet);
+  const state = useCopyView((v) => v.state);
+  const open = useCopyView((v) => v.project);
+  if (!sheet || state.kind !== 'copy' || !open) return null;
+  return <CopySheet entry={state.entry} projectId={open.projectId} fallbackName={open.name} askWho={sheet === 'first'} />;
+}
+
+interface CopySheetProps {
+  entry: CopyEntry;
+  projectId: string;
+  /** The file's name, when the project record has no title. */
+  fallbackName: string;
+  /** The first open's sheet asks "Who are you?"; the description from the status bar doesn't. */
+  askWho: boolean;
+}
+
+function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
+  const textId = useId();
+  const whoId = useId();
+  const title = useProject((s) => s.records[projectId]?.props.title);
+  const records = useProject((s) => s.records);
+  const project = typeof title === 'string' && title.trim() !== '' ? title : fallbackName;
+  const departments = departmentsText(entry.departments);
+  const date = formatDate(new Date(entry.made_at), { dateStyle: 'long' });
+  const maker = copyMaker(records, projectId, entry);
+  const people = askWho ? copyPeople(records, projectId, entry.departments) : [];
+  return (
+    <InAppWindow title={t('copySheet.title')} onClose={closeCopySheet} width={480} describedBy={textId} closeLabel={t('window.closePlain')}>
+      <div className="flex flex-col gap-4 p-4" data-copy-sheet={askWho ? 'first' : 'about'}>
+        <div id={textId} className="flex flex-col gap-2 text-[13px]">
+          <p data-copy-what="">
+            {maker === null ? t('copySheet.what', { project, departments, date }) : t('copySheet.whatBy', { project, departments, date, person: maker })}
+          </p>
+          <p>{t('copySheet.holds')}</p>
+        </div>
+        {askWho ? (
+          <div className="flex flex-col gap-2">
+            <h3 id={whoId} className="sb-label font-bold">
+              {t('copySheet.whoAreYou')}
+            </h3>
+            <ul aria-labelledby={whoId} className="flex flex-col gap-1" data-copy-people="">
+              {people.map((person) => (
+                <li key={person.record.id}>
+                  <button
+                    type="button"
+                    data-copy-person={person.record.id}
+                    onClick={() => {
+                      // The window goes first, so focus lands in the workspace that opens rather than back where it was.
+                      flushSync(closeCopySheet);
+                      pickCopyPerson(projectId, person);
+                    }}
+                    className="block w-full border-[1.5px] border-text px-2 py-1 text-left text-[13px] hover:bg-surface-raised"
+                  >
+                    {/* Inline, so it reads and is heard as "Mara Vale, Wardrobe". */}
+                    <span className="font-semibold">{person.fields.name || t('people.unnamed')}</span>
+                    {person.fields.role && `, ${ROLE_LABELS[person.fields.role]}`}
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button
+                  type="button"
+                  data-copy-someone-else=""
+                  onClick={closeCopySheet}
+                  className="flex w-full border-[1.5px] border-text px-2 py-1 text-left text-[13px] hover:bg-surface-raised"
+                >
+                  {t('copySheet.someoneElse')}
+                </button>
+              </li>
+            </ul>
+          </div>
+        ) : (
+          <div className="flex justify-end">
+            <Button onClick={closeCopySheet}>{t('copySheet.ok')}</Button>
+          </div>
+        )}
+      </div>
+    </InAppWindow>
+  );
+}
+
+/** The status bar's tag while a department's copy is open: what it's for, and the description on a press. */
+export function CopyTag() {
+  const state = useCopyView((v) => v.state);
+  if (state.kind !== 'copy') return null;
+  return (
+    <button type="button" data-copy-tag="" onClick={showCopyAbout} className="sb-label font-mono hover:underline focus-visible:outline-offset-2">
+      {t('copySheet.tag', { departments: departmentsText(state.entry.departments) })}
+    </button>
+  );
+}

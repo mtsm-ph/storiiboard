@@ -1,4 +1,5 @@
 import { version as appVersion } from '../../../package.json';
+import { copyEntry } from '../model/copyEntry';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { loadRecords } from '../ops/ops';
@@ -208,15 +209,12 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
   return { meta, contents, report };
 }
 
-/** A file's `copy` entry, or null for a file that isn't a department's copy (or one this version can't read). */
+/**
+ * A file's `copy` entry, or null for a file that isn't a department's copy (or one this version can't read). Read through
+ * copyEntry (src/core/model/copyEntry.ts, D.2), the one reader, so the entry is checked and bounded the same way
+ * everywhere.
+ */
 export async function readCopyMeta(file: ProjectFile): Promise<CopyMeta | null> {
   const [row] = await file.query('SELECT value FROM meta WHERE key = ?', [COPY_META_KEY]);
-  if (!row || typeof row.value !== 'string') return null;
-  try {
-    const parsed = JSON.parse(row.value) as Partial<CopyMeta>;
-    if (parsed.format !== COPY_FORMAT || (parsed.kind !== 'partial' && parsed.kind !== 'complete') || typeof parsed.copy_id !== 'string') return null;
-    return parsed as CopyMeta;
-  } catch {
-    return null;
-  }
+  return row && typeof row.value === 'string' ? copyEntry(row.value) : null;
 }

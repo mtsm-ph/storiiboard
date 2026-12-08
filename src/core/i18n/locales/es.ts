@@ -4571,4 +4571,15 @@ export const es: Messages = {
   'departmentCopy.fileName': '{title} copia {departments}',
   'departmentCopy.writing': 'Escribiendo la copia…',
   'departmentCopy.what': 'una copia para {departments}',
+  // src/features/department/CopySheet.tsx (D.2)
+  'copySheet.title': 'Sobre esta copia',
+  'copySheet.what': 'Una copia de {project} para {departments}, hecha el {date}.',
+  'copySheet.whatBy': 'Una copia de {project} para {departments}, hecha el {date} por {person}.',
+  'copySheet.holds': 'Contiene aquello con lo que trabajan estos departamentos. Los cambios que envíes de vuelta se revisan según lo que estos departamentos pueden cambiar.',
+  'copySheet.whoAreYou': '¿Quién eres?',
+  'copySheet.someoneElse': 'Otra persona',
+  'copySheet.ok': 'Aceptar',
+  'copySheet.tag': 'Copia para {departments}',
+  'copySheet.unreadableTitle': 'Una copia de departamento',
+  'copySheet.unreadable': 'Este archivo dice que es una copia de departamento, pero esta versión no puede leer de cuál. Se abre como un proyecto.',
 };

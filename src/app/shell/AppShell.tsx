@@ -34,6 +34,7 @@ import { isSettingsShortcut, openSettings, SettingsHost } from '../settings/Sett
 import { PresetWindows } from '../presets/PresetsTab';
 import { AskHost } from '../ask';
 import { ChangeFilesHost } from '../ChangeFilesHost';
+import { CopyHost } from '../../features/department/CopySheet';
 import { ManageWorkspacesHost } from './ManageWorkspaces';
 import { NotificationSync } from '../../features/notifications/notificationsStore';
 import { NoticeBar } from '../NoticeBar';
@@ -272,6 +273,8 @@ export function AppShell() {
       <OnboardingHost />
       <ImportScriptHost />
       <ChangeFilesHost />
+      {/* A department's copy (D.2): what it is, said the first time it opens on this computer. */}
+      <CopyHost />
       <ExportHost />
       <SettingsHost />
       {/* Save preset… and Apply… (6.5.8), opened from Settings and drawn over it as windows of their own. */}

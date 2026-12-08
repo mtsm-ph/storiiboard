@@ -4586,4 +4586,15 @@ export const en = {
   'departmentCopy.fileName': '{title} {departments} copy',
   'departmentCopy.writing': 'Writing the copy…',
   'departmentCopy.what': 'a copy for {departments}',
+  // src/features/department/CopySheet.tsx (D.2)
+  'copySheet.title': 'About this copy',
+  'copySheet.what': 'A copy of {project} for {departments}, made {date}.',
+  'copySheet.whatBy': 'A copy of {project} for {departments}, made {date} by {person}.',
+  'copySheet.holds': 'It holds what these departments work from. Changes you send back are checked against what these departments may change.',
+  'copySheet.whoAreYou': 'Who are you?',
+  'copySheet.someoneElse': 'Someone else',
+  'copySheet.ok': 'OK',
+  'copySheet.tag': 'Copy for {departments}',
+  'copySheet.unreadableTitle': 'A department’s copy',
+  'copySheet.unreadable': 'This file says it’s a department’s copy, but this version can’t read which. It opens as a project.',
 };
