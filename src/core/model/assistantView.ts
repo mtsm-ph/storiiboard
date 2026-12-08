@@ -486,10 +486,12 @@ export const COMMON_TLDS = [
   'ca', 'au', 'nz', 'ie', 'pt', 'br', 'nl', 'ch', 'se', 'dk', 'fi', 'pl', 'jp', 'cn', 'kr', 'ru', 'eu', 'za', 'uy', 'ec',
   'bo', 'py', 'cr', 'gt', 'sv', 'hn', 'cu', 'pr', 've', 'cat', 'dev', 'tv',
 ];
-// The domain's end, not run on into a word. The spelled " at " form also never runs on into an apostrophe ("Meet at
-// St.Mary's" is a place); the "@" forms may ("'robin@example.com'", "robin@example.com's"), round 4.
+// The domain's end, not run on into a word. The spelled " at " form also never runs on into a possessive, an
+// apostrophe with a letter or digit after it ("Meet at St.Mary's" is a place); the "@" forms may
+// ("'robin@example.com'", "robin@example.com's"), round 4. An apostrophe followed by anything else is a closing quote,
+// and a closing quote is not a possessive, so "'robin at gmail.com'" goes (Kevin, Dec 7). A lookahead only: linear.
 const NOT_ON = String.raw`(?![\p{L}\p{N}])`;
-const NOT_ON_OR_APOSTROPHE = String.raw`(?![\p{L}\p{N}'’])`;
+const NOT_ON_OR_APOSTROPHE = String.raw`(?![\p{L}\p{N}]|['’][\p{L}\p{N}])`;
 const COMMON_TLD = String.raw`(?:${COMMON_TLDS.join('|')})`;
 // A domain: plain dots end in any two or more letters ("harbor.example"); one with a spelled-out dot ends in a common
 // top-level domain.

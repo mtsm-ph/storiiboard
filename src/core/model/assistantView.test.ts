@@ -598,6 +598,24 @@ describe('the assistant view', () => {
       expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
   });
 
+  it('takes out an email spelled with " at " before a closing quote, and keeps a possessive (Kevin, Dec 7)', () => {
+    const scrubbed: readonly (readonly [string, string])[] = [
+      ["'robin at gmail.com'", `'${TAKEN_OUT}'`],
+      ['‘robin at gmail.com’', `‘${TAKEN_OUT}’`],
+      ['"robin at gmail.com"', `"${TAKEN_OUT}"`],
+      ["Write to 'robin at harbor.example.com'.", `Write to '${TAKEN_OUT}'.`],
+      ["'robin at gmail dot com'", `'${TAKEN_OUT}'`],
+      ["'robin at gmail.com', thanks", `'${TAKEN_OUT}', thanks`],
+      ["email: 'robin at gmail.com'", `email: '${TAKEN_OUT}'`],
+    ];
+    for (const [text, out] of scrubbed) expect(withoutContacts(text), text).toBe(out);
+    // A possessive, an apostrophe with a letter after it, stays as typed, either apostrophe.
+    for (const text of ['Meet at St.Mary’s', "the van at gmail.com's office", 'the van at gmail.com’s office'])
+      expect(withoutContacts(text), text).toBe(text);
+    // #296's sentence case with a closing quote after it: the quote follows "turns", not the would-be domain, so it stays.
+    expect(withoutContacts("Mara looks at camera.Then turns'")).toBe("Mara looks at camera.Then turns'");
+  });
+
   it('reads U+0345 as the iota v2’s case folding made it, so an email holding one goes whole (Dec 7, round 4)', () => {
     for (const value of ['robin at harbͅor.com', 'robͅin at harbor.com'])
       expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
