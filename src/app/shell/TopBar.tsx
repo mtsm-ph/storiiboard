@@ -110,8 +110,18 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
                   {t('topBar.watermarkSettingsDots')}
                 </MenuItem>
               </MenuGroup>
-              {/* Suggestions brought in from a change file (7.1): they wait for a person to apply each one. */}
+              {/* Suggestions brought in from a change file (7.1): they wait for a person to apply each one. A department's
+                  copy goes out from beside it (D.1): its changes come back the same way, later. */}
               <MenuGroup>
+                <MenuItem
+                  disabled={!open}
+                  onClick={() => {
+                    close();
+                    openExportDialog('departmentCopy');
+                  }}
+                >
+                  {t('topBar.departmentCopy')}
+                </MenuItem>
                 <MenuItem
                   disabled={!open}
                   onClick={() => {

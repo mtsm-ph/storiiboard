@@ -80,8 +80,8 @@ interface Column {
   blob: boolean;
 }
 
-/** The file's tables, in TABLE_ORDER, with their columns as the schema declares them. */
-async function schemaOf(file: ProjectFile): Promise<Map<string, Column[]>> {
+/** The file's tables, in TABLE_ORDER, with their columns as the schema declares them (a department's copy reads it too). */
+export async function schemaOf(file: ProjectFile): Promise<Map<string, Column[]>> {
   const rows = await file.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
   const names = rows.map((row) => String(row.name));
   const rank = (name: string) => {
@@ -281,6 +281,59 @@ async function readChunks(
   }
   chunks.push('\n}}\n');
   return chunks;
+}
+
+/** What a department's copy keeps of the stored files and slate numbers (D.1), each by the value one column holds. */
+export interface CopyFileRows {
+  /** SHA-256s a chosen record names: those `media_files` and `thumbnails` rows. */
+  named: ReadonlySet<string>;
+  /** Ids a chosen record names: those `luts` rows. */
+  lutIds: ReadonlySet<string>;
+  /** The chosen scenes: their `slate_numbers` rows. */
+  sceneIds: ReadonlySet<string>;
+}
+
+/**
+ * The rows of the stored files' tables and of slate numbers that a department's copy keeps (src/core/storage/
+ * departmentCopy.ts), as JSON tables in this file's form, read as readChunks reads every table: blobs a value at a time.
+ * Here, with every other read of the tables by their schema's names, so the pictures' tables are named in one reviewed
+ * place (pictureStatements.test.ts).
+ */
+export async function copyFileRows(file: ProjectFile, keep: CopyFileRows, signal?: AbortSignal): Promise<Record<string, JsonTable>> {
+  const by: Readonly<Record<string, readonly [string, ReadonlySet<string>]>> = {
+    media_files: ['sha256', keep.named],
+    thumbnails: ['sha256', keep.named],
+    luts: ['id', keep.lutIds],
+    slate_numbers: ['scene_id', keep.sceneIds],
+  };
+  const tables: Record<string, JsonTable> = {};
+  for (const [table, columns] of await schemaOf(file)) {
+    const rule = Object.hasOwn(by, table) ? by[table] : undefined;
+    if (!rule) continue;
+    const [column, values] = rule;
+    const plain = columns.filter((c) => !c.blob);
+    const selected = ['rowid AS "__rowid"', ...plain.map((c) => quote(c.name))].join(', ');
+    const rows = await file.query(`SELECT ${selected} FROM ${quote(table)} WHERE ${quote(column)} IN (SELECT value FROM json_each(?)) ORDER BY rowid`, [
+      JSON.stringify([...values]),
+    ]);
+    const out: JsonValue[][] = [];
+    for (const row of rows) {
+      signal?.throwIfAborted();
+      const cells: JsonValue[] = [];
+      for (const c of columns) {
+        if (c.blob) {
+          const bytes = await file.readBlob(`SELECT ${quote(c.name)} FROM ${quote(table)} WHERE rowid = ?`, [row.__rowid ?? null]);
+          cells.push(bytes === null ? null : { base64: toBase64(bytes) });
+        } else {
+          const value = row[c.name] ?? null;
+          cells.push(value instanceof Uint8Array ? { base64: toBase64(value) } : value);
+        }
+      }
+      out.push(cells);
+    }
+    tables[table] = { columns: columns.map((c) => c.name), rows: out };
+  }
+  return tables;
 }
 
 /** The project as one JSON file's bytes. */

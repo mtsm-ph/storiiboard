@@ -2452,6 +2452,9 @@ export function describeGroup(
     case 'empty_trash':
       // The log's own count of the group's ops (the same rows), so a reader that names it needn't read them all.
       return [t('history.emptiedTrash', { items: tn('count.items', group.opCount) })];
+    case 'copy_made':
+      // A department's copy's first step (D.1): what the copy holds was written with the file.
+      return [t('history.copyMade')];
     default:
       // A kind a later version adds, read from its file: this version can't word it, but undo and redo still work on it.
       return [t('history.aStep')];
@@ -2568,6 +2571,7 @@ const FIELD_HOW: Readonly<Record<GroupKind, MessageKey>> = {
   restore: 'history.how.restore',
   empty_trash: 'history.how.edit',
   bring_back: 'history.how.broughtBack',
+  copy_made: 'history.how.edit',
 };
 
 /** A step's own wording of a whole-record change, by the way it went through History; a kind a later version adds reads as an edit's. */

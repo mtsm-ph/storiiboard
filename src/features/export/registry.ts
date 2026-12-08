@@ -16,6 +16,7 @@ import type { ExportScope } from './scope';
 import type { WatermarkUse } from './watermark';
 import { fullArchiveFormat, projectJsonFormat } from './projectJsonFormat';
 import { shotListCsvFormat } from './shotListCsv';
+import { departmentCopyFormat, type DepartmentCopyRun } from './departmentCopyFormat';
 
 // The export registry (1.24, docs/PLAN.md D): a format is one file plus one line below. Each says what it makes, for
 // which scopes, and whether it writes one file or a folder of them; its `run` reads the records in scope (never the
@@ -54,6 +55,8 @@ export interface ExportContext {
   planUnit?: PlanUnit;
   /** The printed scale bar in metres and in feet, one above the other, whatever the units on paper. */
   planBothBars?: boolean;
+  /** A department's copy (D.1): the departments and switches picked, and the new file the Save dialog named. */
+  departmentCopy?: DepartmentCopyRun;
 }
 
 export interface ExportFormatOptions {
@@ -70,7 +73,8 @@ export interface ExportFormat {
   label: string;
   /** What it writes, in a sentence. */
   description: string;
-  output: 'file' | 'folder';
+  /** `project`: a new project file (D.1's department copy), named by the new-project Save dialog and written through the driver. */
+  output: 'file' | 'folder' | 'project';
   /** Where a plan format's run writes for a Departments choice, when that differs from `output` (6.17: a PNG of each department is a folder of them). */
   outputFor?: (departments: PlanDepartments) => 'file' | 'folder';
   /** It is for the open deck (5.6a), offered from the deck's Export button and not in Export Project. */
@@ -125,3 +129,6 @@ export const DECK_FORMATS: readonly ExportFormat[] = [deckPdf, deckPng];
 
 /** What a palette's or a brand kit's Export swatches offers (5.6b): scoped to the colours, so none is in Export Project's list. */
 export const SWATCH_FORMATS: readonly ExportFormat[] = [swatchesPng, swatchesAse];
+
+/** What the project menu's Department copy… offers (D.1): a new project file for the departments picked, not in Export Project's list. */
+export const COPY_FORMATS: readonly ExportFormat[] = [departmentCopyFormat];
