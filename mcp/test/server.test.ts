@@ -17,6 +17,7 @@ import { createProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { SCHEMA_VERSION } from '../../src/core/storage/migrations';
 import { OPEN_ONCE } from '../src/readOnlyFile';
+import { functionAsValue, withoutComments } from './codeScan';
 import { CONTACTS, IDS, setSchemaVersion, writeHarborLights } from './fixture';
 
 // The MCP server over stdio, driven by the SDK's own client (7.5): the built bundle, started as Claude Desktop starts it,
@@ -511,20 +512,47 @@ describe('the MCP server over stdio', () => {
     }
   });
 
-  it('is built into one file that imports only Node’s fs, path and sqlite, the SDK’s stdio server and zod', () => {
+  it('is built into one file that imports only Node’s crypto, fs, http, path and sqlite, the SDK’s stdio and web-standard HTTP servers and zod', () => {
     const bundle = readFileSync(server, 'utf8');
     const imports = [...bundle.matchAll(/^import\b.*?from\s*"([^"]+)";?$/gm)].map((m) => m[1]);
     expect([...new Set(imports)].sort()).toEqual([
       '@modelcontextprotocol/sdk/server/mcp.js',
       '@modelcontextprotocol/sdk/server/stdio.js',
+      // Local HTTP (7.10): the web-standard transport, without @hono/node-server.
+      '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js',
       // The call request's schema (round 2): calls are answered by the server's own argument check.
       '@modelcontextprotocol/sdk/types.js',
+      'node:crypto',
       'node:fs',
+      'node:http',
       'node:path',
       'node:sqlite',
       'zod',
     ]);
     expect(bundle).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket|\brequire\s*\(/);
+    // A dynamic import is held to the same list (round 3): one plain string literal, naming a module in it.
+    const allowed = new Set(imports);
+    for (const call of bundle.matchAll(/\bimport\s*\(/g)) {
+      const named = /^\s*(['"])([^'"`$\\]+)\1\s*\)/.exec(bundle.slice(call.index + call[0].length));
+      expect(named?.[2], bundle.slice(call.index, call.index + 80)).toBeDefined();
+      expect(allowed.has(named?.[2] ?? ''), named?.[2]).toBe(true);
+    }
+    // Round 4: the same on the code with its comments left out, so a comment can't hide a call or stand in for one.
+    const code = withoutComments('server.js', bundle);
+    for (const call of code.matchAll(/\bimport\s*\(/g)) {
+      const named = /^\s*(['"])([^'"`$\\]+)\1\s*\)/.exec(code.slice(call.index + call[0].length));
+      expect(named?.[2], code.slice(call.index, call.index + 80)).toBeDefined();
+      expect(allowed.has(named?.[2] ?? ''), named?.[2]).toBe(true);
+    }
+    // A side-effect import (`import "…"`) and a re-export (`export … from "…"`) reach a module too: the same list.
+    const sideEffects = [...bundle.matchAll(/^\s*import\s*(['"])([^'"]+)\1/gm)].map((m) => m[2] ?? '');
+    const reExports = [...bundle.matchAll(/^\s*export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(['"])([^'"]+)\1/gm)].map((m) => m[2] ?? '');
+    for (const name of [...sideEffects, ...reExports]) expect(allowed.has(name), name).toBe(true);
+    // And the bans the sources are held to (boundary.test.ts), on what actually runs.
+    expect(bundle).not.toMatch(/\beval\b/);
+    expect(functionAsValue('server.js', bundle)).toEqual([]);
+    expect(bundle).not.toMatch(/process\s*\.\s*dlopen/);
+    expect(bundle).not.toMatch(/\.constructor\s*\(/);
   });
 
   it('runs Kevin’s probe: the Node it runs on, and node:sqlite opening a file read-only', async () => {
