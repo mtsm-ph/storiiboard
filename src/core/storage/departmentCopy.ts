@@ -1,5 +1,5 @@
 import { version as appVersion } from '../../../package.json';
-import { copyEntry } from '../model/copyEntry';
+import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { loadRecords } from '../ops/ops';
@@ -25,6 +25,9 @@ export const COPY_FORMAT = 1;
 
 /** The meta key a department's copy names itself by. */
 export const COPY_META_KEY = 'copy';
+
+/** Said when the project's own id can't be read back from a copy's entry (`error.copyProjectId`). */
+export const COPY_PROJECT_ID_REFUSED = 'This project’s id can’t be written into a copy.';
 
 /** The op group a copy's History starts with. */
 export const COPY_MADE = 'copy_made';
@@ -117,16 +120,21 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
   const [version] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
   const [newest] = await file.query('SELECT id FROM op_groups ORDER BY seq DESC LIMIT 1');
   const [slateFlag] = await file.query('SELECT value FROM meta WHERE key = ?', [SLATE_NUMBERS_UNKNOWN]);
+  // The entry is checked by the reader the copy will be opened with (copyEntry, D.2) before anything is written: a project
+  // id it couldn't read refuses the export, and who made it or the step it was made at, out of shape, go as null.
+  if (!isCopyId(projectId)) throw new Error(COPY_PROJECT_ID_REFUSED);
+  const step = newest ? String(newest.id) : null;
   const meta: CopyMeta = {
     format: COPY_FORMAT,
     kind: 'partial',
     departments: [...run.choice.departments],
-    made_by: run.madeBy,
+    made_by: run.madeBy !== null && isCopyId(run.madeBy) ? run.madeBy : null,
     made_at: at,
     copy_id: crypto.randomUUID(),
     project_id: projectId,
-    made_from_step: newest ? String(newest.id) : null,
+    made_from_step: step !== null && isCopyId(step) ? step : null,
   };
+  if (!copyEntry(meta)) throw new Error(COPY_PROJECT_ID_REFUSED);
 
   const tables: Record<string, JsonTable> = {};
   const metaRows: [string, string][] = [
@@ -215,6 +223,7 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
  * everywhere.
  */
 export async function readCopyMeta(file: ProjectFile): Promise<CopyMeta | null> {
-  const [row] = await file.query('SELECT value FROM meta WHERE key = ?', [COPY_META_KEY]);
+  // At most one character past the bound, so an entry too long to be one is refused without reading it whole.
+  const [row] = await file.query(`SELECT substr(value, 1, ${String(MAX_COPY_ENTRY_LENGTH + 1)}) AS value FROM meta WHERE key = ?`, [COPY_META_KEY]);
   return row && typeof row.value === 'string' ? copyEntry(row.value) : null;
 }

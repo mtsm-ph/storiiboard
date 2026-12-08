@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { copyEntry, copyMaker, copyPeople, MAX_COPY_ENTRY_LENGTH } from './copyEntry';
+import { copyEntry, copyMaker, copyPeople, copySelf, MAX_COPY_ENTRY_LENGTH } from './copyEntry';
 import type { Props, RecordType, SbdRecord } from './record';
 
 // D.2: the `copy` meta entry read back as untrusted input, and "Who are you?"'s people.
@@ -64,8 +64,7 @@ describe('copyEntry', () => {
     const wrong: Record<string, unknown[]> = {
       kind: ['department', '', null, 1],
       departments: [[], ['costume'], ['wardrobe', 'wardrobe'], 'wardrobe', [1], null],
-      made_by: ['', 3, 'Mara Vale', 'x'.repeat(65)],
-      made_at: ['yesterday', '', 0, null, '2026-13-45T99:99:00Z', '2026-12-08'],
+      made_at: ['yesterday', '', 0, null, '2026-13-45T99:99:00Z', '2026-12-08', '2026-02-31T10:00:00Z', '2026-04-31T10:00:00Z', '2026-12-08T24:00:00Z', '2026-00-10T10:00:00Z'],
       copy_id: ['', 'copy/1', null, 7, 'copy.1'],
       project_id: ['', null, undefined, 'p‮'],
       made_from_step: ['step 1', 0],
@@ -73,6 +72,19 @@ describe('copyEntry', () => {
     for (const [field, values] of Object.entries(wrong)) {
       for (const value of values) expect(copyEntry({ ...valid, [field]: value }), `${field}: ${JSON.stringify(value)}`).toBeNull();
     }
+  });
+
+  it('reads a maker out of shape as no one named, the rest of the entry as it is (round 2, L1)', () => {
+    for (const made_by of ['', 3, 'Mara Vale', 'x'.repeat(65), {}, ['mara']]) {
+      expect(copyEntry({ ...valid, made_by }), JSON.stringify(made_by)).toEqual({ ...valid, made_by: null });
+    }
+  });
+
+  it('reads real days only: 29 February in a leap year, never 31 February (round 2, L2)', () => {
+    expect(copyEntry({ ...valid, made_at: '2028-02-29T10:00:00Z' })?.made_at).toBe('2028-02-29T10:00:00Z');
+    expect(copyEntry({ ...valid, made_at: '2026-02-29T10:00:00Z' })).toBeNull();
+    expect(copyEntry({ ...valid, made_at: '2026-02-31T10:00:00Z' })).toBeNull();
+    expect(copyEntry({ ...valid, made_at: '2026-12-31T23:59:59.999+05:30' })?.made_at).toBe('2026-12-31T23:59:59.999+05:30');
   });
 
   it('reads within bounds: too long a text, too many departments or too long a date is null', () => {
@@ -130,6 +142,15 @@ describe('the people “Who are you?” lists', () => {
     const names = copyPeople(records, PROJECT, ['wardrobe', 'production']).map((p) => p.fields.name);
     expect(names).not.toContain('Rosa Paz');
     expect(names).not.toContain('Ida Moss');
+  });
+
+  it('ask “Who are you?” only with no one named here: This is me naming a live person in the file is shown instead (round 2, H1)', () => {
+    // Named, and live in the file: that person (the sheet then offers Change who I am…).
+    expect(copySelf(records, PROJECT, MARA)?.fields.name).toBe('Mara Vale');
+    // No one, someone in the Trash, or an id this file doesn't hold: no one (the sheet asks "Who are you?").
+    expect(copySelf(records, PROJECT, null)).toBeNull();
+    expect(copySelf(records, PROJECT, 'rosa')).toBeNull();
+    expect(copySelf(records, PROJECT, 'someone-elsewhere')).toBeNull();
   });
 
   it('name whoever made the copy only when they’re a live, named person in it', () => {

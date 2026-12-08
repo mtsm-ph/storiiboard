@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SbdRecord } from '../../core/model/record';
 import { apply, loadRecords } from '../../core/ops/ops';
+import { readCopyMeta } from '../../core/storage/departmentCopy';
 import { nodeDriver } from '../../core/storage/nodeDriver';
-import { createProject, type Project } from '../../core/storage/project';
+import { createProject, openProject, type Project } from '../../core/storage/project';
+import { COPIES_SEEN_KEY, copySeen } from '../../core/storage/settings';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { departmentCopyFormat } from './departmentCopyFormat';
 
@@ -73,5 +75,42 @@ describe('the Department copy format', () => {
       what: 'a copy for Wardrobe',
       warning: 'The picture was damaged and left out. It shows as missing in: SC 01 · Frame 1A.',
     });
+  });
+});
+
+describe('the computer that makes a copy (D.2)', () => {
+  it('remembers the copy as described, so its own sheet never shows there', async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    });
+    try {
+      const path = folder.path('Harbor Lights Wardrobe copy.sbd');
+      await departmentCopyFormat.run({
+        records: Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r])),
+        projectId: project.projectId,
+        title: 'Harbor Lights',
+        scope: { kind: 'project' },
+        file: project.file,
+        target: { label: 'Harbor Lights Wardrobe copy.sbd', write: () => Promise.reject(new Error('not written this way')) },
+        progress: () => undefined,
+        signal: new AbortController().signal,
+        departmentCopy: { choice: { departments: ['wardrobe'], leaveOutContacts: false, leaveOutText: false }, driver: nodeDriver, path, madeBy: null, author: 'Kevin' },
+      });
+      const copy = await openProject(path, { driver: nodeDriver, backups: false });
+      try {
+        const meta = await readCopyMeta(copy.file);
+        expect(meta).not.toBeNull();
+        expect(copySeen(meta?.copy_id ?? '')).toBe(true);
+        expect(JSON.parse(values.get(COPIES_SEEN_KEY) ?? '[]')).toEqual([meta?.copy_id]);
+      } finally {
+        await copy.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

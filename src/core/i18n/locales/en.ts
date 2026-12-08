@@ -4302,6 +4302,7 @@ export const en = {
   'error.mcpHttpPort': 'The port must be from {low} to 65535.',
   'error.mcpHttpShape': 'Local HTTP needs a port and the token\'s SHA-256 in hex.',
   'error.mcpHttpOff': 'Off takes no port and no token.',
+  'error.copyProjectId': 'This project’s id can’t be written into a copy.',
   // src/features/suggestions: the review screen (7.2; the words are Kevin's, departments answer 7: Apply, Reject, Apply the rest)
   'changes.review': 'Review',
   'notifications.suggestions.one': '{count} suggestion from {from}',
@@ -4597,4 +4598,8 @@ export const en = {
   'copySheet.tag': 'Copy for {departments}',
   'copySheet.unreadableTitle': 'A department’s copy',
   'copySheet.unreadable': 'This file says it’s a department’s copy, but this version can’t read which. It opens as a project.',
+  'copySheet.change': 'Change who I am…',
+  'copySheet.changeTitle': 'Change who I am',
+  'copySheet.changeAsk': 'You are {current} in {project} on this computer. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
+  'copySheet.changeConfirm': 'Change',
 };

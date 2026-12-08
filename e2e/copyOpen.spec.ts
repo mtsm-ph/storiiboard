@@ -1,12 +1,19 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
-import { SETTINGS_KEY } from '../src/core/storage/settings';
+import { COPIES_SEEN_KEY, SETTINGS_KEY } from '../src/core/storage/settings';
 import { skipOnboarding } from './onboarding';
 
 // Opening a department's copy (D.2) in the memory build: Harbor Lights with Mara (wardrobe) and Teo (camera), a
-// Wardrobe copy saved through Department copy… (D.1), then opened. The first time, a sheet says what the copy is and asks
+// Wardrobe copy saved through Department copy… (D.1), then opened. On the computer that made it, no sheet. On another
+// computer (the seen list cleared, as a computer that never saw it has none), a sheet says what the copy is and asks
 // "Who are you?" from Wardrobe's people; picking Mara makes her This is me and opens the Wardrobe workspace. Opened again,
 // no sheet: the status bar's tag says what it is for, and says the rest on a press.
+
+/** As another computer would open it: no copy described here yet. Memory files and settings stay. */
+const anotherComputer = (page: Page) =>
+  page.evaluate((key) => {
+    window.localStorage.removeItem(key);
+  }, COPIES_SEEN_KEY);
 
 const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Sections' });
 const people = (page: Page) => page.getByRole('region', { name: 'Cast and crew', exact: true });
@@ -77,13 +84,25 @@ const me = (page: Page) =>
     return projectSelfStore.getState()[projectId] ?? null;
   });
 
-test('a Wardrobe copy says what it is the first time it opens, Mara picks herself, and opened again its tag says it', async ({ page }) => {
+test('on the computer that made it, the copy opens with no sheet: its tag says what it is', async ({ page }) => {
   await wardrobeCopy(page);
   await openCopy(page);
+  const tag = page.getByRole('contentinfo').getByRole('button', { name: 'Copy for Wardrobe' });
+  await expect(tag).toBeVisible();
+  await expect(tag).toHaveAttribute('aria-haspopup', 'dialog');
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await me(page)).toBeNull();
+});
 
-  // The sheet: Harbor Lights, Wardrobe, the day; Wardrobe's people only (Mara), and Someone else.
+test('a Wardrobe copy says what it is the first time it opens, Mara picks herself, and opened again its tag says it', async ({ page }) => {
+  await wardrobeCopy(page);
+  await anotherComputer(page);
+  await openCopy(page);
+
+  // The sheet: Harbor Lights, Wardrobe, the day; Wardrobe's people only (Mara), and Someone else, which has focus.
   const first = sheet(page);
   await expect(first).toBeVisible();
+  await expect(first.getByRole('button', { name: 'Someone else' })).toBeFocused();
   await expect(first.locator('[data-copy-what]')).toHaveText(`A copy of Harbor Lights for Wardrobe, made ${await today(page)}.`);
   await expect(first).toContainText('It holds what these departments work from. Changes you send back are checked against what these departments may change.');
   const who = first.getByRole('list', { name: 'Who are you?' });
@@ -120,10 +139,32 @@ test('a Wardrobe copy says what it is the first time it opens, Mara picks hersel
   await expect(tag).toBeFocused();
   // Mara is still This is me: the description changes nothing.
   expect(await me(page)).toBe(mara);
+
+  // Described again on a computer where This is me already names Mara: no "Who are you?", but Change who I am…, which
+  // lists the people and asks before changing anyone (Cancel first, with focus), since it changes the project too.
+  await anotherComputer(page);
+  await page.reload();
+  await openCopy(page);
+  const again = sheet(page);
+  await expect(again).toBeVisible();
+  await expect(again.getByRole('list', { name: 'Who are you?' })).toHaveCount(0);
+  await again.getByRole('button', { name: 'Change who I am…' }).click();
+  await expect(again.getByRole('button', { name: 'Someone else' })).toBeFocused();
+  await again.getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Mara Vale, Wardrobe' }).click();
+  const change = page.getByRole('alertdialog', { name: 'Change who I am' });
+  await expect(change).toContainText(
+    'You are Mara Vale in Harbor Lights on this computer. Change to Mara Vale? It changes who you are in Harbor Lights itself too, wherever it opens on this computer.',
+  );
+  await expect(change.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await change.getByRole('button', { name: 'Cancel' }).click();
+  await expect(change).toHaveCount(0);
+  await expect(again).toBeVisible();
+  expect(await me(page)).toBe(mara);
 });
 
 test('Escape on the sheet is Someone else: no one is picked, and the sheet doesn’t show again', async ({ page }) => {
   await wardrobeCopy(page);
+  await anotherComputer(page);
   await openCopy(page);
   await expect(sheet(page)).toBeVisible();
   await page.keyboard.press('Escape');
@@ -140,8 +181,20 @@ for (const colorScheme of ['light', 'dark'] as const) {
   test(`the copy’s sheet passes axe (${colorScheme})`, async ({ page }) => {
     await wardrobeCopy(page, colorScheme);
     await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    await anotherComputer(page);
     await openCopy(page);
     await expect(sheet(page).getByRole('list', { name: 'Who are you?' }).getByRole('button')).toHaveCount(2);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const { violations } = await new AxeBuilder({ page }).include('dialog[open]').withTags(TAGS).analyze();
+    expect(violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);
+  });
+
+  test(`the copy’s read-only description passes axe (${colorScheme})`, async ({ page }) => {
+    await wardrobeCopy(page, colorScheme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    await openCopy(page);
+    await page.getByRole('contentinfo').getByRole('button', { name: 'Copy for Wardrobe' }).click();
+    await expect(sheet(page).getByRole('button', { name: 'OK', exact: true })).toBeVisible();
     await page.evaluate(() => document.fonts.ready.then(() => true));
     const { violations } = await new AxeBuilder({ page }).include('dialog[open]').withTags(TAGS).analyze();
     expect(violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);
@@ -150,7 +203,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 test('the copy’s sheet and tag in Spanish', async ({ page }) => {
   await wardrobeCopy(page);
-  // The same computer, now in Spanish: the copy opens for the first time here.
+  await anotherComputer(page);
+  // Another computer, in Spanish: the copy opens for the first time there.
   await page.evaluate((key) => {
     const stored = JSON.parse(window.localStorage.getItem(key) ?? '{}') as Record<string, unknown>;
     window.localStorage.setItem(key, JSON.stringify({ ...stored, language: 'es' }));

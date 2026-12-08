@@ -4,6 +4,7 @@ import type { CopyChoice } from '../../core/model/departmentCopy';
 import type { SqlDriver } from '../../core/storage/driver';
 import { writeDepartmentCopy } from '../../core/storage/departmentCopy';
 import { ProjectJsonChangedError } from '../../core/storage/projectJson';
+import { rememberCopySeen } from '../../core/storage/settings';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { safeName } from './names';
 import type { ExportFormat } from './registry';
@@ -60,6 +61,9 @@ export const departmentCopyFormat: ExportFormat = {
       if (error instanceof ProjectJsonChangedError) throw new Error(t('export.json.changing'));
       throw error;
     }
+    // Written: the computer that made it never shows the copy's "what this is" sheet (D.2). This is me is kept by the
+    // project's id, which the copy shares, so asking its maker "Who are you?" would change who they are in the project.
+    rememberCopySeen(written.meta.copy_id);
     // A stored file whose bytes aren't the ones its name says was left out at the import's door (6.27b round 3): said
     // as Import project data says it, by the places in the copy that show it (round 3, F7: the copy's own records, so a
     // place left out of the copy is never named).

@@ -1,9 +1,10 @@
-import { useEffect, useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ask } from '../../app/ask';
 import { projectStore, useProject } from '../../app/projectStore';
+import { useProjectSelf } from '../../app/settings/projectRole';
 import { formatDate, list, t } from '../../core/i18n';
-import { copyMaker, copyPeople, type CopyEntry } from '../../core/model/copyEntry';
+import { copyMaker, copyPeople, copySelf, type CopyEntry, type CopyPerson } from '../../core/model/copyEntry';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { ROLE_LABELS } from '../../core/model/role';
 import { Button } from '../../ui/Button';
@@ -12,7 +13,8 @@ import { closeCopySheet, copyStore, firstOpen, pickCopyPerson, readCopyState, sh
 
 // Opening a department's copy (D.2, decision 3), at the shell's root: the sheet that says what the copy is the first
 // time it opens on this computer, with "Who are you?" from its departments' people, and the same description, read-only,
-// from the status bar's tag. A copy whose entry this version can't read gets one line instead, once.
+// from the status bar's tag. A copy whose entry this version can't read gets one line instead, once. A sheet closed by a
+// reload or a project switch never comes back (it was remembered as it showed): This is me is then set in Cast and crew.
 
 const departmentsText = (departments: readonly Department[]): string => list(departments.map((d) => DEPARTMENT_LABELS[d]));
 
@@ -66,7 +68,40 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
   const departments = departmentsText(entry.departments);
   const date = formatDate(new Date(entry.made_at), { dateStyle: 'long' });
   const maker = copyMaker(records, projectId, entry);
-  const people = askWho ? copyPeople(records, projectId, entry.departments) : [];
+  // This is me is kept by the project's id, which the copy shares with its complete project: someone already named here
+  // is shown, and changing them is asked, since it changes who you are in the complete project too on this computer.
+  const selfId = useProjectSelf(projectId);
+  const current = askWho ? copySelf(records, projectId, selfId) : null;
+  const [changing, setChanging] = useState(false);
+  const showList = askWho && (current === null || changing);
+  const people = showList ? copyPeople(records, projectId, entry.departments) : [];
+  const someoneElse = useRef<HTMLButtonElement>(null);
+  // Focus starts on Someone else, which sets no one: never on a person, where Enter would pick them. After the window's
+  // own focus (a passive effect runs after its layout effect), and again when Change who I am… brings the list.
+  useEffect(() => {
+    if (showList) someoneElse.current?.focus();
+  }, [showList]);
+  const pick = (person: CopyPerson) => {
+    const confirm = current
+      ? async () =>
+          (await ask({
+            title: t('copySheet.changeTitle'),
+            text: t('copySheet.changeAsk', { current: current.fields.name || t('people.unnamed'), project, person: person.fields.name || t('people.unnamed') }),
+            choices: [
+              { id: 'cancel', label: t('common.cancel') },
+              { id: 'change', label: t('copySheet.changeConfirm') },
+            ],
+            cancel: 'cancel',
+          })) === 'change'
+      : undefined;
+    void pickCopyPerson(projectId, person, {
+      ...(confirm ? { confirm } : {}),
+      // The window goes first, so focus lands in the workspace that opens rather than back where it was.
+      close: () => {
+        flushSync(closeCopySheet);
+      },
+    });
+  };
   return (
     <InAppWindow title={t('copySheet.title')} onClose={closeCopySheet} width={480} describedBy={textId} closeLabel={t('window.closePlain')}>
       <div className="flex flex-col gap-4 p-4" data-copy-sheet={askWho ? 'first' : 'about'}>
@@ -76,7 +111,18 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
           </p>
           <p>{t('copySheet.holds')}</p>
         </div>
-        {askWho ? (
+        {askWho && !showList ? (
+          <div className="flex justify-end">
+            <Button
+              data-copy-change=""
+              onClick={() => {
+                setChanging(true);
+              }}
+            >
+              {t('copySheet.change')}
+            </Button>
+          </div>
+        ) : askWho ? (
           <div className="flex flex-col gap-2">
             <h3 id={whoId} className="sb-label font-bold">
               {t('copySheet.whoAreYou')}
@@ -88,9 +134,7 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
                     type="button"
                     data-copy-person={person.record.id}
                     onClick={() => {
-                      // The window goes first, so focus lands in the workspace that opens rather than back where it was.
-                      flushSync(closeCopySheet);
-                      pickCopyPerson(projectId, person);
+                      pick(person);
                     }}
                     className="block w-full border-[1.5px] border-text px-2 py-1 text-left text-[13px] hover:bg-surface-raised"
                   >
@@ -102,6 +146,7 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
               ))}
               <li>
                 <button
+                  ref={someoneElse}
                   type="button"
                   data-copy-someone-else=""
                   onClick={closeCopySheet}
@@ -127,7 +172,7 @@ export function CopyTag() {
   const state = useCopyView((v) => v.state);
   if (state.kind !== 'copy') return null;
   return (
-    <button type="button" data-copy-tag="" onClick={showCopyAbout} className="sb-label font-mono hover:underline focus-visible:outline-offset-2">
+    <button type="button" data-copy-tag="" aria-haspopup="dialog" onClick={showCopyAbout} className="sb-label font-mono hover:underline focus-visible:outline-offset-2">
       {t('copySheet.tag', { departments: departmentsText(state.entry.departments) })}
     </button>
   );

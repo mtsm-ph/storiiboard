@@ -1,8 +1,9 @@
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import { setProjectSelf } from '../../app/settings/projectRole';
-import { copyEntry, type CopyEntry, type CopyPerson } from '../../core/model/copyEntry';
+import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH, type CopyEntry, type CopyPerson } from '../../core/model/copyEntry';
 import type { Department } from '../../core/model/department';
+import { COPY_META_KEY } from '../../core/storage/departmentCopy';
 import type { ProjectFile } from '../../core/storage/driver';
 import type { Project } from '../../core/storage/project';
 import { copySeen, rememberCopySeen } from '../../core/storage/settings';
@@ -10,10 +11,8 @@ import { openDepartment } from './openDepartment';
 
 // Opening a department's copy (D.2, decision 3): what the open project is, read once from its `copy` meta entry as it
 // opens, and the sheet that says so the first time each copy opens on this computer. The entry is untrusted (copyEntry
-// reads it); one this version can't read opens the project as an ordinary one, with a line that says so, once.
-
-/** The meta key D.1 writes the entry under (src/core/storage/departmentCopy.ts, COPY_META_KEY). */
-const COPY_KEY = 'copy';
+// reads it); one this version can't read opens the project as an ordinary one, with a line that says so, once. The
+// computer that made a copy never shows its sheet: the export remembers it as described (DepartmentCopyDialog).
 
 /** What the open project is: a project (or a complete copy, which shows nothing new), a department's copy, or neither. */
 export type CopyState =
@@ -30,24 +29,38 @@ export interface CopyRead {
 
 /**
  * What the file says it is, from its meta. A complete copy reads as `none` (D.2 shows a complete project nothing new).
- * A read that fails reads as `none` too: the project opened, and nothing here may stop it.
+ * A read that fails reads as `none` too: the project opened, and nothing here may stop it. At most one character past
+ * the entry's bound is read, so an entry too long to be one costs nothing to refuse.
  */
 export async function readCopyState(file: ProjectFile): Promise<CopyRead> {
   try {
-    const rows = await file.query("SELECT key, value FROM meta WHERE key IN (?, 'file_id')", [COPY_KEY]);
-    const raw = rows.find((r) => r.key === COPY_KEY)?.value;
+    const rows = await file.query(`SELECT key, substr(value, 1, ${String(MAX_COPY_ENTRY_LENGTH + 1)}) AS value FROM meta WHERE key IN (?, 'file_id')`, [
+      COPY_META_KEY,
+    ]);
+    const raw = rows.find((r) => r.key === COPY_META_KEY)?.value;
     const fileId = rows.find((r) => r.key === 'file_id')?.value;
-    return copyStateOf(raw, typeof fileId === 'string' ? fileId : null);
+    return copyStateOf(raw, await fileKeyOf(typeof fileId === 'string' ? fileId : null));
   } catch {
     return { state: { kind: 'none' }, seenKey: null };
   }
 }
 
-/** The state for a stored entry (undefined or null when the file has none) and the file's id. */
-export function copyStateOf(raw: unknown, fileId: string | null): CopyRead {
+/**
+ * The key an unreadable copy is remembered by: `file:` and the file's id when it's a plain id, else `file:sha256:` and
+ * its hash, so an odd or long id (the file came from elsewhere) still gets a key that fits. Null for no id at all.
+ */
+export async function fileKeyOf(fileId: string | null): Promise<string | null> {
+  if (fileId === null || fileId === '') return null;
+  if (isCopyId(fileId)) return `file:${fileId}`;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fileId)));
+  return `file:sha256:${[...digest].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** The state for a stored entry (undefined or null when the file has none), and the key its file is remembered by. */
+export function copyStateOf(raw: unknown, fileKey: string | null): CopyRead {
   if (raw === undefined || raw === null) return { state: { kind: 'none' }, seenKey: null };
   const entry = copyEntry(raw);
-  if (!entry) return { state: { kind: 'unreadable' }, seenKey: fileId === null || fileId === '' ? null : `file:${fileId}` };
+  if (!entry) return { state: { kind: 'unreadable' }, seenKey: fileKey };
   if (entry.kind !== 'partial') return { state: { kind: 'none' }, seenKey: null };
   return { state: { kind: 'copy', entry }, seenKey: entry.copy_id };
 }
@@ -65,13 +78,28 @@ export function firstOpen(read: CopyRead, storage?: Parameters<typeof rememberCo
   return true;
 }
 
+export interface PickOptions {
+  /**
+   * Asked first when This is me already names someone in this file: a copy shares its complete project's id, so the
+   * change is the complete project's too on this computer. Resolves to whether to go on.
+   */
+  confirm?: () => Promise<boolean>;
+  /** Called once it's going ahead, before This is me changes (the sheet closes, so focus lands in the workspace). */
+  close?: () => void;
+  open?: (department: Department) => void;
+}
+
 /**
  * Picking yourself in "Who are you?": This is me for this project on this computer, exactly as Cast and crew's switch
  * sets it, then that person's department's workspace, as a department's name in the Inspector opens it (3.6a).
+ * Resolves to whether it did (false when the change was asked and declined: nothing changed).
  */
-export function pickCopyPerson(projectId: string, person: Pick<CopyPerson, 'record' | 'department'>, open: (department: Department) => void = openDepartment): void {
+export async function pickCopyPerson(projectId: string, person: Pick<CopyPerson, 'record' | 'department'>, options: PickOptions = {}): Promise<boolean> {
+  if (options.confirm && !(await options.confirm())) return false;
+  options.close?.();
   setProjectSelf(projectId, person.record.id);
-  open(person.department);
+  (options.open ?? openDepartment)(person.department);
+  return true;
 }
 
 /** The open project's copy state, and which sheet shows: the first open's, the description from the status bar, or none. */

@@ -44,11 +44,26 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const isId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
 const isIdOrNull = (value: unknown): value is string | null => value === null || isId(value);
 
+/** Whether an id fits in a copy's entry: 1 to 64 letters, digits, `-` and `_` (D.1's writer checks before it writes). */
+export const isCopyId = isId;
+
+/** A real day: the month 1 to 12 and the day within that month's length (no 31 February), the hour and minute in range. */
+function isRealTime(at: string): boolean {
+  const [, year, month, day, hour, minute] = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(at) ?? [];
+  const y = Number(year);
+  const m = Number(month);
+  const d = Number(day);
+  if (m < 1 || m > 12 || d < 1 || Number(hour) > 23 || Number(minute) > 59) return false;
+  // Day 0 of the next month is this month's last day.
+  return d <= new Date(Date.UTC(y, m, 0)).getUTCDate() && !Number.isNaN(Date.parse(at));
+}
+
 /**
  * The `copy` meta entry (its stored text, or the parsed object), checked and bounded; null for no entry, and for one this
  * version can't read: not JSON, too long, a format other than 1, an unknown kind, no departments or one this version
- * doesn't know, a department twice, an id that isn't 1 to 64 letters, digits, `-` or `_`, or a date that isn't one. Fields it doesn't know are left
- * out. Never throws.
+ * doesn't know, a department twice, a copy, project or step id that isn't 1 to 64 letters, digits, `-` or `_`, or a
+ * date that isn't a real one. A `made_by` out of shape reads as null (no one named), not as an unreadable entry: who
+ * made it is only said, never relied on. Fields it doesn't know are left out. Never throws.
  */
 export function copyEntry(meta: unknown): CopyEntry | null {
   let value = meta;
@@ -66,13 +81,13 @@ export function copyEntry(meta: unknown): CopyEntry | null {
   if (kind !== 'partial' && kind !== 'complete') return null;
   if (!Array.isArray(departments) || departments.length === 0 || departments.length > DEPARTMENTS.length) return null;
   if (!departments.every(isDepartment) || new Set(departments).size !== departments.length) return null;
-  if (!isIdOrNull(made_by) || !isId(copy_id) || !isId(project_id) || !isIdOrNull(made_from_step)) return null;
-  if (typeof made_at !== 'string' || made_at.length > MAX_DATE_LENGTH || !ISO_TIME.test(made_at) || Number.isNaN(Date.parse(made_at))) return null;
+  if (!isId(copy_id) || !isId(project_id) || !isIdOrNull(made_from_step)) return null;
+  if (typeof made_at !== 'string' || made_at.length > MAX_DATE_LENGTH || !ISO_TIME.test(made_at) || !isRealTime(made_at)) return null;
   return {
     format: COPY_ENTRY_FORMAT,
     kind,
     departments: DEPARTMENTS.filter((d) => departments.includes(d)),
-    made_by,
+    made_by: isId(made_by) ? made_by : null,
     made_at,
     copy_id,
     project_id,
@@ -99,6 +114,16 @@ export function copyPeople(records: Readonly<Record<string, SbdRecord>>, project
     if (department) people.push({ record, fields, department });
   }
   return people;
+}
+
+/**
+ * Who This is me already names in this file (`selfId`, kept on this computer by the project's id, which a copy shares with
+ * its complete project), when that is a live person in it; else null. With someone named, the sheet doesn't ask "Who are
+ * you?": changing it changes who you are in the complete project too, so it's asked as a change.
+ */
+export function copySelf(records: Readonly<Record<string, SbdRecord>>, projectId: string, selfId: string | null): { record: SbdRecord; fields: PersonFields } | null {
+  if (selfId === null) return null;
+  return projectPeople(records, projectId).find((p) => p.record.id === selfId) ?? null;
 }
 
 /** The name of whoever made the copy, when `made_by` is a live, named person in it; else null (the sheet then says no one). */

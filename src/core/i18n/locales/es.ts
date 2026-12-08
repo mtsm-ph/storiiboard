@@ -4290,6 +4290,7 @@ export const es: Messages = {
   'error.mcpHttpPort': 'El puerto debe ser de {low} a 65535.',
   'error.mcpHttpShape': 'HTTP local necesita un puerto y el SHA-256 del token en hexadecimal.',
   'error.mcpHttpOff': 'Desactivado no lleva puerto ni token.',
+  'error.copyProjectId': 'El id de este proyecto no se puede escribir en una copia.',
   // src/features/suggestions: la pantalla de revisión (7.2)
   'changes.review': 'Revisar',
   'notifications.suggestions.one': '{count} sugerencia de {from}',
@@ -4582,4 +4583,8 @@ export const es: Messages = {
   'copySheet.tag': 'Copia para {departments}',
   'copySheet.unreadableTitle': 'Una copia de departamento',
   'copySheet.unreadable': 'Este archivo dice que es una copia de departamento, pero esta versión no puede leer de cuál. Se abre como un proyecto.',
+  'copySheet.change': 'Cambiar quién soy…',
+  'copySheet.changeTitle': 'Cambiar quién soy',
+  'copySheet.changeAsk': 'Eres {current} en {project} en esta computadora. ¿Cambiar a {person}? Cambia quién eres en el propio {project} también, dondequiera que se abra en esta computadora.',
+  'copySheet.changeConfirm': 'Cambiar',
 };

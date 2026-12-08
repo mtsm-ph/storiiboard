@@ -83,8 +83,6 @@ test('Department copy… for Wardrobe lists what goes in, saves a new project, a
   await expect(sidebar(page).getByRole('button', { name: /^Project: Harbor Lights/ })).toBeVisible();
   await expect(sidebar(page).getByRole('list', { name: 'Scenes' }).getByRole('button', { name: /^SC 01/ })).toBeVisible();
   await expect(board(page).locator('[aria-label="Frames in SC 01"] [data-shot-id]')).toHaveCount(2);
-  // Its first open here (D.2): the sheet that says what the copy is, answered with Someone else.
-  await page.getByRole('alertdialog', { name: 'About this copy' }).getByRole('button', { name: 'Someone else' }).click();
 
   await page.getByRole('banner').getByRole('button', { name: 'History', exact: true }).click();
   const steps = page.getByRole('region', { name: 'History', exact: true }).getByRole('list', { name: 'Steps, newest first' }).getByRole('listitem');

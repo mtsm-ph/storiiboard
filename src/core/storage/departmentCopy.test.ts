@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import type { CopyChoice } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { apply, loadRecords, log, restoreTo } from '../ops/ops';
 import { describeGroup } from '../../features/history/summary';
-import { COPY_MADE, readCopyMeta, writeDepartmentCopy } from './departmentCopy';
+import { COPY_MADE, COPY_PROJECT_ID_REFUSED, readCopyMeta, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile, SqlDriver } from './driver';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { createMemoryDriver } from './memoryDriver';
@@ -396,6 +396,56 @@ describe('a department’s copy opened as a project', () => {
         const shape = (records: readonly SbdRecord[]) => records.map((r) => [r.id, r.type, r.parentId, r.sortKey, JSON.stringify(r.props), r.trashedAt]).sort();
         expect(shape(now), String(point)).toEqual(shape(made));
       }
+    } finally {
+      await copy.close();
+    }
+  });
+});
+
+describe('the copy entry, checked by its reader before it is written (D.2 round 2, L1)', () => {
+  it('writes a maker out of shape as null, and keeps one in shape', async () => {
+    const odd = folder.path('Odd maker.sbd');
+    await writeDepartmentCopy(nodeDriver, odd, project.file, { choice: WARDROBE, madeBy: 'Mara Vale', author: 'Kevin', now: at });
+    const kept = folder.path('Mara.sbd');
+    await writeDepartmentCopy(nodeDriver, kept, project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Kevin', now: at });
+    for (const [path, madeBy] of [
+      [odd, null],
+      [kept, 'mara'],
+    ] as const) {
+      const copy = await openProject(path, { driver: nodeDriver, backups: false, now: at });
+      try {
+        const [row] = await copy.file.query("SELECT value FROM meta WHERE key = 'copy'");
+        expect((JSON.parse(String(row?.value)) as { made_by: unknown }).made_by, path).toBe(madeBy);
+        expect((await readCopyMeta(copy.file))?.made_by).toBe(madeBy);
+      } finally {
+        await copy.close();
+      }
+    }
+  });
+
+  it('refuses a project whose id the entry can’t hold, with one line, and writes nothing', async () => {
+    // The project record and what hangs under it moved to an id with a space, as a hand-edited file could hold.
+    await project.file.tx([
+      { sql: 'PRAGMA defer_foreign_keys = ON', params: [] },
+      { sql: "UPDATE records SET parent_id = 'Harbor Lights' WHERE parent_id = ?", params: [project.projectId] },
+      { sql: "UPDATE records SET id = 'Harbor Lights' WHERE id = ?", params: [project.projectId] },
+    ]);
+    const path = folder.path('Refused.sbd');
+    await expect(writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow(
+      COPY_PROJECT_ID_REFUSED,
+    );
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it('reads an entry longer than its bound as none, reading at most one character past it', async () => {
+    const path = folder.path('Long.sbd');
+    await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    const copy = await openProject(path, { driver: nodeDriver, backups: false, now: at });
+    try {
+      const [row] = await copy.file.query("SELECT value FROM meta WHERE key = 'copy'");
+      const padded = JSON.stringify({ ...(JSON.parse(String(row?.value)) as object), pad: 'x'.repeat(5000) });
+      await copy.file.tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copy'", params: [padded] }]);
+      expect(await readCopyMeta(copy.file)).toBeNull();
     } finally {
       await copy.close();
     }
