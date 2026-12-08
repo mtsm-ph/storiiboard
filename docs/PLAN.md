@@ -22,7 +22,7 @@ CLAUDE.md holds the working rules. This file holds scope, phases, gates and stat
 | 4 · Call sheets | **Built** and merged (Nov 10, #120 to #134); the gate is Kevin's |
 | 5 · Canvas flow (moodboards and decks) | **Built** and merged (Nov 13, #135 to #150); follow-ups 5.11 (#152) and 5.12 (#153) open; the gate is Kevin's |
 | 6 · Bird's-eye view | **Built and merged** (Nov 15): 6.0 to 6.11 (#154 to #166) and 6.12 to 6.21 (#167 to #178) in `v2`; the gate is Kevin's |
-| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.8 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a); 7.9 waits for Kevin's word on its baselines; then 7.10, 7.11 |
+| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.10 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a, dec07-d, dec07-e); 7.11 built, in review (#308) |
 | 8 · Cloud links and release | Not started |
 | 9 · Web companion | Not started |
 | 10 · 3D set and Blender | Not started |
@@ -56,9 +56,9 @@ asset, breakdown lists on scenes, two props: decisions 4, 6, 8, 9, 12, 13).
 | 7.6 The MCP server: checking and proposing | `run_checks`; the propose tools, each writing a change file into `Suggestions/` (decision 3), attributed to the assistant by the client's own name; Settings → AI assistant lists the tools and holds the contact-details switch | #271 | Merged Dec 6 on checkpoint/dec06-a (every job green but the Mac installer's launch check, red at accents on GitHub's canvas-less Mac in code this PR doesn't touch: merged past it by Kevin's rule); ten rounds; the reviews that tried to break it found contact oracles three times, then none |
 | 7.7 The script kept, and the breakdown | The imported script stored as an asset (decision 8) and `read_script`; five breakdown lists on a scene, typed by hand or approved from `suggest_breakdown` (decision 9) | #288 | Merged (dec07-a) |
 | 7.8 Coverage | "Suggest coverage" on a scene, by rule, as suggestions (decision 11) | #290 | Merged (dec07-a) |
-| 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | | Planned |
-| 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | | Planned |
-| 7.11 A revised script | A newer script's changed, added and dropped scenes as suggestions (decision 17) | | Planned |
+| 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | #291 | Merged (dec07-e) |
+| 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | #304 | Merged (dec07-d) |
+| 7.11 A revised script | A newer script's changed, added and dropped scenes as suggestions (decision 17) | #308 | Built, in review |
 | Phase 7 gate | A checkpoint and Kevin's checklist: the checks catch a real scheduling or gear mistake on his own material; an assistant reads a real project and its proposals arrive in the review screen | | |
 
 Not in Phase 7: the in-app chat with the person's own key (decision 10: proposed as its own phase after the
