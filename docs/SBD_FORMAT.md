@@ -2380,6 +2380,52 @@ Rejecting a suggestion changes nothing in the project; the suggestion stays, `re
   answer `ENOTSUP`) gets the plain rename after the check instead, which a folder made in the moment between could be
   replaced by only if it is empty. Until it is renamed its files aren't brought in.
 
+### Version 2: a department copy's changes (D.4)
+
+Departments decisions 4 and 8 (Nov 16), and Kevin's answer 8: a department's copy sends its own work back as a change
+file of version 2, signed with the copy's key (`copy_key`, "A copy's key and the project's copies"). Version 1 (the
+assistant's, the web's) is unchanged and unsigned. A version 1 reader refuses version 2 as "made by a newer
+Storiiboard", as it refuses any version above its own.
+
+```json
+{
+  "format": "storiiboard.changes",
+  "version": 2,
+  "project_id": "0b6e2d0a-…",
+  "project_name": "Harbor Lights",
+  "copy_id": "6f1c…",
+  "body": "{\"format\":\"storiiboard.changes.body\",…}",
+  "mac": "<64 lowercase hex>"
+}
+```
+
+- `mac` is HMAC-SHA256 under the copy's key (its 32 bytes, base64url-decoded) over the UTF-8 bytes of
+  `storiiboard.changes/2` and a line feed, followed by the UTF-8 bytes of the `body` string as it decodes from the file.
+  The body is signed as text, so no canonical JSON is needed; a string that doesn't re-encode to the same bytes (a lone
+  surrogate) fails the check.
+- The header (`project_id`, `project_name`, `copy_id`) is read only to say why a file is refused. The body repeats
+  `project_id` and `copy_id`; after the check passes they must equal the header's, or the file is refused as changed.
+- The body: `{"format": "storiiboard.changes.body", "id", "project_id", "copy_id", "created_at", "created_by": "copy",
+  "sender": {"name", "person_id"?}, "changes": [...]}`. Each change is one op group of the copy, in the order made:
+  `{"group": "<the copy's op group id>", "at", "author", "ops": [{"kind": "create" | "update" | "trash", "target",
+  "data"}]}`, `target` and `data` as a suggestion's of the same kind (an update's `props` are the values after, its
+  `before` the values before).
+
+Reading one, in this order, refusing the whole file at the first that fails and writing nothing: the size (5 MB, as
+every change file); UTF-8 and JSON within the usual depth; `format`; `version`; `project_id` is this project's ("made for
+another project", with its name); `copy_id` is in this project's `copies` ("from a copy this project didn't make"); the
+copy isn't revoked ("from the … copy, which was revoked"); `mac` is 64 lowercase hex and checks out, compared in
+constant time (`crypto.subtle.verify`) ("changed after it was made"); the body parses within the same bounds and
+repeats the header's ids; no op group appears twice. A copy listed with `made` not true is refused as "from a copy
+this project didn't make" (never used). The outer object's keys appear once each, `__proto__` never ("changed after it
+was made"). Version 2's bounds, checked once the signature has passed: the body nests at most 18 deep (an op's `data`
+has the room a suggestion's `data` has in version 1); at most 2,000 changes and 2,000 ops in all; every change has at
+least one op, of kind `create`, `update` or `trash`; each op at most 256 KB as UTF-8 JSON; strings at most 10,000
+characters and keys 100. The sender's name and id and each change's author are cleaned as version 1 cleans names, and
+read as the copy's claim only: what a change may touch comes from the copy's departments in `copies`, never from them. Then each change is new, or already brought in, or already dealt
+with (applied or rejected here before: "Already dealt with"). D.4b reads and checks a file; D.4c writes one in the copy;
+D.4d brings its changes in for review.
+
 ## A department's copy (D.1)
 
 Department copy… in the project menu (src/features/export/DepartmentCopyDialog.tsx) writes a new .sbd for the
@@ -2513,6 +2559,30 @@ Later rows, each with Kevin's answer first where it changes the format: plan ite
 board and its items, its people's availability, its own notes on a frame, files in its folder (D.7). A change from a
 copy will also be held to what that copy held (D.1's table and its switches), so nothing a department couldn't see is
 overwritten.
+
+## A copy's key and the project's copies (D.4)
+
+Departments decision 8 (Nov 16): a random 32-byte key is made when a department's copy is written, kept in the copy and
+in the complete project, per copy; every change file a copy sends (D.4) carries an HMAC-SHA256 under it. Two `meta`
+rows hold it, never a record, so the key is never in History, the op log, undo, a restore, the assistant's reads or a
+record a view shows:
+
+| Key | Where | Value |
+|---|---|---|
+| `copy_key` | the copy | the copy's key, 32 random bytes (`crypto.getRandomValues`) as base64url without padding: 43 characters |
+| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at"}]}`: every copy listed by this project, in the order listed; `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6) |
+
+- The `copies` entry is written to the project before the copy's file is made, so a copy never exists that its project
+  doesn't know; read and written in one transaction, so two copies made at once both stay listed. A copy whose file
+  then fails to be made, or is cancelled, stays listed with `made: false`, never used.
+- Export → Project data leaves both rows out, and importing a Project data file drops them, so a project shared
+  without its History carries no keys. Export → Full archive keeps them (it is the .sbd as JSON and must round-trip; its
+  description says it holds every copy's key). A twin with the same id and the keys (a Full archive imported, Open
+  version, Open backup) can take in the copies' files as the project can: whoever holds it already holds every byte,
+  and a change only ever arrives for a person to review. A department's copy never carries `copies`, and carries only its own `copy_key`.
+- The assistant (the MCP server) never reads either row.
+- A copy made before D.4 has no `copy_key` and can't send changes: "Ask for a new copy."
+- An older version keeps both rows as they are and never reads them.
 
 ## Project data as JSON (2.9)
 
