@@ -400,6 +400,13 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
   "1 suggestion from Claude Desktop, through the assistant". (7.6 round 2)
 - [ ] Settings → AI assistant lists every tool with its line, what the assistant can suggest, and that stored contact
   details are never sent to the assistant (the server reads them only to keep them out); in Spanish too. (7.6)
+- [ ] [Kevin] [Mac] [Windows] Local HTTP (docs/MCP.md, "Local HTTP"): switch it on in Settings → AI assistant, copy the
+  token, start the server with the command shown, and connect an assistant by the address with the token in an
+  `Authorization: Bearer` header; it lists the same tools as over stdio and reads the project. Switch off: its next
+  call is refused. New token: the old token is refused, the new one works. On both computers. (7.10)
+- [ ] [Kevin] With the server running over HTTP, open a page of any other site in a browser on the same computer and
+  have it `fetch` the address (the browser's console is enough): it is refused (the page's Origin), and the server
+  answers nothing of the project. From another computer on the network, the address can't be reached at all. (7.10)
 - [ ] In Cast and crew, mark a crew member unavailable for a week with a note ("Add dates…", From, To, Note), then a
   single date: both show under Unavailable, the week as "Nov 24 – Nov 28", the single date alone. (7.3)
 - [ ] Pick the dates with the keyboard only (type them into the date fields, and with the browser's picker): the To

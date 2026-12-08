@@ -364,7 +364,37 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 7, evening: dec07-b read; #294, #298 merged)
+### Next session: start here (Dec 7, late: dec07-c merged; 7.10 built; 7.11 waits for Kevin)
+
+`private/DEC07_NOTE.md` still sets the order and rules.
+
+**`checkpoint/dec07-c`** (run 47861399293; v2 + #295 r3 + #296 r4 + #299 + #301 r5 + #303): every job green. Linux 717
+passed, Mac WebKit 714 passed, nothing failed or flaky; smoke 26; Rust 547 (Mac) and 532 (Windows); both launch checks
+passed (Mac: "canvas: can't be checked on this machine", Mac runs so far: 2). Each tree combination checked locally
+first (tsc, Vitest 4,421, mcp 167, eslint), since checkpoints run no unit tests.
+- **Merged on it:** #295 (video tests on a test clock), #296 (contact filter, v2's rule plus one exception), #299
+  (Chicago coordinates), #303 (OSV-Scanner v2.7.1). Each own checks green. `v2` + #301 = dec07-c's tree exactly.
+- **Held:** #301 (assistant props), for Kevin's two answers (the `department` id prop; a confirmation before the
+  contacts switch turns on).
+
+**Open PRs**
+- **#291, 7.9** (519a154, v2 merged in, `ops.ts` = dec07-b's): Kevin's word on the baselines; Mac baselines still
+  blocked by GitHub's download limit (run 47840490666, `visual-baselines-macos`).
+- **#301, assistant props** (e0af9d4): five rounds, four reviews; held for Kevin.
+- **#304, 7.10 local HTTP** (0e6c575): four rounds, three break-it reviews (the last: nothing high or medium). Next
+  checkpoint. When it merges: CLAUDE.md's MCP lines (local HTTP built), PLAN.md.
+- **#305, key image and logo guards** (`fix/key-image-logo-guards`, 54f45fd): #294's guards for `theme.image_id` and
+  `company.logo_id` through one pointer list; break-it review running. Known: Empty Trash's notice says "frames" for a
+  key image or logo brought out (only after Open anyway).
+- **7.11** (`feat/7.11-revised-script`, empty): stopped: a revised script's characters, a new scene's printed number and
+  a new place can't be suggested under the documented scope. Kevin: format change (a second scope row for app-made
+  revision suggestions; recommended) or a smaller 7.11.
+- **#281** tile accent: Kevin's pictures.
+
+**Next:** #305's review; dec07-d with #304 and #305 (and #291 or #301 if Kevin has said); then the web page export
+from its plan in private/ (after 7.11 per the note; 7.11 waits for Kevin, so the plan's questions first).
+
+### Earlier: start here (Dec 7, evening: dec07-b read; #294, #298 merged)
 
 `private/DEC07_NOTE.md` still sets the order and rules.
 

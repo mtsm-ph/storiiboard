@@ -21,6 +21,7 @@ mod hospital;
 mod launch_check;
 mod licences;
 mod lock;
+mod mcp_http;
 mod net;
 mod open;
 mod opened;
@@ -81,6 +82,8 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             sbd::sbd_delete_backup,
             app_data::app_data_read,
             app_data::app_data_write,
+            mcp_http::mcp_http_read,
+            mcp_http::mcp_http_write,
             opened::opened_files_take,
             synced::sync_service,
             synced::projects_folder_for_new,

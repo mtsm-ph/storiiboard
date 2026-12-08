@@ -1,6 +1,7 @@
-import { basename, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { withoutContacts } from '../../src/core/model/assistantView';
@@ -9,6 +10,7 @@ import { clientName } from './changeFile';
 import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
+import { appDataFolder, HttpRefused, parseArgs, readSettingsStrict, SETTINGS_FILE, startHttp } from './http';
 import { readProject } from './project';
 import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
@@ -18,8 +20,8 @@ import { writeProposal } from './write';
 
 // Storiiboard's MCP server (7.5 reading, 7.6 checking and proposing; docs/MCP.md). Started by the assistant's app (Claude Desktop, Claude Code)
 // over stdio with the project files it may read: `node mcp/dist/server.js "/Users/robin/Shoots/Harbor Lights.sbd"`.
-// It reads only those files, each read-only and fresh on every call, and never makes a request: there is no network
-// code here. Whatever it returns goes to the assistant's maker, so every tool reads through the assistant view and
+// It reads only those files, each read-only and fresh on every call, and never makes a request. With `--http` (7.10) it
+// listens instead, on 127.0.0.1 only, behind the checks in http.ts, the one module with network code. Whatever it returns goes to the assistant's maker, so every tool reads through the assistant view and
 // every answer is checked for contact details before it leaves (guard.ts). Its one write (7.6): a propose tool's one new
 // change file into the project's own Suggestions folder beside it (write.ts, changeFolder.ts), never the project itself.
 
@@ -444,8 +446,70 @@ export function makeServer(projects: readonly string[]): McpServer {
   return server;
 }
 
-/** Runs the server on stdio with the project files given on its command line. */
+/** A new server with the tools for these projects, on a transport (one per HTTP session, 7.10). */
+export async function serveOn(projects: readonly string[], transport: WebStandardStreamableHTTPServerTransport): Promise<McpServer> {
+  const server = makeServer(projects);
+  await server.connect(transport);
+  return server;
+}
+
+const say = (line: string) => {
+  process.stderr.write(`${line}\n`);
+};
+
+/** The codes listen gives for a port it can't have: taken (EADDRINUSE), or in a block Windows reserves (EACCES). */
+const PORT_UNAVAILABLE = new Set(['EADDRINUSE', 'EACCES']);
+
+/**
+ * Why local HTTP didn't start, said plainly: the switch off, or a port it can't have; never the error's own words, which
+ * could name a path. Taken or reserved, the way out is a new token, which picks a new port (and something may be
+ * waiting at a taken one for the token).
+ */
+export function startFailure(error: unknown): string {
+  if (error instanceof HttpRefused) return error.message;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && PORT_UNAVAILABLE.has(code)) return 'Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.';
+  return "Local HTTP couldn't start: see Settings → AI assistant.";
+}
+
+/**
+ * Runs the server with the project files given on its command line: on stdio, or with `--http` on 127.0.0.1 at the
+ * port Settings → AI assistant switched on (7.10), its file found in the app's data folder or named by `--settings`.
+ */
 export async function main(argv: readonly string[]): Promise<void> {
-  const server = makeServer(startedWith(argv));
-  await server.connect(new StdioServerTransport());
+  const started = parseArgs(argv);
+  const projects = startedWith(started.projects);
+  if (!started.http) {
+    if (started.settings !== null) {
+      say('--settings is read only with --http.');
+      process.exitCode = 2;
+      return;
+    }
+    const server = makeServer(projects);
+    await server.connect(new StdioServerTransport());
+    return;
+  }
+  const folder = appDataFolder();
+  const settings = started.settings !== null && started.settings.trim() !== '' ? resolve(started.settings) : folder === null ? null : join(folder, SETTINGS_FILE);
+  if (settings === null) {
+    say("Storiiboard's settings folder can't be worked out here: name its mcp-http.json with --settings.");
+    process.exitCode = 2;
+    return;
+  }
+  // A test-only override (docs/MCP.md): on macOS and Linux it must exist and be the person's own file, writable by no
+  // one else and not a link, and it is read that way again on every request (round 3). Windows: http.ts says why not.
+  const strictSettings = started.settings !== null && process.platform !== 'win32';
+  const read = strictSettings ? readSettingsStrict(settings) : null;
+  const untrusted = read !== null && 'refused' in read ? read.refused : null;
+  if (untrusted !== null) {
+    say(untrusted);
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    await startHttp({ serve: (transport) => serveOn(projects, transport), settings, strictSettings, log: say });
+  } catch (error) {
+    say(startFailure(error));
+    process.exitCode = 1;
+  }
 }

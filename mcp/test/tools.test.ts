@@ -278,7 +278,7 @@ describe('the server’s last check', () => {
       expect(guarded({ note: `see ${value}.` }), value).toEqual({ note: `see ${TAKEN_OUT}.` });
     }
     // Coordinates in text, 4 or more places, as stored or cut; in a list's items too.
-    for (const value of [String(CONTACTS.latitude), '40.8677', '-73.9212', '40.86555', String(CONTACTS.photoLatitude)]) {
+    for (const value of [String(CONTACTS.latitude), '41.8826', '-87.6226', '41.88045', String(CONTACTS.photoLatitude)]) {
       expect(guarded({ notes: [`at ${value}`] }), value).toEqual({ notes: [`at ${TAKEN_OUT}`] });
     }
   });
@@ -287,7 +287,7 @@ describe('the server’s last check', () => {
     const kept = {
       // Numbers are never text: a coordinate as a number, as a plan position would be.
       x_m: CONTACTS.latitude,
-      y_m: 40.8677,
+      y_m: 41.8826,
       // Names the view gives, even one written as a stored address (round 4: a stored email under a name is caught,
       // below).
       name: CONTACTS.address,
@@ -297,7 +297,7 @@ describe('the server’s last check', () => {
       gear_ids: ['10000000-0000-4000-8000-000005550123'],
       // In text: an address's first part, a photo's time, coordinates to 3 places, an id and an ISO date whose digits
       // hold a stored phone's.
-      notes: '1200 Ocean Avenue; 88 Wharf Street; 2026-10-02T07:41:09; 40.868, -73.921',
+      notes: '1200 Ocean Avenue; 88 Wharf Street; 2026-10-02T07:41:09; 41.883, -87.623',
       action: 'See 10000000-0000-4000-8000-000005550123 and 5550-12-30.',
     };
     expect(guarded(kept)).toEqual(kept);
@@ -366,7 +366,7 @@ describe('the server’s last check', () => {
     for (const key of ['name', 'label', 'company', 'cast', 'characters', 'plays', 'file_name']) {
       expect(guarded({ [key]: 'Dana Pierce 6123 456 78' }, odd.records), key).toEqual({ [key]: `Dana Pierce ${TAKEN_OUT}` });
       expect(guarded({ [key]: `Mail ${CONTACTS.robinEmail}` }, odd.records), key).toEqual({ [key]: `Mail ${TAKEN_OUT}` });
-      expect(guarded({ [key]: [CONTACTS.address, '40.8677'] }, odd.records), key).toEqual({ [key]: [CONTACTS.address, '40.8677'] });
+      expect(guarded({ [key]: [CONTACTS.address, '41.8826'] }, odd.records), key).toEqual({ [key]: [CONTACTS.address, '41.8826'] });
     }
     // Slate and scene numbers are skipped; ids only when they are UUIDs.
     expect(guarded({ number: '555 0123', scene: '555 0123' })).toEqual({ number: '555 0123', scene: '555 0123' });
