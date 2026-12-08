@@ -3,6 +3,7 @@ import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import { t } from '../core/i18n';
 import { Button } from '../ui/Button';
+import { swallowClick, swallowDown } from '../ui/doublePress';
 import { InAppWindow } from '../ui/InAppWindow';
 
 // A question the app asks in a window of its own (polish B), never the system's message box: a confirm for what can't
@@ -23,6 +24,8 @@ interface Asked {
   /** What Escape, the close button or a second question answers. */
   cancel: string;
   answer: (id: string) => void;
+  /** When it was asked (`performance.now()`): a double click's second press right after never answers it (swallowed). */
+  openedAt: number;
 }
 
 const askStore = createStore<{ asked: Asked | null }>()(() => ({ asked: null }));
@@ -33,11 +36,12 @@ export function currentQuestion(): Readonly<Omit<Asked, 'answer'>> & { answer: (
 }
 
 /** Asks, and resolves to the id of the choice picked, or `cancel` when the window was closed without one. */
-export function ask(question: Omit<Asked, 'answer'>): Promise<string> {
+export function ask(question: Omit<Asked, 'answer' | 'openedAt'>): Promise<string> {
   askStore.getState().asked?.answer(askStore.getState().asked?.cancel ?? '');
   return new Promise((resolve) => {
     const asked: Asked = {
       ...question,
+      openedAt: performance.now(),
       answer: (id) => {
         if (askStore.getState().asked === asked) askStore.setState({ asked: null });
         resolve(id);
@@ -69,6 +73,12 @@ export function AskHost() {
   const asked = useStore(askStore, (s) => s.asked);
   const textId = useId();
   if (!asked) return null;
+  /**
+   * The tail of the double click that opened the question (src/ui/doublePress.ts): a second press within SWALLOW_MS of
+   * it opening never answers, and never keeps focus either (swallowDown and swallowClick), so Cancel keeps it and a
+   * reflex Enter answers Cancel. Later, any click answers.
+   */
+  const openedAt = asked.openedAt;
   // The window opens with focus on its first button, Cancel: Enter never deletes by accident.
   return (
     <InAppWindow
@@ -92,10 +102,12 @@ export function AskHost() {
             <Button
               key={choice.id}
               {...(choice.variant ? { variant: choice.variant } : {})}
+              onMouseDown={(event) => {
+                swallowDown(event, openedAt);
+              }}
               onClick={(event) => {
-                // The second press of a double click (detail 2 or more) never answers: a double click on what opened the
-                // question can land on a choice that appeared under the pointer. A click from the keyboard has detail 0.
-                if (event.detail > 1) return;
+                // A click from the keyboard has detail 0, so Enter and Space always answer.
+                if (swallowClick(event, openedAt)) return;
                 asked.answer(choice.id);
               }}
             >

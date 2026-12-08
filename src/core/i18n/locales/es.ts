@@ -4588,7 +4588,7 @@ export const es: Messages = {
   'copySheet.changeTitle': 'Cambiar quién soy',
   'copySheet.changeAsk': 'Eres {current} en {project} en esta computadora. ¿Cambiar a {person}? Cambia quién eres en el propio {project} también, dondequiera que se abra en esta computadora.',
   'copySheet.changeConfirm': 'Cambiar',
-  'copySheet.changeAskSomeoneElse': 'En esta computadora eres otra persona en {project}. ¿Cambiar a {person}? También cambia quién eres en el propio {project}, dondequiera que se abra en esta computadora.',
+  'copySheet.changeAskSomeoneElse': 'En esta computadora eres alguien que esta copia no incluye en {project}. ¿Cambiar a {person}? Cambia quién eres en el propio {project} también, dondequiera que se abra en esta computadora.',
   'copySheet.youAre': 'Aquí eres {current}.',
-  'copySheet.youAreSomeoneElse': 'Aquí eres otra persona.',
+  'copySheet.youAreSomeoneElse': 'Aquí eres alguien que esta copia no incluye.',
 };

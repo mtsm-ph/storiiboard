@@ -4603,7 +4603,7 @@ export const en = {
   'copySheet.changeTitle': 'Change who I am',
   'copySheet.changeAsk': 'You are {current} in {project} on this computer. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
   'copySheet.changeConfirm': 'Change',
-  'copySheet.changeAskSomeoneElse': 'Someone else is you in {project} on this computer. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
+  'copySheet.changeAskSomeoneElse': 'On this computer you’re someone this copy doesn’t list in {project}. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
   'copySheet.youAre': 'You are {current} here.',
-  'copySheet.youAreSomeoneElse': 'Someone else is you here.',
+  'copySheet.youAreSomeoneElse': 'You’re someone this copy doesn’t list.',
 };

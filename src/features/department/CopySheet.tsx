@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { ask } from '../../app/ask';
 import { projectStore, useProject } from '../../app/projectStore';
@@ -8,8 +8,9 @@ import { copyMaker, copyPeople, copySelf, type CopyEntry, type CopyPerson } from
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { ROLE_LABELS } from '../../core/model/role';
 import { Button } from '../../ui/Button';
+import { swallowClick, swallowDown } from '../../ui/doublePress';
 import { InAppWindow } from '../../ui/InAppWindow';
-import { closeCopySheet, copyStore, firstOpen, pickCopyPerson, pickPlan, readCopyState, showCopyAbout, useCopyView } from './copyOpen';
+import { closeCopySheet, copyStore, firstOpen, markSheetShown, pickCopyPerson, pickPlan, readCopyState, sheetShownAt, showCopyAbout, useCopyView } from './copyOpen';
 
 // Opening a department's copy (D.2, decision 3), at the shell's root: the sheet that says what the copy is the first
 // time it opens on this computer, with "Who are you?" from its departments' people, and the same description, read-only,
@@ -86,6 +87,19 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
   useEffect(() => {
     if (showList) someoneElse.current?.focus();
   }, [showList]);
+  // A double click on a recent project, or on Change who I am…, can land its second press on a button that has just
+  // appeared here: within SWALLOW_MS that press does nothing and takes no focus (src/ui/doublePress.ts), as in ask().
+  useLayoutEffect(() => {
+    markSheetShown();
+  }, []);
+  const guarded = (act: (event: MouseEvent<HTMLButtonElement>) => void) => ({
+    onMouseDown: (event: MouseEvent<HTMLButtonElement>) => {
+      swallowDown(event, sheetShownAt());
+    },
+    onClick: (event: MouseEvent<HTMLButtonElement>) => {
+      if (!swallowClick(event, sheetShownAt())) act(event);
+    },
+  });
   const pick = (person: CopyPerson) => {
     const name = person.fields.name || t('people.unnamed');
     const plan = pickPlan(selfId, currentName, person.record.id);
@@ -128,12 +142,14 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
         {askWho && !showList ? (
           // OK first, where focus starts: nothing on this sheet changes who you are without a further step.
           <div className="flex justify-end gap-2">
-            <Button onClick={closeCopySheet}>{t('copySheet.ok')}</Button>
+            <Button {...guarded(closeCopySheet)}>{t('copySheet.ok')}</Button>
             <Button
               data-copy-change=""
-              onClick={() => {
+              {...guarded((event) => {
+                // The list comes up where this was: its own second press is swallowed from now.
+                markSheetShown(event.timeStamp);
                 setChanging(true);
-              }}
+              })}
             >
               {t('copySheet.change')}
             </Button>
@@ -149,9 +165,9 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
                   <button
                     type="button"
                     data-copy-person={person.record.id}
-                    onClick={() => {
+                    {...guarded(() => {
                       pick(person);
-                    }}
+                    })}
                     className="block w-full border-[1.5px] border-text px-2 py-1 text-left text-[13px] hover:bg-surface-raised"
                   >
                     {/* Inline, so it reads and is heard as "Mara Vale, Wardrobe". */}
@@ -165,7 +181,7 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
                   ref={someoneElse}
                   type="button"
                   data-copy-someone-else=""
-                  onClick={closeCopySheet}
+                  {...guarded(closeCopySheet)}
                   className="flex w-full border-[1.5px] border-text px-2 py-1 text-left text-[13px] hover:bg-surface-raised"
                 >
                   {t('copySheet.someoneElse')}
@@ -175,7 +191,7 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
           </div>
         ) : (
           <div className="flex justify-end">
-            <Button onClick={closeCopySheet}>{t('copySheet.ok')}</Button>
+            <Button {...guarded(closeCopySheet)}>{t('copySheet.ok')}</Button>
           </div>
         )}
       </div>

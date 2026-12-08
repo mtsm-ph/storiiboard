@@ -34,6 +34,12 @@ async function addPerson(page: Page, name: string, department: string, role?: st
   if (role) await editor.getByRole('combobox', { name: 'Role' }).selectOption({ label: role });
 }
 
+/** Holds the double-press window at this many ms (a dev build's hook, `__sbSwallowMs`; the installed app uses 500). */
+const holdSwallowWindow = (page: Page, ms: number) =>
+  page.evaluate((held) => {
+    (globalThis as unknown as { __sbSwallowMs?: number }).__sbSwallowMs = held;
+  }, ms);
+
 /** Sets This is me on the open project to this id, as Cast and crew's switch would (an id not in the copy included). */
 const setSelf = (page: Page, personId: string) =>
   page.evaluate(async (id) => {
@@ -180,11 +186,18 @@ test('a Wardrobe copy says what it is the first time it opens, Mara picks hersel
   // Still Mara: Cancel changed nothing, though Rosa was picked.
   expect(await me(page)).toBe(mara);
 
-  // The second press of a double click never answers (M2): a click with detail 2 on Change leaves the question up.
+  // The second press of a double click, a real one, right as the question opens, never answers and never takes focus
+  // (M2, round 4's L1): the question stays up and Cancel keeps focus, so a reflex Enter answers Cancel.
   await list.getByRole('button', { name: 'Rosa Paz' }).click();
   await expect(change).toBeVisible();
-  await change.getByRole('button', { name: 'Change', exact: true }).dispatchEvent('click', { detail: 2 });
+  await expect(change.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  // The window held open (a dev build's test hook, src/ui/doublePress.ts), so a slow runner can't race the 500 ms.
+  await holdSwallowWindow(page, 60_000);
+  await change.getByRole('button', { name: 'Change', exact: true }).hover();
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
   await expect(change).toBeVisible();
+  await expect(change.getByRole('button', { name: 'Cancel' })).toBeFocused();
   expect(await me(page)).toBe(mara);
   // From the keyboard (a click with detail 0): Tab to Change, Enter.
   await page.keyboard.press('Tab');
@@ -208,6 +221,41 @@ test('a Wardrobe copy says what it is the first time it opens, Mara picks hersel
   expect(await me(page)).toBe(rosa);
 });
 
+test('the project closed while the change question is up: answering Change sets no one and opens nothing (L4)', async ({ page }) => {
+  await wardrobeCopy(page);
+  await openCopy(page);
+  await expect(page.getByRole('contentinfo').getByRole('button', { name: 'Copy for Wardrobe' })).toBeVisible();
+  await setSelf(page, 'ida-added-later');
+  await anotherComputer(page);
+  await page.reload();
+  await openCopy(page);
+  const first = sheet(page);
+  await first.getByRole('button', { name: 'Change who I am…' }).click();
+  await first.getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Mara Vale, Wardrobe' }).click();
+  const change = page.getByRole('alertdialog', { name: 'Change who I am' });
+  await expect(change).toBeVisible();
+  // Closed underneath the question, as a switch or a close from elsewhere would.
+  const projectId = await page.evaluate(async () => {
+    const storeUrl = '/src/app/projectStore.ts';
+    const { projectStore } = (await import(/* @vite-ignore */ storeUrl)) as typeof import('../src/app/projectStore');
+    const id = projectStore.getState().project?.projectId ?? '';
+    await projectStore.getState().close();
+    return id;
+  });
+  expect(projectId).not.toBe('');
+  await expect(first).toHaveCount(0);
+  await change.getByRole('button', { name: 'Change', exact: true }).click();
+  await expect(change).toHaveCount(0);
+  const self = await page.evaluate(async (id) => {
+    const roleUrl = '/src/app/settings/projectRole.ts';
+    const { projectSelfStore } = (await import(/* @vite-ignore */ roleUrl)) as typeof import('../src/app/settings/projectRole');
+    return projectSelfStore.getState()[id] ?? null;
+  }, projectId);
+  expect(self).toBe('ida-added-later');
+  await expect(page.getByRole('region', { name: 'Wardrobe workspace' })).toHaveCount(0);
+  await expect(sidebar(page).getByRole('list', { name: 'Departments' })).toHaveCount(0);
+});
+
 test('This is me naming someone not in the copy: the sheet says someone else is you, and a pick is asked first (M1)', async ({ page }) => {
   await wardrobeCopy(page);
   // On this computer This is me names someone the copy doesn't hold (added to the project after the copy was made).
@@ -218,7 +266,7 @@ test('This is me naming someone not in the copy: the sheet says someone else is 
   await page.reload();
   await openCopy(page);
   const first = sheet(page);
-  await expect(first.locator('[data-copy-you]')).toHaveText('Someone else is you here.');
+  await expect(first.locator('[data-copy-you]')).toHaveText('You’re someone this copy doesn’t list.');
   await expect(first.getByRole('button', { name: 'OK', exact: true })).toBeFocused();
   await expect(first.getByRole('list', { name: 'Who are you?' })).toHaveCount(0);
   await first.getByRole('button', { name: 'Change who I am…' }).click();
@@ -227,11 +275,15 @@ test('This is me naming someone not in the copy: the sheet says someone else is 
   await maraButton.click();
   const change = page.getByRole('alertdialog', { name: 'Change who I am' });
   await expect(change).toContainText(
-    'Someone else is you in Harbor Lights on this computer. Change to Mara Vale? It changes who you are in Harbor Lights itself too, wherever it opens on this computer.',
+    'On this computer you’re someone this copy doesn’t list in Harbor Lights. Change to Mara Vale? It changes who you are in Harbor Lights itself too, wherever it opens on this computer.',
   );
   expect(await me(page)).toBe('ida-added-later');
-  // A single click on Change still answers.
-  await change.getByRole('button', { name: 'Change', exact: true }).click();
+  // Past the window (held at 0 here, as if 500 ms had gone by), even a real double press answers: only the tail of the
+  // double click that opened the question is swallowed, never a deliberate press later.
+  await holdSwallowWindow(page, 0);
+  await change.getByRole('button', { name: 'Change', exact: true }).hover();
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
   await expect(change).toHaveCount(0);
   await expect.poll(() => me(page)).toBe(mara);
   await expect(page.getByRole('region', { name: 'Wardrobe workspace' })).toBeVisible();
@@ -273,7 +325,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await anotherComputer(page);
     await page.reload();
     await openCopy(page);
-    await expect(sheet(page).locator('[data-copy-you]')).toHaveText('Someone else is you here.');
+    await expect(sheet(page).locator('[data-copy-you]')).toHaveText('You’re someone this copy doesn’t list.');
     await page.evaluate(() => document.fonts.ready.then(() => true));
     const { violations } = await new AxeBuilder({ page }).include('dialog[open]').withTags(TAGS).analyze();
     expect(violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);

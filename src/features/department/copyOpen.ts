@@ -144,6 +144,21 @@ export function showCopyAbout(): void {
   if (copyStore.getState().state.kind === 'copy') copyStore.setState({ sheet: 'about' });
 }
 
+/**
+ * When the sheet, or its list of people, last came up (`performance.now()`, or a press's own time): a double click's
+ * second press within SWALLOW_MS of it does nothing (src/ui/doublePress.ts). Kept here, outside React, since only the
+ * buttons' handlers read it, at the press.
+ */
+let sheetShown = 0;
+
+export function markSheetShown(at: number = performance.now()): void {
+  sheetShown = at;
+}
+
+export function sheetShownAt(): number {
+  return sheetShown;
+}
+
 export function closeCopySheet(): void {
   copyStore.setState({ sheet: null });
 }
