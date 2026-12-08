@@ -11,7 +11,8 @@ import { showNotice } from '../notice';
 // What still applies at once, and why (Kevin asked "say which… and why"; this list names every one):
 // - Settings → Project and Theme: the project's own fields. They are edits through ops, saved in the file at once and
 //   undone with ⌘Z like any edit, not this computer's settings. (Your role on this project, in the Project tab, is this
-//   computer's and waits like the rest.)
+//   computer's and waits like the rest.) Settings → AI assistant's "Let the assistant read contact details" is one of
+//   the project's own fields too (Kevin, Dec 6), so it applies at once for the same reason.
 // - Buttons that act: Back up now, Show backups, Open a backup; Move, Move back and Clear the playback copies; Forget
 //   videos; the licences. They do something, they set nothing.
 // - Settings → Presets: applying a preset is one action with its "Before [name]" copy; it discards any draft first.

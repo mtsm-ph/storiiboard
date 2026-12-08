@@ -3,7 +3,7 @@ import { choosePictures } from '../../app/pictures';
 import { projectStore, useProject } from '../../app/projectStore';
 import { mediaFields } from '../../core/media/store';
 import { customFieldNames, customFieldsOf, hiddenFieldNames } from '../../core/model/customFields';
-import { aspectRatioValue, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
+import { aspectRatioValue, pictureIsAi, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
 import { approvalNow, signatureOf, useMyPart } from '../../app/settings/projectRole';
 import { approverRoles } from '../../core/model/departmentStatus';
 import { DEPARTMENTS } from '../../core/model/department';
@@ -28,7 +28,8 @@ import { LinkedBoards } from '../moodboards/LinkedBoards';
 import { addColour, startEyedropper, stopEyedropper, useEyedropperScene } from './palette/Eyedropper';
 import { framesWithPictures } from './palette/read';
 import { locations, setCustomField, setFrameLocation, setSceneNumber } from './board';
-import { pictureView, removePicture, setCrop } from './framePictures';
+import { canMarkPicture, pictureView, removePicture, setCrop, setPictureAi } from './framePictures';
+import { copyImagePrompt } from './copyImagePrompt';
 import { InspectorView, type FieldChange, type InspectorCopy, type InspectorFieldOfView, type InspectorPicture, type InspectorVideo, type SetupPick } from './InspectorView';
 import { frameTimecode } from '../../core/media/timecode';
 import { displayAspect, readClip, readFromVideo, videoFields } from '../../core/media/video';
@@ -442,6 +443,22 @@ export function InspectorTile() {
         onRemovePicture={() => {
           if (shot) void apply(removePicture(records, shot.id));
         }}
+        // 7.9: the picture's AI mark, one op worked out as it lands; and the frame's image prompt, onto the clipboard.
+        pictureAi={shot ? pictureIsAi(records, shot.props) : false}
+        {...(shot && canMarkPicture(records, shot.id)
+          ? {
+              onPictureAi: (on: boolean) => {
+                void applyWith((now) => ({ changes: setPictureAi(now, shot.id, on) }));
+              },
+            }
+          : {})}
+        {...(shot
+          ? {
+              onCopyImagePrompt: () => {
+                void copyImagePrompt(shot.id);
+              },
+            }
+          : {})}
         video={video}
         onLinkVideo={() => {
           if (!shot) return;

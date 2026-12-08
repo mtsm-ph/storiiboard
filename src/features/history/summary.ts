@@ -29,7 +29,7 @@ import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/sugge
 import type { SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
-import type { GroupKind, KeptEdit, LoggedOp, OpGroup } from '../../core/ops/ops';
+import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
 import { formatNumber, getLocale, labels, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
 
@@ -128,6 +128,10 @@ const FIELD: Readonly<Record<string, string>> = labels({
   currency: 'history.field.currency',
   gear_ids: 'history.field.gearIds',
   full_view: 'history.field.fullView',
+  // What the AI assistant may read (Kevin, Dec 6).
+  assistant_contact_details: 'history.field.assistantContactDetails',
+  assistant_may_read: 'history.field.assistantMayRead',
+  assistant_all_departments: 'history.field.assistantAllDepartments',
   contact_on_sheet: 'history.field.contactOnSheet',
   people_ids: 'history.field.peopleIds',
   department_calls: 'history.field.departmentCalls',
@@ -186,6 +190,9 @@ const FIELD: Readonly<Record<string, string>> = labels({
   room_id: 'history.field.room',
   // A gear item's power (6.5).
   watts: 'history.field.watts',
+  // 7.9: the project's look line for image prompts, and a frame's picture marked AI-generated.
+  look: 'history.field.look',
+  picture_ai: 'history.field.pictureAi',
 });
 
 /** A kept script's props History never shows (7.7): its text's hash and its size in bytes. */
@@ -293,11 +300,17 @@ export function valueLabel(prop: string, value: JsonValue | undefined): string {
   return line.length > 40 ? `${line.slice(0, 39)}…` : line;
 }
 
+/** The assistant's switches (docs/SBD_FORMAT.md), each by what its absence means. */
+const ASSISTANT_DEFAULTS: Readonly<Record<string, boolean>> = { assistant_contact_details: false, assistant_may_read: true, assistant_all_departments: false };
+
 /**
  * A value in full, line breaks and all: what an item's own history shows, since that's where a person reads an old
  * action or dialogue before putting it back over the one there now.
  */
 export function valueText(prop: string, value: JsonValue | undefined): string {
+  // What the AI assistant may read (Kevin, Dec 6): each switch is stored only when it differs from its default, so a
+  // value taken off reads as that default ("on → off"), never as nothing.
+  if (value === undefined && Object.hasOwn(ASSISTANT_DEFAULTS, prop)) return t(ASSISTANT_DEFAULTS[prop] === true ? 'history.on' : 'history.off');
   if (value === undefined || value === null || value === '') return '—';
   // Its text, where and how strong, so an old watermark can be told apart before it's put back.
   if (prop === 'watermark' && isObject(value)) {
@@ -1407,6 +1420,9 @@ function nameOf(record: SbdRecord | null, around: ReadonlyMap<string, SbdRecord>
     }
     case 'availability':
       return t('history.someUnavailableDates');
+    case 'department':
+      // A department's own settings (Kevin, Dec 6), by the department's name.
+      return isDepartment(record.props.department) ? DEPARTMENT_LABELS[record.props.department] : t('history.aDepartment');
     case 'project':
       return t('history.theProject');
     case 'settings_preset':
@@ -2013,8 +2029,14 @@ export function describeEdit(
   }
   // A call sheet made with its first note reads as that note being set, not as a call sheet added (4.1): its create
   // is read as an update from a record with no props.
+  // A department's record, made the first time one of its settings changes (Kevin, Dec 6), likewise reads as that setting
+  // changed on the department, named by it: "Sound: assistant may read its files on → off".
   const ops = opsIn.map((op): LoggedOp =>
-    op.kind === 'create' && op.after?.type === 'callsheet' ? { ...op, kind: 'update', before: { ...op.after, props: {} } } : op,
+    op.kind === 'create' && op.after?.type === 'callsheet'
+      ? { ...op, kind: 'update', before: { ...op.after, props: {} } }
+      : op.kind === 'create' && op.after?.type === 'department'
+        ? { ...op, kind: 'update', before: { ...op.after, props: op.after.props.department === undefined ? {} : { department: op.after.props.department } } }
+        : op,
   );
   const record = (op: LoggedOp) => op.after ?? op.before;
   // A settings preset's step (6.5.8).
@@ -2449,10 +2471,20 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
     case 'holds':
       return t('history.notBack.holds', { item, other: other ? name(other) : t('history.anItem') });
     case 'picture':
+      // The project's theme (kept whole: its colours come from its key image) and company logo are named as such, never
+      // by the project's title.
+      if (record.type === 'project' && prop === 'theme') return t('history.notBack.themeField');
+      if (record.type === 'project' && prop === 'company') return t('history.notBack.companyLogoField');
       return t(prop === null ? 'history.notBack.picture' : 'history.notBack.pictureField', { item });
-    case 'shown':
-      // Named by the frame that shows it; the picture as it is now says whether it was in the Trash before this step.
-      return t(record.trashedAt === null ? 'history.notBack.shown' : 'history.notBack.shownOut', { item: other ? name(other) : t('history.anItem') });
+    case 'shown': {
+      // Named by the frame that shows it, or as the project's key image or company logo; the picture as it is now says
+      // whether it was in the Trash before this step.
+      const out = record.trashedAt !== null;
+      const pointer = other?.type === 'project' ? picturesNamed(other).find((n) => n.id === record.id)?.pointer : undefined;
+      if (pointer === 'key_image') return t(out ? 'history.notBack.keyImageOut' : 'history.notBack.keyImage');
+      if (pointer === 'company_logo') return t(out ? 'history.notBack.companyLogoOut' : 'history.notBack.companyLogo');
+      return t(out ? 'history.notBack.shownOut' : 'history.notBack.shown', { item: other ? name(other) : t('history.anItem') });
+    }
   }
 }
 
