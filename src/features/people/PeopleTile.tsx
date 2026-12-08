@@ -19,7 +19,7 @@ import { CustomFields } from '../storyboard/InspectorView';
 import { focusOf } from '../department/perspective';
 import { LinkedBoards } from '../moodboards/LinkedBoards';
 import { UnavailableDates } from './UnavailableDates';
-import { castCharacter, newPerson, personChange, personDepartment, personContactOnSheetChange, personFullViewChange, pendingIn, personRole, trashPerson, withPendingPerson } from './personEdits';
+import { castCharacter, newPerson, personAssistantAllDepartmentsChange, personChange, personDepartment, personContactOnSheetChange, personFullViewChange, pendingIn, personRole, trashPerson, withPendingPerson } from './personEdits';
 
 // The Cast & crew tile (3.5), in the Production workspace: everyone on the production, each with their departments
 // (several: a DP is camera and grip and electric), one main role, a title for the call sheet, and their phone and email.
@@ -235,6 +235,9 @@ export function PeopleTile() {
           onFullView={(on) => {
             void edit((now) => personFullViewChange(now, selected.record.id, on));
           }}
+          onAssistantAllDepartments={(on) => {
+            void edit((now) => personAssistantAllDepartmentsChange(now, selected.record.id, on));
+          }}
           onContactOnSheet={(on) => {
             void edit((now) => personContactOnSheetChange(now, selected.record.id, on));
           }}
@@ -289,6 +292,8 @@ interface PersonEditorProps {
   onDepartment: (department: (typeof DEPARTMENTS)[number], on: boolean) => void;
   /** Full view on or off (3.6c): set on the person, in the file. */
   onFullView: (on: boolean) => void;
+  /** "May let the assistant read every department" on or off (Kevin, Dec 6): set on the person, in the file. */
+  onAssistantAllDepartments: (on: boolean) => void;
   /** Phone and email on call sheets on or off (4.2): set on the person, in the file. */
   onContactOnSheet: (on: boolean) => void;
   /** The project's characters, and who plays each: picking one casts this person, again uncasts them. */
@@ -301,12 +306,14 @@ interface PersonEditorProps {
   onDelete: () => void;
 }
 
-function PersonEditor({ id, props, knownFields, fields, isMe, onMe, nameField, onChange, onRole, onDepartment, onFullView, onContactOnSheet, characters, onCast, stretches, onAddStretch, onRemoveStretch, onDelete }: PersonEditorProps) {
+function PersonEditor({ id, props, knownFields, fields, isMe, onMe, nameField, onChange, onRole, onDepartment, onFullView, onAssistantAllDepartments, onContactOnSheet, characters, onCast, stretches, onAddStretch, onRemoveStretch, onDelete }: PersonEditorProps) {
   const editor = useRef<HTMLElement>(null);
   useScrollLane(editor);
   const playsId = useId();
   const fullViewNoteId = useId();
   const fullView = personFullView(fields);
+  const allDepartmentsNoteId = useId();
+  const allDepartments = props.assistant_all_departments === true;
   const contactNoteId = useId();
   const contactShown = contactOnSheet(fields);
   // Off, but nothing to fold (no department of their own, or every one): they see everything, and the note says so.
@@ -433,6 +440,29 @@ function PersonEditor({ id, props, knownFields, fields, isMe, onMe, nameField, o
         <p id={fullViewNoteId} className="text-[12px] text-text-muted">
           {fullView ? t('person.fullViewOn') : folded ? t('person.fullViewOff') : t('person.fullViewNothingToFold')}{' '}
           {t('person.fullViewNotAccess')}
+        </p>
+      </div>
+      {/* Beside Full view (Kevin, Dec 6): whether this person may let the assistant read every department's files,
+          kept for a reader that knows who is asking. Off by default, stored only when on. */}
+      <div className="flex flex-col gap-1">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={allDepartments}
+          aria-describedby={allDepartmentsNoteId}
+          data-assistant-all-departments=""
+          onClick={() => {
+            onAssistantAllDepartments(!allDepartments);
+          }}
+          className={cx(
+            'self-start border-[1.5px] border-text px-2 py-0.5 text-[12px] font-semibold',
+            allDepartments ? 'bg-text text-text-inverse focus-visible:-outline-offset-4 focus-visible:outline-text-inverse' : 'hover:bg-surface-raised',
+          )}
+        >
+          {t('person.assistantAllDepartments')}
+        </button>
+        <p id={allDepartmentsNoteId} className="text-[12px] text-text-muted">
+          {t('person.assistantAllDepartmentsNote')}
         </p>
       </div>
       {characters.length > 0 && (

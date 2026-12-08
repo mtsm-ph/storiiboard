@@ -16,7 +16,9 @@ import { nodeDriver } from '../../src/core/storage/nodeDriver';
 import { createProject, openProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { SCHEMA_VERSION } from '../../src/core/storage/migrations';
+import { readProject } from '../src/project';
 import { OPEN_ONCE } from '../src/readOnlyFile';
+import { toolContext } from '../src/server';
 import { functionAsValue, withoutComments } from './codeScan';
 import { CONTACTS, IDS, setSchemaVersion, writeHarborLights } from './fixture';
 
@@ -360,6 +362,59 @@ describe('the MCP server over stdio', () => {
       for (const value of values) expect(answer.text, `${name} ${JSON.stringify(args)}`).not.toContain(value);
       // Coordinates as the file holds them, and cut to four places as a lookup would send them.
       for (const n of [CONTACTS.latitude, CONTACTS.longitude, CONTACTS.ownLatitude, CONTACTS.photoLatitude]) expect(answer.text, name).not.toContain(n.toFixed(4));
+    }
+  });
+
+  it('gives stored contact details when the project’s own switch is on, read from the file it opened (Kevin, Dec 6)', async () => {
+    const opened = folder.path('Pier Run.sbd');
+    await writeHarborLights(opened, { contacts: true });
+    const on = await connect([opened]);
+    try {
+      const people = await call(on, 'list_people');
+      expect(people.isError, people.text).toBe(false);
+      const robin = (JSON.parse(people.text) as { people: Record<string, unknown>[] }).people.find((p) => p.id === IDS.robin);
+      expect(robin).toMatchObject({ phone: CONTACTS.robinPhone, email: CONTACTS.robinEmail });
+      const locations = await call(on, 'list_locations');
+      for (const value of [CONTACTS.address, CONTACTS.contactPhone, CONTACTS.contactEmail, CONTACTS.parking]) expect(locations.text).toContain(value);
+      // Still never: a person's own fields, a location's, a photo's place and time, a suggested phone, a stored path.
+      for (const { name, arguments: args } of EVERY_CALL) {
+        const answer = await call(on, name, args);
+        expect(answer.isError, `${name} ${answer.text}`).toBe(false);
+        for (const value of [CONTACTS.personCustom, '+1 555 0177', CONTACTS.photoTakenAt, '+1 555 0999', 'IMG_4012.JPG', 'C:/Users/robin']) expect(answer.text, name).not.toContain(value);
+      }
+    } finally {
+      await on.close();
+    }
+    // The same server's other project, switch off, as before.
+    const off = await call(client, 'list_people');
+    expect(off.text).not.toContain(CONTACTS.robinPhone);
+  });
+
+  it('reads a department marked no from the file it opened, exempts no one, and hides nothing until departments have files (Kevin, Dec 6)', async () => {
+    const flagged = folder.path('Sound Says No.sbd');
+    await writeHarborLights(flagged, { soundMarkedNo: true });
+    // The context every tool is given: sound hidden, read from its department record; no one exempt.
+    const flaggedData = await readProject(flagged);
+    const plainData = await readProject(project);
+    const context = toolContext(flaggedData, 'storiiboard-test');
+    expect([...(context.departments?.hidden ?? [])]).toEqual(['sound']);
+    expect(context.departments?.exempt.size).toBe(0);
+    expect(toolContext(plainData, 'storiiboard-test').departments?.hidden.size).toBe(0);
+    // Over stdio, every tool answers as for the same project unflagged: the boom kit carries sound but is no file of it.
+    // Only what differs between two files written apart is set aside: the project's id, its file name, record times.
+    const same = (text: string, data: typeof plainData, name: string) =>
+      text.replaceAll(data.projectId, 'PROJECT').replaceAll(`"file_name":"${name}"`, '"file_name":"FILE"').replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, 'TIME');
+    const marked = await connect([flagged]);
+    try {
+      for (const { name, arguments: args } of EVERY_CALL) {
+        const answer = await call(marked, name, args);
+        const plain = await call(client, name, args);
+        expect(answer.isError, `${name} ${answer.text}`).toBe(false);
+        expect(same(answer.text, flaggedData, 'Sound Says No'), `${name} ${JSON.stringify(args)}`).toBe(same(plain.text, plainData, 'Harbor Lights'));
+      }
+      expect((await call(marked, 'list_gear')).text).toContain('Boom kit Sennheiser');
+    } finally {
+      await marked.close();
     }
   });
 

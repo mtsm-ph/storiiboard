@@ -4,7 +4,7 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrash, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
@@ -12,7 +12,7 @@ import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
 import { clearStepNotice, showNotice, showOpenNote } from './notice';
-import { tn } from '../core/i18n';
+import { broughtOutLine } from '../features/trash/broughtOutLine';
 import { editAuthor, profileStore } from './settings/profileStore';
 import { dropProjectDraftsOnSwitch } from './settings/drafts';
 import { settledThrough, settleUndone } from './undoSettle';
@@ -26,6 +26,14 @@ const noop = (): void => undefined;
 export interface BuiltEdit {
   changes: readonly Change[];
   alsoWrite?: OpOptions['alsoWrite'];
+}
+
+/** What Empty Trash did, as the store gives it (ProjectState's `emptyTrash`). */
+export interface EmptiedTrash {
+  removed: number;
+  freed: number;
+  broughtOut: number;
+  broughtOutBy?: PicturePointer[];
 }
 
 export interface ProjectState {
@@ -112,9 +120,10 @@ export interface ProjectState {
   /**
    * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, and how
    * many pictures frames still show it brought out of the Trash first (`broughtOut`), or null when nothing did either
-   * (an empty Trash, or a refusal, which has set `error`).
+   * (an empty Trash, or a refusal, which has set `error`). `broughtOutBy` lists each one's pointer, there only when one
+   * is the key image or the company logo (broughtOutLine); without it, all are frames' pictures.
    */
-  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<{ removed: number; freed: number; broughtOut: number } | null>;
+  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<EmptiedTrash | null>;
   /**
    * Restores the project to how it was right after a step in History (1.22), or as created with null, as one new op
    * group that undo takes back. Resolves to whether it changed anything.
@@ -272,7 +281,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
 
     /**
      * A project that opens with a frame on the board showing a picture in the Trash (left so by a Bring back before
-     * Dec 7) has those pictures brought out of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
+     * Dec 7), or with its key image or company logo in the Trash (picturesShownInTrashBy), has those pictures brought out
+     * of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
      * Run inside the open's turn, once the project is on screen and its lock held; nothing is written when there is none.
      * Its sentence is kept for a notice the same open shows next (showOpenNote), so that one doesn't hide it.
      *
@@ -283,7 +293,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
      * ordinary open mends it.
      */
     const mendShownPictures = async (project: Project) => {
-      const shown = picturesShownInTrash(Object.values(get().records));
+      const shownBy = picturesShownInTrashBy(Object.values(get().records));
+      const shown = shownBy.map((named) => named.id);
       if (shown.length === 0) return;
       let touched: Touched;
       try {
@@ -313,7 +324,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           // Left as it is: see above.
         }
       }
-      showOpenNote(tn('trash.mendedShown', shown.length));
+      // Frames' pictures counted; the key image and the company logo named as such (as Empty Trash says them).
+      showOpenNote(broughtOutLine(shownBy.length, shownBy.map((named) => named.pointer)));
     };
 
     return {
@@ -509,11 +521,13 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         });
       },
       emptyTrash: async (only, alsoPurge) => {
-        let result: { removed: number; freed: number; broughtOut: number } | null = null;
+        let result: EmptiedTrash | null = null;
         await edit(async (project) => {
           const done = await emptyTrash(project.file, { author: author(), ...(only ? { only } : {}), ...(alsoPurge ? { alsoPurge } : {}) });
           if (!done) return null;
-          result = { removed: done.removed, freed: done.freed, broughtOut: done.broughtOut };
+          // Each picture's pointer only when one isn't a frame's: a frames-only result reads as it always has.
+          const named = done.broughtOutBy.some((pointer) => pointer !== 'frame');
+          result = { removed: done.removed, freed: done.freed, broughtOut: done.broughtOut, ...(named ? { broughtOutBy: done.broughtOutBy } : {}) };
           // Only pictures frames still show were in it: they came out of the Trash, and nothing was deleted.
           if (done.removed === 0) return done.touched;
           await forgetImageUrls(project.file, done.pictures);

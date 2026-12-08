@@ -1,5 +1,7 @@
 import { useId, useRef } from 'react';
-import { useProject } from '../../app/projectStore';
+import { projectStore, useProject } from '../../app/projectStore';
+import { assistantMayRead } from '../../core/model/departmentSettings';
+import { departmentAssistantChange } from '../../core/ops/assistantEdits';
 import { useWorkspaceId } from '../../app/shell/workspaceContext';
 import { departmentOf } from '../../app/shell/workspaces';
 import { approvalNow, signatureOf, useMyPart, useProjectSelf } from '../../app/settings/projectRole';
@@ -58,6 +60,7 @@ export function DepartmentTile() {
   const aspect = aspectRatioValue(projectStoryboard(records[project.projectId]?.props).aspectRatio);
   const picture = frame ? pictureView(records, frame.shot.fields) : null;
   const counts = departmentCounts(frames);
+  const mayRead = assistantMayRead(records, project.projectId, department);
 
   return (
     <ProjectPictures>
@@ -237,6 +240,36 @@ export function DepartmentTile() {
               })}
             </ul>
           )}
+        </section>
+
+        {/* The department's own setting (Kevin, Dec 6): whether an AI assistant may read its files and folders. On by
+            default; off is a project edit storing `assistant_may_read: false` on the department's record. */}
+        <section aria-labelledby={`${base}-assistant`} className="flex flex-col gap-1">
+          <h3 id={`${base}-assistant`} className="sb-label border-b-[1.5px] border-border pb-1">
+            {t('departmentView.assistant')}
+          </h3>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={mayRead}
+            aria-describedby={`${base}-assistant-note`}
+            data-department-assistant={department}
+            onClick={() => {
+              const projectId = project.projectId;
+              void projectStore.getState().applyWith((now) => ({ changes: departmentAssistantChange(now, projectId, department, !mayRead) }));
+            }}
+            className={cx(
+              'self-start border-[1.5px] border-text px-2 py-0.5 text-[12px] font-semibold',
+              // On the ink fill, the focus ring is paper and inside (DESIGN.md: never ink on ink).
+              mayRead ? 'bg-text text-text-inverse focus-visible:-outline-offset-4 focus-visible:outline-text-inverse' : 'hover:bg-surface-raised',
+            )}
+          >
+            {t('departmentView.assistantMayRead')}
+          </button>
+          <p id={`${base}-assistant-note`} className="text-[12px] text-text-muted">
+            {mayRead ? t('departmentView.assistantMayReadOn', { department: name }) : t('departmentView.assistantMayReadOff', { department: name })}{' '}
+            {t('departmentView.assistantNoFilesYet')}
+          </p>
         </section>
       </div>
     </ProjectPictures>

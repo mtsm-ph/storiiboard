@@ -1357,6 +1357,13 @@ Missing or odd means never set: then it's on for a director or a DP (a role that
 Off, the app shows that person's own departments first, the rest under Rest of crew, once they've picked themselves
 with This is me. A focus view, not access: the file holds everything for whoever opens it.
 
+`assistant_all_departments` (Kevin, Dec 6, beside `full_view`; additive: no schema number, since an older version keeps
+the prop as it is): stored only as `true`, set from the person's "May let the assistant read every department" switch,
+and taken off when it is turned off; missing means off. It says this person may let an AI assistant read every
+department's files and folders, including those a department marked as not for the assistant (`assistant_may_read` on
+a `department` record, below). It is kept for a reader that knows who is at the assistant (the in-app chat, later):
+the MCP server opens the file read-only and can't tell which person is asking, so it never reads this prop.
+
 `contact_on_sheet` (4.2, additive: no schema number, since an older version keeps the prop as it is and prints no
 contact on a call sheet it doesn't have): true or false, set from the person's "Phone and email on call sheets" switch.
 Missing or odd means never set: then it's off for someone who is only cast (departments exactly `cast`, or none and
@@ -1366,6 +1373,22 @@ for people on the day (`people_ids`). Never logged, never named in History.
 `cast_id` on a `character` (3.5b): the person who plays them, by id; missing means no one yet. A person in the Trash
 reads as none; their characters keep the id, so a restore gives them back. After Empty Trash the id names nothing and
 reads as no one, as a scene's `location_id` does. No table change.
+
+## Department records (Kevin, Dec 6)
+
+A `department` record (under the project) holds a department's own settings. Departments themselves are the app's fixed
+list (src/core/model/department.ts); a record is made only the first time one of its settings is changed, never
+ahead, so a new project has none, and at most one live record per department is read (the first by sort key). Props:
+
+- `department`: the department's id (`camera`, `sound`…). A record with an id this version doesn't know is kept as it
+  is and read as none.
+- `assistant_may_read`: stored only as `false`, "the assistant may not read this department's files and folders", set
+  from the department's own view (its workspace's Department tile), "The assistant may read this department's files";
+  turned back on, the prop is taken off and the record stays. Missing (or anything but `false`) means it may. It covers
+  files and folders only, which arrive with departments by file (a later plan): no record is a department's file today.
+
+`name` (listed since 7.5) is kept as it is if a file has it; nothing writes it. Additive: no table change, no schema
+number, no migration; an older version keeps the records as they are.
 
 ## Unavailable dates (7.3)
 
@@ -1645,6 +1668,7 @@ and MCP read them.
 | aspect_ratio | `2.39:1`, `2:1`, `1.85:1`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` | 1.6. The storyboard's frame shape; missing reads as `16:9` |
 | shot_letters_allow_io | true or false | 1.6. Shot letters skip I and O unless this is true |
 | look | text, at most 1,000 characters | 7.9. The project's "look" line for image prompts (film stock, references, what to avoid), typed once in Project details and added at the end of every frame's Copy image prompt. Missing or empty means none; a longer value is cut to 1,000 characters when read |
+| assistant_contact_details | `true`, or missing | Kevin, Dec 6 (Phase 7 decision 14). `true`: an AI assistant reading the project through the MCP server may read its stored contact details (a person's phone and email; a location's address, contact name, phone and email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client and the company's contact), set from Settings → AI assistant, "Let the assistant read contact details". Missing (or anything but `true`) means never: the server leaves them out of every answer, as before. Turned off, the prop is taken off. Additive: no schema number, no migration; an older version keeps it as it is and gives no contact details |
 
 Changing any of them is an op, so it undoes and shows in History.
 

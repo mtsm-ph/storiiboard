@@ -1,4 +1,5 @@
-import type { Department } from './department';
+import { isDepartment, type Department } from './department';
+import { departmentRecords } from './departmentSettings';
 import { isRecordType, type JsonValue, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an AI assistant may read of a project (7.5, Phase 7 decisions 14 and 16, questions 20 and departments 14). Whatever
@@ -8,19 +9,26 @@ import { isRecordType, type JsonValue, type Props, type RecordType, type SbdReco
 // - Every prop of every record type is in ASSISTANT_PROPS, given or left out with why (assistantView.test.ts lists them
 //   all, and fails on a prop the code reads that isn't there, so a new prop is decided before an assistant can read it).
 //   A prop the table doesn't name (a later version's, an import's) is left out.
-// - Contact details are never given: a person's phone, email and whether they print, a location's address, contacts and
-//   parking, its place on the map, a hospital's address, phone and place, a scout photo's place and time, a sun path's own
-//   coordinates, the client and the company's contact. The project's switch that would allow them ("Let the assistant
-//   read contact details") isn't built; until it is, nothing here gives them.
+// - Contact details are never given unless the project says so: a person's phone, email and whether they print, a
+//   location's address, contacts and parking, its place on the map, a hospital's address, phone and place, a scout
+//   photo's place and time, a sun path's own coordinates, the client and the company's contact. The project's switch
+//   "Let the assistant read contact details" (`assistant_contact_details: true` on the project, Kevin, Dec 6; decision
+//   14) gives the ones CONTACT_SWITCH_GIVES lists, and only those; absent, nothing here gives them.
 // - Free text that is given (notes, action, names) goes as typed, with anything that reads as an email address, a phone
 //   number, a pair of coordinates or a map link taken out where it can be recognised, since a person may have typed one
-//   there (`withoutContacts`).
+//   there (`withoutContacts`). Round 4: in both states of the switch. The switch opens the contact props themselves
+//   (CONTACT_SWITCH_GIVES, given as stored); it never opens typed text, since a scrub that stood down let any retyped
+//   shape of a left-out value through (a number run together, an email spelt out, a map link, DMS coordinates). The
+//   server's last check backs the scrub up, built with the switch on from the props that stay left out
+//   (`contactGuard` with `opened`), less an opened value only where it matches exactly.
 // - Trashed records only when the caller asks (`includeTrashed`), as every MCP read (CLAUDE.md).
 // - A department's "no" (Kevin, Nov 21: each department says whether the assistant may read its files; what's marked
-//   no, the assistant can't touch, except for the director and people given permission): `DepartmentAccess`. No record
-//   is a department's file yet (files and their flags come with departments by file) and nothing stores the flag, so it
-//   is empty today; when it isn't, a department's material (a record carrying that `department`, and everything under
-//   it) is left out of both readings below, so no tool can see it.
+//   no, the assistant can't touch, except for the director and people given permission): `DepartmentAccess`. The flag
+//   is stored (`assistant_may_read: false` on a `department` record, Kevin, Dec 6), `departmentFlagsOf` reads it and
+//   the server passes it to every tool. A hidden department hides its files and folders only (Kevin, Dec 6: "files and
+//   folders only"), what sits under them, and a suggestion whose target is one (`departmentFileOf`). No record is a
+//   department's file or folder yet (they come with departments by file), so nothing is hidden today: a gear item, a
+//   frame or a suggestion that carries or names a department is given as before (docs/MCP.md, "Department flags").
 //
 // Two readings come out. `given` holds the visible records with only the props given: what tools return fields from.
 // `scoped` holds the same visible records with all their props: only for the app's own readers that work a value out
@@ -42,7 +50,9 @@ export type LeftOut =
   /** Kept for the app's own bookkeeping (fingerprints, approvals' bases, copies' origins). */
   | 'bookkeeping'
   /** A record type no 7.5 tool reads. */
-  | 'not_read';
+  | 'not_read'
+  /** What the assistant may read and who may let it (Kevin, Dec 6): settings about the assistant, not production data. */
+  | 'access';
 
 /** How a given prop is given: as stored; as free text (emails and phone numbers taken out); or only some of its keys. */
 export type Given = 'value' | 'text' | { readonly keys: readonly string[] };
@@ -54,6 +64,8 @@ export interface TypeRule {
 
 const v = 'value' as const;
 const tx = 'text' as const;
+/** A client's or a company's contact, by key: what the contact switch gives of them (round 3), never the whole object. */
+const CONTACT_KEYS = ['name', 'company', 'address', 'phone', 'email', 'website'] as const;
 
 /** A whole record type no tool reads: every prop it has, left out for the same reason. */
 const all = (why: LeftOut, props: readonly string[]): TypeRule => ({ given: {}, leftOut: Object.fromEntries(props.map((p) => [p, why])) });
@@ -84,7 +96,7 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       // 7.9: the look line for image prompts (film stock, references, what to avoid), typed by a person: free text.
       look: tx,
     },
-    leftOut: { client: 'contact', theme: 'look', watermark: 'look' },
+    leftOut: { client: 'contact', theme: 'look', watermark: 'look', assistant_contact_details: 'access' },
   },
   scene: {
     given: {
@@ -220,9 +232,10 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
   },
   person: {
     given: { name: tx, role: v, departments: v, title: tx, full_view: v },
-    leftOut: { phone: 'contact', email: 'contact', contact_on_sheet: 'contact', notes: 'contact', custom: 'contact' },
+    leftOut: { phone: 'contact', email: 'contact', contact_on_sheet: 'contact', notes: 'contact', custom: 'contact', assistant_all_departments: 'access' },
   },
-  department: all('not_read', ['name']),
+  // A department's own settings (Kevin, Dec 6): no tool reads the record; its flag decides what the view hides.
+  department: { given: {}, leftOut: { name: 'not_read', department: 'not_read', assistant_may_read: 'access' } },
   gear_item: {
     given: {
       name: tx,
@@ -366,54 +379,129 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
 };
 
 /**
- * A department's "no" (Kevin, Nov 21). Empty today: nothing stores the flag yet.
+ * What the project's "Let the assistant read contact details" switch gives (Kevin, Dec 6). Decision 14: "phone numbers,
+ * emails and street addresses are left out of every read tool unless the project's switch … is on"; the switch's own
+ * line names parking and coordinates too. So: a person's phone and email; a location's address, its contact's name,
+ * phone and email, its parking and its coordinates; the nearest hospital's address, phone and coordinates; the client's
+ * and the company's contact, by key (round 3: never a whole object, which also holds a profile's id, a logo, brand
+ * colours and whatever a later version adds). Decision 14 names nothing else, so these stay left out with the switch
+ * on: a person's notes and own fields and whether their contact prints, a location's and a frame's own fields, the
+ * map's name of a place, a scout photo's place and time, a sun path's own coordinates (LEFT_OUT_WITH_CONTACTS_ON).
+ */
+export const CONTACT_SWITCH_GIVES: Readonly<Partial<Record<RecordType, Readonly<Record<string, Given>>>>> = {
+  project: { client: { keys: CONTACT_KEYS }, company: { keys: CONTACT_KEYS } },
+  location: {
+    address: v,
+    contact_name: v,
+    contact_phone: v,
+    contact_email: v,
+    parking: v,
+    latitude: v,
+    longitude: v,
+    hospital_address: v,
+    hospital_phone: v,
+    hospital_latitude: v,
+    hospital_longitude: v,
+  },
+  person: { phone: v, email: v },
+};
+
+/**
+ * What stays left out with the contact switch on (round 3): every prop the table leaves out as a contact or a place that
+ * CONTACT_SWITCH_GIVES doesn't open, as `type.prop`. The one list the words follow: Settings → AI assistant's
+ * `assistant.privacyOn` (en, es), the MCP server's `LEFT_OUT_WORDS_CONTACTS_ON` and docs/MCP.md each name all of it, and
+ * assistantView.test.ts pins it, so a change here is a change to those words.
+ */
+export const LEFT_OUT_WITH_CONTACTS_ON: readonly string[] = Object.entries(ASSISTANT_PROPS).flatMap(([type, rule]) =>
+  Object.entries(rule.leftOut)
+    .filter(([prop, why]) => (why === 'contact' || why === 'place') && !Object.hasOwn(CONTACT_SWITCH_GIVES[type as RecordType] ?? {}, prop))
+    .map(([prop]) => `${type}.${prop}`),
+);
+
+/**
+ * Whether the project lets the assistant read its contact details: `assistant_contact_details: true` on the project
+ * record, and only that (Kevin, Dec 6: absent = off). The MCP server reads it from the file it opened.
  *
- * Kevin's question, asked by the main session and not answered yet: whether a frame's per-department statuses
- * (`department_status`), a call sheet's department calls (`department_calls`) and a plan's layers count as "a
- * department's files". Until he says, they are given as before, and only a record carrying a hidden `department`
- * (and what sits under it) is hidden.
+ * Round 3: one project record decides, the one the app and the server both open (`projectId`; when not given, the file's
+ * first root project record, as the server's readProject picks it), and only while it is live. Another root project
+ * record a file might hold says nothing.
+ */
+export function contactDetailsAllowed(records: Records, projectId: string | null = rootProjectId(records)): boolean {
+  if (projectId === null || !Object.hasOwn(records, projectId)) return false;
+  const project = records[projectId];
+  return project !== undefined && project.type === 'project' && project.parentId === null && project.trashedAt === null && project.props.assistant_contact_details === true;
+}
+
+/** The file's project as the MCP server picks it (mcp/src/project.ts, readProject): its first root project record. */
+export function rootProjectId(records: Records): string | null {
+  return Object.values(records).find((r) => r.type === 'project' && r.parentId === null)?.id ?? null;
+}
+
+/**
+ * A department's "no" (Kevin, Nov 21). What it covers (Kevin, Dec 6): "files and folders only", the records
+ * `departmentFileOf` names. A frame's per-department statuses (`department_status`), a call sheet's department calls
+ * (`department_calls`), a plan's layers, a gear item's `department` aren't files: they are given whatever the flag.
  */
 export interface DepartmentAccess {
-  /** Departments whose material the assistant may not read. */
+  /** Departments whose files and folders the assistant may not read. */
   readonly hidden: ReadonlySet<Department>;
   /**
    * The departments whose "no" doesn't hold for this reader: every department for the director, and each department
    * that gave this person permission.
    */
   readonly exempt: ReadonlySet<Department>;
+  /**
+   * Which department's file or folder a record is: `departmentFileOf` when not given. Only tests give another, standing
+   * in for the record types departments by file will add.
+   */
+  readonly fileOf?: (record: SbdRecord) => string | null;
 }
 
+/**
+ * The department whose file or folder a record is, or null: the one test of "a department's files and folders" (Kevin,
+ * Dec 6). No record type is one yet: files and folders come with the departments-by-file plan, which adds their record
+ * types here. Until then every record is null, so a department marked no hides nothing.
+ */
+export const departmentFileOf: (record: SbdRecord) => string | null = () => null;
+
 export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt: new Set() };
+
+/**
+ * The department flags as a reader that can't tell who is asking builds them (Kevin, Dec 6): `hidden` is every
+ * department whose live `department` record says `assistant_may_read: false`, and `exempt` is empty, so flagged files
+ * stay unread. The MCP server is such a reader: it opens the file read-only, and who is at the assistant (This is me)
+ * is this computer's setting, not the file's, so a person's `assistant_all_departments` can't count there. The server
+ * passes them to every tool; they hide nothing until a record is a department's file (`departmentFileOf`).
+ */
+export function departmentFlagsOf(records: Records, projectId: string | null = rootProjectId(records)): DepartmentAccess {
+  const hidden = new Set<Department>();
+  // The department's screen's own rule (departmentSettings.ts, round 3): its first live record under the project decides.
+  for (const [department, record] of departmentRecords(records, projectId)) {
+    if (record.props.assistant_may_read === false && isDepartment(department)) hidden.add(department);
+  }
+  return { hidden, exempt: new Set() };
+}
 
 /** The departments still hidden from this reader: marked no, and not one they are exempt from. */
 function hiddenFor(access: DepartmentAccess): ReadonlySet<string> {
   return new Set([...access.hidden].filter((department) => !access.exempt.has(department)));
 }
 
-/** The department whose material a record is, by its own `department` (a gear item, a department's board), or null. */
-function ownDepartment(record: SbdRecord): string | null {
-  const department = record.props.department;
-  return typeof department === 'string' ? department : null;
+/** The departments still hidden from this reader, and how a record is told to be one's file or folder. */
+interface HiddenFiles {
+  readonly hidden: ReadonlySet<string>;
+  readonly fileOf: (record: SbdRecord) => string | null;
 }
 
-/** Whether a record is, or sits under, the material of a department the assistant may not read. */
-function hiddenByDepartment(records: Records, record: SbdRecord, hidden: ReadonlySet<string>): boolean {
+/** Whether a record is, or sits under, a file or folder of a department the assistant may not read. */
+function hiddenByDepartment(records: Records, record: SbdRecord, { hidden, fileOf }: HiddenFiles): boolean {
   if (hidden.size === 0) return false;
   let at: SbdRecord | undefined = record;
   for (let depth = 0; at && depth < 64; depth += 1) {
-    const department = ownDepartment(at);
+    const department = fileOf(at);
     if (department !== null && hidden.has(department)) return true;
     at = at.parentId ? records[at.parentId] : undefined;
   }
-  return false;
-}
-
-/** Whether a value names a hidden department anywhere in it: as a value (`department`, `departments`) or a key. */
-function namesDepartment(value: JsonValue | undefined, hidden: ReadonlySet<string>, depth = 0): boolean {
-  if (depth > 16 || value === undefined || value === null) return false;
-  if (typeof value === 'string') return hidden.has(value);
-  if (Array.isArray(value)) return value.some((inner) => namesDepartment(inner, hidden, depth + 1));
-  if (typeof value === 'object') return Object.entries(value).some(([key, inner]) => hidden.has(key) || namesDepartment(inner, hidden, depth + 1));
   return false;
 }
 
@@ -749,33 +837,57 @@ export const MEDIA_KIND_GIVEN: Readonly<Record<string, Readonly<Record<string, G
   script: { kind: v, source_name: tx, format: v, byte_size: v, imported_at: v },
 };
 
-/** The rule a record's props are given by: its type's, or for a media kind with a rule of its own, that kind's. */
-function givenRule(type: string, props: Props): Readonly<Record<string, Given>> | undefined {
+/**
+ * The rule a record's props are given by: its type's, or for a media kind with a rule of its own, that kind's; with the
+ * project's contact switch on (`contacts`), the props CONTACT_SWITCH_GIVES lists for the type too.
+ */
+function givenRule(type: string, props: Props, contacts: boolean): Readonly<Record<string, Given>> | undefined {
   if (type === 'media' && typeof props.kind === 'string' && Object.hasOwn(MEDIA_KIND_GIVEN, props.kind)) return MEDIA_KIND_GIVEN[props.kind];
-  return isRecordType(type) ? ASSISTANT_PROPS[type].given : undefined;
+  if (!isRecordType(type)) return undefined;
+  const opened = contacts ? CONTACT_SWITCH_GIVES[type] : undefined;
+  return opened ? { ...ASSISTANT_PROPS[type].given, ...opened } : ASSISTANT_PROPS[type].given;
 }
 
-/** A prop's value as given by its rule, or undefined when it is left out. */
-function givenValue(rule: Given | undefined, value: JsonValue): JsonValue | undefined {
+/** A prop's value as given by its rule, or undefined when it is left out; free text scrubbed unless `scrub` is false. */
+function givenValue(rule: Given | undefined, value: JsonValue, scrub: boolean): JsonValue | undefined {
   if (rule === undefined) return undefined;
   if (rule === 'value') return value;
-  if (rule === 'text') return viewText(value);
+  const text = (inner: JsonValue) => (scrub ? viewText(inner) : inner);
+  if (rule === 'text') return text(value);
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const kept = Object.entries(value).filter(([key]) => rule.keys.includes(key));
-  return viewText(Object.fromEntries(kept));
+  return text(Object.fromEntries(kept));
 }
 
-/** The props of a record of this type that the assistant is given. A type this version doesn't know gives none. */
-export function givenProps(type: string, props: Props): Props {
-  const rule = givenRule(type, props);
+/**
+ * The props of a record of this type that the assistant is given. A type this version doesn't know gives none. With
+ * `contacts` (the project's switch on), the contact props the switch opens are given too, as stored; every other free
+ * text is scrubbed in both states (round 4).
+ */
+export function givenProps(type: string, props: Props, contacts = false): Props {
+  const rule = givenRule(type, props, contacts);
   if (!rule) return {};
+  const opened = contacts && isRecordType(type) ? (CONTACT_SWITCH_GIVES[type] ?? {}) : {};
   const out: Props = {};
   for (const [key, value] of Object.entries(props)) {
     if (!Object.hasOwn(rule, key)) continue;
-    const given = givenValue(rule[key], value);
+    const given = givenValue(rule[key], value, !Object.hasOwn(opened, key));
     if (given !== undefined) out[key] = given;
   }
   return out;
+}
+
+/**
+ * A tool's answer as free text (round 4): every string scrubbed of contacts, except under the keys named (`opened`),
+ * where a tool puts the values the project's contact switch opens, as stored. A tool names them only with the switch on.
+ */
+export function viewTextExcept(value: JsonValue, opened: ReadonlySet<string>): JsonValue {
+  if (typeof value === 'string') return withoutContacts(value);
+  if (Array.isArray(value)) return value.map((inner) => viewTextExcept(inner, opened));
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, opened.has(key) ? inner : viewTextExcept(inner, opened)]));
+  }
+  return value;
 }
 
 // ---- Suggestions -------------------------------------------------------------------------------------------------
@@ -852,17 +964,23 @@ export interface AssistantView {
   given: Records;
   /** The same records with every prop: only for the app's readers whose results a tool returns (see above). */
   scoped: Records;
+  /** Whether the project's contact switch is on: contact props given, as stored (free text is scrubbed either way). */
+  contacts: boolean;
 }
 
 export interface AssistantViewOptions {
   includeTrashed?: boolean;
   departments?: DepartmentAccess;
+  /** The project the reader opened (round 3: its record alone holds the contact switch); the file's first when not given. */
+  projectId?: string;
 }
 
 /** What the assistant may read of the project's records. */
 export function assistantView(records: Records, options: AssistantViewOptions = {}): AssistantView {
   const { includeTrashed = false, departments = NO_DEPARTMENT_FLAGS } = options;
-  const hidden = hiddenFor(departments);
+  const projectId = options.projectId ?? rootProjectId(records);
+  const contacts = contactDetailsAllowed(records, projectId);
+  const hidden: HiddenFiles = { hidden: hiddenFor(departments), fileOf: departments.fileOf ?? departmentFileOf };
   const scoped: Record<string, SbdRecord> = {};
   const given: Record<string, SbdRecord> = {};
   for (const record of Object.values(records)) {
@@ -870,21 +988,27 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
     if (hiddenByDepartment(records, record, hidden)) continue;
     if (record.type === 'suggestion' && hiddenSuggestion(records, record, hidden)) continue;
     scoped[record.id] = record;
-    const props = givenProps(record.type, record.props);
+    // A suggestion is read without the switch, its data and its words: it came from a change file anyone could have
+    // written, and a suggestion never touches contact details (decision 4). Round 4: of the project records, only the
+    // one opened has its client and company opened; round 5: only its own people and locations theirs.
+    const opens = contacts && record.type !== 'suggestion' && inOpenedProject(record, projectId);
+    const props = givenProps(record.type, record.props, opens);
     if (record.type === 'suggestion' && record.props.data !== undefined) props.data = suggestionData(suggestionType(records, record), record.props.data);
     // Who trashed it is a name the op log keeps, as an author is; given with the time.
     given[record.id] = { ...record, props };
   }
-  return { given, scoped };
+  return { given, scoped, contacts };
 }
 
-/** A suggestion about a hidden department's material: its target is hidden, or its data names the department. */
-function hiddenSuggestion(records: Records, record: SbdRecord, hidden: ReadonlySet<string>): boolean {
-  if (hidden.size === 0) return false;
+/**
+ * A suggestion about a hidden department's file or folder: its target is one, or sits under one. A suggestion that only
+ * names a department in its data is given (Kevin, Dec 6: files and folders only).
+ */
+function hiddenSuggestion(records: Records, record: SbdRecord, hidden: HiddenFiles): boolean {
+  if (hidden.hidden.size === 0) return false;
   const targetId = record.props.target_id;
   const target = typeof targetId === 'string' ? records[targetId] : undefined;
-  if (target && hiddenByDepartment(records, target, hidden)) return true;
-  return namesDepartment(record.props.data, hidden);
+  return target !== undefined && hiddenByDepartment(records, target, hidden);
 }
 
 // ---- The server's last check -------------------------------------------------------------------------------------
@@ -931,36 +1055,54 @@ function digitGroupsIn(text: string): string[][] {
   return [...normalText(text).matchAll(new RegExp(NUMBER, 'gu'))].map((m) => (m[0].match(/\p{Nd}+/gu) ?? []).map(digitsOf));
 }
 
-export function contactGuard(records: Records): ContactGuard {
-  const phones = new Set<string>();
+export interface ContactGuardOptions {
+  /**
+   * The project's contact switch is on (round 3). The guard is then built only from the props the switch leaves out
+   * (not in CONTACT_SWITCH_GIVES), less each value an opened prop holds exactly (round 4: the same full digit string,
+   * the same number, the same email or address; never by a phone's last 7 digits or a coordinate's 4 places): what the
+   * assistant is given anyway isn't looked for. The emails and coordinates typed in that left-out text are collected
+   * too, not only its phone numbers, as a second line behind the free-text scrub.
+   */
+  readonly opened?: boolean;
+  /** The project the server opened (round 4): only its record's client and company are opened. The file's first root project's when not given. */
+  readonly projectId?: string | null;
+}
+
+/**
+ * A stored phone field's numbers, each as its full digit string of 7 or more digits: each digit run, and in a run of 14
+ * or more digits (two numbers or more, written with nothing between them but a slash or a space) each number too, its
+ * groups taken in order until 7 or more digits are gathered (round 4).
+ */
+function phoneNumbersIn(text: string): string[] {
+  const found: string[] = [];
+  for (const groups of digitGroupsIn(text)) {
+    const digits = groups.join('');
+    if (digits.length >= 7) found.push(digits);
+    if (digits.length < 14) continue;
+    let gathered = '';
+    for (const group of groups) {
+      gathered += group;
+      if (gathered.length < 7) continue;
+      found.push(gathered);
+      gathered = '';
+    }
+  }
+  return found;
+}
+
+export function contactGuard(records: Records, options: ContactGuardOptions = {}): ContactGuard {
+  const opened = options.opened === true;
+  const projectId = options.projectId === undefined ? rootProjectId(records) : options.projectId;
+  // Every phone number found, as its full digit string: the guard keeps each one's last 7 digits.
+  const numbers = new Set<string>();
   const texts = new Set<string>();
   const emails = new Set<string>();
   const coordinates = new Set<number>();
   const tail = (digits: string) => {
-    if (digits.length >= 7) phones.add(digits.slice(-7));
+    if (digits.length >= 7) numbers.add(digits);
   };
-  // A stored phone field: each of its digit runs that is long enough, whatever its shape. A run of 14 or more digits
-  // holds two numbers or more, written with nothing between them but a slash or a space: each number's last 7 digits
-  // too, its groups taken in order until 7 or more digits are gathered (round 4).
   const phone = (value: JsonValue | undefined) => {
-    for (const text of stringsOf(value)) {
-      for (const groups of digitGroupsIn(text)) {
-        const digits = groups.join('');
-        tail(digits);
-        if (digits.length < 14) continue;
-        let gathered = '';
-        for (const group of groups) {
-          gathered += group;
-          if (gathered.length < 7) continue;
-          tail(gathered);
-          gathered = '';
-        }
-      }
-    }
-  };
-  // Left-out text: the phone numbers typed in it, by the free-text rule.
-  const typed = (value: JsonValue | undefined) => {
-    for (const text of stringsOf(value)) for (const run of phonesIn(text)) tail(run);
+    for (const text of stringsOf(value)) for (const digits of phoneNumbersIn(text)) tail(digits);
   };
   const textOf = (value: JsonValue | undefined, email = false) => {
     if (typeof value !== 'string') return;
@@ -972,17 +1114,36 @@ export function contactGuard(records: Records): ContactGuard {
   const coordinate = (value: JsonValue | undefined) => {
     if (typeof value === 'number' && Number.isFinite(value)) coordinates.add(value);
   };
-  const contactPart = (owner: JsonValue | undefined) => {
+  // Left-out text: the phone numbers typed in it, by the free-text rule; with the switch on, its emails and coordinates
+  // too, behind the scrub.
+  const typed = (value: JsonValue | undefined) => {
+    for (const text of stringsOf(value)) {
+      for (const run of phonesIn(text)) tail(run);
+      if (!opened) continue;
+      for (const email of emailsIn(text)) textOf(email, true);
+      for (const n of coordinatesIn(text)) coordinate(n);
+    }
+  };
+  // A client's or a company's contact; with the switch on (and only the opened project's), only its keys the switch
+  // doesn't give.
+  const contactPart = (owner: JsonValue | undefined, open: boolean) => {
     if (typeof owner !== 'object' || owner === null || Array.isArray(owner)) return;
-    phone(owner.phone);
-    textOf(owner.email, true);
-    textOf(owner.address);
-    typed(owner);
+    const shut = open ? Object.fromEntries(Object.entries(owner).filter(([key]) => !(CONTACT_KEYS as readonly string[]).includes(key))) : owner;
+    phone(shut.phone);
+    textOf(shut.email, true);
+    textOf(shut.address);
+    typed(shut);
   };
   for (const record of Object.values(records)) {
     if (!isRecordType(record.type)) continue;
     const rule = ASSISTANT_PROPS[record.type];
+    // Of the project records, only the one opened has its client and company opened (round 4); of the people and
+    // locations, only the opened project's own (round 5).
+    const open = opened && inOpenedProject(record, projectId);
+    const opens = open ? (CONTACT_SWITCH_GIVES[record.type] ?? {}) : {};
     for (const [key, why] of Object.entries(rule.leftOut)) {
+      // Given with the switch on: the assistant reads it anyway.
+      if (Object.hasOwn(opens, key)) continue;
       const value = record.props[key];
       if (why === 'contact') {
         if (/phone/.test(key)) phone(value);
@@ -995,11 +1156,93 @@ export function contactGuard(records: Records): ContactGuard {
     if (record.type === 'location') typed(record.props.notes);
     // The parts of a project's props that are contact: the client's and the company's.
     if (record.type === 'project') {
-      contactPart(record.props.client);
-      contactPart(record.props.company);
+      contactPart(record.props.client, open);
+      contactPart(record.props.company, open);
     }
   }
-  return { phones: [...phones], texts: [...texts], emails: [...emails], coordinates: [...coordinates] };
+  const tails = (list: Iterable<string>) => [...new Set([...list].map((digits) => digits.slice(-7)))];
+  if (!opened) return { phones: tails(numbers), texts: [...texts], emails: [...emails], coordinates: [...coordinates] };
+  // Less every value an opened prop holds exactly (a person's note repeating the location's phone as stored): given
+  // anyway. Round 4: never by a phone's last 7 digits or a coordinate's 4 places, which let a different number through.
+  const given = openedValues(records, projectId);
+  return {
+    phones: tails([...numbers].filter((digits) => !given.phones.has(digits))),
+    texts: [...texts].filter((text) => !given.texts.has(text)),
+    emails: [...emails].filter((text) => !given.texts.has(text)),
+    coordinates: [...coordinates].filter((n) => !given.coordinates.has(n)),
+  };
+}
+
+/** The emails typed in a text, by the free-text rule. */
+function emailsIn(text: string): string[] {
+  const plain = normalText(text);
+  return EMAILS.flatMap((pattern) => [...plain.matchAll(new RegExp(pattern.source, pattern.flags))].map((m) => m[0]));
+}
+
+/** The coordinates typed in a text (four or more places), as numbers. */
+function coordinatesIn(text: string): number[] {
+  return [...normalText(text).matchAll(new RegExp(TYPED_COORDINATE.source, TYPED_COORDINATE.flags))].map((m) => normalNumber(m[0].replace(/^[-+−]/u, '')));
+}
+
+/**
+ * Whether a record's contact props are the opened project's: its own record (round 4), and the people and locations
+ * directly under it, the only ones the tools list (round 5). Other types have none the switch opens.
+ */
+function inOpenedProject(record: SbdRecord, projectId: string | null): boolean {
+  if (record.type === 'project') return record.id === projectId;
+  if (record.type === 'person' || record.type === 'location') return projectId !== null && record.parentId === projectId;
+  return true;
+}
+
+/**
+ * Every contact value the switch gives (CONTACT_SWITCH_GIVES), exactly (round 4): phones as their full digit strings
+ * (each number of a field, and each phone the free-text rule finds in it), texts and the emails in them as `guardText`
+ * writes them, coordinates as stored, and each value as stored (`strings`). Only the opened project's own records
+ * (round 5), and only what the tools give (round 5): a string, or a finite number for a coordinate; an array or an
+ * object a hand-edited file put there counts for nothing, nor does a client's or company's key holding one.
+ */
+function openedValues(
+  records: Records,
+  projectId: string | null,
+): { phones: ReadonlySet<string>; texts: ReadonlySet<string>; coordinates: ReadonlySet<number>; strings: ReadonlySet<string> } {
+  const phones = new Set<string>();
+  const texts = new Set<string>();
+  const coordinates = new Set<number>();
+  const strings = new Set<string>();
+  const add = (text: string) => {
+    strings.add(text);
+    for (const digits of phoneNumbersIn(text)) phones.add(digits);
+    for (const run of phonesIn(text)) if (run.length >= 7) phones.add(run);
+    texts.add(guardText(text));
+    for (const email of emailsIn(text)) texts.add(guardText(email));
+  };
+  for (const record of Object.values(records)) {
+    if (!isRecordType(record.type)) continue;
+    if (!inOpenedProject(record, projectId)) continue;
+    const opens = CONTACT_SWITCH_GIVES[record.type];
+    if (!opens) continue;
+    for (const [key, rule] of Object.entries(opens)) {
+      const stored = record.props[key];
+      if (typeof rule === 'object') {
+        if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) continue;
+        for (const inner of rule.keys) {
+          const value = Object.hasOwn(stored, inner) ? stored[inner] : undefined;
+          if (typeof value === 'string') add(value);
+        }
+      } else if (typeof stored === 'string') add(stored);
+      else if (/latitude|longitude/.test(key) && typeof stored === 'number' && Number.isFinite(stored)) coordinates.add(stored);
+    }
+  }
+  return { phones, texts, coordinates, strings };
+}
+
+/**
+ * The values the switch gives, each exactly as stored (round 5): the server's last check lets a string under a key where
+ * a tool puts them (mcp/src/guard.ts) through unchecked when it is one of these, as the tool gave it. Only with the
+ * opened project's switch on; empty otherwise.
+ */
+export function openedContactValues(records: Records, projectId: string | null = rootProjectId(records)): ReadonlySet<string> {
+  return contactDetailsAllowed(records, projectId) ? openedValues(records, projectId).strings : new Set();
 }
 
 /** A digit group run in text as the guard reads it: digits joined by spaces, dashes, dots, slashes, brackets or a plus. */
