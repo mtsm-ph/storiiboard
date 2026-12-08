@@ -129,10 +129,9 @@ describe('the image prompt', () => {
   });
 
   it('reads a full stop with no space after it by the shared rule, as recorded here (round 3)', () => {
-    // What comes out, recorded: the shared rule reads "looks at camera.Then" as an address spelled with " at " (a name,
-    // " at ", a domain with a plain dot), so it takes those words out with it. The rule is the assistant's too and stays
-    // as it is (round 3's brief); this records it.
-    expect(prompt(board({ action: 'Mara looks at camera.Then turns' }))).toBe('Action: Mara turns. 16:9 frame.');
+    // What comes out, recorded: the shared rule is the assistant's too, and this records it. Since #296 (Kevin, Dec 7)
+    // its one exception keeps "looks at camera.Then" as typed rather than reading it as an address spelled with " at ".
+    expect(prompt(board({ action: 'Mara looks at camera.Then turns' }))).toBe('Action: Mara looks at camera.Then turns. 16:9 frame.');
     // A phone before such a full stop goes alone; the text round it stays as typed.
     expect(prompt(board({ action: 'Mara calls 555-0123.Then turns' }))).toBe('Action: Mara calls.Then turns. 16:9 frame.');
   });
