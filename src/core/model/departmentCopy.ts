@@ -340,7 +340,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       ].map((p) => [p, 'left_out' as const]),
     ),
   },
-  availability: { class: 'never', props: { person_id: 'left_out', date: 'left_out', dates: 'left_out' } },
+  // A stretch's props as availability.ts stores them (D.3a: the list named props no stretch has).
+  availability: { class: 'never', props: { from: 'left_out', to: 'left_out', state: 'left_out', note: 'left_out' } },
   // This computer's look and layout, carried in the project (decision 16: presets travel in every copy).
   settings_preset: { class: 'shared', props: kept(['name', 'settings']) },
 };

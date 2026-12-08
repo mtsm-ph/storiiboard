@@ -1,0 +1,359 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLocale, t } from '../i18n';
+import { DEPARTMENT_LABELS, DEPARTMENTS } from './department';
+import type { Props, SbdRecord } from './record';
+import { NO_SLATE_NUMBERS } from './shotNumbers';
+import { proposedChange, reviewFlagWords, reviewSuggestion, scopeRowFor, type Proposal, type SuggestionFlag } from './suggestion';
+import { DEPARTMENT_ROWS, departmentRow, SCOPE_ROWS, scopeField, scopeType, scopeWords, type ScopeRow } from './suggestionScope';
+
+// A department's row (D.3a, docs/SBD_FORMAT.md "What a department may change"): its own Working on it and Done on each
+// frame, its `department` record's assistant switch, its gear, and its gear's lines on a day's list; never the project
+// record or people; each record checked as it is and as it would be. No suggestion is read under one yet (D.4), and the
+// engine only checks it. Made-up names only: Harbor Lights, Mara, Teo.
+
+afterEach(() => {
+  setLocale('en');
+});
+
+const at = '2026-12-08T10:00:00.000Z';
+const record = (id: string, type: SbdRecord['type'], parentId: string | null, props: Props, trashedAt: string | null = null): SbdRecord => ({
+  id,
+  type,
+  parentId,
+  sortKey: id,
+  props,
+  trashedAt,
+  trashedBy: trashedAt === null ? null : 'local',
+  createdAt: at,
+  updatedAt: at,
+});
+const recordsOf = (...list: SbdRecord[]): Record<string, SbdRecord> => Object.fromEntries(list.map((r) => [r.id, r]));
+
+/** Harbor Lights: a frame, wardrobe's and camera's gear, a gear item with no department, a day, camera's settings. */
+const harbor = (...more: SbdRecord[]): Record<string, SbdRecord> =>
+  recordsOf(
+    record('p', 'project', null, { title: 'Harbor Lights', assistant_contact_details: true }),
+    record('sc1', 'scene', 'p', { number: '1', name: 'DECK' }),
+    record('f1', 'shot', 'sc1', { number: '1A', department_status: { camera: { priority: true, done: true }, wardrobe: { priority: true } } }),
+    record('coat', 'gear_item', 'p', { name: 'Pea coat', department: 'wardrobe', quantity: 2 }),
+    record('boots', 'gear_item', 'p', { name: 'Boots', department: 'wardrobe' }),
+    record('cam', 'gear_item', 'p', { name: 'Alexa Mini', department: 'camera', kind: 'camera_body', camera_letter: 'A' }),
+    record('tape', 'gear_item', 'p', { name: 'Gaffer tape' }),
+    record('day1', 'shoot_day', 'p', { date: '2026-12-10', gear_ids: ['cam', 'coat'] }),
+    record('camdept', 'department', 'p', { department: 'camera', assistant_may_read: false }),
+    record('mara', 'person', 'p', { name: 'Mara', departments: ['wardrobe'], assistant_all_departments: true }),
+    ...more,
+  );
+
+const WARDROBE = departmentRow('wardrobe');
+
+const update = (type: string, id: string, props: Props, before: Props = {}): Proposal => ({
+  kind: 'update',
+  targetId: id,
+  targetType: type,
+  targetUpdatedAt: at,
+  data: { kind: 'update', props: new Map(Object.entries(props)), before: new Map(Object.entries(before)) },
+});
+const create = (type: string, props: Props): Proposal => ({
+  kind: 'create',
+  targetId: null,
+  targetType: type,
+  targetUpdatedAt: null,
+  data: { kind: 'create', type, parentId: 'p', afterId: null, props: new Map(Object.entries(props)) },
+});
+const trash = (type: string, id: string): Proposal => ({ kind: 'trash', targetId: id, targetType: type, targetUpdatedAt: at, data: { kind: 'trash' } });
+
+/** The flags a proposal gets under a row, checked only. */
+const flagsOf = (proposal: Proposal, records = harbor(), row: ScopeRow = WARDROBE): SuggestionFlag[] => proposedChange(records, 'p', proposal, row, NO_SLATE_NUMBERS, 'flags').flags;
+
+const outsideRecord = (name: string): SuggestionFlag => ({ kind: 'outside_scope', what: 'record', name });
+
+describe('the departments’ rows', () => {
+  it('has one row per department, beside the rows suggestions are read under', () => {
+    expect(Object.keys(DEPARTMENT_ROWS)).toEqual(DEPARTMENTS.map((d) => `department:${d}`));
+    for (const d of DEPARTMENTS) expect(DEPARTMENT_ROWS[`department:${d}`]?.department).toBe(d);
+    expect(Object.keys(SCOPE_ROWS)).toEqual(['assistant']);
+  });
+
+  it('allows a frame’s own ticks, its settings record, its gear and its gear’s lines on a day, and nothing else', () => {
+    for (const row of Object.values(DEPARTMENT_ROWS)) {
+      const allowed = Object.fromEntries(Object.entries(row.types).map(([type, entry]) => [type, { kinds: [...entry.kinds], fields: Object.keys(entry.fields) }]));
+      expect(allowed, row.id).toEqual({
+        shot: { kinds: ['update'], fields: ['department_status'] },
+        department: { kinds: ['create', 'update'], fields: ['department', 'assistant_may_read'] },
+        gear_item: {
+          kinds: ['create', 'update', 'trash'],
+          fields: [
+            'department',
+            'name',
+            'quantity',
+            'source',
+            'owner',
+            'day_rate',
+            'notes',
+            'kind',
+            'sensor_width_mm',
+            'sensor_height_mm',
+            'sensor_mode',
+            'camera_letter',
+            'focal_equivalent',
+            'focal_min_mm',
+            'focal_max_mm',
+            'squeeze',
+            'watts',
+          ],
+        },
+        shoot_day: { kinds: ['update'], fields: ['gear_ids'] },
+      });
+    }
+  });
+
+  it('never reaches the project record, people, or either of the assistant’s wider switches (Kevin, Dec 8)', () => {
+    for (const row of Object.values(DEPARTMENT_ROWS)) {
+      expect(scopeType(row, 'project'), row.id).toBeNull();
+      expect(scopeType(row, 'person'), row.id).toBeNull();
+      for (const entry of Object.values(row.types)) {
+        expect(scopeField(entry, 'assistant_contact_details'), row.id).toBeNull();
+        expect(scopeField(entry, 'assistant_all_departments'), row.id).toBeNull();
+      }
+      const own = scopeType(row, 'department');
+      expect(own && scopeField(own, 'assistant_may_read'), row.id).not.toBeNull();
+    }
+    // As proposals: refused by type, whatever they ask.
+    expect(flagsOf(update('project', 'p', { assistant_contact_details: false }))).toEqual([{ kind: 'outside_scope', what: 'type', name: 'project' }]);
+    expect(flagsOf(update('person', 'mara', { assistant_all_departments: false }))).toEqual([{ kind: 'outside_scope', what: 'type', name: 'person' }]);
+  });
+
+  it('looks up no key of Object’s own', () => {
+    expect(scopeType(WARDROBE, '__proto__')).toBeNull();
+    const gear = scopeType(WARDROBE, 'gear_item');
+    expect(gear && scopeField(gear, 'constructor')).toBeNull();
+  });
+});
+
+describe('a department’s own ticks on a frame', () => {
+  it('takes Working on it and Done in its own entry, on or off', () => {
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { working: true } } }))).toEqual([]);
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { working: false, done: null } } }))).toEqual([]);
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: null } }))).toEqual([]);
+  });
+
+  it('refuses Priority, approvals, any other key, and another department’s entry', () => {
+    const invalid = (problem: string) => [{ kind: 'invalid', field: 'department_status', problem }];
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { priority: false } } }))).toEqual(invalid('choice'));
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { approvals: [] } } }))).toEqual(invalid('choice'));
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { seen: true } } }))).toEqual(invalid('choice'));
+    // Camera's entry (Done on now) is refused, whatever changed since says of it.
+    expect(flagsOf(update('shot', 'f1', { department_status: { camera: { done: false } } }))).toContainEqual(invalid('not_own')[0]);
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { done: true }, camera: { done: false } } }))).toContainEqual(invalid('not_own')[0]);
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: { done: 'yes' } } }))).toEqual(invalid('type'));
+    expect(flagsOf(update('shot', 'f1', { department_status: {} }))).toEqual(invalid('empty'));
+    expect(flagsOf(update('shot', 'f1', { department_status: { wardrobe: {} } }))).toEqual(invalid('type'));
+    // What it can't read is never written over.
+    const odd = harbor(record('f2', 'shot', 'sc1', { number: '1B', department_status: { wardrobe: 'odd' } }));
+    expect(flagsOf(update('shot', 'f2', { department_status: { wardrobe: { done: true } } }), odd)).toEqual(invalid('unreadable'));
+    // Any other field of a frame is outside the row.
+    expect(flagsOf(update('shot', 'f1', { title: 'Wide' }))).toEqual([{ kind: 'outside_scope', what: 'field', name: 'title' }]);
+    expect(flagsOf(trash('shot', 'f1'))).toEqual([{ kind: 'outside_scope', what: 'kind', name: 'trash' }]);
+  });
+
+  it('reads changed since by the ticks named', () => {
+    const done = harbor(record('f2', 'shot', 'sc1', { number: '1B', department_status: { wardrobe: { done: true } } }));
+    // The suggester saw Done off; it is on now.
+    const flags = flagsOf(update('shot', 'f2', { department_status: { wardrobe: { working: true, done: false } } }, { department_status: { wardrobe: {} } }), done);
+    expect(flags).toEqual([
+      {
+        kind: 'changed_since',
+        fields: [
+          {
+            field: 'department_status',
+            then: { wardrobe: { working: false, done: false } },
+            suggested: { wardrobe: { working: true, done: false } },
+            now: { wardrobe: { working: false, done: true } },
+          },
+        ],
+      },
+    ]);
+  });
+});
+
+describe('a department’s own records, as they are and as they would be', () => {
+  it('changes, makes and trashes its own gear', () => {
+    expect(flagsOf(update('gear_item', 'coat', { name: 'Wool pea coat', quantity: 3 }, { name: 'Pea coat', quantity: 2 }))).toEqual([]);
+    expect(flagsOf(create('gear_item', { department: 'wardrobe', name: 'Scarf', quantity: 1 }))).toEqual([]);
+    expect(flagsOf(trash('gear_item', 'coat'))).toEqual([]);
+  });
+
+  it('refuses another department’s gear, and gear with none, to change or to trash', () => {
+    expect(flagsOf(update('gear_item', 'cam', { name: 'Alexa' }, { name: 'Alexa Mini' }))).toEqual([outsideRecord('gear_item')]);
+    expect(flagsOf(trash('gear_item', 'cam'))).toEqual([outsideRecord('gear_item')]);
+    expect(flagsOf(update('gear_item', 'tape', { name: 'Tape' }, { name: 'Gaffer tape' }))).toEqual([outsideRecord('gear_item')]);
+    expect(flagsOf(trash('gear_item', 'tape'))).toEqual([outsideRecord('gear_item')]);
+  });
+
+  it('refuses making gear for another department, or for none', () => {
+    expect(flagsOf(create('gear_item', { department: 'camera', name: 'Lens' }))).toEqual([{ kind: 'invalid', field: 'department', problem: 'not_own' }, outsideRecord('gear_item')]);
+    expect(flagsOf(create('gear_item', { name: 'Lens' }))).toEqual([outsideRecord('gear_item')]);
+  });
+
+  it('never moves gear to another department, or into its own', () => {
+    // Its department is given on a create only.
+    expect(flagsOf(update('gear_item', 'coat', { department: 'camera' }, { department: 'wardrobe' }))).toEqual([{ kind: 'outside_scope', what: 'field', name: 'department' }]);
+    // Another department's is refused as it is, before its fields are read.
+    expect(flagsOf(update('gear_item', 'cam', { department: 'wardrobe' }, { department: 'camera' }))).toEqual([outsideRecord('gear_item')]);
+  });
+
+  it('checks gear’s values as the Gear tile takes them', () => {
+    const invalid = (field: string, problem: string) => [{ kind: 'invalid', field, problem }];
+    expect(flagsOf(update('gear_item', 'coat', { quantity: 0 }, { quantity: 2 }))).toEqual(invalid('quantity', 'range'));
+    expect(flagsOf(update('gear_item', 'coat', { quantity: null }, { quantity: 2 }))).toEqual(invalid('quantity', 'empty'));
+    expect(flagsOf(update('gear_item', 'coat', { day_rate: -1 }))).toEqual(invalid('day_rate', 'range'));
+    expect(flagsOf(update('gear_item', 'coat', { source: 'borrowed' }))).toEqual(invalid('source', 'choice'));
+    expect(flagsOf(update('gear_item', 'coat', { watts: 0 }))).toEqual(invalid('watts', 'range'));
+    expect(flagsOf(update('gear_item', 'coat', { squeeze: 3 }))).toEqual(invalid('squeeze', 'range'));
+    // A camera letter another live body has isn't one the Gear tile offers.
+    expect(flagsOf(create('gear_item', { department: 'wardrobe', kind: 'camera_body', camera_letter: 'A' }))).toEqual(invalid('camera_letter', 'choice'));
+    expect(flagsOf(create('gear_item', { department: 'wardrobe', kind: 'camera_body', camera_letter: 'B' }))).toEqual([]);
+  });
+
+  it('changes its own settings record, and makes one only while it has none', () => {
+    const own = harbor(record('wdept', 'department', 'p', { department: 'wardrobe' }));
+    expect(flagsOf(update('department', 'wdept', { assistant_may_read: false }), own)).toEqual([]);
+    expect(flagsOf(update('department', 'wdept', { assistant_may_read: null }), own)).toEqual([]);
+    expect(flagsOf(update('department', 'wdept', { assistant_may_read: true }), own)).toEqual([{ kind: 'invalid', field: 'assistant_may_read', problem: 'type' }]);
+    expect(flagsOf(create('department', { department: 'wardrobe', assistant_may_read: false }))).toEqual([]);
+    expect(flagsOf(create('department', { department: 'wardrobe', assistant_may_read: false }), own)).toEqual([outsideRecord('department')]);
+  });
+
+  it('refuses another department’s settings record, to change or to make', () => {
+    expect(flagsOf(update('department', 'camdept', { assistant_may_read: null }))).toEqual([outsideRecord('department')]);
+    expect(flagsOf(create('department', { department: 'sound', assistant_may_read: false }))).toEqual([
+      { kind: 'invalid', field: 'department', problem: 'not_own' },
+      outsideRecord('department'),
+    ]);
+    expect(flagsOf(update('department', 'camdept', { department: 'wardrobe' }))).toEqual([outsideRecord('department')]);
+    expect(flagsOf(trash('department', 'camdept'))).toEqual([{ kind: 'outside_scope', what: 'kind', name: 'trash' }]);
+  });
+});
+
+describe('a department’s lines on a day’s gear list', () => {
+  it('adds and takes off its own gear, leaving another department’s lines as they are', () => {
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'boots'] }, { gear_ids: ['cam', 'coat'] }))).toEqual([]);
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['cam'] }, { gear_ids: ['cam', 'coat'] }))).toEqual([]);
+  });
+
+  it('refuses adding or taking off another department’s gear, or gear with none', () => {
+    const notOwn = [{ kind: 'invalid', field: 'gear_ids', problem: 'not_own' }];
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['coat'] }, { gear_ids: ['cam', 'coat'] }))).toEqual(notOwn);
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'tape'] }, { gear_ids: ['cam', 'coat'] }))).toEqual(notOwn);
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: [] }, { gear_ids: ['cam', 'coat'] }))).toEqual(notOwn);
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'nothing'] }, { gear_ids: ['cam', 'coat'] }))).toEqual([{ kind: 'invalid', field: 'gear_ids', problem: 'not_found' }]);
+  });
+
+  it('reads its lines against the list as stored when the suggester gave no before', () => {
+    const flags = flagsOf(update('shoot_day', 'day1', { gear_ids: ['coat'] }));
+    expect(flags).toContainEqual({ kind: 'invalid', field: 'gear_ids', problem: 'not_own' });
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'boots'] })).filter((f) => f.kind === 'invalid')).toEqual([]);
+  });
+
+  it('never writes over a list it can’t read, and changes nothing else on the day', () => {
+    const odd = harbor(record('day2', 'shoot_day', 'p', { date: '2026-12-11', gear_ids: 'odd' }));
+    expect(flagsOf(update('shoot_day', 'day2', { gear_ids: ['coat'] }), odd)).toEqual([{ kind: 'invalid', field: 'gear_ids', problem: 'unreadable' }]);
+    expect(flagsOf(update('shoot_day', 'day1', { call_time: '06:00' }))).toEqual([{ kind: 'outside_scope', what: 'field', name: 'call_time' }]);
+  });
+});
+
+describe('checked only, until D.4', () => {
+  it('never writes, and says so, for every kind a row allows', () => {
+    const proposals = [
+      update('shot', 'f1', { department_status: { wardrobe: { done: true } } }),
+      update('gear_item', 'coat', { name: 'Coat' }, { name: 'Pea coat' }),
+      create('gear_item', { department: 'wardrobe', name: 'Scarf' }),
+      trash('gear_item', 'coat'),
+      create('department', { department: 'wardrobe', assistant_may_read: false }),
+      update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'boots'] }, { gear_ids: ['cam', 'coat'] }),
+    ];
+    for (const proposal of proposals) {
+      const proposed = proposedChange(harbor(), 'p', proposal, WARDROBE);
+      expect(proposed.writes, proposal.targetType).toEqual([]);
+      expect(proposed.flags, proposal.targetType).toEqual([{ kind: 'cant_apply', why: 'no_edit' }]);
+    }
+    // A refused one keeps its own flags, without the extra one.
+    expect(proposedChange(harbor(), 'p', trash('gear_item', 'cam'), WARDROBE).flags).toEqual([outsideRecord('gear_item')]);
+  });
+
+  it('reads no suggestion under a department’s row: its scope is outside the scope', () => {
+    for (const source of ['change_file', 'app', 'mcp']) {
+      const suggestion = record('s1', 'suggestion', 'p', {
+        status: 'pending',
+        source,
+        scope: 'department:wardrobe',
+        change_file_id: 'g1',
+        author: { name: 'Mara', role: '' },
+        suggested_at: at,
+        note: '',
+        kind: 'update',
+        target_id: 'coat',
+        target_type: 'gear_item',
+        target_label: 'Pea coat',
+        target_updated_at: at,
+        data: { props: { name: 'Coat' }, before: { name: 'Pea coat' } },
+      });
+      const records = harbor(suggestion);
+      expect(scopeRowFor({ scope: 'department:wardrobe', source })).toBeNull();
+      const review = reviewSuggestion(records, 'p', 's1');
+      expect(review?.flags, source).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'scope' });
+      expect(review?.canApply, source).toBe(false);
+    }
+  });
+});
+
+describe('What a department can change, in words', () => {
+  const wardrobe = {
+    en: {
+      title: 'What Wardrobe can change',
+      lines: [
+        'Frames (only Wardrobe’s own entry): change. Fields: Working on it and Done.',
+        'Department settings (only Wardrobe’s own): add and change. Fields: department and assistant may read its files.',
+        'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes, kind, sensor width, sensor height, recording mode, camera letter, full-frame equivalents, shortest focal length, longest focal length, squeeze and watts.',
+        'Shoot days (only lines of Wardrobe’s own gear): change. Fields: gear list lines.',
+      ],
+    },
+  };
+
+  it('says what Wardrobe can change, from the table', () => {
+    const words = scopeWords(WARDROBE);
+    expect(words).toEqual(wardrobe.en);
+  });
+
+  it('names every department in its heading and its limits, in English and Spanish, with no key left as it is', () => {
+    for (const locale of ['en', 'es'] as const) {
+      setLocale(locale);
+      for (const d of DEPARTMENTS) {
+        const row = departmentRow(d);
+        const words = scopeWords(row);
+        const name = DEPARTMENT_LABELS[d];
+        expect(words.title, `${locale} ${d}`).toBe(t('suggestionScope.department', { department: name }));
+        expect(words.title, `${locale} ${d}`).toContain(name);
+        expect(words.lines, `${locale} ${d}`).toHaveLength(4);
+        for (const line of [words.title, ...words.lines]) {
+          expect(line, `${locale} ${d}`).not.toMatch(/suggestionScope\.|history\.field\.|\{/);
+        }
+        for (const line of words.lines) expect(line, `${locale} ${d}`).toContain(name);
+      }
+    }
+    setLocale('es');
+    expect(scopeWords(WARDROBE).title).toBe('Lo que puede cambiar Vestuario');
+    expect(scopeWords(WARDROBE).lines[0]).toBe('Cuadros (solo la entrada propia de Vestuario): cambiar. Campos: En proceso y Listo.');
+  });
+
+  it('has words for the flags only a department’s row raises', () => {
+    expect(reviewFlagWords(outsideRecord('gear_item'))).toBe('Outside what suggestions may change: this item (gear_item) isn’t the department’s own.');
+    expect(reviewFlagWords({ kind: 'cant_apply', why: 'no_edit' })).toBe('Can’t be applied yet: this version doesn’t apply a department’s changes.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'gear_ids', problem: 'not_own' }, 'shoot_day')).toBe('Can’t be applied: gear names another department’s.');
+    setLocale('es');
+    expect(reviewFlagWords(outsideRecord('gear_item'))).toBe('Fuera de lo que una sugerencia puede cambiar: este elemento (gear_item) no es del propio departamento.');
+    expect(reviewFlagWords({ kind: 'cant_apply', why: 'no_edit' })).toBe('Todavía no se puede aplicar: esta versión no aplica los cambios de un departamento.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'gear_ids', problem: 'not_own' }, 'shoot_day')).toBe('No se puede aplicar: equipamiento nombra algo de otro departamento.');
+  });
+});

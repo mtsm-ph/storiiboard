@@ -2471,6 +2471,32 @@ The entry is additive: no schema change. A version before D.1 opens a copy as an
 holds. Its History shows one step worded "a step" (a group kind it doesn't know), with nothing to undo; the `copy` entry
 is kept as it is and never read.
 
+## What a department may change (D.3)
+
+The one scope table (src/core/model/suggestionScope.ts, departments decision 5, Nov 16) gains a row per department
+beside the assistant's and the script revision's, so the words a person reads ("What Wardrobe can change") and the
+rule a change is checked by are one list. D.3a adds the rows and their words only: nothing in a file names a department
+row yet, so the file format doesn't change. D.4's signed change file will be the one way a change reaches a row.
+
+A department's row (`department:<id>`, as `wardrobe` or `grip-electric`), each record checked as it is before the
+change and as it would be after it, so nothing can be moved into or out of a department by the change itself:
+- a frame (`shot`): its own entry in `department_status`, Working on it and Done only. Priority, Seen (not a record
+  prop), other departments' entries and approvals (the director's or the DP's, on the scene) are outside it.
+- its `department` record: "The assistant may read this department's files" (`assistant_may_read`), and creating that
+  record when the department has none.
+- its gear (`gear_item` whose `department` is its own): create, update and trash. A gear item with no department is no
+  department's.
+- a shoot day's gear list (`gear_ids`): adding and removing its own gear's ids, never another department's.
+
+Never in any department's row: the project record (so never the project's "Let the assistant read contact details") and
+people (so never a person's "May let the assistant read every department"). The assistant's row and the script
+revision's are unchanged, field by field (a test pins both).
+
+Later rows, each with Kevin's answer first where it changes the format: plan items of the department's layer, its
+board and its items, its people's availability, its own notes on a frame, files in its folder (D.7). A change from a
+copy will also be held to what that copy held (D.1's table and its switches), so nothing a department couldn't see is
+overwritten.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects

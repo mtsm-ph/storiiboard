@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { departmentAssistantChange } from '../ops/assistantEdits';
+import { newGearItem } from '../ops/gearEdits';
 import { ASSISTANT_PROPS } from './assistantView';
+import { addStretch } from './availability';
 import { CONTACT_PROPS, COPY_TYPES, copyContents, dayLocations, relativePath, SCRIPT_TEXT_PROPS, type CopyChoice } from './departmentCopy';
 import { cameraBody } from './planCamera';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
@@ -107,6 +110,31 @@ describe('the copy table (D.1)', () => {
     for (const type of RECORD_TYPES) {
       const assistant = [...Object.keys(ASSISTANT_PROPS[type].given), ...Object.keys(ASSISTANT_PROPS[type].leftOut)].sort();
       expect(Object.keys(COPY_TYPES[type].props).sort(), type).toEqual(assistant);
+    }
+  });
+
+  // D.3a: availability's list named `person_id`, `date` and `dates`, which no stretch has. assistantView.test.ts reads the
+  // source for `props.x` and checks each name against every type's props at once, so `from`, `to`, `state` and `note`
+  // (destructured, and each another type's prop too) passed. This reads a new record as the app's own edit makes it,
+  // and checks its props against its own type's list in both tables.
+  it('decides, for its own type, every prop the app’s own edits write on a new record', () => {
+    const p = record('p', 'project', null);
+    const robin = record('robin', 'person', 'p', { name: 'Robin Vale' });
+    const records = recordsOf([p, robin]);
+    const made = [
+      ...addStretch(records, 'robin', '2026-12-01', '2026-12-03', 'Away'),
+      newGearItem(records, 'p'),
+      ...departmentAssistantChange(records, 'p', 'wardrobe', false),
+    ];
+    expect(made.map((change) => (change.kind === 'create' ? change.record.type : change.kind))).toEqual(['availability', 'gear_item', 'department']);
+    for (const change of made) {
+      if (change.kind !== 'create') continue;
+      const { type, props } = change.record;
+      const assistant = [...Object.keys(ASSISTANT_PROPS[type].given), ...Object.keys(ASSISTANT_PROPS[type].leftOut)];
+      for (const prop of Object.keys(props ?? {})) {
+        expect(Object.hasOwn(COPY_TYPES[type].props, prop), `${type}.${prop} in the copy's table`).toBe(true);
+        expect(assistant, `${type}.${prop} in the assistant's table`).toContain(prop);
+      }
     }
   });
 

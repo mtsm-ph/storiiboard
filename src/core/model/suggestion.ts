@@ -27,7 +27,9 @@ import {
   ASSISTANT_SCOPE,
   isPersonTimeKey,
   isSuggestionKind,
+  OWN_TICKS,
   PERSON_TIME_KEYS,
+  rowOwns,
   SCRIPT_REVISION,
   SCRIPT_REVISION_SCOPE,
   sceneWithNumber,
@@ -121,8 +123,11 @@ export type SuggestionFlag =
   | { kind: 'decided'; status: SuggestionStatus }
   /** A kind or a field this version doesn't know: kept as it is, never applied or dropped. */
   | { kind: 'newer'; what: 'kind' | 'field'; name: string }
-  /** A kind, type or field the scope row doesn't allow: kept, listed as refused, never applied. */
-  | { kind: 'outside_scope'; what: 'kind' | 'type' | 'field'; name: string }
+  /**
+   * A kind, type or field the scope row doesn't allow, or (D.3, a department's row) a record that isn't the
+   * department's own, as it is or as the change would leave it: kept, listed as refused, never applied.
+   */
+  | { kind: 'outside_scope'; what: 'kind' | 'type' | 'field' | 'record'; name: string }
   /**
    * A value that fails its field's check, or data that can't be read: "can't be applied", naming the field. A scene
    * number already taken (7.11) names the number and whether the scene holding it is in the Trash.
@@ -151,9 +156,10 @@ export type SuggestionFlag =
 
 /**
  * Why the app can't apply it by hand: a scene before the first live scene on the board (a person adds one after a
- * scene or at the end), a frame on no day onto one while it isn't Need to shoot (the Days tile offers only those, 4.11).
+ * scene or at the end), a frame on no day onto one while it isn't Need to shoot (the Days tile offers only those, 4.11),
+ * or a department's change (D.3), which this version only checks: its edits come with D.4.
  */
-export type CantApply = 'scene_first' | 'not_need';
+export type CantApply = 'scene_first' | 'not_need' | 'no_edit';
 
 export interface ChangedField {
   field: string;
@@ -443,6 +449,7 @@ function checkFields(
   flags: SuggestionFlag[],
   day: SbdRecord | null = null,
   creating = false,
+  before: ReadonlyMap<string, JsonValue> | null = null,
 ): void {
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
@@ -451,7 +458,8 @@ function checkFields(
       flags.push({ kind: 'outside_scope', what: 'field', name: cleanText(field, MAX_WORD) || '?' });
       continue;
     }
-    const problem = rule.check(value, { records, record, day });
+    const saw = before?.get(field);
+    const problem = rule.check(value, { records, record, day, ...(saw === undefined ? {} : { before: saw }) });
     if (problem === 'taken' && typeof value === 'string') {
       flags.push({ kind: 'invalid', field, problem, number: value, inTrash: (sceneWithNumber(records, value)?.trashedAt ?? null) !== null });
     } else if (problem) flags.push({ kind: 'invalid', field, problem });
@@ -491,6 +499,13 @@ export function seen(records: Records, field: string, rule: ScopeField, value: J
     return Object.fromEntries(
       Object.entries(named).map(([key, asked]): [string, JsonValue] => {
         const stored = Object.hasOwn(map, key) ? map[key] : undefined;
+        // A department's own ticks on a frame (D.3): the ones named (both for null), each on or off.
+        if (field === 'department_status') {
+          const entry = isObject(stored) ? stored : {};
+          const own: readonly string[] = OWN_TICKS;
+          const ticks = isObject(asked) ? Object.keys(asked).filter((tick) => own.includes(tick)) : own;
+          return [key, Object.fromEntries(ticks.map((tick) => [tick, Object.hasOwn(entry, tick) && entry[tick] === true]))];
+        }
         // A department's call is a time; a person's entry is their times, the ones named (all three for null).
         if (field !== 'person_times') return [key, sheetTime(stored)];
         const entry = isObject(stored) ? stored : {};
@@ -696,6 +711,26 @@ function offDayStatus(records: Records, wasDay: JsonValue | undefined, day: Json
 const hasLiveScene = (records: Records, projectId: string): boolean =>
   Object.values(records).some((record) => record.type === 'scene' && record.parentId === projectId && record.trashedAt === null);
 
+/**
+ * A record's props as an update would leave them, for a department's `owns` (D.3): each field the row has set, or taken
+ * off. A map edited key by key is left as stored: no `owns` reads one.
+ */
+function updatedProps(entry: ScopeType, target: SbdRecord, props: ReadonlyMap<string, JsonValue>): Record<string, JsonValue> {
+  const off = new Set<string>();
+  const set: Record<string, JsonValue> = {};
+  for (const [field, value] of props) {
+    const rule = scopeField(entry, field);
+    // A field given on a create only is outside the row on an update, and never written by one.
+    if (!rule || rule.byKey || rule.createOnly) continue;
+    if (rule.takesOff(value)) off.add(field);
+    else define(set, field, value);
+  }
+  const next: Record<string, JsonValue> = {};
+  for (const [field, value] of Object.entries(target.props)) if (!off.has(field)) define(next, field, value);
+  for (const [field, value] of Object.entries(set)) define(next, field, value);
+  return next;
+}
+
 /** Whether these flags leave Apply open. */
 const open = (flags: readonly SuggestionFlag[]): boolean => flags.every(flagAllowsApply);
 
@@ -727,6 +762,12 @@ export function proposedChange(
   slate: SlateNumbers = NO_SLATE_NUMBERS,
   mode: ReviewMode = 'full',
 ): ProposedChange {
+  // A department's row (D.3) is checked only: the edits that would apply one come with D.4, so it never writes.
+  if (row.department !== undefined && mode === 'full') {
+    const checked = proposedChange(records, projectId, proposal, row, slate, 'flags');
+    if (checked.flags.every(flagAllowsApply)) checked.flags.push({ kind: 'cant_apply', why: 'no_edit' });
+    return checked;
+  }
   const flags: SuggestionFlag[] = [];
   const flagsOnly = (): ProposedChange => ({ flags, writes: [], createdId: null });
   const none = (): ProposedChange => ({ flags, writes: [], createdId: null });
@@ -752,6 +793,9 @@ export function proposedChange(
     else if (!entry.parents.includes(parent.type) || (parent.type === 'project' && parent.id !== projectId)) flags.push({ kind: 'invalid', field: 'parent_id', problem: 'type' });
     else if (parent.trashedAt !== null) flags.push({ kind: 'trashed', what: 'parent' });
     checkFields(entry, data.props, records, null, flags, null, true);
+    if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
+      flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+    }
     if (proposal.targetType === 'shot' && offDayStatus(records, undefined, data.props.get('shoot_day_id'), data.props.get('status'))) flags.push({ kind: 'cant_apply', why: 'not_need' });
     // A person adds a scene at the end of the board or after a scene ("/" menu), never before the first: neither does
     // Apply. On a board with no live scene, first and last are one place, where + Add Scene puts it (7.0 round 3).
@@ -803,11 +847,15 @@ export function proposedChange(
   if (!target) flags.push({ kind: 'gone', what: 'target' });
   else if (target.type !== (isSheet ? 'shoot_day' : proposal.targetType)) flags.push({ kind: 'invalid', field: 'target_type', problem: 'type' });
   else if (target.trashedAt !== null) flags.push({ kind: 'trashed', what: 'target' });
+  // A department's own record (D.3), as it is and as an update would leave it.
+  if (target && !isSheet && !(rowOwns(row, entry, records, target) && (data.kind !== 'update' || rowOwns(row, entry, records, { ...target, props: updatedProps(entry, target, data.props) })))) {
+    flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+  }
   if (!target || !open(flags)) return none();
 
   if (data.kind === 'update') {
     const record = isSheet ? dayCallsheet(records, target.id) : target;
-    checkFields(entry, data.props, records, record, flags, isSheet ? target : null);
+    checkFields(entry, data.props, records, record, flags, isSheet ? target : null, false, data.before);
     if (target.type === 'shot' && data.props.has('shoot_day_id') && !same(data.props.get('shoot_day_id'), target.props.shoot_day_id)) {
       const status = data.props.has('status') ? data.props.get('status') : shotFields(target.props).status;
       if (offDayStatus(records, target.props.shoot_day_id, data.props.get('shoot_day_id'), status)) flags.push({ kind: 'cant_apply', why: 'not_need' });
@@ -1110,6 +1158,7 @@ export function reviewSuggestion(
 const CANT_APPLY_WORDS: Readonly<Record<CantApply, MessageKey>> = {
   scene_first: 'suggestion.flag.sceneFirst',
   not_need: 'suggestion.flag.notNeed',
+  no_edit: 'suggestion.flag.noEdit',
 };
 
 /**
@@ -1136,6 +1185,7 @@ const PROBLEM_WORDS: Readonly<Record<Exclude<ValueProblem, 'loop' | 'taken'>, Me
   unreadable: 'suggestion.problem.unreadable',
   lens_range: 'suggestion.problem.lensRange',
   not_on_day: 'suggestion.problem.notOnDay',
+  not_own: 'suggestion.problem.notOwn',
 };
 
 /** Fields of the suggestion itself, not of the record it acts on: named as what they are, never by their key. */
@@ -1163,7 +1213,16 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
     case 'newer':
       return t(flag.what === 'kind' ? 'suggestion.flag.newerKind' : 'suggestion.flag.newerField', { name: flag.name });
     case 'outside_scope':
-      return t(flag.what === 'kind' ? 'suggestion.flag.outsideKind' : flag.what === 'type' ? 'suggestion.flag.outsideType' : 'suggestion.flag.outsideField', { name: flag.name });
+      return t(
+        flag.what === 'kind'
+          ? 'suggestion.flag.outsideKind'
+          : flag.what === 'type'
+            ? 'suggestion.flag.outsideType'
+            : flag.what === 'record'
+              ? 'suggestion.flag.outsideRecord'
+              : 'suggestion.flag.outsideField',
+        { name: flag.name },
+      );
     case 'invalid':
       if (flag.problem === 'loop') return t('suggestion.flag.loop');
       if (flag.problem === 'taken') return t(flag.inTrash ? 'suggestion.problem.takenTrash' : 'suggestion.problem.takenBoard', { scene: sceneLabel(flag.number ?? '') });

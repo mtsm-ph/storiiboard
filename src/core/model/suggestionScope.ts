@@ -1,8 +1,11 @@
 import { list, t, type MessageKey } from '../i18n';
 import { lineWithinRule, MAX_LINE, MAX_LINES, unreadableLines } from './breakdown';
-import { frameLens } from './cameraGear';
-import { isDepartment } from './department';
+import { CAMERA_LETTERS, frameLens, freeLetters, isFocal, isSensorSize, isSqueeze } from './cameraGear';
+import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
+import { departmentRecord } from './departmentSettings';
+import { GEAR_SOURCES, MAX_QUANTITY, MAX_WATTS } from './gear';
 import type { JsonValue, RecordType, SbdRecord } from './record';
+import { recordsOfType } from './recordIndex';
 import { dayPeopleIds } from './schedule';
 import { isClockTime } from './shootDay';
 import { SHOT_STATUSES } from './shotStatus';
@@ -58,7 +61,9 @@ export type ValueProblem =
   /** A create placed after, or under, a chain of creates that comes back to it: it would wait on itself (7.0 round 4). */
   | 'loop'
   /** A new scene's number that a scene of the project already has, live or in the Trash (7.11): never two of one number. */
-  | 'taken';
+  | 'taken'
+  /** Another department's: its entry on a frame, its gear on a day's list, or a record made for it (D.3). */
+  | 'not_own';
 
 /**
  * What a check reads besides the value: the project's records, the record the value would go on (null for one being
@@ -68,6 +73,11 @@ export interface FieldContext {
   records: Records;
   record: SbdRecord | null;
   day?: SbdRecord | null;
+  /**
+   * For an update, what the suggester saw of the field (its `before`), when it gave one: a department's gear lines (D.3)
+   * are what it added and took off since then. Undefined otherwise.
+   */
+  before?: JsonValue;
 }
 
 /**
@@ -121,12 +131,29 @@ export interface ScopeType {
   fields: Readonly<Record<string, ScopeField>>;
   /** The types a `create` or a `reorder` may place it under. */
   parents: readonly RecordType[];
+  /**
+   * For a department's row (D.3): whether the record is the department's own. Checked on the record as it is and, for a
+   * create or an update, as it would be after it, so a change can't move a record into or out of the department.
+   * Absent: every record of the type (the department's own part of it is its fields' check).
+   */
+  owns?: (records: Records, record: OwnedRecord, department: Department) => boolean;
+  /** For a department's row: what its line says the type is limited to ("only its own gear"), with `{department}`. */
+  limit?: MessageKey;
+}
+
+/** What `owns` reads of a record: its id (null for one a create would make), its parent and its props. */
+export interface OwnedRecord {
+  id: string | null;
+  parentId: string | null;
+  props: Readonly<Record<string, JsonValue>>;
 }
 
 export interface ScopeRow {
   id: string;
-  /** The words' heading: "What the assistant can suggest". */
+  /** The words' heading: "What the assistant can suggest", or for a department's row "What {department} can change". */
   label: MessageKey;
+  /** A department's row (D.3): its department, which `owns` and the words read. */
+  department?: Department;
   /** By the target's record type. A call sheet (`callsheet`) is named by its day's id: a day has none until its first note. */
   types: Readonly<Partial<Record<RecordType, ScopeType>>>;
 }
@@ -496,9 +523,241 @@ export const SCRIPT_REVISION_SCOPE: ScopeRow = {
   },
 };
 
+// A department's row (D.3, departments decision 5, docs/SBD_FORMAT.md "What a department may change"): what a change
+// coming back from that department may touch, one row per department, built the same way for each. Its own Working on
+// it and Done on each frame; its `department` record's "The assistant may read this department's files"; its gear; and
+// its gear's lines on a day's gear list. Never the project record (the contact switch) and never people (a person's
+// "May let the assistant read every department"). Each record is checked as it is and as it would be (`owns`).
+//
+// Later rows join this builder, each with Kevin's answer first where it changes the format: plan items of the
+// department's layer, its board and the board's items, its people's availability, its own notes on a frame, and the
+// files in its folder (D.7). D.4's signed change file is the one way a change will reach a row: until then no suggestion
+// is read under one (suggestion.ts's scopeRowFor), and the engine has no edits for them, so it only checks.
+
+/** A row's id for a department: `department:wardrobe`. */
+export const DEPARTMENT_ROW_PREFIX = 'department:';
+
+/** The keys a department may set in its own entry of a frame's `department_status`: Working on it and Done (D.3). */
+export const OWN_TICKS = ['working', 'done'] as const;
+
 /**
- * Every row by id. One table: the departments' rows join it here. The script revision's row (7.11) is chosen by where
- * a suggestion was made, never by a name a record carries, so it isn't listed here.
+ * A frame's `department_status`, key by key: `{ <the department>: { working?, done? } }`, each true or false, or null to
+ * take that tick off; the department given null has both taken off. Any other department's entry is `not_own`; Priority,
+ * approvals or any other key in its own entry is `choice`. What the entry keeps besides (Priority, a newer version's
+ * keys) stays as it is. A stored value this version can't read (not a map, or an entry that isn't one) is never written over.
+ */
+function ownTicks(department: Department): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => {
+    if (!isObject(value)) return 'type';
+    const entries = Object.entries(value);
+    if (entries.length === 0) return 'empty';
+    for (const [key, ticks] of entries) {
+      if (key !== department) return 'not_own';
+      if (ticks === null) continue;
+      if (!isObject(ticks) || Object.keys(ticks).length === 0) return 'type';
+      for (const [tick, on] of Object.entries(ticks)) {
+        if (!(OWN_TICKS as readonly string[]).includes(tick)) return 'choice';
+        if (on !== null && typeof on !== 'boolean') return 'type';
+      }
+    }
+    return null;
+  };
+  return {
+    label: 'suggestionScope.field.ownTicks',
+    check: (value, { record }) => {
+      const stored = storedMap(record, 'department_status');
+      if (stored) return stored;
+      const was = record?.props.department_status;
+      if (isObject(was) && Object.hasOwn(was, department) && !isObject(was[department])) return 'unreadable';
+      return shape(value);
+    },
+    shape,
+    stored: { kind: 'by_key' },
+    takesOff: () => false,
+    byKey: true,
+  };
+}
+
+/** A live gear item of the department's own. */
+const ownGear = (records: Records, id: JsonValue, department: Department): boolean =>
+  typeof id === 'string' && liveOf(records, id, 'gear_item') && records[id]?.props.department === department;
+
+/**
+ * A day's gear list as the department's lines on it: what it adds and takes off since what the suggester saw (`before`;
+ * the list as stored when none was given), each a live gear item of its own, or `not_own` for another department's
+ * (`not_found` for something that isn't live gear). Applying would add and take off only those, as the Gear picker
+ * does, so another department's lines stay whatever the list says. A list where something else is stored is never written over.
+ */
+function ownGearLines(department: Department): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => {
+    if (value === null) return null;
+    if (!Array.isArray(value)) return 'type';
+    if (value.length > MAX_IDS) return 'too_many';
+    if (value.some((id) => typeof id !== 'string')) return 'type';
+    if (new Set(value).size !== value.length) return 'repeated';
+    return null;
+  };
+  return {
+    label: 'suggestionScope.field.ownGearLines',
+    check: (value, { records, record, before }) => {
+      const stored = record?.props.gear_ids;
+      if (stored !== undefined && !Array.isArray(stored)) return 'unreadable';
+      const problem = shape(value);
+      if (problem) return problem;
+      const wanted = Array.isArray(value) ? value : [];
+      const saw = Array.isArray(before) ? before : Array.isArray(stored) ? stored : [];
+      const changed = [...wanted.filter((id) => !saw.includes(id)), ...saw.filter((id) => !wanted.includes(id))];
+      for (const id of changed) {
+        if (!(typeof id === 'string' && liveOf(records, id, 'gear_item'))) return 'not_found';
+        if (!ownGear(records, id, department)) return 'not_own';
+      }
+      return null;
+    },
+    shape,
+    stored: { kind: 'ids', most: STORED_IDS },
+    takesOff: (value) => value === null || (Array.isArray(value) && value.length === 0),
+    listOf: 'gear_item',
+  };
+}
+
+/** A record's department, given on a create only: this department, never another. */
+function ownDepartmentField(department: Department): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null =>
+    value === null ? 'empty' : typeof value !== 'string' ? 'type' : !isDepartment(value) ? 'choice' : value !== department ? 'not_own' : null;
+  return { label: 'history.field.department', check: shape, shape, stored: { kind: 'short' }, takesOff: () => false, createOnly: true };
+}
+
+/** A number in (`min`, `max`] or [`min`, `max`] by `ok`; with `nullable`, null takes it off. */
+function numberIn(label: MessageKey, ok: (value: number) => boolean, nullable: boolean): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null =>
+    value === null ? (nullable ? null : 'empty') : typeof value !== 'number' ? 'type' : Number.isFinite(value) && ok(value) ? null : 'range';
+  return { label, check: shape, shape, stored: { kind: 'short' }, takesOff: isNull };
+}
+
+/** The most a day rate can be, in the project's currency: past any rental (the Gear tile itself sets none). */
+const MAX_DAY_RATE = 1_000_000_000;
+
+/** The project record's id, for a check on a record not made yet. */
+const projectOf = (records: Records): string | null => recordsOfType(records, 'project').find((r) => r.parentId === null)?.id ?? null;
+
+/**
+ * A camera body's letter: one no other live body of the project has, as the Gear tile offers them (cameraLetterChange);
+ * one taken is not among its choices.
+ */
+const cameraLetterShape = (value: JsonValue): ValueProblem | null =>
+  value === null ? 'empty' : typeof value !== 'string' ? 'type' : CAMERA_LETTERS.includes(value) ? null : 'choice';
+const cameraLetter: ScopeField = {
+  label: 'history.field.cameraLetter',
+  check: (value, { records, record }) => {
+    const problem = cameraLetterShape(value);
+    if (problem || typeof value !== 'string') return problem;
+    const projectId = record?.parentId ?? projectOf(records);
+    return projectId !== null && !freeLetters(records, projectId, record?.id ?? null).includes(value) ? 'choice' : null;
+  },
+  shape: cameraLetterShape,
+  stored: { kind: 'short' },
+  takesOff: isNull,
+};
+
+/** Full-frame equivalents (a phone's mode): true, or null to take it off, as the mode pick sets it. */
+const focalEquivalentShape = (value: JsonValue): ValueProblem | null => (value === null || value === true ? null : 'type');
+const focalEquivalent: ScopeField = { label: 'history.field.focalEquivalent', check: focalEquivalentShape, shape: focalEquivalentShape, stored: { kind: 'short' }, takesOff: isNull };
+
+/** "The assistant may read this department's files": stored only as false; null takes it off (it may). */
+const assistantMayReadShape = (value: JsonValue): ValueProblem | null => (value === null || value === false ? null : 'type');
+const assistantMayRead: ScopeField = { label: 'history.field.assistantMayRead', check: assistantMayReadShape, shape: assistantMayReadShape, stored: { kind: 'short' }, takesOff: isNull };
+
+/** A gear item's fields, as the Gear tile edits them (src/core/ops/gearEdits.ts), its department given on a create only. */
+function gearItemFields(department: Department): Readonly<Record<string, ScopeField>> {
+  return {
+    department: ownDepartmentField(department),
+    name: text('history.field.name', SHORT_TEXT, false, STORED_TEXT),
+    quantity: numberIn('history.field.quantity', (n) => Number.isInteger(n) && n >= 1 && n <= MAX_QUANTITY, false),
+    source: choice('history.field.source', GEAR_SOURCES, false),
+    owner: text('history.field.owner', SHORT_TEXT, false, STORED_TEXT),
+    day_rate: numberIn('history.field.dayRate', (n) => n >= 0 && n <= MAX_DAY_RATE, true),
+    notes: text('history.field.notes', LONG_TEXT),
+    // Gear is the kind's absence: null takes it off.
+    kind: choice('history.field.kind', ['camera_body', 'lens'], true),
+    sensor_width_mm: numberIn('history.field.sensorWidth', isSensorSize, true),
+    sensor_height_mm: numberIn('history.field.sensorHeight', isSensorSize, true),
+    sensor_mode: text('history.field.sensorMode', SHORT_TEXT, true, STORED_TEXT),
+    camera_letter: cameraLetter,
+    focal_equivalent: focalEquivalent,
+    focal_min_mm: numberIn('history.field.focalMin', isFocal, true),
+    focal_max_mm: numberIn('history.field.focalMax', isFocal, true),
+    squeeze: numberIn('history.field.squeeze', isSqueeze, true),
+    watts: numberIn('history.field.watts', (n) => n > 0 && n <= MAX_WATTS, true),
+  };
+}
+
+/** A record whose `department` is this one; a gear item with none is no department's. */
+const ofDepartment = (_records: Records, record: OwnedRecord, department: Department): boolean => record.props.department === department;
+
+/**
+ * A department's own `department` record: one whose `department` is this one, and a new one only while the department
+ * has no live record (as the department's screen makes one, the first time a setting changes).
+ */
+const ownDepartmentRecord = (records: Records, record: OwnedRecord, department: Department): boolean =>
+  record.props.department === department && (record.id !== null || record.parentId === null || departmentRecord(records, record.parentId, department) === null);
+
+/** A department's row (D.3): the same for every department, read by `department`. */
+export function departmentRow(department: Department): ScopeRow {
+  return {
+    id: `${DEPARTMENT_ROW_PREFIX}${department}`,
+    label: 'suggestionScope.department',
+    department,
+    types: {
+      shot: {
+        label: 'suggestionScope.type.shot',
+        kinds: ['update'],
+        parents: [],
+        limit: 'suggestionScope.limit.ownEntry',
+        fields: { department_status: ownTicks(department) },
+      },
+      department: {
+        label: 'suggestionScope.type.department',
+        kinds: ['create', 'update'],
+        parents: ['project'],
+        owns: ownDepartmentRecord,
+        limit: 'suggestionScope.limit.ownRecord',
+        fields: { department: ownDepartmentField(department), assistant_may_read: assistantMayRead },
+      },
+      gear_item: {
+        label: 'suggestionScope.type.gearItem',
+        kinds: ['create', 'update', 'trash'],
+        parents: ['project'],
+        owns: ofDepartment,
+        limit: 'suggestionScope.limit.ownGear',
+        fields: gearItemFields(department),
+      },
+      shoot_day: {
+        label: 'suggestionScope.type.shootDay',
+        kinds: ['update'],
+        parents: [],
+        limit: 'suggestionScope.limit.ownGearLines',
+        fields: { gear_ids: ownGearLines(department) },
+      },
+    },
+  };
+}
+
+/** Every department's row by its id, in the call sheet's order. Apart from SCOPE_ROWS: no suggestion is read under one yet. */
+export const DEPARTMENT_ROWS: Readonly<Record<string, ScopeRow>> = Object.fromEntries(DEPARTMENTS.map((d) => [`${DEPARTMENT_ROW_PREFIX}${d}`, departmentRow(d)]));
+
+/**
+ * Whether a row takes this record of a type: always, but for a department's row whose type says which are its own.
+ * `record` is the record as it is, or as a create or an update would leave it.
+ */
+export function rowOwns(row: ScopeRow, entry: ScopeType, records: Records, record: OwnedRecord): boolean {
+  if (!entry.owns) return true;
+  return row.department !== undefined && entry.owns(records, record, row.department);
+}
+
+/**
+ * Every row by id. One table: the departments' rows are DEPARTMENT_ROWS, beside it until D.4 reads a change under one.
+ * The script revision's row (7.11) is chosen by where a suggestion was made, never by a name a record carries, so it
+ * isn't listed here.
  */
 export const SCOPE_ROWS: Readonly<Record<string, ScopeRow>> = { assistant: ASSISTANT_SCOPE };
 
@@ -520,12 +779,15 @@ const KIND_WORD: Readonly<Record<SuggestionKind, MessageKey>> = {
  * "Frames: move to the Trash, change, add and move. Fields: title, size, lens…". For Settings (7.6).
  */
 export function scopeWords(row: ScopeRow): { title: string; lines: string[] } {
-  const lines = Object.values(row.types).map((entry) =>
-    t('suggestionScope.line', {
+  // A department's row (D.3) names its department in the heading and in each line's limit.
+  const vars = row.department === undefined ? undefined : { department: DEPARTMENT_LABELS[row.department] };
+  const lines = Object.values(row.types).map((entry) => {
+    const parts = {
       type: t(entry.label),
       kinds: list(entry.kinds.map((kind) => t(KIND_WORD[kind]))),
       fields: list(Object.values(entry.fields).map((field) => t(field.label))),
-    }),
-  );
-  return { title: t(row.label), lines };
+    };
+    return entry.limit === undefined ? t('suggestionScope.line', parts) : t('suggestionScope.lineLimited', { ...parts, limit: t(entry.limit, vars) });
+  });
+  return { title: t(row.label, vars), lines };
 }

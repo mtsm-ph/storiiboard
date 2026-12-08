@@ -375,7 +375,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
     leftOut: {},
   },
   // Unavailable dates (Phase 7 decision 6) arrive with 7.6's check; no 7.5 tool reads them.
-  availability: all('not_read', ['person_id', 'date', 'dates']),
+  // A stretch's props as availability.ts stores them (D.3a: the list named props no stretch has).
+  availability: all('not_read', ['from', 'to', 'state', 'note']),
   // This computer's look and layout (6.5.8): never production data.
   settings_preset: all('look', ['name', 'settings']),
 };

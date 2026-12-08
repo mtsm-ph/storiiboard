@@ -139,7 +139,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
     ],
     leftOut: [],
   },
-  availability: { given: [], leftOut: ['person_id:not_read date:not_read dates:not_read'] },
+  availability: { given: [], leftOut: ['from:not_read to:not_read state:not_read note:not_read'] },
   settings_preset: { given: [], leftOut: ['name:look settings:look'] },
 };
 
