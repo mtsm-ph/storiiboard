@@ -315,6 +315,8 @@ class Sender {
    * from then on as this record says.
    */
   private readonly birth = new Map<string, SbdRecord>();
+  /** The records the group being read made the departments' own (births), all found before any of its writes is read. */
+  private bornNow = new Set<string>();
   /** Groups folded into a record the copy made before it became the departments' own; counted as kept if it never does. */
   private readonly folded = new Map<string, number>();
   /** The records the group being read touched, as it left them. */
@@ -537,12 +539,8 @@ class Sender {
   private read(id: string, { before, after }: Touch): Read {
     // Made here and not yet the departments' own: this group is its create once it is, with what earlier ones did folded
     // in; until then nothing goes, and it is counted only if it never becomes theirs (finish).
+    if (this.bornNow.has(id) && after !== null) return this.create(after);
     if (this.madeHere(id) && !this.birth.has(id)) {
-      if (after !== null && this.createRow(after) !== null) {
-        this.birth.set(id, after);
-        this.folded.delete(id);
-        return this.create(after);
-      }
       // Taken away again before it ever was theirs: nothing of it remains to send or to keep.
       if (after === null) {
         this.folded.delete(id);
@@ -604,6 +602,18 @@ class Sender {
       const out: CopyOp[] = [];
       // A group the reader wouldn't take (its id or time out of shape) stays in the copy, whole.
       const sendable = isCopyId(group.id) && group.at.length <= SUGGESTION_BOUNDS.time;
+      // Every birth in the group first (review 3, M-a): whether a record is the departments' own, and where a new one goes,
+      // never depends on the order the group's writes are read in. A list of own siblings is made only after this.
+      this.bornNow = new Set();
+      if (sendable) {
+        for (const [id, touch] of touched) {
+          if (touch.emptied || !this.madeHere(id) || this.birth.has(id) || touch.after === null || this.createRow(touch.after) === null) continue;
+          this.birth.set(id, touch.after);
+          this.folded.delete(id);
+          this.bornNow.add(id);
+        }
+        this.siblings = new Map();
+      }
       for (const [id, touch] of touched) {
         if (touch.emptied) {
           counts.emptied += 1;
@@ -622,6 +632,7 @@ class Sender {
       if (out.length > 0) counts.change = { group: group.id, at: group.at, author: bounded(cleanText(group.author, SUGGESTION_BOUNDS.name), SUGGESTION_BOUNDS.name), ops: out };
     }
     for (const [id, touch] of touched) this.state.set(id, touch.after);
+    this.bornNow = new Set();
     this.touched = new Map();
     this.ids = null;
     this.siblings = new Map();
@@ -634,6 +645,19 @@ class Sender {
     for (const n of this.folded.values()) kept += n;
     return kept;
   }
+}
+
+/**
+ * Whether a write touched something a department's rows name: a gear item or a `department` record, a frame's
+ * `department_status`, a day's gear list. A write Empty Trash erased can't say, so it counts as one.
+ */
+function touchesRows(op: LogOp): boolean {
+  const { before, after } = op;
+  if (before === null && after === null) return true;
+  const type = (after ?? before)?.type;
+  if (type === 'gear_item' || type === 'department') return true;
+  const prop = type === 'shot' ? 'department_status' : type === 'shoot_day' ? 'gear_ids' : null;
+  return prop !== null && !same(before ? propOf(before.props, prop) : undefined, after ? propOf(after.props, prop) : undefined);
 }
 
 /**
@@ -654,7 +678,9 @@ export function copyChanges(records: Records, log: CopyLog, entry: { departments
   const sorted = [...log.groups].sort((a, b) => a.seq - b.seq);
   const beforePurge = new Set(sorted.flatMap((g, i) => (sorted[i + 1]?.kind === 'empty_trash' ? [g.id] : [])));
   const sender = new Sender(records, entry.departments, log.firsts ?? ordered);
-  const { inEffect, undone } = replay(log.groups);
+  const { inEffect, undone: allUndone } = replay(log.groups);
+  // Only the undone steps that touched what a department's rows name (review 3, L-a): the rest were never sent.
+  const undone = allUndone.filter((id) => (byGroup.get(id) ?? []).some(touchesRows));
   const changes: CopyChange[] = [];
   let kept = 0;
   let emptied = 0;

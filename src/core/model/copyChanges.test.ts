@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
-import { bounded, copyChanges, groupsInEffect, type LogGroup, type LogOp } from './copyChanges';
+import { bounded, copyChanges, groupsInEffect, type CopyOp, type LogGroup, type LogOp } from './copyChanges';
 import type { Props, SbdRecord } from './record';
 
 // The changes a department's copy sends, from its log (D.4c): which groups are in effect, and what of each goes. The
@@ -57,6 +57,9 @@ const record = (id: string, type: SbdRecord['type'], parentId: string | null, pr
 });
 
 const op = (groupId: string, seq: number, before: SbdRecord | null, after: SbdRecord | null): LogOp => ({ groupId, seq, recordId: (before ?? after)?.id ?? '', before, after });
+
+/** An op's target id, as text. */
+const idOf = (o: CopyOp): string => (typeof o.target.id === 'string' ? o.target.id : '');
 
 describe('what a group sends', () => {
   const project = record('p', 'project', null, { title: 'Harbor Lights' });
@@ -120,6 +123,37 @@ describe('what a group sends', () => {
     expect(performance.now() - started).toBeLessThan(1000);
     expect(read.changes[0]?.ops).toHaveLength(10_000);
     expect(read.changes[0]?.ops.find((o) => o.target.id === 'g00001')?.data).toMatchObject({ after_id: 'g00000' });
+    expect(read.changes[0]?.ops.find((o) => o.target.id === 'g00002')?.data).toMatchObject({ after_id: 'g00001' });
+  });
+
+  it('chains the places of several items made in one step, whatever order its writes are read in (review 3, M-a)', () => {
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => record(id, 'gear_item', 'p', { name: id.toUpperCase(), department: 'wardrobe' }));
+    if (!a || !b || !c) throw new Error('No items.');
+    const all = { p: project, a, b, c };
+    const groups = [group('made', 1, 'copy_made'), group('g', 2, 'edit')];
+    for (const order of [[a, b, c], [c, b, a], [b, c, a]]) {
+      const read = copyChanges(all, { groups, ops: order.map((r, i) => op('g', i + 1, null, r)) }, { departments: ['wardrobe'] });
+      const places: Record<string, unknown> = Object.fromEntries((read.changes[0]?.ops ?? []).map((o) => [idOf(o), o.data?.after_id]));
+      expect(places).toEqual({ a: null, b: 'a', c: 'b' });
+    }
+  });
+
+  it('reads an item made and put on a day’s list in one step the same, whichever write comes first (review 3, M-a)', () => {
+    const boots = record('boots', 'gear_item', 'p', { name: 'Boots', department: 'wardrobe' });
+    const day = record('day1', 'shoot_day', 'p', { date: '2026-12-10' });
+    const listed = { ...day, props: { date: '2026-12-10', gear_ids: ['boots'] } };
+    const all = { p: project, boots, day1: listed };
+    const groups = [group('made', 1, 'copy_made'), group('g', 2, 'edit')];
+    const made = op('g', 1, null, boots);
+    const onDay = op('g', 2, day, listed);
+    const read = (ops: LogOp[]) => {
+      const out = copyChanges(all, { groups, ops: ops.map((o, i) => ({ ...o, seq: i + 1 })) }, { departments: ['wardrobe'] });
+      return { kept: out.kept, ops: [...(out.changes[0]?.ops ?? [])].sort((x, y) => idOf(x).localeCompare(idOf(y))) };
+    };
+    const first = read([made, onDay]);
+    expect(first.ops.map((o) => [o.kind, o.target.id])).toEqual([['create', 'boots'], ['update', 'day1']]);
+    expect(first.kept).toBe(0);
+    expect(read([onDay, made])).toEqual(first);
   });
 
   it('cuts a name to the reader’s own measure, never through a pair', () => {

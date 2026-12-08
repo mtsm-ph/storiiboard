@@ -1,4 +1,4 @@
-import { bounded, copyChanges, groupsInEffect, type CopyChange, type CopyChanges, type CopyOp, type LogGroup, type LogOp } from '../model/copyChanges';
+import { bounded, copyChanges, groupsInEffect, undoneGroups, type CopyChange, type CopyChanges, type CopyOp, type LogGroup, type LogOp } from '../model/copyChanges';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { CopyEntry } from '../model/copyEntry';
 import type { JsonValue, SbdRecord } from '../model/record';
@@ -71,7 +71,8 @@ const asLogOp = (op: LoggedOp): LogOp => ({ groupId: op.groupId, seq: op.seq, re
 /** The copy's changes since "Copy made", read from its log and kept to its departments' rows. */
 export async function readCopyChanges(file: ProjectFile, records: Readonly<Record<string, SbdRecord>>, entry: Pick<CopyEntry, 'departments'>): Promise<CopyChanges> {
   const groups = await logGroups(file);
-  const applied = groupsInEffect(groups).map((g) => g.applied);
+  // The groups in effect, as last applied, and the undone ones, whose writes say whether they touched a row (L-a).
+  const applied = [...groupsInEffect(groups).map((g) => g.applied), ...undoneGroups(groups)];
   const ops = (await opsOfGroups(file, applied)).map(asLogOp);
   const firsts = (await firstOps(file)).map(asLogOp);
   return copyChanges(records, { groups, ops, firsts }, entry);

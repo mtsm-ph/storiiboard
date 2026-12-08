@@ -338,6 +338,20 @@ describe('the changes a copy sends', () => {
     expect(back.ok && back.file.undone).toEqual([ticked, renamed]);
     expect(JSON.parse((JSON.parse(file.text) as { body: string }).body)).toMatchObject({ undone: [ticked, renamed] });
   });
+
+  it('lists as undone only steps that touched what Wardrobe’s rows name (review 3, L-a)', async () => {
+    const opts = { projectName: 'Harbor Lights', sender: { name: 'Mara Vale' } };
+    // ⌘Z on a scene's name: nothing of Wardrobe's, so nothing to take back, and still nothing to send.
+    await apply(copy.file, [{ kind: 'update', id: 'sc1', set: { name: 'UPPER DECK' } }], MARA);
+    await undo(copy.file, MARA);
+    expect((await sent()).undone).toEqual([]);
+    expect(await copyChangeFile(copy.file, await recordsOf(copy.file), entry, opts)).toMatchObject({ kind: 'nothing' });
+    // ⌘Z on Wardrobe's own tick: listed.
+    await apply(copy.file, [tick({ wardrobe: { working: true } })], MARA);
+    const ticked = await newestEdit();
+    await undo(copy.file, MARA);
+    expect((await sent()).undone).toEqual([ticked]);
+  });
 });
 
 describe('the change file a copy saves', () => {

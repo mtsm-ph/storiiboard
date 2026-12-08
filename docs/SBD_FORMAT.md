@@ -2406,7 +2406,7 @@ Storiiboard", as it refuses any version above its own.
 - The header (`project_id`, `project_name`, `copy_id`) is read only to say why a file is refused. The body repeats
   `project_id` and `copy_id`; after the check passes they must equal the header's, or the file is refused as changed.
 - The body: `{"format": "storiiboard.changes.body", "id", "project_id", "copy_id", "created_at", "created_by": "copy",
-  "sender": {"name", "person_id"?}, "changes": [...]}`. Each change is one op group of the copy, in the order made:
+  "sender": {"name", "person_id"?}, "changes": [...], "undone": [...]}`. Each change is one op group of the copy, in the order made:
   `{"group": "<the copy's op group id>", "at", "author", "ops": [{"kind": "create" | "update" | "trash", "target",
   "data"}]}`, `target` and `data` as a suggestion's of the same kind (an update's `props` are the values after, its
   `before` the values before).
@@ -2419,7 +2419,8 @@ constant time (`crypto.subtle.verify`) ("changed after it was made"); the body p
 repeats the header's ids; no op group appears twice. A copy listed with `made` not true is refused as "from a copy
 this project didn't make" (never used). The outer object's keys appear once each, `__proto__` never ("changed after it
 was made"). Version 2's bounds, checked once the signature has passed: the body nests at most 18 deep (an op's `data`
-has the room a suggestion's `data` has in version 1); at most 2,000 changes and 2,000 ops in all; every change has at
+has the room a suggestion's `data` has in version 1); at most 2,000 changes and undone groups together, and 2,000 ops in all; each `undone` entry a group id, once,
+never also in `changes`; every change has at
 least one op, of kind `create`, `update` or `trash`; each op at most 256 KB as UTF-8 JSON; strings at most 10,000
 characters and keys 100. The sender's name and id and each change's author are cleaned as version 1 cleans names, and
 read as the copy's claim only: what a change may touch comes from the copy's departments in `copies`, never from them. Then each change is new, or already brought in, or already dealt
@@ -2439,7 +2440,7 @@ becomes one change holding an op per record it touched, kept only to what the co
 `department_status` only the department's own entry, a gear list whole with its before); a group with nothing left is
 left out, and the window counts the edits that stay in the copy. Every send carries every change since the copy was
 made: the project skips what it has already taken in, so a lost file costs nothing. The body also lists in `undone`
-the copy's groups since "Copy made" that are undone now (a group is in `changes` or in `undone`, never both), so a
+the copy's groups since "Copy made" that are undone now and touched something its department rows name (a group is in `changes` or in `undone`, never both), so a
 change the project took in and the copy has since undone is shown as withdrawn. A record made in the copy is sent as
 a `create` once a group makes it the department's own (the Gear tile's + New, then its department), as it stands
 after that group. A schema upgrade's rewrite is never sent. Empty Trash in a copy erases what
