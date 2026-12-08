@@ -471,7 +471,7 @@ export const en = {
   'projectDetails.logline': 'Logline',
   'projectDetails.format': 'Format',
   'projectDetails.runtime': 'Runtime',
-  'projectDetails.look': 'Look for image prompts',
+  'projectDetails.look': 'Look line for image prompts',
   'projectDetails.lookHint': 'Film stock, references, what to avoid. Type it in English: it ends every frame’s Copy image prompt.',
   'projectDetails.client': 'Client contact',
   'projectDetails.clientName': 'Name',

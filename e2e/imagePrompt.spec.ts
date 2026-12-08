@@ -37,7 +37,7 @@ async function choosePicture(page: Page, button: string, name: string) {
 test('copies a frame’s image prompt with the look line, and marks its picture AI until the picture is replaced', async ({ page, browserName }) => {
   const LOOK = 'Kodak Vision3 500T, soft halation; avoid lens flares.';
   const project = await openSettings(page, 'Project');
-  const look = project.getByRole('textbox', { name: 'Look for image prompts' });
+  const look = project.getByRole('textbox', { name: 'Look line for image prompts' });
   await expect(look).toHaveAccessibleDescription(/ends every frame’s Copy image prompt/);
   await look.fill(LOOK);
   await look.press('Tab');
