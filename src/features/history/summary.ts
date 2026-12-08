@@ -29,7 +29,7 @@ import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/sugge
 import type { SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
-import type { GroupKind, KeptEdit, LoggedOp, OpGroup } from '../../core/ops/ops';
+import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
 import { formatNumber, getLocale, labels, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
 
@@ -2449,10 +2449,20 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
     case 'holds':
       return t('history.notBack.holds', { item, other: other ? name(other) : t('history.anItem') });
     case 'picture':
+      // The project's theme (kept whole: its colours come from its key image) and company logo are named as such, never
+      // by the project's title.
+      if (record.type === 'project' && prop === 'theme') return t('history.notBack.themeField');
+      if (record.type === 'project' && prop === 'company') return t('history.notBack.companyLogoField');
       return t(prop === null ? 'history.notBack.picture' : 'history.notBack.pictureField', { item });
-    case 'shown':
-      // Named by the frame that shows it; the picture as it is now says whether it was in the Trash before this step.
-      return t(record.trashedAt === null ? 'history.notBack.shown' : 'history.notBack.shownOut', { item: other ? name(other) : t('history.anItem') });
+    case 'shown': {
+      // Named by the frame that shows it, or as the project's key image or company logo; the picture as it is now says
+      // whether it was in the Trash before this step.
+      const out = record.trashedAt !== null;
+      const pointer = other?.type === 'project' ? picturesNamed(other).find((n) => n.id === record.id)?.pointer : undefined;
+      if (pointer === 'key_image') return t(out ? 'history.notBack.keyImageOut' : 'history.notBack.keyImage');
+      if (pointer === 'company_logo') return t(out ? 'history.notBack.companyLogoOut' : 'history.notBack.companyLogo');
+      return t(out ? 'history.notBack.shownOut' : 'history.notBack.shown', { item: other ? name(other) : t('history.anItem') });
+    }
   }
 }
 
