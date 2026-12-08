@@ -346,6 +346,10 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
     'border_color',
     'border_width',
     'poster',
+    // A section's or a page's name, and a page's format and background (D.1's follow-up, Dec 8): not read, as the rest.
+    'name',
+    'format',
+    'background',
   ]),
   design: all('not_read', []),
   comment: all('not_read', []),
@@ -776,26 +780,43 @@ function normalNumber(text: string): number {
   return Number(`${digitsOf(whole)}.${digitsOf(places)}`);
 }
 
-/** Free text with anything that reads as an email address, a phone number, coordinates or a map link taken out. */
-export function withoutContacts(text: string): string {
+/** The free-text rule run over a text: the scrubbed text, and how many emails and phone numbers it took out. */
+function scrubContacts(text: string): { scrub: Scrub; emails: number; phones: number } {
   const scrub = new Scrub(normalText(text))
     .replace(MAP_LINK, mapLinkOut)
     .replace(WHAT3WORDS)
     .replace(PLUS_CODE, (match) => (/[A-Z]/u.test(match) ? null : match));
+  const beforeEmails = scrub.replaced;
   for (const email of EMAILS) scrub.replace(email);
-  scrub
-    .replaceReadingAhead(COORDINATE_PAIR, 3, onEarth)
-    .replace(DMS)
-    .replace(ID_DATE_OR_NUMBER, (match, [id, date], before) => {
-      if (id !== undefined) return match;
-      if (date !== undefined && isDate(match)) return match;
-      // A closing bracket with no opening one is the sentence's, not the number's: "(call +1 555 0166)".
-      const own = match.endsWith(')') && !match.includes('(') ? match.slice(0, -1) : match;
-      if (!isPhone(own) || ISO_BEFORE.test(before())) return match;
-      return TAKEN_OUT + match.slice(own.length);
-    });
+  const emails = scrub.replaced - beforeEmails;
+  scrub.replaceReadingAhead(COORDINATE_PAIR, 3, onEarth).replace(DMS);
+  const beforePhones = scrub.replaced;
+  scrub.replace(ID_DATE_OR_NUMBER, (match, [id, date], before) => {
+    if (id !== undefined) return match;
+    if (date !== undefined && isDate(match)) return match;
+    // A closing bracket with no opening one is the sentence's, not the number's: "(call +1 555 0166)".
+    const own = match.endsWith(')') && !match.includes('(') ? match.slice(0, -1) : match;
+    if (!isPhone(own) || ISO_BEFORE.test(before())) return match;
+    return TAKEN_OUT + match.slice(own.length);
+  });
+  return { scrub, emails, phones: scrub.replaced - beforePhones };
+}
+
+/** Free text with anything that reads as an email address, a phone number, coordinates or a map link taken out. */
+export function withoutContacts(text: string): string {
+  const { scrub } = scrubContacts(text);
   // Nothing taken out: the text exactly as stored (round 3), its format characters and all.
   return scrub.replaced === 0 ? text : scrub.text;
+}
+
+/**
+ * Whether the free-text rule finds a phone number or an email address in a text (D.1's follow-up, Kevin, Dec 8: the
+ * department copy's window names a text that goes as typed holding one). By the very rule `withoutContacts` takes them
+ * out with; only yes or no, so no caller ever holds the value found.
+ */
+export function holdsPhoneOrEmail(text: string): boolean {
+  const { emails, phones } = scrubContacts(text);
+  return emails + phones > 0;
 }
 
 /**

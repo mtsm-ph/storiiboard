@@ -7,7 +7,7 @@ import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
 import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
-import { COPY_DEPARTMENTS, copyContents, countsByType, type CopyChoice } from '../../core/model/departmentCopy';
+import { COPY_DEPARTMENTS, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
 import { fileName } from '../../core/storage/paths';
 import { Button } from '../../ui/Button';
@@ -23,6 +23,9 @@ import { COPY_FORMATS } from './registry';
 // "protected", since a file can't hide what it holds.
 
 /** How each record type is counted in the list, in its order; a type not here isn't listed (it goes, uncounted). */
+/** How many places of texts holding a contact the list names before "and N more". */
+const NAMES_SHOWN = 5;
+
 const COUNTED: readonly (readonly [RecordType, PluralBase])[] = [
   ['scene', 'count.scenes'],
   ['shot', 'count.frames'],
@@ -61,6 +64,8 @@ export function DepartmentCopyDialog() {
   );
   // The list before the file: worked out by the same function the file is written from.
   const contents = useMemo(() => (projectId === null || choice.departments.length === 0 ? null : copyContents(records, projectId, choice)), [records, projectId, choice]);
+  // Texts that go as typed and hold a phone number or an email (Kevin, Dec 8): named by where they are, never by what.
+  const typed = useMemo(() => (contents ? typedContactsIn(contents, records) : []), [contents, records]);
   const format = COPY_FORMATS[0];
   if (!project || !format) return null;
   const counts = contents ? countsByType(contents) : new Map<RecordType, { all: number; own: number }>();
@@ -78,6 +83,15 @@ export function DepartmentCopyDialog() {
     return n > 0 ? [tn(base, n)] : [];
   });
   const none = choice.departments.length === 0;
+  // What still goes when no contact line does: the nearest hospital's phone (always) and texts that go as typed (Kevin,
+  // Dec 8). The texts are counted; their places named once each, five at most.
+  const hospitals = contents ? hospitalPhones(contents) : 0;
+  const places = typedPlaces(typed).map((r) => r.name || t('departmentCopy.unnamed'));
+  const named = places.length > NAMES_SHOWN ? [...places.slice(0, NAMES_SHOWN), tn('departmentCopy.moreNames', places.length - NAMES_SHOWN)] : places;
+  const except = [
+    ...(hospitals > 0 ? [tn('departmentCopy.exceptHospital', hospitals)] : []),
+    ...(typed.length > 0 ? [tn('departmentCopy.exceptTyped', typed.length, { names: list(named) })] : []),
+  ];
 
   const close = () => {
     stopper.current?.abort();
@@ -177,9 +191,16 @@ export function DepartmentCopyDialog() {
             </li>
             <li data-copy-view-only="">{t('departmentCopy.viewOnly', { items: shared.length > 0 ? list(shared) : t('departmentCopy.nothingElse') })}</li>
             {/* What actually goes, counted from the copy as written: people's and locations' (the company's never goes). */}
-            {/* "No phone numbers or emails" only when no contact of any kind goes (round 3, F1). */}
-            {!contents || (contents.contacts.size + contents.locationContacts.size + contents.ownFields.size + contents.places.size === 0) ? (
-              <li data-copy-contacts="">{t('departmentCopy.noContacts')}</li>
+            {/* "No phone numbers or emails" only when no contact of any kind goes (round 3, F1; an issued sheet prints them), */}
+            {/* and as is only when no hospital phone and no text that goes as typed holds one (Kevin, Dec 8). */}
+            {!contents || (contents.contacts.size + contents.locationContacts.size + contents.ownFields.size + contents.places.size + contents.issuedSheets === 0) ? (
+              except.length > 0 ? (
+                <li data-copy-contacts="" data-copy-typed-contacts={typed.length > 0 ? '' : undefined} data-copy-hospital-phones={hospitals > 0 ? '' : undefined}>
+                  {t('departmentCopy.noContactsExcept', { parts: list(except) })}
+                </li>
+              ) : (
+                <li data-copy-contacts="">{t('departmentCopy.noContacts')}</li>
+              )
             ) : (
               <>
                 {contents.contacts.size > 0 && <li data-copy-contacts="">{tn('departmentCopy.contacts', contents.contacts.size)}</li>}

@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { CopyChoice } from '../model/departmentCopy';
+import { contactDetailsAllowed } from '../model/assistantView';
+import { copyContents, type CopyChoice } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { apply, loadRecords, log, restoreTo } from '../ops/ops';
 import { describeGroup } from '../../features/history/summary';
@@ -271,6 +272,76 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     const copyPath = folder.path('With text.sbd');
     await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: { ...WARDROBE, leaveOutText: false }, madeBy: null, author: 'Kevin', now: at });
     expect(found(readFileSync(copyPath))).toEqual([MARKERS.dialogue, MARKERS.action]);
+  });
+
+  it('holds gear with no department as view only, without its day rate, owner or notes, and the assistant’s contact switch off (Kevin, Dec 8)', async () => {
+    // A day rate is a number: its marker is one no other value in the project holds.
+    const DAY_RATE = 86421.97;
+    const NO_DEPARTMENT = { owner: 'MARKER-NO-DEPT-OWNER', notes: 'MARKER-NO-DEPT-NOTES', dayRate: String(DAY_RATE) } as const;
+    const SWITCH_ON = '"assistant_contact_details":true';
+    // The key itself, so the copy holds no trace of the switch, on or off (round 2).
+    const SWITCH_KEY = { key: 'assistant_contact_details' } as const;
+    await apply(
+      project.file,
+      [
+        { kind: 'update', id: project.projectId, set: { assistant_contact_details: true } },
+        {
+          kind: 'create',
+          record: { id: 'stinger', type: 'gear_item', parentId: project.projectId, sortKey: 'd', props: { name: 'Stinger 25ft', quantity: 4, owner: NO_DEPARTMENT.owner, notes: NO_DEPARTMENT.notes, day_rate: DAY_RATE } },
+        },
+      ],
+      { author: 'Kevin', now: at },
+    );
+    const before = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    expect(contactDetailsAllowed(before, project.projectId)).toBe(true);
+    // In as view only, as another department's gear is.
+    expect(copyContents(before, project.projectId, WARDROBE).viewOnly.has('stinger')).toBe(true);
+    const copyPath = folder.path('No department gear.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    await project.close();
+
+    // The project holds each marker and the switch on, so the search can see them.
+    const projectBytes = readFileSync(folder.path('Harbor Lights.sbd'));
+    expect(found(projectBytes, NO_DEPARTMENT)).toEqual(Object.values(NO_DEPARTMENT));
+    expect(found(projectBytes, { on: SWITCH_ON })).toEqual([SWITCH_ON]);
+    expect(found(projectBytes, SWITCH_KEY)).toEqual([SWITCH_KEY.key]);
+
+    const copy = readFileSync(copyPath);
+    expect(found(copy, NO_DEPARTMENT)).toEqual([]);
+    expect(found(copy, { on: SWITCH_ON })).toEqual([]);
+    expect(found(copy, SWITCH_KEY)).toEqual([]);
+    expect(copy.includes(Buffer.from('Stinger 25ft', 'utf8'))).toBe(true);
+    const vacuumed = folder.path('no department vacuumed.sbd');
+    const db = new DatabaseSync(copyPath);
+    db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    db.close();
+    const again = readFileSync(vacuumed);
+    expect([...found(again, NO_DEPARTMENT), ...found(again, { on: SWITCH_ON }), ...found(again, SWITCH_KEY)]).toEqual([]);
+
+    // Opened, the copy reads the switch off, and the gear item holds only what view only keeps.
+    const opened = await openProject(copyPath, { driver: nodeDriver, backups: false, now: at });
+    try {
+      const records = Object.fromEntries((await loadRecords(opened.file)).map((r) => [r.id, r]));
+      expect(Object.hasOwn(records[opened.projectId]?.props ?? {}, 'assistant_contact_details')).toBe(false);
+      expect(contactDetailsAllowed(records, opened.projectId)).toBe(false);
+      expect(records.stinger?.props).toEqual({ name: 'Stinger 25ft', quantity: 4 });
+    } finally {
+      await opened.close();
+    }
+  });
+
+  it('keeps a page’s name, format and background on the copy’s own board, through the writer (D.1’s follow-up, Dec 8)', async () => {
+    const page = { kind: 'page', x: 0, y: 0, width: 210, height: 297, name: 'Act one', format: 'A4', background: '#112233' };
+    await apply(project.file, [{ kind: 'create', record: { id: 'wpage', type: 'board_item', parentId: 'wboard', sortKey: 'b', props: page } }], { author: 'Kevin', now: at });
+    const copyPath = folder.path('Pages.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    const opened = await openProject(copyPath, { driver: nodeDriver, backups: false, now: at });
+    try {
+      const records = Object.fromEntries((await loadRecords(opened.file)).map((r) => [r.id, r]));
+      expect(records.wpage?.props).toEqual(page);
+    } finally {
+      await opened.close();
+    }
   });
 
   it('leaves out a stored picture whose bytes aren’t the ones its name says, and the notice says where (round 2, L5)', async () => {
