@@ -414,7 +414,8 @@
   workspaces…; kept in this computer's settings, never in a project. At its foot: the web
   version (Phase 9), Hide sidebar, a Settings gear (Settings is an in-app window, not a section) and the person's
   local profile.
-  - Project menu, top right: History, Watermark Settings, Export Project, Import changes… (7.1), Archive Project.
+  - Project menu, top right: History, Watermark Settings, Export Project, Import changes… (7.1), Department copy… (D.1),
+    Archive Project.
   - Switching projects opens the other .sbd in place, without reloading the window.
 - Project themes (Phase 1): colours come from the project's logo or key image, worked out on the device.
   - The accent is the most saturated usable colour, adjusted only as far as AA needs. Backgrounds come from 12
@@ -467,6 +468,17 @@
 - Google Drive: "anyone with the link" folders through the Drive API with a project API key.
 - Cache every lookup in the .sbd with a fetched_at timestamp.
 - Everything except lookups, cloud links and publishing works offline.
+
+## Departments by file (built so far)
+- The decisions: Nov 16 (all 17 answered); the build plan D.1 to D.8 is in private/ until each is built.
+- D.1 (Dec 8): a department's copy is a NEW .sbd built from the chosen records (src/core/model/departmentCopy.ts: one
+  table classifies every prop of every record type; src/core/storage/departmentCopy.ts writes it through Import
+  project data's writer), never the project with rows deleted. Always left out: History (the copy starts at "Copy
+  made"), the Trash, lookups, read and Seen marks, versions, the kept script, Assets' files, suggestions, availability,
+  other departments' boards, notes and ticks, originals' paths. Contacts by the call sheets' print rule, or none with a
+  switch; "Leave out dialogue and action". The gate: a test reads the copy's raw bytes (UTF-8, UTF-16LE, after VACUUM
+  INTO) and finds no marker of anything left out. The window says "left out" and "refused when changes come back",
+  never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.

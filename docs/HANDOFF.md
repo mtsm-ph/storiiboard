@@ -374,7 +374,7 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 8, early: dec07-f merged, Phase 7 built; D.1 on dec08-a)
+### Next session: start here (Dec 8: Phase 7 built; D.1 merged; D.2 on dec08-b)
 
 `private/DEC07_EVENING_NOTE.md` sets the order and the rules.
 
@@ -398,18 +398,22 @@ checks. Linux 732 passed, Mac WebKit 729, smoke 26, Rust 553 and 537; nothing fa
   differed from dec07-f's tree only in PLAN.md (one 7.11 row after merging v2), docs only, and merged on its own checks.
 - **Phase 7 is built:** 7.0 to 7.11 merged.
 
-**Open PRs**
-- **#310, D.1 a department's copy as a file** (`feat/d1-department-copy`): departments by file's first milestone
-  (`private/DEPARTMENTS_BUILD_PLAN.md`, D.1 to D.8). Four rounds, four reviews, nothing high or medium left. The gate:
-  markers in every left-out kind, none found in the copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO), with the
-  contacts switch off and on. On **`checkpoint/dec08-a`** (v2 + #310), pushed; the tree checked locally (tsc, eslint,
-  Vitest 4,600, mcp 192). Merging v2 into it needed one table line: 7.11's suggestion `scope`, left out.
+**`checkpoint/dec08-a`** (run 47995399011; v2 + #310): end to end on Linux and in Mac WebKit green, smoke, the Windows installer
+and its launch check green. The Mac installer red only at its Rust tests: 16 playback tests, "The video encoder stopped
+responding" (GitHub's Mac encoder wedge, as on dec06-b and dec07-b); D.1 changes no Rust, so it merged by the rule, and
+the job is rerunning. That cause has now been seen three times: it is in Kevin's report.
+- **Merged on it:** #310 (D.1, a department's copy as a file: four rounds, four reviews). `v2` = dec08-a's tree plus
+  docs.
 
-**Next:** dec08-a's result, then merge #310 and add its CLAUDE.md lines (the project menu's Department copy…, the copy's
-rules). Then D.2 (opening a copy: "Who are you?"), brief first. Only Kevin: the tile accent (#281), the web page
-export's six questions, how the MCP server learns who is asking (recommended: This is me, written beside
-`mcp-http.json`), 7.11's claim tied to a number (a small format addition), D.1's two readings. cross-spawn 7.1.2 on or
-after Dec 13.
+**Open PRs**
+- **#312, D.2 opening a department's copy** (`feat/d2-opening-a-copy`): four rounds, four reviews; nothing high or
+  medium left. A copy's first open says what it is and asks "Who are you?"; the maker's computer never asks; changing an
+  existing This is me asks first. Every confirm now ignores the second press of a double click within 500 ms of opening
+  (src/ui/doublePress.ts), focus staying on Cancel. On **`checkpoint/dec08-b`** (v2 + #312), pushed; checked locally
+  (tsc, eslint, Vitest 4,638, mcp 192).
+
+**Next:** dec08-b, then merge #312; then D.3 (one scope table for departments and the assistant), brief first. Only
+Kevin as in the list at the top. cross-spawn 7.1.2 on or after Dec 13.
 
 ### Earlier: start here (Dec 7, late: dec07-c merged; 7.10 built; 7.11 waits for Kevin)
 
