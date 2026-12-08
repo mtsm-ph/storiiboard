@@ -268,6 +268,7 @@ describe('the PDF storyboard', () => {
         return Promise.resolve(sceneIndex === 0 && shotIndex === 1 ? null : { jpeg });
       },
       now: new Date('2026-11-03T12:00:00Z'),
+      records: store.getState().records,
     });
     expect(missing).toEqual(['4B']);
 
@@ -331,6 +332,7 @@ describe('the PDF storyboard', () => {
       watermark: { text: 'DRAFT', position: 'center', opacity: 0.3, appliesTo: ['pdf'] },
       fonts,
       frame: () => Promise.resolve({ jpeg }),
+      records: store.getState().records,
     });
     const texts = await pageTexts(bytes);
     expect(texts.length).toBeGreaterThan(0);
@@ -347,6 +349,7 @@ describe('the PDF storyboard', () => {
       watermark,
       fonts,
       frame: () => Promise.resolve({ jpeg }),
+      records: store.getState().records,
     });
     const pdf = await getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false }).promise;
     const { fnArray, argsArray } = await (await pdf.getPage(1)).getOperatorList();
@@ -379,7 +382,7 @@ describe('the PDF storyboard', () => {
   });
 
   it('is one page with its header when there are no frames', async () => {
-    const { bytes } = await storyboardPdf({ title: 'Bey County', scenes: [], aspect: 16 / 9, watermark: null, fonts, frame: () => Promise.resolve(null) });
+    const { bytes } = await storyboardPdf({ title: 'Bey County', scenes: [], aspect: 16 / 9, watermark: null, fonts, frame: () => Promise.resolve(null), records: {} });
     const [one = ''] = await pageTexts(bytes);
     expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
     expect(one).toContain('Bey County');
@@ -393,6 +396,7 @@ describe('the PDF storyboard', () => {
     watermark: null,
     fonts,
     frame: () => Promise.resolve({ jpeg }),
+    records: store.getState().records,
   });
 
   it('fits two 9:16 rows under its heading, so a tall board pages as a wide one does', async () => {

@@ -1087,6 +1087,25 @@ export async function bringBack(
       changed = true;
     }
   }
+  // A frame's AI mark belongs to its picture (7.9, decision 13), so it moves with `media_id`, never field by field: a
+  // picture that comes back brings the mark it had then (none when it had none), and a picture kept as it is now keeps
+  // the mark it has now. When the run's picture is the one the frame shows now, the mark was a change of its own (a
+  // mark or an unmark alone), so the field-by-field result stands. A frame made again comes back whole, mark and all,
+  // but never with a mark and no picture (its picture's bytes cleaned up).
+  for (const [id, record] of [...final]) {
+    const is = nowOf(id);
+    if (record?.type !== 'shot') continue;
+    let mark = record.props.picture_ai;
+    if (is !== null && wanted.get(id)?.props.media_id !== is.props.media_id) {
+      mark = (record.props.media_id === is.props.media_id ? is : wanted.get(id))?.props.picture_ai;
+    }
+    const media = record.props.media_id;
+    if (typeof media !== 'string' || media === '') mark = undefined;
+    if (JSON.stringify(mark) === JSON.stringify(record.props.picture_ai)) continue;
+    const props = Object.fromEntries([...Object.entries(record.props).filter(([key]) => key !== 'picture_ai'), ...(mark === undefined ? [] : [['picture_ai', mark] as const])]);
+    if (is !== null && sameAs({ ...record, props }, is)) final.delete(id);
+    else final.set(id, { ...record, props });
+  }
   // A picture brought out for a frame whose own write a later check dropped (its number taken, say): with no frame on
   // the board showing it as the result leaves it, the guard's write is taken back (the run's own write for it, if it had
   // one, or none), and its line goes (or names a frame that does show it). Only while the guard's write is still the

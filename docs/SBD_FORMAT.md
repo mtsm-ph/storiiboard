@@ -1667,6 +1667,7 @@ and MCP read them.
 | watermark | `text`, `position` (`top-left`, `top-right`, `center`, `bottom-left`, `bottom-right`), `opacity` (0.05 to 1), `applies_to` (any of `pdf`, `png`, `review`) | 1.24, Watermark Settings. Missing, or empty text, means no watermark |
 | aspect_ratio | `2.39:1`, `2:1`, `1.85:1`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` | 1.6. The storyboard's frame shape; missing reads as `16:9` |
 | shot_letters_allow_io | true or false | 1.6. Shot letters skip I and O unless this is true |
+| look | text, at most 1,000 characters | 7.9. The project's "look" line for image prompts (film stock, references, what to avoid), typed once in Project details and added at the end of every frame's Copy image prompt. Missing or empty means none; a longer value is cut to 1,000 characters when read |
 | assistant_contact_details | `true`, or missing | Kevin, Dec 6 (Phase 7 decision 14). `true`: an AI assistant reading the project through the MCP server may read its stored contact details (a person's phone and email; a location's address, contact name, phone and email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client and the company's contact), set from Settings → AI assistant, "Let the assistant read contact details". Missing (or anything but `true`) means never: the server leaves them out of every answer, as before. Turned off, the prop is taken off. Additive: no schema number, no migration; an older version keeps it as it is and gives no contact details |
 
 Changing any of them is an op, so it undoes and shows in History.
@@ -1704,6 +1705,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | shot | departments | array of department ids | Before schema 6 only: read as Priority, taken off by the migration |
 | shot | media_id | record id | 1.11. The `media` record the frame shows, a child of the shot. Missing for an empty frame |
 | shot | crop | `{ x, y, zoom }` | 1.11. How the picture sits in the frame (below). Missing means centred at zoom 1 |
+| shot | picture_ai | true | 7.9. The frame's picture is marked as an AI-generated image, set by hand in the Inspector. Missing means not marked (only `true` counts). It belongs to the picture: any edit that replaces or removes the frame's picture (`media_id` changed or taken off) takes `picture_ai` off in the same op. Shown as an "AI" tag on the board, in the storyboard PDF and as a column in the shot list CSV, headed in the export's language ("AI image", "Imagen IA") and filled "yes" / "sí" or left empty, on every export at a fixed place after the built-in columns and before the custom fields, so no column shifts when a frame is marked; never drawn into exported PNG frames. The mark is the frame's, not the picture record's: it stays while the frame still shows that picture, so restoring from the Trash the picture the frame still names keeps it, and a picture restored after the frame moved on to another comes back unmarked (undo brings the mark back with its picture) |
 | shot | shoot_day_id | record id | 3.7. The `shoot_day` it's shot on. Missing, in the Trash or gone reads as unscheduled |
 | shot | custom | object of text by field name | 1.19. The frame's own fields (`{ "Drone": "Mavic 3" }`), in the order added. Missing when it has none. The project's list of field names isn't stored: it's every name its live shots use |
 
@@ -2432,3 +2434,6 @@ optional `review_copy` in the file): it writes only `suggestion` records with 7.
 migration and no schema_version change.
 7.7 adds the scene's five breakdown lists (Scene breakdown) and lets a suggestion update them: additive, no table
 change, no migration and no schema_version change.
+7.9 adds the project's `look` (Project record props) and the frame's `picture_ai` (Storyboard props), which goes with
+its picture: additive, no table change, no migration and no schema_version change; an older version keeps both and
+shows neither.

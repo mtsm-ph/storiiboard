@@ -311,7 +311,9 @@ test('the frame menu from the keyboard: arrows move through it, Right opens Add 
   await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('button', { name: 'New setup from selection' })).toBeFocused();
   await page.keyboard.press('End');
-  // 1A is in no setup, so Add to setup is the last command.
+  // Copy image prompt is the last command (7.9, Kevin, Dec 7); 1A is in no setup, so Add to setup is just above it.
+  await expect(menu.getByRole('button', { name: 'Copy image prompt' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(menu.getByRole('button', { name: 'Add to setup' })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(menu.getByRole('button', { name: 'Setup 1', exact: true })).toBeFocused();
