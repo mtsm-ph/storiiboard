@@ -134,6 +134,7 @@ export const NOT_A_SETTING: Readonly<Record<string, string>> = {
   'storiiboard.memory-files': 'Projects kept in the page by the dev-only memory build.',
   [CLOSE_BACKUP_FAILED_KEY]: 'A failed backup at a project’s close, said once when that project next opens: a note.',
   'storiiboard.changes': 'A change file’s format name (7.1, src/core/storage/changeFile.ts), not a storage key: nothing is kept under it.',
+  'storiiboard.changes.body': 'A version 2 change file’s body format (D.4, src/core/storage/signedChangeFile.ts), not a storage key: nothing is kept under it.',
   'storiiboard.suggestions-folder':
     'A Suggestions folder’s marker format (7.1; written by the MCP server in 7.6, mcp/src/changeFolder.ts), not a storage key: nothing is kept under it.',
 };
