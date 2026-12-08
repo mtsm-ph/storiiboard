@@ -327,6 +327,7 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
         'target_updated_at',
         'status',
         'source',
+        'scope',
         'change_file_id',
         'author',
         'note',
