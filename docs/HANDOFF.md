@@ -398,7 +398,7 @@ checks. Linux 732 passed, Mac WebKit 729, smoke 26, Rust 553 and 537; nothing fa
   differed from dec07-f's tree only in PLAN.md (one 7.11 row after merging v2), docs only, and merged on its own checks.
 - **Phase 7 is built:** 7.0 to 7.11 merged.
 
-**`checkpoint/dec08-a`** (run 47995399011; v2 + #310): Linux 732-plus and Mac WebKit green, smoke, Windows installer
+**`checkpoint/dec08-a`** (run 47995399011; v2 + #310): end to end on Linux and in Mac WebKit green, smoke, the Windows installer
 and its launch check green. The Mac installer red only at its Rust tests: 16 playback tests, "The video encoder stopped
 responding" (GitHub's Mac encoder wedge, as on dec06-b and dec07-b); D.1 changes no Rust, so it merged by the rule, and
 the job is rerunning. That cause has now been seen three times: it is in Kevin's report.
