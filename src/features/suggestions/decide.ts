@@ -44,7 +44,7 @@ const appQueue: DecisionQueue = {
 export type ApplyOutcome = { kind: 'done' } | { kind: 'changed' | 'as_is'; flag: SuggestionFlag | null } | { kind: 'failed' } | { kind: 'elsewhere' };
 
 /** With no review to compare with (one Apply): flags that come from the project changing since; any other is its own. */
-const CHANGED_FLAGS: ReadonlySet<SuggestionFlag['kind']> = new Set(['changed_since', 'gone', 'trashed', 'locked', 'decided', 'waiting', 'waiting_after']);
+const CHANGED_FLAGS: ReadonlySet<SuggestionFlag['kind']> = new Set(['changed_since', 'gone', 'trashed', 'locked', 'decided', 'waiting', 'waiting_after', 'waiting_link']);
 
 /** Whether a flag stops Apply here: any flag in a run (the rest's rule), else only one Apply can't go over. */
 const stops = (flag: SuggestionFlag, strict: boolean): boolean => strict || !flagAllowsApply(flag);

@@ -369,6 +369,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       decided_at: v,
       created_id: v,
       after_suggestion: v,
+      // 7.11: the row it is read under (`script_revision` for a revised script's); a word of the app's, never personal.
+      scope: v,
     },
     leftOut: {},
   },
