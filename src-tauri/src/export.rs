@@ -20,6 +20,10 @@ const EXTENSIONS: &[&str] = &["csv", "png", "pdf", "mp4", "json", "ase"];
 /// Fountain file, a Final Draft file or plain text. Never into a folder of files (plain_name keeps to EXTENSIONS).
 const COPY_EXTENSIONS: &[&str] = &["txt", "fountain", "spmd", "fdx"];
 
+/// A department's copy's change file (D.4c, Send my changes…): one file the person names, through the Save dialog only,
+/// never into a folder of files. The page signs it; Rust writes the bytes it is given, as for every export.
+const SEND_EXTENSIONS: &[&str] = &["sbdchanges"];
+
 /// The places chosen this session: whole files from the Save dialog, and folders made for a set of files.
 #[derive(Default)]
 pub struct Chosen {
@@ -94,7 +98,10 @@ fn plain_save_name(name: &str) -> bool {
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     plain_name(name)
-        || (plain_part(name) && extension.is_some_and(|e| COPY_EXTENSIONS.contains(&e.as_str())))
+        || (plain_part(name)
+            && extension.is_some_and(|e| {
+                COPY_EXTENSIONS.contains(&e.as_str()) || SEND_EXTENSIONS.contains(&e.as_str())
+            }))
 }
 
 /// `folder/name`, only when that lands right inside `folder`: the name check and the path agree, or nothing.
@@ -973,6 +980,16 @@ mod tests {
         assert!(!plain_save_name("../Harbor Lights.txt"));
         assert!(!plain_save_name(".hidden.txt"));
         assert!(!plain_save_name("evil.exe"));
+    }
+
+    #[test]
+    fn a_copys_change_file_is_a_save_dialog_name_only() {
+        // D.4c: Send my changes… saves one change file; a folder of files never takes one.
+        let name = "Harbor Lights Wardrobe changes 2026-12-08 14-05.sbdchanges";
+        assert!(plain_save_name(name));
+        assert!(!plain_name(name));
+        assert!(!plain_save_name("../Harbor Lights.sbdchanges"));
+        assert!(!plain_save_name("Harbor Lights.sbd"));
     }
 
     #[test]

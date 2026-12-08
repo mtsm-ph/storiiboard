@@ -45,7 +45,9 @@ export type ChangeFileField =
   | 'copy_id'
   | 'body'
   | 'sender'
-  | 'changes';
+  | 'changes'
+  // D.4c: the copy's groups undone since it was made.
+  | 'undone';
 const FILE_FIELDS: ReadonlySet<string> = new Set<ChangeFileField>(['version', 'id', 'project_id', 'project_name', 'created_by', 'created_at', 'people', 'suggestions']);
 
 /**

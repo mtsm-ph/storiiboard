@@ -908,6 +908,7 @@ export const en = {
   'trash.itemsHidden': '{items} ({hidden} hidden by the filters)',
   'trash.emptyConfirm': '{what} will be deleted for good, with their sketches and pictures.',
   'trash.emptyCantUndo': 'This can’t be undone, History can’t bring them back, and Undo won’t go back past it.',
+  'trash.emptyInCopy': 'Send your changes first: what you empty here can’t be sent.',
   'trash.emptyLettersUnknown': 'Frames an Empty Trash deleted before this version of Storiiboard may have had letters it no longer knows, so a locked scene could give one of them out again.',
   // src/features/trash/TrashTile.tsx
   'time.today': 'Today {time}',
@@ -4238,6 +4239,7 @@ export const en = {
   // src/core/storage/changeFile.ts, src/app/changeFiles.ts: change files brought in (7.1)
   'topBar.importChanges': 'Import changes…',
   'topBar.departmentCopy': 'Department copy…',
+  'topBar.sendChanges': 'Send my changes…',
   'dialogs.importChanges': 'Import changes',
   'dialogs.changesFilter': 'Storiiboard change files',
   'changes.broughtIn.one': 'Brought in {count} suggestion.',
@@ -4649,4 +4651,22 @@ export const en = {
   'copySheet.changeAskSomeoneElse': 'On this computer you’re someone this copy doesn’t list in {project}. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
   'copySheet.youAre': 'You are {current} here.',
   'copySheet.youAreSomeoneElse': 'You’re someone this copy doesn’t list.',
+  // src/features/department/sendChanges.ts (D.4c)
+  'sendChanges.fileName': '{title} {departments} changes {date}',
+  'sendChanges.noKey': 'This copy was made before copies could send changes. Ask for a new copy.',
+  'sendChanges.nothing': 'No changes to send since this copy was made.',
+  'sendChanges.sent.one': '{count} change saved to send, in “{file}”.',
+  'sendChanges.sent.other': '{count} changes saved to send, in “{file}”.',
+  'sendChanges.kept.one': '{count} edit outside what {departments} can change stays in this copy.',
+  'sendChanges.kept.other': '{count} edits outside what {departments} can change stay in this copy.',
+  'sendChanges.withdrawn.one': '{count} step undone here goes too, to be taken back.',
+  'sendChanges.withdrawn.other': '{count} steps undone here go too, to be taken back.',
+  'sendChanges.untrashed.one': '{count} item taken out of the Trash here stays in this copy.',
+  'sendChanges.untrashed.other': '{count} items taken out of the Trash here stay in this copy.',
+  'sendChanges.tooLargeKept.one': '{count} change too large to send stays in this copy.',
+  'sendChanges.tooLargeKept.other': '{count} changes too large to send stay in this copy.',
+  'sendChanges.emptied.one': '{count} edit emptied from the Trash can’t be sent.',
+  'sendChanges.emptied.other': '{count} edits emptied from the Trash can’t be sent.',
+  'sendChanges.tooMany': 'Too many changes to send in one file.',
+  'sendChanges.tooLarge': 'These changes are too large to send in one file.',
 };
