@@ -37,7 +37,8 @@ and states aren't checked by SQLite: changing a CHECK means rebuilding the table
 
 Keys: `schema_version` (2); `app_version`, the app that last opened the file; and `file_id` (from 1.4), a UUID written
 the first time a file opens, which keys a synced project's local backup folder. v1 files written by 0.5 also had
-`undo_cursor`; schema 2 removes it, since the undo position now lives in op_groups.
+`undo_cursor`; schema 2 removes it, since the undo position now lives in op_groups. A department's copy (D.1) has
+`copy` too (see A department's copy).
 
 ### records
 
@@ -80,7 +81,7 @@ One row per op group: one user action, or one undo, redo, restore or bring_back.
 | Column | Type | Notes |
 |---|---|---|
 | seq | integer, unique | Order of the groups |
-| kind | text | `edit`, `undo`, `redo`, `restore`, `empty_trash` (1.21) or `bring_back` (item 7, Nov 20). The column has no CHECK, so a later kind needs no migration (below: a kind a version doesn't know) |
+| kind | text | `edit`, `undo`, `redo`, `restore`, `empty_trash` (1.21), `bring_back` (item 7, Nov 20), and `copy_made` (D.1: a department's copy's first step, with no ops, on neither stack). The column has no CHECK, so a later kind needs no migration (below: a kind a version doesn't know) |
 | target_group_id | text, null | For `undo` and `redo`: the group undone or redone. For `bring_back`: the newest `undo` of the run it takes back, or the `restore` |
 | restore_to | text, null | For `restore`: the group whose end state the project went back to; null for the project as created |
 | stack_below | text, null | On `edit`, `restore` and `bring_back`: the group ⌘Z takes once this one is undone. On `undo`: the group ⌘⇧Z takes once the undone group is redone. Null on `redo` |
@@ -2371,6 +2372,101 @@ Rejecting a suggestion changes nothing in the project; the suggestion stays, `re
   keeps a plain rename after the check). A Mac volume that can't do an exclusive rename (exFAT, FAT, some SMB shares
   answer `ENOTSUP`) gets the plain rename after the check instead, which a folder made in the moment between could be
   replaced by only if it is empty. Until it is renamed its files aren't brought in.
+
+## A department's copy (D.1)
+
+Department copy… in the project menu (src/features/export/DepartmentCopyDialog.tsx) writes a new .sbd for the
+departments picked: a partial copy. It is a new database, built from the records chosen, never the project copied and
+rows deleted from it (SQLite's free pages keep deleted text). The schema is built, then only the chosen records go in,
+then only the bytes of the stored files those records name, in one transaction through Import project data's writer
+(src/core/storage/departmentCopy.ts, `importProjectJson`), so every stored file is checked against its name at the
+import's door. What goes in is one table, src/core/model/departmentCopy.ts (`COPY_TYPES`): every record type is shared,
+a department's, or never, and every prop is listed; a prop the table doesn't name is left out.
+
+### The `copy` meta entry
+
+A row in `meta` with key `copy`, its value a JSON object:
+
+| Field | Type | Notes |
+|---|---|---|
+| format | number | `1`. A reader that finds a higher one, or can't read the entry, treats the file as an ordinary project |
+| kind | text | `partial` (D.1 writes only these) or `complete` (reserved: Collect Project already makes a whole copy) |
+| departments | array of text | The copy's own departments, by id (src/core/model/department.ts), in the call sheet's order; at least one |
+| made_by | text or null | The person record (in the project and the copy) of whoever made it, from This is me on that computer; null when nobody was picked |
+| made_at | text | When it was made (ISO) |
+| copy_id | text | A UUID v4 for this copy: a later update for it (D.6) and a change file from it (D.4) name it |
+| project_id | text | The complete project's project record id (the copy keeps the same id) |
+| made_from_step | text or null | The complete project's newest op group when the copy was made; null for a project with no History |
+
+The other meta rows: `schema_version` (the project's), `app_version`, a new `file_id` (a copy's backups on this computer
+are its own, never the project's), and `slate_numbers_unknown` when the project has it.
+
+### What else the file holds
+
+- `records`: the chosen records (below), none in the Trash, each with only its props that go.
+- `op_groups`: one row, kind `copy_made`, "Copy made" in History: no ops, `stack_below`, `undo_top` and `redo_top` all
+  null, so ⌘Z never reaches past it and Restore to here never takes the copy's records away (they have no ops). Its
+  `author` is the person exporting, as every step names its author.
+- `media_files` and `thumbnails`: only those whose SHA-256 a chosen record's props name, after the props that don't go
+  are taken off. `luts`: only those a chosen video names by id. `slate_numbers`: only the chosen scenes'.
+- Empty, always: `ops`, `versions`, `lookups` (searched addresses), `notification_cursors` and `notification_reads` (read
+  marks), `shot_seen` (Seen).
+- The project's theme (`theme` on the project record) and its settings presets travel; the lock file doesn't (it is next
+  to the project, never in it).
+
+### Which records
+
+- Shared, for every department: the project, scenes, frames, note cards, sketch strokes, characters, setups, plans and
+  plan items, locations, people, shoot days and their call sheets, settings presets.
+- A department's, by the prop that says which: a `department` record and a `gear_item` by their `department`, a `board`
+  by its `department` and a `board_item` by its board's. The copy's departments' go as its own. Another department's
+  gear goes as view only (plans read bodies and lenses, and frames and day lists name gear, so a body or lens never
+  falls back to another one); another department's `department` record, boards and board items don't go. A gear item
+  with no department is shared; a board with none (a free board or a deck) isn't in a partial copy.
+- Media by allow-list: a picture (`image`) or a video (`video`) under a record that goes, and an issued call sheet's PDF
+  (a `pdf` under a `callsheet`) as issued, only for a day with someone from one of the copy's departments on it and
+  never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
+  kept script (7.7: "the script file itself is never in a department's copy unless chosen", and D.1 offers no choice),
+  Assets' PDFs and links, or a kind a later version adds.
+- Never: suggestions, availability, comments, designs.
+- A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
+  copy's departments' entries.
+
+### Props
+
+- A person's `phone`, `email`, `notes` and `custom` go only by the call sheet's print rule: the person is on a shoot day
+  (its `people_ids`, or everyone while it has none) that has someone from one of the copy's departments, and their record
+  prints on call sheets (`contact_on_sheet`, else on for crew and off for cast).
+- A location's `contact_name` and `contact_phone` go only for the locations of those days' frames (as the call sheet
+  reads them: Need-to-shoot frames on the day, a frame's own location, else its scene's). Its `contact_email` never goes
+  (no sheet prints it).
+- A location's and a frame's `custom`, and a scout photo's `taken_at`, `gps_latitude` and `gps_longitude`, go unless
+  "Leave out contact details" is on. With it on, no person's or location's phone, email or custom fields go either, nor
+  a scout photo's place and time (a setup lit from a scout photo then can't draw its sun). Notes typed on a location,
+  the project or the copy's own gear go as typed either way.
+- A location's `address` and `parking`, and the nearest hospital's details (`hospital_address` and `hospital_phone`
+  among them: public, for safety), always go: every call sheet prints them.
+- The project's `company` is rebuilt from an allow-list, never copied raw: `name`, `profile_id`, `logo_id` and
+  `logo_source` only as text, `brand_colors` and `brand_fonts` as company.ts cleans them. Its address, phone, email and
+  website never go, nor a key not on the list. Its `client` never goes.
+- A call sheet's `notes` and `safety_notes`, and a shoot day's `notes`, go only for the copy's days; calls and times
+  always.
+- Another department's gear (in as view only) goes without its `day_rate`, `owner` and `notes`; the copy's own gear
+  keeps them.
+- A media record's `source_path` goes only when it is relative to the project: no leading slash or backslash, no `~`,
+  no space at either end, no control or bidi character, and no segment that is `..` or holds a colon (a drive, a scheme,
+  a stream). An absolute one names the computer's folders and never goes, and a video without it is relinked in the
+  copy. Its `url` (a video's cloud link) never goes; its `source_name` does. A board item's `source_path` (a board
+  picture's original) never goes either; the item keeps its stored picture and its `source_name`.
+- "Leave out dialogue and action" takes a frame's `action` and `dialogue` out; frames keep their pictures, shot data and
+  headings. A scene approved before the copy was made then reads "Changed since approval" in the copy, since an approval
+  covers its frames' action and dialogue.
+
+### In an older version
+
+The entry is additive: no schema change. A version before D.1 opens a copy as an ordinary project with the records it
+holds. Its History shows one step worded "a step" (a group kind it doesn't know), with nothing to undo; the `copy` entry
+is kept as it is and never read.
 
 ## Project data as JSON (2.9)
 

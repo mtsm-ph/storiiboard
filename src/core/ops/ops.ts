@@ -23,9 +23,10 @@ export type AlsoPurge = (records: readonly SbdRecord[], purgedIds: readonly stri
  * What one op group was: an edit, or one of the ways of going back and forth through the log. `bring_back` (item 7,
  * Kevin, Nov 20) takes back one undo run or one restore from History, as an edit would (bringBack). A file can hold a
  * kind this version doesn't know (a later one's): undo and redo read only ops and the stack pointers, so they work on
- * any kind, and History words it "a step".
+ * any kind, and History words it "a step". `copy_made` (D.1) is a department's copy's first step: it has no ops and is on
+ * neither stack, so ⌘Z never reaches past it; its records were written with the file (src/core/storage/departmentCopy.ts).
  */
-export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back';
+export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made';
 
 export interface OpGroup {
   id: string;
