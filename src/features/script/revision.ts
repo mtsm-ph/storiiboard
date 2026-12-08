@@ -9,7 +9,7 @@ import type { Change } from '../../core/ops/ops';
 import { keyAfter, keyAfterKeys } from '../../core/ops/order';
 import { liveNamed } from '../../core/ops/revisionEdits';
 import type { CoverageAuthor } from '../../core/ops/coverageSuggestions';
-import { numberScriptScenes, scriptSceneName } from '../../core/script/importNumbers';
+import { numberScriptScenes, sceneKey, scriptSceneName } from '../../core/script/importNumbers';
 import type { Script, ScriptScene } from '../../core/script/script';
 import { board, trashedLocationNamed } from '../storyboard/board';
 
@@ -21,8 +21,8 @@ import { board, trashedLocationNamed } from '../storyboard/board';
 //
 // Which board scenes are the script's (round 2): the previous kept script is numbered against the board as the first
 // import numbered it, and a board scene is the script's where that previous scene matches it (`same`), or (round 3)
-// where it matches under another heading (`taken`) but a revision has suggested an update of that scene before, in any
-// status. Any other scene under a number the script printed (`taken`) is never the script's: it is never changed and
+// where it matches under another heading (`taken`) but a revision's update of that scene, in any status, proposed
+// that kept scene's heading or replaced it (rounds 3 and 4). Any other scene under a number the script printed (`taken`) is never the script's: it is never changed and
 // never dropped, and a new script's row under that number says "Number taken on the board", as the first import's does.
 //
 // - Changed: a live scene of the script's whose INT/EXT, place, time of day, name or characters the script changed
@@ -102,18 +102,33 @@ function liveSceneNumbered(records: Records, projectId: string, number: string):
   return board(records, projectId).find((s) => sceneFields(s.record.props).number.toUpperCase() === wanted)?.record ?? null;
 }
 
+const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonValue } => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /**
- * The scenes a revised script has suggested an update of (7.11 round 3): every live `suggestion` record the app made
- * from a revision (`source` `app`, `scope` `script_revision`), of kind `update` on a scene, in any status.
+ * The headings a revised script has given a board scene (7.11 rounds 3 and 4), by the scene's id, as the board matches a
+ * heading (sceneKey): for every live `suggestion` the app made from a revision (`source` `app`, `scope`
+ * `script_revision`), an `update` of a scene in any status, the heading it proposed (`data.props`' `int_ext` and
+ * `name`) and the one it replaced (`data.before`'s), each field it doesn't hold read from the board as it is now.
  */
-function revisionTargets(records: Records, projectId: string): Set<string> {
-  const ids = new Set<string>();
+function revisionHeadings(records: Records, projectId: string): Map<string, Set<string>> {
+  const headings = new Map<string, Set<string>>();
   for (const record of Object.values(records)) {
     if (record.type !== 'suggestion' || record.parentId !== projectId || record.trashedAt !== null) continue;
-    const { source, scope, kind, target_type: type, target_id: id } = record.props;
-    if (source === APP_SOURCE && scope === SCRIPT_REVISION && kind === 'update' && type === 'scene' && typeof id === 'string') ids.add(id);
+    const { source, scope, kind, target_type: type, target_id: id, data } = record.props;
+    if (source !== APP_SOURCE || scope !== SCRIPT_REVISION || kind !== 'update' || type !== 'scene' || typeof id !== 'string') continue;
+    const scene = Object.hasOwn(records, id) ? records[id] : undefined;
+    if (scene?.type !== 'scene' || !isObject(data)) continue;
+    const now = sceneFields(scene.props);
+    const keys = headings.get(id) ?? new Set<string>();
+    for (const side of [data.props, data.before]) {
+      if (!isObject(side)) continue;
+      const intExt = Object.hasOwn(side, 'int_ext') ? side.int_ext : now.intExt;
+      const name = Object.hasOwn(side, 'name') ? side.name : now.name;
+      keys.add(sceneKey(typeof intExt === 'string' ? intExt : null, typeof name === 'string' ? name : ''));
+    }
+    headings.set(id, keys);
   }
-  return ids;
+  return headings;
 }
 
 /** A script's characters by name key, each once, in order. */
@@ -149,10 +164,11 @@ export function planRevision(records: Records, projectId: string, script: Script
 
   // The board scenes that are the script's: the previous kept script's scenes, numbered against the board as the first
   // import numbered them, that the board matches (`same`); and one the board has under that number for another heading
-  // (`taken`) only when a revision has suggested an update of that very scene before (round 3), pending, applied or
-  // rejected: the script claimed it then, and a heading change not applied (or a rename applied from a script too large
-  // to keep) mustn't cost it its ownership. A scene that was never the script's has no such suggestion.
-  const claimed = revisionTargets(records, projectId);
+  // (`taken`) only when a revision's update of that very scene (round 3), pending, applied or rejected, proposed the kept
+  // scene's heading or replaced it (round 4): the script claimed it then, and a heading change not applied (or a rename
+  // applied from a script too large to keep) mustn't cost it its ownership. A scene that was never the script's has no
+  // such suggestion, and one a revision touched that later took this number by hand had another heading there.
+  const claimed = revisionHeadings(records, projectId);
   const ours = new Map<string, ScriptScene>();
   if (previous) {
     numberScriptScenes(records, projectId, previous).forEach((at, index) => {
@@ -162,7 +178,7 @@ export function planRevision(records: Records, projectId: string, script: Script
       if (at.status === 'same') ours.set(key, was);
       else if (at.status === 'taken') {
         const there = liveSceneNumbered(records, projectId, at.number);
-        if (there && claimed.has(there.id)) ours.set(key, was);
+        if (there && claimed.get(there.id)?.has(sceneKey(was.intExt, scriptSceneName(was)))) ours.set(key, was);
       }
     });
   }

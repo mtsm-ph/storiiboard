@@ -156,7 +156,7 @@ describe('bringing a change file in (7.1)', () => {
     });
     expect(refusalWords({ kind: 'own_group' })).toBe('This change file wasn’t brought in: its id belongs to suggestions Storiiboard made itself.');
     setLocale('es');
-    expect(refusalWords({ kind: 'own_group' })).toBe('Este archivo de cambios no se trajo: su id pertenece a sugerencias que hizo el propio Storiiboard.');
+    expect(refusalWords({ kind: 'own_group' })).toBe('Este archivo de cambios no se incorporó: su id pertenece a sugerencias que hizo el propio Storiiboard.');
     setLocale('en');
   });
 

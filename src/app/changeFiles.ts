@@ -112,11 +112,12 @@ async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?:
  * Brings a file's bytes into the open project: read and checked first, then one op group in the store's queue. By hand
  * (Import changes…, a drop), so a file whose bring-in was undone comes in again: the person chose it.
  */
-export async function bringInBytes(opened: Project, bytes: Uint8Array): Promise<BringInOutcome> {
+export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?: ReadonlySet<string>): Promise<BringInOutcome> {
   const read = readChangeFile(bytes, opened.projectId);
   if (!read.ok) return { kind: 'refused', refusal: read.refusal };
-  // The groups this app made, from the log (7.11 round 3): one undone and redone is still refused.
-  const broughtIn = (await bringInRead(opened, [read.file], undefined, await appGroupsEver(opened.file)))?.[0];
+  // The groups this app made, from the log (7.11 round 3): one undone and redone is still refused. A drop of several
+  // files reads them once and hands them in.
+  const broughtIn = (await bringInRead(opened, [read.file], undefined, appMade ?? (await appGroupsEver(opened.file))))?.[0];
   return broughtIn === undefined ? { kind: 'not_written' } : outcomeOf(read.file, broughtIn);
 }
 
@@ -152,11 +153,11 @@ function reviewAction(opened: Project, changeFileId: string): NoticeAction {
 }
 
 /** Brings one file in by hand (Import changes…, a drop) and says what happened on the status line. */
-export async function bringInSource(source: ChangeFileSource): Promise<void> {
+export async function bringInSource(source: ChangeFileSource, appMade?: ReadonlySet<string>): Promise<void> {
   const opened = projectStore.getState().project;
   if (!opened) return;
   try {
-    const outcome = await bringInBytes(opened, await source.bytes());
+    const outcome = await bringInBytes(opened, await source.bytes(), appMade);
     const words = outcomeWords(outcome);
     if (words === null) return;
     if (outcome.kind === 'refused') showNotice(words);
@@ -184,7 +185,20 @@ export async function importChanges(): Promise<void> {
 
 /** Change files dropped together: each brought in, one after another. */
 export async function bringInDropped(sources: readonly ChangeFileSource[]): Promise<void> {
-  for (const source of sources) await bringInSource(source);
+  const opened = projectStore.getState().project;
+  if (!opened) return;
+  // The groups this app made, read from the log once per drop (7.11 round 4); a file of another project is never read.
+  let appMade: ReadonlySet<string>;
+  try {
+    appMade = await appGroupsEver(opened.file);
+  } catch (error) {
+    showNotice(error);
+    return;
+  }
+  for (const source of sources) {
+    // A project switched to meanwhile: each file reads its own project's groups again.
+    await bringInSource(source, projectStore.getState().project === opened ? appMade : undefined);
+  }
 }
 
 // The folder (desktop app only). A pass brings the folder's new files in as one op group, so one undo takes the whole
@@ -519,7 +533,9 @@ async function pass(opened: Project, state: FolderState, handle: number, folder:
   }
   for (const key of settled) state.read.add(key);
   if (projectStore.getState().project !== opened) return;
-  const results = taken.length === 0 ? [] : await bringInRead(opened, taken.map((entry) => entry.file), ever.suggestions);
+  // The groups this app made, from the log (7.11 round 4): `ever` is read once per open, so a revision written since
+  // (and perhaps undone) is only in the log.
+  const results = taken.length === 0 ? [] : await bringInRead(opened, taken.map((entry) => entry.file), ever.suggestions, await appGroupsEver(opened.file));
   // Not written (the project switched, or the write refused and the store said why): they wait for the next pass.
   if (results === null) return;
   let added = 0;

@@ -2103,18 +2103,23 @@ Importing a script into a project that already keeps one (The kept script, 7.7) 
 the new script is compared with the kept one and with the board, and its changed, new and dropped scenes become pending
 suggestions, written by the app in one op group with the kept script's update, as Suggest coverage's are: `source`
 `app`, one `change_file_id` of their own for the group, the author as coverage's. A dropped scene is a `trash`, never a
-deletion. Only what the script itself changed is suggested (rounds 2 and 3). The kept script's scenes are numbered
+deletion. Only what the script itself changed is suggested (rounds 2 to 4). The kept script's scenes are numbered
 against the board as it is now, by the import's own rule; a board scene is the script's where a kept scene matches it
-there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision has
-suggested an update of that scene before (a `script_revision` update by the app, pending, applied or rejected, whose
-record is in the file, not in the Trash). Any other scene is never the script's: one the import flagged *Number
-taken*, one added by hand, one renamed by hand that no revision has touched. Only the script's scenes are changed or dropped; a new script's
-scene under another scene's number is shown as *Number taken* and gets nothing. A field is suggested only where the new
-script differs from the kept one and the board doesn't hold the new value already, so a hand edit (a relinked
-location, an added character) stays; characters are the board's list plus what the script added, minus what it
-removed. For a scene the kept script didn't have, or when the kept script can't be read, the comparison is with the
-board alone and characters are only added, never taken off; when it can't be read, nothing is suggested for the Trash
-and the preview says so.
+there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision's
+update of that scene (a `script_revision` update by the app, pending, applied or rejected, whose record is in the file,
+not in the Trash) proposed the kept scene's heading or replaced it: the heading proposed is its `data.props`'
+`int_ext` and `name`, the one replaced its `data.before`'s, each field the update doesn't hold read from the board as it
+is now, and headings are compared as the import matches them (INT/EXT and place, whatever the case). An update of
+characters alone claims nothing. Any other scene is never the script's: one the import flagged *Number taken*, one
+added by hand, one renamed by hand that no revision has touched, one a revision touched that has since taken this
+number by hand. Only the script's scenes are changed or dropped; a new script's scene under another scene's number is
+shown as *Number taken* and gets nothing. A field is suggested only where the new script differs from the kept one
+and the board doesn't hold the new value already, so a hand edit (a relinked location, an added character) stays;
+characters are the board's list plus what the script added, minus what it removed. For a scene the kept script didn't
+have, or when the kept script can't be read, the comparison is with the board alone and characters are only added,
+never taken off; when it can't be read, nothing is suggested for the Trash and the preview says so. In a script
+without printed numbers a changed heading is a new scene, so it reads as a trash of the old scene and a create of the
+new one; when both are rejected, every later revision suggests that create again.
 Nothing applies without a person: one at a time, or Apply the rest behind its one confirmation, which takes, as today,
 only the group's creates that carry no flag (never an update or a trash).
 
@@ -2231,7 +2236,10 @@ A file is refused whole, nothing stored, with words that say why (never a stack 
   `change_file_id`, `target_id`, `target_type`, `target_label`, `target_updated_at`, `suggested_at`, `decided_by`,
   `decided_at`, `created_id`, `after_suggestion`, and from 7.11 `scope`), which only the app sets;
 - holding a target field `target.<x>` this version doesn't map whose record prop, `target_<x>`, is already a field of
-  the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused.
+  the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused;
+- named by its `id` as a group of suggestions the app made in this project (`source` `app`: a revised script's or
+  Suggest coverage's; 7.11), one undone included, as the op log has it (`own_group`): "its id belongs to suggestions
+  Storiiboard made itself".
 
 The words name a field only by its position, "suggestion 12, a field" or "person 3, a field", or by the format's own
 name for a field of the file (`version`, `id`, `project_id`, …), never by a key the file itself wrote.

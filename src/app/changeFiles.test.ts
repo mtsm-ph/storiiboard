@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../core/i18n';
 import { nodeDriver } from '../core/storage/nodeDriver';
 import { createProject, type Project } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
-import { bringInBytes, isChangeFileName, outcomeWords } from './changeFiles';
+import { bringInBytes, bringInDropped, isChangeFileName, outcomeWords } from './changeFiles';
 import { projectStore } from './projectStore';
 
 // Change files in, as the app runs them (7.1): read and checked, then one op group in the store's queue, into the
@@ -88,6 +88,19 @@ describe('change files in, in the app (7.1)', () => {
     const again = await bringInBytes(project, bytes(project.projectId, [id(1)]));
     expect(again).toEqual({ kind: 'refused', refusal: { kind: 'own_group' } });
     expect(suggestions()).toEqual([]);
+  });
+
+  it('reads the groups this app made once for a drop of several files (7.11 round 4)', async () => {
+    const query = vi.spyOn(project.file, 'query');
+    const other = '8d0f3c52-5a0e-4c47-9a7e-2b1f0c6e9a99';
+    const source = (fileId: string, n: number) => ({
+      name: `${String(n)}.sbdchanges`,
+      bytes: () => Promise.resolve(new TextEncoder().encode(new TextDecoder().decode(bytes(project.projectId, [id(n)])).replace(FILE, fileId))),
+    });
+    await bringInDropped([source(FILE, 1), source(other, 2)]);
+    expect(suggestions()).toHaveLength(2);
+    expect(query.mock.calls.filter(([sql]) => sql.includes("= 'app'"))).toHaveLength(1);
+    query.mockRestore();
   });
 
   it('writes nothing into a project other than the one it was asked for', async () => {

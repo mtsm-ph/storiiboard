@@ -251,6 +251,64 @@ describe('matching a revised script against the board', () => {
     expect(revise(cut2).dropped.map((sc) => sceneFields(sc.props).number)).toEqual(['2']);
   });
 
+  it('never claims a scene a revision touched that later took another scene’s number by hand: the numbers swapped', async () => {
+    const renumber = async (id: string, number: string) => projectStore.getState().apply([{ kind: 'update', id, set: { number } }]);
+    const cut2 = (text: string) => text.replace(/EXT\. DECK - [A-Z]+ #2#[\s\S]*?(?=INT\. (ENGINE ROOM|HARBOR DINER))/, '');
+    // The reviewer's probe: the draft, then REVISED (an update of scene 2), then scenes 2 and 3 swap numbers by hand.
+    await writeImport(projectStore, p(), fountain(REVISED));
+    const deck = sceneNamed('2');
+    const engine = sceneNamed('3');
+    if (!deck || !engine) throw new Error('no scenes');
+    await renumber(deck.id, '9');
+    await renumber(engine.id, '2');
+    await renumber(deck.id, '3');
+    expect(sceneFields(records()[engine.id]?.props ?? {}).number).toBe('2');
+    expect(cut2(REVISED)).not.toContain('#2#');
+    expect(planRevision(records(), p(), parseFountain(cut2(REVISED)), parseFountain(REVISED).scenes).dropped).toEqual([]);
+    // Each scene with an update of its own (a time of day, no heading field), kept as v2: neither is claimed under the
+    // other's number, so cutting #2# trashes nothing and nothing lands on either scene.
+    const v2 = DRAFT.replace('EXT. DECK - NIGHT #2#', 'EXT. DECK - DAY #2#').replace('INT. ENGINE ROOM - NIGHT #3#', 'INT. ENGINE ROOM - DAY #3#');
+    await renumber(engine.id, '9');
+    await renumber(deck.id, '2');
+    await renumber(engine.id, '3');
+    await writeImport(projectStore, p(), fountain(v2));
+    expect(new Set(suggestions().filter((x) => x.kind === 'update' && x.status === 'pending').map((x) => x.targetId))).toEqual(new Set([deck.id, engine.id]));
+    await renumber(deck.id, '9');
+    await renumber(engine.id, '2');
+    await renumber(deck.id, '3');
+    const plan = planRevision(records(), p(), parseFountain(cut2(v2)), parseFountain(v2).scenes);
+    expect(plan.dropped).toEqual([]);
+    expect(plan.changed).toEqual([]);
+    expect(plan.rows.find((r) => r.number === '3')?.status).toBe('taken');
+  });
+
+  it('never claims a scene a revision touched once it takes another number by hand: a single renumber', async () => {
+    await projectStore.getState().close();
+    folder.remove();
+    folder = makeTestFolder();
+    project = await createProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
+    await projectStore.getState().open(project);
+    // The script's SC 05 GALLEY, first import; v2 gives DECK (SC 02) a new time of day.
+    const draft = `${DRAFT}\nINT. GALLEY - NIGHT #5#\n\nTEO\nSoup's on.\n`;
+    await writeImport(projectStore, p(), fountain(draft));
+    const v2 = draft.replace('EXT. DECK - NIGHT #2#', 'EXT. DECK - DAY #2#');
+    await writeImport(projectStore, p(), fountain(v2));
+    const deck = sceneNamed('2');
+    const galley = sceneNamed('5');
+    if (!deck || !galley) throw new Error('no scenes');
+    expect(suggestions().some((x) => x.kind === 'update' && x.targetId === deck.id)).toBe(true);
+    // By hand: GALLEY becomes 9, DECK becomes 5.
+    await projectStore.getState().apply([{ kind: 'update', id: galley.id, set: { number: '9' } }]);
+    await projectStore.getState().apply([{ kind: 'update', id: deck.id, set: { number: '5' } }]);
+    const on = (plan: ReturnType<typeof planRevision>) => [...plan.changed.map((c) => c.sceneId), ...plan.dropped.map((x) => x.id)];
+    // The same script again, a change to #5#, and a cut of #5#: nothing lands on DECK.
+    const previous = parseFountain(v2).scenes;
+    expect(on(planRevision(records(), p(), parseFountain(v2), previous))).not.toContain(deck.id);
+    expect(on(planRevision(records(), p(), parseFountain(v2.replace('INT. GALLEY - NIGHT #5#', 'INT. GALLEY - DAY #5#')), previous))).not.toContain(deck.id);
+    expect(on(planRevision(records(), p(), parseFountain(v2.replace(/INT\. GALLEY[\s\S]*$/, '')), previous))).not.toContain(deck.id);
+    expect(planRevision(records(), p(), parseFountain(v2), previous).rows.find((r) => r.number === '5')?.status).toBe('taken');
+  });
+
   it('only adds characters with no previous scene to compare with: one added by hand is never taken off', async () => {
     const rosa = '77777777-7777-4777-8777-777777777777';
     await projectStore.getState().apply([{ kind: 'create', record: { id: rosa, type: 'character', parentId: p(), sortKey: 'z', props: { name: 'ROSA' } } }]);
