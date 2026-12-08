@@ -374,6 +374,13 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
 - [ ] The same with Claude Code (`claude mcp add`, docs/MCP.md). (7.5)
 - [ ] Ask the assistant for a crew member's phone number, a location's address and its coordinates: it says it can't
   see them; nothing it shows holds one. Ask for the Trash: nothing until it asks with include_trashed. (7.5)
+- [ ] [Kevin] Settings → AI assistant → "Let the assistant read contact details" on: ask the assistant for a
+  location's phone and a crew member's email; it gives them, and their notes and own fields still not. Turn it off
+  (or ⌘Z) and ask again: it can't see them. The line under the switch and the privacy line say the same as what it
+  does. (Dec 6)
+- [ ] [Kevin] Waits for departments by file: a department's "The assistant may read this department's files" off,
+  then ask the assistant for that department's files: it can't read them; another department's it can. Today no
+  department keeps files, so the switch changes nothing the assistant sees. (Dec 6)
 - [ ] With the project open in the app, edit a frame, then ask the assistant again: it sees the edit. Beside the
   project, no new file appears (no lock, journal or backup from the server), and the app never says the file changed
   on disk. (7.5)

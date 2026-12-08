@@ -1,4 +1,14 @@
-import { assistantView, knownProp, suggestionFieldsLeftOut, suggestionType, NO_DEPARTMENT_FLAGS, viewText, withoutContacts, type DepartmentAccess } from '../../src/core/model/assistantView';
+import {
+  assistantView,
+  knownProp,
+  suggestionFieldsLeftOut,
+  suggestionType,
+  NO_DEPARTMENT_FLAGS,
+  viewText,
+  viewTextExcept,
+  withoutContacts,
+  type DepartmentAccess,
+} from '../../src/core/model/assistantView';
 import { BREAKDOWN_LISTS, breakdownLines } from '../../src/core/model/breakdown';
 import { callSheet, callSheetIssues } from '../../src/core/model/callsheet';
 import { bodyFields, frameLens, gearKind, lensFields } from '../../src/core/model/cameraGear';
@@ -52,7 +62,10 @@ export class ToolError extends Error {
 
 export interface ToolContext {
   data: ProjectData;
-  /** Department flags (Kevin, Nov 21): empty until departments by file store them. */
+  /**
+   * Department flags (Kevin, Nov 21 and Dec 6): the server passes `departmentFlagsOf` the file (server.ts, `toolContext`).
+   * They hide a department's files and folders only, so nothing until departments by file add them.
+   */
   departments?: DepartmentAccess;
   /** The assistant's app by its own name from the MCP initialize request, cleaned (7.6): who a change file is from. */
   client?: string;
@@ -67,9 +80,11 @@ const json = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json
 /**
  * A tool's answer as it leaves: every string in it through the view's text rule (round 2), so a string a reader hands
  * back from the full records (a cast member's character names, a field name in a flag's words) is scrubbed as a given
- * prop is. Ids and dates come through as they are.
+ * prop is. Ids and dates come through as they are. Round 4 of the assistant props: in both states of the project's
+ * contact switch. With it on (Kevin, Dec 6), only the keys a tool names (`opened`), where it puts the values the switch
+ * opens, go as the view gives them, as stored: the switch opens those fields, never typed text.
  */
-const out = (answer: Obj): Obj => viewText(answer) as Obj;
+const out = (r: Read, answer: Obj, opened: readonly string[] = []): Obj => viewTextExcept(answer, new Set(r.contacts ? opened : [])) as Obj;
 
 /** A short word a suggestion carries (its kind, target type, source): scrubbed and at most 64 characters. */
 const word = (value: string | null): string | null => (value === null ? null : withoutContacts(value).slice(0, 64));
@@ -92,11 +107,13 @@ export interface Read {
   /** Every prop, same records: for the readers only. */
   scoped: Records;
   projectId: string;
+  /** The project's "Let the assistant read contact details" switch (Kevin, Dec 6), as the file says. */
+  contacts: boolean;
 }
 
 export function read(context: ToolContext, includeTrashed = false): Read {
-  const view = assistantView(context.data.records, { includeTrashed, departments: context.departments ?? NO_DEPARTMENT_FLAGS });
-  return { data: context.data, given: view.given, scoped: view.scoped, projectId: context.data.projectId };
+  const view = assistantView(context.data.records, { includeTrashed, departments: context.departments ?? NO_DEPARTMENT_FLAGS, projectId: context.data.projectId });
+  return { data: context.data, given: view.given, scoped: view.scoped, projectId: context.data.projectId, contacts: view.contacts };
 }
 
 /** A record's given props, by id; {} for none. */
@@ -183,7 +200,7 @@ export function projectSummary(context: ToolContext): Obj {
   const days = projectShootDays(r.scoped, r.projectId);
   const pending = Object.values(r.scoped).filter((s) => s.type === 'suggestion' && s.props.status === 'pending').length;
   const storyboard = projectStoryboard(r.scoped[r.projectId]?.props);
-  return out({
+  return out(r, {
     project: {
       id: r.projectId,
       file_name: r.data.name,
@@ -202,6 +219,8 @@ export function projectSummary(context: ToolContext): Obj {
         ? project.deliverables.flatMap((d) => (typeof d === 'object' && d !== null && !Array.isArray(d) ? [{ text: typeof d.text === 'string' ? d.text : '', done: d.done === true }] : []))
         : [],
       schema_version: r.data.schemaVersion,
+      // The client and the company's contact, only with the project's contact switch on (Kevin, Dec 6).
+      ...(r.contacts ? { contact_details: { client: contactPart(project.client), company: contactPart(company) } } : {}),
     },
     counts: {
       scenes: scenes.length,
@@ -216,9 +235,27 @@ export function projectSummary(context: ToolContext): Obj {
       suggestions_pending: pending,
     },
     shoot_days: days.map(dayBrief),
-    left_out: LEFT_OUT_WORDS,
-  });
+    left_out: r.contacts ? LEFT_OUT_WORDS_CONTACTS_ON : LEFT_OUT_WORDS,
+  }, ['contact_details']);
 }
+
+/** A client's or a company's contact: its text fields that a contact has, each or null. */
+function contactPart(value: Json | undefined): Obj | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const field = (key: string) => (typeof value[key] === 'string' ? value[key] : null);
+  return { name: field('name'), company: field('company'), address: field('address'), phone: field('phone'), email: field('email'), website: field('website') };
+}
+
+/** What every answer leaves out with the project's "Let the assistant read contact details" on (Kevin, Dec 6). */
+export const LEFT_OUT_WORDS_CONTACTS_ON =
+  "This project lets the assistant read its contact details: people's phone numbers and emails, locations' addresses, " +
+  "contacts, parking and coordinates, the nearest hospital's address and phone, the client's and the company's contact. " +
+  "Still left out: people's notes, their own fields and whether their contact prints, a location's and a frame's own " +
+  "fields, the map's name of a place, a scout photo's place and time, and a sun path's own coordinates. Text people " +
+  'type (notes, action, dialogue) is given as typed, with phone numbers, emails, coordinates and map links taken out ' +
+  'where they can be recognised, as with the switch off. Trashed items ' +
+  'only when asked (include_trashed). No stored file (picture, PDF) is returned; the imported script only as text, ' +
+  'through read_script, with contacts taken out.';
 
 /** What every answer leaves out, said once per summary so the assistant never guesses at it. */
 export const LEFT_OUT_WORDS =
@@ -234,7 +271,7 @@ export const LEFT_OUT_WORDS =
 export function listScenes(context: ToolContext, args: { include_trashed?: boolean }): Obj {
   const withTrashed = args.include_trashed === true;
   const r = read(context, withTrashed);
-  return out({
+  return out(r, {
     scenes: boardScenes(r, withTrashed).map((scene): Obj => {
       const fields = sceneFields(scene.props);
       const given = givenOf(r, scene.id);
@@ -273,7 +310,7 @@ export function listShots(context: ToolContext, args: { scene?: string; shoot_da
       .sort(bySortKey)
       .map((shot) => ({ scene, shot })),
   );
-  return out({
+  return out(r, {
     ...(day ? { shoot_day: dayBrief(day) } : {}),
     shots: shots
       .filter(({ shot }) => !day || frameDayId(r.scoped, shot) === day.record.id)
@@ -323,7 +360,7 @@ export function getSchedule(context: ToolContext): Obj {
   const minutes = setupMinutes(r.scoped[r.projectId]?.props);
   const days = projectShootDays(r.scoped, r.projectId);
   const unscheduled = unscheduledFrames(r.scoped, r.projectId);
-  return out({
+  return out(r, {
     minutes_per_setup: minutes,
     days: days.map((day): Obj => {
       const frames = dayFrames(r.scoped, r.projectId, day.record.id);
@@ -363,7 +400,7 @@ export function getCallSheet(context: ToolContext, args: { day: string }): Obj {
   const name = (record: SbdRecord) => text(givenOf(r, record.id), 'name');
   const zoneOut = (zone: { zone: string; source: string } | null): Obj | null =>
     zone === null ? null : zone.source === 'computer' ? { zone: null, missing: 'noZone' } : { zone: zone.zone, from: zone.source };
-  return out({
+  return out(r, {
     day: { ...dayBrief(sheet.day), of: sheet.dayCount, call_time: sheet.day.fields.callTime || null, wrap_time: sheet.day.fields.wrapTime || null },
     title: text(givenOf(r, r.projectId), 'title') || r.data.name,
     times_in: zoneOut(sheet.timesIn),
@@ -412,7 +449,9 @@ export function getCallSheet(context: ToolContext, args: { day: string }): Obj {
     notes: { general: text(givenOf(r, sheet.notes.record?.id), 'notes'), safety: text(givenOf(r, sheet.notes.record?.id), 'safety_notes') },
     issued: callSheetIssues(r.scoped, day.record.id).map((i) => ({ version: i.version, issued_at: i.issuedAt || null })),
     left_out:
-      'Phone numbers and email addresses (even where the sheet prints them), addresses, parking, the map and its coordinates, the forecast (it is fetched by the app, never by these tools). ' +
+      (r.contacts
+        ? "Phone numbers, emails, addresses, parking and coordinates: this project lets the assistant read them through list_people, list_locations and project_summary. The forecast (it is fetched by the app, never by these tools). "
+        : 'Phone numbers and email addresses (even where the sheet prints them), addresses, parking, the map and its coordinates, the forecast (it is fetched by the app, never by these tools). ') +
       "A location with no time zone typed has no sun times here: the app would read it in this computer's zone.",
   });
 }
@@ -426,7 +465,7 @@ export function listPeople(context: ToolContext, args: { include_trashed?: boole
     ? Object.values(r.scoped).filter((p) => p.type === 'person' && p.parentId === r.projectId).map((record) => ({ record, fields: personFields(record.props) }))
     : projectPeople(r.scoped, r.projectId);
   const characters = Object.values(r.scoped).filter((c) => c.type === 'character' && c.parentId === r.projectId && characterName(c) !== '');
-  return out({
+  return out(r, {
     people: people.map(({ record, fields }): Obj => {
       const given = givenOf(r, record.id);
       return {
@@ -437,6 +476,8 @@ export function listPeople(context: ToolContext, args: { include_trashed?: boole
         title: text(given, 'title'),
         full_view: fields.fullView,
         plays: characters.filter((c) => c.props.cast_id === record.id).map((c) => text(givenOf(r, c.id), 'name').trim()),
+        // Only with the project's contact switch on (Kevin, Dec 6), as the view gives them.
+        ...(r.contacts ? { phone: text(given, 'phone') || null, email: text(given, 'email') || null } : {}),
         ...trashed(record),
       };
     }),
@@ -446,8 +487,10 @@ export function listPeople(context: ToolContext, args: { include_trashed?: boole
         const cast = castOf(r.scoped, c);
         return { id: c.id, name: text(givenOf(r, c.id), 'name').trim(), cast: cast ? { id: cast.id, name: text(givenOf(r, cast.id), 'name') } : null, ...trashed(c) };
       }),
-    left_out: "Each person's phone, email, notes, their own fields and whether their contact prints on call sheets.",
-  });
+    left_out: r.contacts
+      ? "Each person's notes, their own fields and whether their contact prints on call sheets."
+      : "Each person's phone, email, notes, their own fields and whether their contact prints on call sheets.",
+  }, ['phone', 'email']);
 }
 
 // -- list_gear ---------------------------------------------------------------------------------------------------------
@@ -458,7 +501,7 @@ export function listGear(context: ToolContext, args: { include_trashed?: boolean
   const items = withTrashed
     ? Object.values(r.scoped).filter((g) => g.type === 'gear_item' && g.parentId === r.projectId).map((record) => ({ record, fields: gearFields(record.props) }))
     : projectGear(r.scoped, r.projectId);
-  return out({
+  return out(r, {
     currency: projectCurrency(r.scoped[r.projectId]?.props),
     gear: items.map(({ record, fields }): Obj => {
       const given = givenOf(r, record.id);
@@ -488,6 +531,25 @@ export function listGear(context: ToolContext, args: { include_trashed?: boolean
 
 // -- list_locations ----------------------------------------------------------------------------------------------------
 
+/** A number the view gives, or null. */
+const numberOf = (props: Props, key: string): number | null => {
+  const value = props[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+};
+
+/** A location's contact details as the view gives them with the project's switch on (Kevin, Dec 6). */
+function locationContacts(given: Props): Obj {
+  const or = (key: string) => text(given, key) || null;
+  return {
+    address: or('address'),
+    contact: { name: or('contact_name'), phone: or('contact_phone'), email: or('contact_email') },
+    parking: or('parking'),
+    latitude: numberOf(given, 'latitude'),
+    longitude: numberOf(given, 'longitude'),
+    hospital: { address: or('hospital_address'), phone: or('hospital_phone'), latitude: numberOf(given, 'hospital_latitude'), longitude: numberOf(given, 'hospital_longitude') },
+  };
+}
+
 export function listLocations(context: ToolContext, args: { include_trashed?: boolean }): Obj {
   const withTrashed = args.include_trashed === true;
   const r = read(context, withTrashed);
@@ -497,7 +559,7 @@ export function listLocations(context: ToolContext, args: { include_trashed?: bo
         .filter((l) => l.type === 'location' && l.parentId === r.projectId)
         .map((record) => live.find((l) => l.record.id === record.id) ?? { record, fields: locationFields(record.props), scenes: [], frames: [] })
     : live;
-  return out({
+  return out(r, {
     locations: list.map(({ record, fields, scenes, frames }): Obj => {
       const given = givenOf(r, record.id);
       const hospital = keptHospital(record.props);
@@ -517,11 +579,14 @@ export function listLocations(context: ToolContext, args: { include_trashed?: bo
         frames_shot_here: frames.map((f) => ({ id: f.id, number: shotFields(f.props).number })),
         photos: locationPhotos(r.scoped, record.id).length,
         light_reference: reference.kind !== 'none',
+        ...(r.contacts ? { contact_details: locationContacts(given) } : {}),
         ...trashed(record),
       };
     }),
-    left_out: "Each location's address, contact name, phone and email, parking, its own fields, its place on the map and coordinates, the hospital's address, phone and place, and its photos' place and time.",
-  });
+    left_out: r.contacts
+      ? "Each location's own fields, the map's name of its place, and its photos' place and time."
+      : "Each location's address, contact name, phone and email, parking, its own fields, its place on the map and coordinates, the hospital's address, phone and place, and its photos' place and time.",
+  }, ['contact_details']);
 }
 
 // -- get_plan ----------------------------------------------------------------------------------------------------------
@@ -691,7 +756,7 @@ export function getPlan(context: ToolContext, args: { scene: string; setup?: str
       ...(fromPhoto ? { left_out: "Worked out for a scout photo's place and time, which count as contact details." } : {}),
     };
   });
-  return out({
+  return out(r, {
     scene: sceneBrief(scene),
     setup: setup ? { id: setup.record.id, number: setup.number, name: text(givenOf(r, setup.record.id), 'name').trim() } : null,
     units: 'Lengths in metres; x to the right and y down the plan; rotations in degrees clockwise from up the plan; bearings in degrees clockwise from north.',
@@ -826,5 +891,6 @@ export function listSuggestions(context: ToolContext, args: { status?: 'pending'
         },
       ];
     });
-  return out({ status: wanted, suggestions, note: 'A person applies or rejects each suggestion in the app, one by one; these tools never do.' });
+  // Always scrubbed, whatever the project's switch: what a suggestion says came from a change file anyone could write.
+  return viewText({ status: wanted, suggestions, note: 'A person applies or rejects each suggestion in the app, one by one; these tools never do.' }) as Obj;
 }

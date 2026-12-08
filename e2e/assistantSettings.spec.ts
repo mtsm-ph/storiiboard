@@ -6,8 +6,8 @@ import { skipOnboarding } from './onboarding';
 import { applySettings, closeSettings, openSettings } from './settings';
 
 // Settings → AI assistant (7.6, Phase 7 decision 14): every tool of the MCP server's one list with its line, in English
-// and Spanish; what the assistant can suggest, from the scope row; that stored contact details are never read; and
-// where its change files go. Axe, light and dark. Made-up projects only.
+// and Spanish; what the assistant can suggest, from the scope row; that stored contact details are read only
+// when the project's own switch, Let the assistant read contact details, allows it; and where its change files go. Axe, light and dark. Made-up projects only.
 
 async function fresh(page: Page) {
   await page.goto('/?files=memory');
@@ -57,6 +57,205 @@ test('in Spanish: Asistente de IA, its tools and what it can suggest', async ({ 
   await expect(panel.locator('[data-assistant-privacy]')).toContainText('Los datos de contacto guardados (teléfonos, correos, direcciones, estacionamiento, coordenadas) nunca se envían al asistente');
   await expect(panel.locator('[data-assistant-scope]').getByRole('heading', { name: 'Lo que el asistente puede sugerir' })).toBeVisible();
   await closeSettings(page);
+});
+
+const undoKey = async (page: Page) => `${(await page.evaluate(() => /Mac/i.test(navigator.userAgent))) ? 'Meta' : 'Control'}+z`;
+const tags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+/** The app's own question before the switch goes on (Kevin, Dec 7), never the system's box. */
+const contactsQuestion = (page: Page) => page.getByRole('alertdialog', { name: 'Let the assistant read contact details?' });
+/** The project record as the page holds it, so a question answered no can be seen to have written nothing. */
+const projectRecord = (page: Page) =>
+  page.evaluate(async () => {
+    const url = '/src/app/projectStore.ts';
+    const { projectStore } = (await import(/* @vite-ignore */ url)) as typeof import('../src/app/projectStore');
+    const { project, records, canUndo } = projectStore.getState();
+    return { record: JSON.stringify(records[project?.projectId ?? ''] ?? null), canUndo };
+  });
+
+test('the project’s "Let the assistant read contact details": off by default, a project edit, undone with ⌘Z (Kevin, Dec 6)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  let panel = await openSettings(page, 'AI assistant');
+  const contacts = panel.getByRole('switch', { name: 'Let the assistant read contact details' });
+  await expect(contacts).toHaveAttribute('aria-checked', 'false');
+  await expect(contacts).toHaveAccessibleDescription(/phone numbers and emails, and locations’ addresses, contacts, parking and coordinates/);
+  await expect(contacts).toHaveAccessibleDescription(/For this project only, saved in its file/);
+  await contacts.click();
+  await contactsQuestion(page).getByRole('button', { name: 'Let it read them' }).click();
+  // At once, never a draft: the privacy line says what is sent now.
+  await expect(contacts).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('[data-settings-apply]')).toBeDisabled();
+  await expect(panel.locator('[data-assistant-privacy]')).toContainText('This project lets the assistant read its stored contact details (phone numbers, emails, addresses, parking, coordinates)');
+  expect((await new AxeBuilder({ page }).withTags(tags).include('[data-assistant-tab]').analyze()).violations).toEqual([]);
+  await closeSettings(page);
+  await page.keyboard.press(await undoKey(page));
+  panel = await openSettings(page, 'AI assistant');
+  await expect(panel.getByRole('switch', { name: 'Let the assistant read contact details' })).toHaveAttribute('aria-checked', 'false');
+  await expect(panel.locator('[data-assistant-privacy]')).toContainText('Stored contact details (phone numbers, emails, addresses, parking, coordinates) are never sent to the assistant');
+  await closeSettings(page);
+});
+
+test('in Spanish: the contact switch and its line', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  const app = await openSettings(page, 'App');
+  await app.getByLabel('Language').selectOption('es');
+  await applySettings(page);
+  const window = page.getByRole('dialog', { name: 'Configuración' });
+  await window.getByRole('tab', { name: 'Asistente de IA', exact: true }).click();
+  const panel = window.getByRole('tabpanel', { name: 'Asistente de IA', exact: true });
+  const contacts = panel.getByRole('switch', { name: 'Permitir que el asistente lea los datos de contacto' });
+  await contacts.click();
+  await page.getByRole('alertdialog', { name: '¿Permitir que el asistente lea los datos de contacto?' }).getByRole('button', { name: 'Permitir', exact: true }).click();
+  await expect(contacts).toHaveAttribute('aria-checked', 'true');
+  await expect(panel.locator('[data-assistant-privacy]')).toContainText('Este proyecto permite que el asistente lea sus datos de contacto guardados');
+  await closeSettings(page);
+});
+
+test('turning contact details on asks first, Cancel focused; Enter, Escape, Close and Cancel write nothing (Kevin, Dec 7)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  const panel = await openSettings(page, 'AI assistant');
+  const contacts = panel.getByRole('switch', { name: 'Let the assistant read contact details' });
+  const before = await projectRecord(page);
+  const question = contactsQuestion(page);
+  const cancel = question.getByRole('button', { name: 'Cancel', exact: true });
+  const asks = async () => {
+    await contacts.click();
+    await expect(question).toBeVisible();
+    await expect(cancel).toBeFocused();
+  };
+
+  await asks();
+  await expect(question).toHaveAccessibleDescription(
+    'The assistant will be sent the phone numbers and emails of the people in this project; the addresses, contacts, parking and coordinates of its locations (the nearest hospital’s too); and the client’s and the company’s contact details. Whatever it reads goes to the assistant’s maker. This is saved in this project’s file, so it holds for anyone who opens the file with an assistant, on any computer.',
+  );
+  // Cancel is drawn first, then the action.
+  await expect(question.locator('[data-window-body] button')).toHaveText(['Cancel', 'Let it read them']);
+  // Enter on the focused Cancel.
+  await page.keyboard.press('Enter');
+  await expect(question).toHaveCount(0);
+  await expect(contacts).toHaveAttribute('aria-checked', 'false');
+
+  await asks();
+  await page.keyboard.press('Escape');
+  await expect(question).toHaveCount(0);
+  // Escape closes the question only: Settings stays open.
+  await expect(contacts).toHaveAttribute('aria-checked', 'false');
+
+  await asks();
+  await question.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(question).toHaveCount(0);
+  await expect(contacts).toHaveAttribute('aria-checked', 'false');
+
+  await asks();
+  await cancel.click();
+  await expect(question).toHaveCount(0);
+  await expect(contacts).toHaveAttribute('aria-checked', 'false');
+  await expect(panel.locator('[data-assistant-privacy]')).toContainText('Stored contact details (phone numbers, emails, addresses, parking, coordinates) are never sent to the assistant');
+  // Nothing was written: the project record and the undo stack are as they were.
+  expect(await projectRecord(page)).toEqual(before);
+  await closeSettings(page);
+});
+
+test('the question’s action turns contact details on; off asks nothing; ⌘Z steps back through both (Kevin, Dec 7)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  let panel = await openSettings(page, 'AI assistant');
+  let contacts = panel.getByRole('switch', { name: 'Let the assistant read contact details' });
+  await contacts.click();
+  await contactsQuestion(page).getByRole('button', { name: 'Let it read them' }).click();
+  await expect(contactsQuestion(page)).toHaveCount(0);
+  await expect(contacts).toHaveAttribute('aria-checked', 'true');
+  await expect(panel.locator('[data-assistant-privacy]')).toContainText('This project lets the assistant read its stored contact details');
+  // Off at once, without a question.
+  await contacts.click();
+  await expect(contacts).toHaveAttribute('aria-checked', 'false');
+  await expect(contactsQuestion(page)).toHaveCount(0);
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await closeSettings(page);
+  // ⌘Z undoes the off, then the on: each one project edit.
+  await page.keyboard.press(await undoKey(page));
+  panel = await openSettings(page, 'AI assistant');
+  contacts = panel.getByRole('switch', { name: 'Let the assistant read contact details' });
+  await expect(contacts).toHaveAttribute('aria-checked', 'true');
+  await closeSettings(page);
+  await page.keyboard.press(await undoKey(page));
+  panel = await openSettings(page, 'AI assistant');
+  await expect(panel.getByRole('switch', { name: 'Let the assistant read contact details' })).toHaveAttribute('aria-checked', 'false');
+  await closeSettings(page);
+});
+
+test('in Spanish: the question before contact details go on', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  const app = await openSettings(page, 'App');
+  await app.getByLabel('Language').selectOption('es');
+  await applySettings(page);
+  const window = page.getByRole('dialog', { name: 'Configuración' });
+  await window.getByRole('tab', { name: 'Asistente de IA', exact: true }).click();
+  const panel = window.getByRole('tabpanel', { name: 'Asistente de IA', exact: true });
+  await panel.getByRole('switch', { name: 'Permitir que el asistente lea los datos de contacto' }).click();
+  const question = page.getByRole('alertdialog', { name: '¿Permitir que el asistente lea los datos de contacto?' });
+  await expect(question).toHaveAccessibleDescription(
+    'Se enviarán al asistente los teléfonos y correos de las personas de este proyecto; las direcciones, contactos, estacionamiento y coordenadas de sus locaciones (también los del hospital más cercano), y el contacto del cliente y de la productora. Todo lo que lee llega a la empresa que hizo el asistente. Queda guardado en el archivo de este proyecto, así que vale para cualquiera que abra el archivo con un asistente, en cualquier computadora.',
+  );
+  await expect(question.locator('[data-window-body] button')).toHaveText(['Cancelar', 'Permitir']);
+  await expect(question.getByRole('button', { name: 'Cancelar', exact: true })).toBeFocused();
+  await question.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect(panel.getByRole('switch', { name: 'Permitir que el asistente lea los datos de contacto' })).toHaveAttribute('aria-checked', 'false');
+  await closeSettings(page);
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the question before contact details go on passes axe (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    await fresh(page);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+    const panel = await openSettings(page, 'AI assistant');
+    await panel.getByRole('switch', { name: 'Let the assistant read contact details' }).click();
+    await expect(contactsQuestion(page)).toBeVisible();
+    expect((await new AxeBuilder({ page }).withTags(tags).include('[role="alertdialog"]').analyze()).violations).toEqual([]);
+  });
+}
+
+test('a person’s "May let the assistant read every department" and a department’s "The assistant may read this department’s files" (Kevin, Dec 6)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  const sections = page.getByRole('navigation', { name: 'Sections' });
+  // Beside Full view in Cast and crew: off by default, one edit, one undo.
+  await sections.getByRole('button', { name: /^Production/ }).click();
+  const people = page.getByRole('region', { name: 'Cast and crew', exact: true });
+  await people.getByRole('button', { name: '+ New person' }).click();
+  await page.keyboard.type('Ana Ruiz');
+  await page.keyboard.press('Enter');
+  const editor = people.locator('[data-person-editor]');
+  const every = editor.getByRole('switch', { name: 'May let the assistant read every department' });
+  await expect(every).toHaveAttribute('aria-checked', 'false');
+  await expect(every).toHaveAccessibleDescription(/The MCP server can’t, so a department’s files marked not for the assistant stay unread there/);
+  await every.click();
+  await expect(every).toHaveAttribute('aria-checked', 'true');
+  expect((await new AxeBuilder({ page }).withTags(tags).include('[data-person-editor]').analyze()).violations).toEqual([]);
+  await page.keyboard.press(await undoKey(page));
+  await expect(every).toHaveAttribute('aria-checked', 'false');
+
+  // The department's own view: on by default; off is one edit, said in its line, and one undo brings it back.
+  await sections.getByRole('button', { name: /^Storyboard/ }).click();
+  await page.getByRole('region', { name: 'Scenes', exact: true }).getByRole('button', { name: '+ New scene' }).click();
+  const board = page.getByRole('region', { name: 'Storyboard', exact: true });
+  await board.getByRole('button', { name: '+ Frame in SC 01' }).click();
+  await board.locator('[data-shot-id]').first().click();
+  await page.getByRole('region', { name: 'Frame inspector', exact: true }).getByRole('button', { name: 'Sound: open its workspace' }).click();
+  const view = page.getByRole('region', { name: 'Department', exact: true });
+  const mayRead = view.getByRole('switch', { name: 'The assistant may read this department’s files' });
+  await expect(mayRead).toHaveAttribute('aria-checked', 'true');
+  await expect(mayRead).toHaveAccessibleDescription(/An AI assistant may read the files and folders Sound keeps\. Departments don’t keep files and folders yet/);
+  await mayRead.click();
+  await expect(mayRead).toHaveAttribute('aria-checked', 'false');
+  await expect(mayRead).toHaveAccessibleDescription(/An AI assistant may not read the files and folders Sound keeps\./);
+  expect((await new AxeBuilder({ page }).withTags(tags).include('[data-department-assistant]').analyze()).violations).toEqual([]);
+  await page.keyboard.press(await undoKey(page));
+  await expect(mayRead).toHaveAttribute('aria-checked', 'true');
 });
 
 // Local HTTP (7.10, Phase 7 decision 15). The memory build keeps the switch's file in localStorage where the desktop
