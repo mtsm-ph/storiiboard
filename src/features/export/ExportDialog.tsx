@@ -26,6 +26,7 @@ import { swatchSet } from './swatchSet';
 import type { ExportScope } from './scope';
 import { POSITION_LABEL, readWatermark } from './watermark';
 import { WatermarkDialog } from './WatermarkDialog';
+import { DepartmentCopyDialog } from './DepartmentCopyDialog';
 import { localizeError, pluralKey, t, tn } from '../../core/i18n';
 import { Trans } from '../../ui/Trans';
 
@@ -38,6 +39,7 @@ export function ExportHost() {
   const open = useExportDialog();
   const project = useProject((s) => s.project);
   if (!open || !project) return null;
+  if (open === 'departmentCopy') return <DepartmentCopyDialog key={project.projectId} />;
   return open === 'export' ? <ExportDialog key={project.projectId} /> : <WatermarkDialog key={project.projectId} />;
 }
 

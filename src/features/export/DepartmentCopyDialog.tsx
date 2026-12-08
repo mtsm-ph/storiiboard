@@ -1,0 +1,204 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { appDriver } from '../../app/fileAccess';
+import { showInfo } from '../../app/notice';
+import { pickNewProjectPath } from '../../app/projects/dialogs';
+import { useProject } from '../../app/projectStore';
+import { editAuthor, profileStore } from '../../app/settings/profileStore';
+import { projectSelfStore } from '../../app/settings/projectRole';
+import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
+import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
+import { COPY_DEPARTMENTS, copyContents, countsByType, type CopyChoice } from '../../core/model/departmentCopy';
+import type { RecordType } from '../../core/model/record';
+import { fileName } from '../../core/storage/paths';
+import { Button } from '../../ui/Button';
+import { Toggle } from '../../ui/fields';
+import { departmentCopyName, departmentsLabel } from './departmentCopyFormat';
+import { closeExportDialog } from './exportStore';
+import { Modal } from './ExportDialog';
+import { COPY_FORMATS } from './registry';
+
+// Department copy… (D.1, decisions 1, 2 and 12): pick departments and the two switches, see what will be in the file
+// before it is written, then Save copy… through the new-project Save dialog. Words follow decision 2: what isn't in the
+// copy is "left out", and what the copy may hold but not change is "refused when changes come back"; never "locked" or
+// "protected", since a file can't hide what it holds.
+
+/** How each record type is counted in the list, in its order; a type not here isn't listed (it goes, uncounted). */
+const COUNTED: readonly (readonly [RecordType, PluralBase])[] = [
+  ['scene', 'count.scenes'],
+  ['shot', 'count.frames'],
+  ['note', 'count.notes'],
+  ['character', 'count.characters'],
+  ['location', 'count.locations'],
+  ['person', 'count.people'],
+  ['shoot_day', 'count.shootDays'],
+  ['setup', 'count.setups'],
+  ['plan_item', 'count.planItems'],
+  ['gear_item', 'count.gearItems'],
+  ['board', 'count.boards'],
+  ['board_item', 'count.boardItems'],
+];
+
+export function DepartmentCopyDialog() {
+  const project = useProject((s) => s.project);
+  const records = useProject((s) => s.records);
+  const [departments, setDepartments] = useState<ReadonlySet<Department>>(new Set());
+  const [leaveOutContacts, setLeaveOutContacts] = useState(false);
+  const [leaveOutText, setLeaveOutText] = useState(false);
+  const [running, setRunning] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const busy = useRef(false);
+  const stopper = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      stopper.current?.abort();
+    },
+    [],
+  );
+  const projectId = project?.projectId ?? null;
+  const choice: CopyChoice = useMemo(
+    () => ({ departments: COPY_DEPARTMENTS.filter((d) => departments.has(d)), leaveOutContacts, leaveOutText }),
+    [departments, leaveOutContacts, leaveOutText],
+  );
+  // The list before the file: worked out by the same function the file is written from.
+  const contents = useMemo(() => (projectId === null || choice.departments.length === 0 ? null : copyContents(records, projectId, choice)), [records, projectId, choice]);
+  const format = COPY_FORMATS[0];
+  if (!project || !format) return null;
+  const counts = contents ? countsByType(contents) : new Map<RecordType, { all: number; own: number }>();
+  const media = contents ? contents.records.filter((r) => r.type === 'media').length - contents.issuedSheets : 0;
+  const shared = [
+    ...COUNTED.flatMap(([type, base]) => {
+      const n = (counts.get(type)?.all ?? 0) - (counts.get(type)?.own ?? 0);
+      return n > 0 ? [tn(base, n)] : [];
+    }),
+    ...(contents && contents.issuedSheets > 0 ? [tn('departmentCopy.issuedSheets', contents.issuedSheets)] : []),
+    ...(media > 0 ? [tn('departmentCopy.media', media)] : []),
+  ];
+  const own = COUNTED.flatMap(([type, base]) => {
+    const n = counts.get(type)?.own ?? 0;
+    return n > 0 ? [tn(base, n)] : [];
+  });
+  const none = choice.departments.length === 0;
+
+  const close = () => {
+    stopper.current?.abort();
+    closeExportDialog();
+  };
+
+  const save = async () => {
+    if (busy.current || none) return;
+    busy.current = true;
+    setFailed(null);
+    setRunning(t('export.choosing'));
+    const controller = new AbortController();
+    stopper.current = controller;
+    try {
+      const stored = records[project.projectId]?.props.title;
+      const title = typeof stored === 'string' ? stored : project.name;
+      const path = await pickNewProjectPath(departmentCopyName(title.trim() === '' ? project.name : title, choice), t('departmentCopy.saveTitle'));
+      if (path === null || controller.signal.aborted) return;
+      setRunning(t('departmentCopy.writing'));
+      // This is me, when it names a live person in the project: who the copy says made it.
+      const self = projectSelfStore.getState()[project.projectId] ?? null;
+      const person = self ? records[self] : undefined;
+      const madeBy = person?.type === 'person' && person.trashedAt === null && person.parentId === project.projectId ? person.id : null;
+      const { what } = await format.run({
+        records,
+        projectId: project.projectId,
+        title,
+        scope: { kind: 'project' },
+        file: project.file,
+        target: { label: fileName(path), write: () => Promise.reject(new Error(t('departmentCopy.noChoice'))) },
+        progress: (_done, _of, doing) => {
+          setRunning(doing ?? t('departmentCopy.writing'));
+        },
+        signal: controller.signal,
+        departmentCopy: { choice, driver: appDriver, path, madeBy, author: editAuthor(profileStore.getState()) },
+      });
+      closeExportDialog();
+      showInfo(t('export.done', { what, label: fileName(path) }));
+    } catch (error) {
+      if (!controller.signal.aborted) setFailed(t('export.failed', { reason: localizeError(error instanceof Error ? error.message : String(error)) }));
+    } finally {
+      if (stopper.current === controller) stopper.current = null;
+      busy.current = false;
+      setRunning(null);
+    }
+  };
+
+  return (
+    <Modal title={t('departmentCopy.label')} onClose={close}>
+      <p className="text-[13px]">{t('departmentCopy.description')}</p>
+      <fieldset className="flex flex-col gap-2" disabled={running !== null}>
+        <legend className="sb-label mb-1">{t('departmentCopy.departments')}</legend>
+        {COPY_DEPARTMENTS.map((department) => (
+          <Toggle
+            key={department}
+            label={DEPARTMENT_LABELS[department]}
+            checked={departments.has(department)}
+            disabled={running !== null}
+            onChange={(on) => {
+              setDepartments((before) => {
+                const next = new Set(before);
+                if (on) next.add(department);
+                else next.delete(department);
+                return next;
+              });
+            }}
+          />
+        ))}
+      </fieldset>
+      <div className="flex flex-col gap-1">
+        <Toggle label={t('departmentCopy.leaveOutContacts')} checked={leaveOutContacts} disabled={running !== null} onChange={setLeaveOutContacts} describedBy="department-copy-contacts" />
+        <p id="department-copy-contacts" className="text-[12px] text-text-muted">
+          {t('departmentCopy.contactsNote')}
+        </p>
+      </div>
+      <div className="flex flex-col gap-1">
+        <Toggle label={t('departmentCopy.leaveOutText')} checked={leaveOutText} disabled={running !== null} onChange={setLeaveOutText} describedBy="department-copy-text" />
+        <p id="department-copy-text" className="text-[12px] text-text-muted">
+          {t('departmentCopy.textNote')} {t('departmentCopy.scriptNote')}
+        </p>
+      </div>
+      <section aria-labelledby="department-copy-list" className="flex flex-col gap-1 border-[1.5px] border-text p-3" data-department-copy-list="">
+        <h3 id="department-copy-list" className="sb-label">
+          {t('departmentCopy.inFile')}
+        </h3>
+        {none ? (
+          <p className="text-[13px]">{t('departmentCopy.pickOne')}</p>
+        ) : (
+          <ul className="flex flex-col gap-1 text-[13px]">
+            <li data-copy-own="">
+              {own.length > 0
+                ? t('departmentCopy.ownWith', { departments: departmentsLabel(choice), items: list(own) })
+                : t('departmentCopy.own', { departments: departmentsLabel(choice) })}
+            </li>
+            <li data-copy-view-only="">{t('departmentCopy.viewOnly', { items: shared.length > 0 ? list(shared) : t('departmentCopy.nothingElse') })}</li>
+            <li data-copy-contacts="">
+              {contents && contents.contacts.size > 0 ? tn('departmentCopy.contacts', contents.contacts.size) : t('departmentCopy.noContacts')}
+            </li>
+            {leaveOutText && <li>{t('departmentCopy.noText')}</li>}
+          </ul>
+        )}
+        <p className="text-[12px] text-text-muted" data-copy-left-out="">
+          {t('departmentCopy.leftOutAlways')}
+        </p>
+      </section>
+      {failed !== null && (
+        <p role="alert" className="sb-label inline-block self-start bg-warning px-[7px] py-1 text-paper-fixed">
+          {failed}
+        </p>
+      )}
+      {running !== null && (
+        <p role="status" className="font-mono text-[12px]">
+          {running}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button onClick={close}>{t('common.cancel')}</Button>
+        <Button variant="primary" disabled={running !== null || none} onClick={() => void save()}>
+          {t('departmentCopy.save')}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
