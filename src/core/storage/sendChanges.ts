@@ -1,0 +1,171 @@
+import { bounded, copyChanges, groupsInEffect, type CopyChange, type CopyChanges, type CopyOp, type LogGroup, type LogOp } from '../model/copyChanges';
+import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
+import type { CopyEntry } from '../model/copyEntry';
+import type { JsonValue, SbdRecord } from '../model/record';
+import { cleanText, SUGGESTION_BOUNDS } from '../model/suggestion';
+import { firstOps, opsOfGroups, type LoggedOp } from '../ops/ops';
+import { MAX_CHANGE_FILE_BYTES, MAX_KEY, MAX_TEXT, nestsDeeper } from './changeFile';
+import type { ProjectFile } from './driver';
+import { MAX_BODY_DEPTH, MAX_CHANGES, MAX_OP_BYTES, MAX_OPS, signedBodyText, signedFileText, writeSignedChangeFile, type SignedBody } from './signedChangeFile';
+
+// Send my changes… (D.4c; docs/SBD_FORMAT.md, "Version 2: a department copy's changes", its last paragraph): the copy's
+// work since "Copy made" as a change file of version 2, signed under the copy's own key. Reads the key and the log, makes
+// the changes (src/core/model/copyChanges.ts), checks version 2's bounds before anything is signed, then signs. Nothing
+// is written to the copy: sending is not an edit, and every send carries every change since the copy was made (the
+// project skips what it has taken in already). The key is read here and handed only to the signer: never into the body,
+// the header, a log or a word on screen.
+
+/** Why a body can't go in one file: version 2's bounds on the whole of it, as the reader checks them. */
+export type SendBound = 'too_many' | 'too_large';
+
+/** What a send leaves in the copy, counted: edits outside the rows, edits Empty Trash erased, changes too large to send. */
+export interface SendCounts {
+  kept: number;
+  emptied: number;
+  /** The departments' own items taken out of the Trash here (the trash already sent stays the project's). */
+  untrashed: number;
+  /** Ops past a bound of their own (a text past 10,000 characters, 256 KB as JSON): left out, the rest sent (M3). */
+  tooLarge: number;
+}
+
+/** What a send found: the file's text, ready to save, or why there's none. */
+export type SendRead =
+  /** A copy made before copies could send changes (D.4a): no key. */
+  | { kind: 'no_key' }
+  /** Nothing in the departments' part to send since the copy was made, and no step undone to take back. */
+  | ({ kind: 'nothing' } & SendCounts)
+  | { kind: 'refused'; bound: SendBound }
+  /** `undone`: how many of the copy's steps the file names as undone, for the project to take back. */
+  | ({ kind: 'ready'; text: string; changes: number; undone: number } & SendCounts);
+
+export interface SendOptions {
+  /** The project's name as the copy shows it, for the file's header. */
+  projectName: string;
+  /** Who sends: This is me in the copy, else the name edits are made under. */
+  sender: { name: string; personId?: string };
+  now?: () => Date;
+}
+
+/** The copy's own key, or null when it holds none in the form this version writes. */
+async function copyKey(file: ProjectFile): Promise<string | null> {
+  const [row] = await file.query('SELECT value FROM meta WHERE key = ?', [COPY_KEY_META_KEY]);
+  return row !== undefined && isCopyKey(row.value) ? row.value : null;
+}
+
+/** The log's groups, as the replay reads them. */
+async function logGroups(file: ProjectFile): Promise<LogGroup[]> {
+  const rows = await file.query('SELECT id, seq, kind, target_group_id, undo_top, author, timestamp FROM op_groups ORDER BY seq');
+  return rows.map((row) => ({
+    id: String(row.id),
+    seq: Number(row.seq),
+    kind: String(row.kind),
+    targetGroupId: row.target_group_id === null || row.target_group_id === undefined ? null : String(row.target_group_id),
+    author: String(row.author),
+    timestamp: String(row.timestamp),
+    undoTop: row.undo_top === null || row.undo_top === undefined ? null : String(row.undo_top),
+  }));
+}
+
+const asLogOp = (op: LoggedOp): LogOp => ({ groupId: op.groupId, seq: op.seq, recordId: op.recordId, before: op.before, after: op.after });
+
+/** The copy's changes since "Copy made", read from its log and kept to its departments' rows. */
+export async function readCopyChanges(file: ProjectFile, records: Readonly<Record<string, SbdRecord>>, entry: Pick<CopyEntry, 'departments'>): Promise<CopyChanges> {
+  const groups = await logGroups(file);
+  const applied = groupsInEffect(groups).map((g) => g.applied);
+  const ops = (await opsOfGroups(file, applied)).map(asLogOp);
+  const firsts = (await firstOps(file)).map(asLogOp);
+  return copyChanges(records, { groups, ops, firsts }, entry);
+}
+
+/** Whether any string or key anywhere in a value is past version 2's general bounds. */
+function overlong(value: JsonValue): boolean {
+  if (typeof value === 'string') return value.length > MAX_TEXT;
+  if (Array.isArray(value)) return value.some((inner) => overlong(inner));
+  if (typeof value === 'object' && value !== null) return Object.entries(value).some(([key, inner]) => key.length > MAX_KEY || overlong(inner));
+  return false;
+}
+
+const utf8Length = (text: string): number => new TextEncoder().encode(text).byteLength;
+
+/** How deep an op may nest: it sits inside the body, `changes`, a change and `ops`, four levels the body's bound counts. */
+const OP_DEPTH = MAX_BODY_DEPTH - 4;
+
+/**
+ * Whether one op fits version 2's bounds of its own, as the reader checks them: every string at most MAX_TEXT
+ * characters and every key MAX_KEY, at most MAX_OP_BYTES as JSON in UTF-8, nested within the body's depth.
+ */
+export function opFits(op: CopyOp): boolean {
+  const value: JsonValue = { kind: op.kind, target: op.target, ...(op.data === undefined ? {} : { data: op.data }) };
+  if (overlong(value)) return false;
+  const text = JSON.stringify(value);
+  return utf8Length(text) <= MAX_OP_BYTES && !nestsDeeper(text, OP_DEPTH);
+}
+
+/**
+ * The changes without the ops past a bound of their own (opFits), each counted; a change left with none is left out.
+ * The rest still go: one long note doesn't hold back the copy's other work (M3).
+ */
+export function fittingChanges(changes: readonly CopyChange[]): { changes: CopyChange[]; tooLarge: number } {
+  let tooLarge = 0;
+  const out: CopyChange[] = [];
+  for (const change of changes) {
+    const ops = change.ops.filter((op) => opFits(op));
+    tooLarge += change.ops.length - ops.length;
+    if (ops.length > 0) out.push({ ...change, ops });
+  }
+  return { changes: out, tooLarge };
+}
+
+/**
+ * Version 2's bounds on the whole body, read before anything is signed: at most MAX_CHANGES changes and MAX_OPS ops in
+ * all; each change's group and time as the reader takes them; the body nested at most MAX_BODY_DEPTH deep; the whole
+ * file at most MAX_CHANGE_FILE_BYTES. Every op is within its own bounds already (fittingChanges). Null when it fits.
+ * Too many is refused whole for now (Kevin will decide on a "sent through" marker).
+ */
+export function bodyBound(body: SignedBody): SendBound | null {
+  // The undone steps count with the changes, as the reader counts them.
+  if (body.changes.length + (body.undone?.length ?? 0) > MAX_CHANGES) return 'too_many';
+  if (body.changes.reduce((n, change) => n + change.ops.length, 0) > MAX_OPS) return 'too_many';
+  if (body.changes.some((change) => !change.ops.every((op) => opFits({ kind: op.kind as CopyOp['kind'], target: op.target, ...(isJsonObject(op.data) ? { data: op.data } : {}) })))) return 'too_large';
+  const text = signedBodyText(body);
+  if (nestsDeeper(text, MAX_BODY_DEPTH)) return 'too_large';
+  // The file as it will be, with a MAC of the real one's length.
+  return utf8Length(signedFileText(body, text, '0'.repeat(64))) > MAX_CHANGE_FILE_BYTES ? 'too_large' : null;
+}
+
+const isJsonObject = (value: JsonValue | undefined): value is { [key: string]: JsonValue } => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The open copy's change file: its key read, its changes made, each op held to its own bounds, the whole checked, then
+ * signed. Writes nothing to the copy. A copy without a key says so first: it can't send whatever it holds.
+ */
+export async function copyChangeFile(file: ProjectFile, records: Readonly<Record<string, SbdRecord>>, entry: CopyEntry, options: SendOptions): Promise<SendRead> {
+  const key = await copyKey(file);
+  if (key === null) return { kind: 'no_key' };
+  const read = await readCopyChanges(file, records, entry);
+  const { changes, tooLarge } = fittingChanges(read.changes);
+  const counts: SendCounts = { kept: read.kept, emptied: read.emptied, untrashed: read.untrashed, tooLarge };
+  // A file of only undone steps still goes: it takes back what an earlier send may have carried.
+  if (changes.length === 0 && read.undone.length === 0) return { kind: 'nothing', ...counts };
+  const name = bounded(cleanText(options.sender.name, SUGGESTION_BOUNDS.name), SUGGESTION_BOUNDS.name);
+  const personId = options.sender.personId;
+  const body: SignedBody = {
+    id: crypto.randomUUID(),
+    projectId: entry.project_id,
+    projectName: bounded(cleanText(options.projectName, SUGGESTION_BOUNDS.name), SUGGESTION_BOUNDS.name),
+    copyId: entry.copy_id,
+    createdAt: (options.now ?? (() => new Date()))().toISOString(),
+    sender: personId !== undefined && personId.length <= SUGGESTION_BOUNDS.id ? { name, personId } : { name },
+    changes,
+    undone: read.undone,
+  };
+  const bound = bodyBound(body);
+  if (bound !== null) return { kind: 'refused', bound };
+  return { kind: 'ready', text: await writeSignedChangeFile(body, key), changes: changes.length, undone: read.undone.length, ...counts };
+}
+
+/** `YYYY-MM-DD HH-mm` in this computer's time, as a backup's name has it. */
+export function sendStamp(at: Date): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${String(at.getFullYear())}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}-${two(at.getMinutes())}`;
+}

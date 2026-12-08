@@ -910,6 +910,7 @@ export const es: Messages = {
   'trash.itemsHidden': '{items} ({hidden} que ocultan los filtros)',
   'trash.emptyConfirm': 'Esto borra para siempre {what}, con sus bocetos e imágenes.',
   'trash.emptyCantUndo': 'No se puede deshacer: el Historial no puede traerlos de vuelta, y Deshacer no pasa de este punto.',
+  'trash.emptyInCopy': 'Envía tus cambios primero: lo que vacíes aquí no se puede enviar.',
   'trash.emptyLettersUnknown': 'Los cuadros que un Vaciar Papelera borró antes de esta versión de Storiiboard pueden haber tenido letras que ya no conoce, así que una escena bloqueada podría volver a dar una de ellas.',
   // src/features/trash/TrashTile.tsx
   'time.today': 'Hoy {time}',
@@ -4226,6 +4227,7 @@ export const es: Messages = {
   // src/core/storage/changeFile.ts, src/app/changeFiles.ts: archivos de cambios (7.1)
   'topBar.importChanges': 'Importar cambios…',
   'topBar.departmentCopy': 'Copia de departamento…',
+  'topBar.sendChanges': 'Enviar mis cambios…',
   'dialogs.importChanges': 'Importar cambios',
   'dialogs.changesFilter': 'Archivos de cambios de Storiiboard',
   'changes.broughtIn.one': 'Se incorporó {count} sugerencia.',
@@ -4634,4 +4636,22 @@ export const es: Messages = {
   'copySheet.changeAskSomeoneElse': 'En esta computadora eres alguien que esta copia no incluye en {project}. ¿Cambiar a {person}? Cambia quién eres en el propio {project} también, dondequiera que se abra en esta computadora.',
   'copySheet.youAre': 'Aquí eres {current}.',
   'copySheet.youAreSomeoneElse': 'Aquí eres alguien que esta copia no incluye.',
+  // src/features/department/sendChanges.ts (D.4c)
+  'sendChanges.fileName': '{title} cambios {departments} {date}',
+  'sendChanges.noKey': 'Esta copia se hizo antes de que las copias pudieran enviar cambios. Pide una copia nueva.',
+  'sendChanges.nothing': 'No hay cambios para enviar desde que se hizo esta copia.',
+  'sendChanges.sent.one': '{count} cambio guardado para enviar, en “{file}”.',
+  'sendChanges.sent.other': '{count} cambios guardados para enviar, en “{file}”.',
+  'sendChanges.kept.one': '{count} edición fuera de lo que {departments} puede cambiar se queda en esta copia.',
+  'sendChanges.kept.other': '{count} ediciones fuera de lo que {departments} puede cambiar se quedan en esta copia.',
+  'sendChanges.withdrawn.one': '{count} paso deshecho aquí también va, para retirarlo.',
+  'sendChanges.withdrawn.other': '{count} pasos deshechos aquí también van, para retirarlos.',
+  'sendChanges.untrashed.one': '{count} elemento sacado de la Papelera aquí se queda en esta copia.',
+  'sendChanges.untrashed.other': '{count} elementos sacados de la Papelera aquí se quedan en esta copia.',
+  'sendChanges.tooLargeKept.one': '{count} cambio demasiado grande para enviar se queda en esta copia.',
+  'sendChanges.tooLargeKept.other': '{count} cambios demasiado grandes para enviar se quedan en esta copia.',
+  'sendChanges.emptied.one': '{count} edición vaciada de la Papelera no se puede enviar.',
+  'sendChanges.emptied.other': '{count} ediciones vaciadas de la Papelera no se pueden enviar.',
+  'sendChanges.tooMany': 'Hay demasiados cambios para enviar en un solo archivo.',
+  'sendChanges.tooLarge': 'Estos cambios son demasiado grandes para enviarlos en un solo archivo.',
 };

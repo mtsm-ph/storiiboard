@@ -73,6 +73,11 @@ export interface SignedChangeFile {
   createdAt: string;
   sender: { name: string; personId: string | null };
   changes: SignedChange[];
+  /**
+   * The copy's op groups since it was made that are undone there now (D.4c): what the project took in of them is
+   * withdrawn, for a person to review (D.4d). Never one of `changes`. Absent when the file has none.
+   */
+  undone?: string[];
 }
 
 export type SignedChangeFileRead = { ok: true; file: SignedChangeFile } | { ok: false; refusal: ChangeFileRefusal };
@@ -246,7 +251,13 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
   if (!(sender.person_id === undefined || sender.person_id === null || textWithin(sender.person_id, SUGGESTION_BOUNDS.id))) return badField(fileField('sender'));
   const changes = inner.changes;
   if (!Array.isArray(changes)) return badField(fileField('changes'));
-  if (changes.length > MAX_CHANGES) return refuse({ kind: 'too_many', what: 'changes' });
+  // `undone` (D.4c): the copy's groups undone there now, each a group id as `changes` name them, each once, counted with
+  // the changes. A file without it (none undone, or written before it) reads as none.
+  const undoneRaw = inner.undone;
+  if (undoneRaw !== undefined && !(Array.isArray(undoneRaw) && undoneRaw.every((id) => typeof id === 'string' && isCopyId(id)))) return badField(fileField('undone'));
+  const undone = Array.isArray(undoneRaw) ? undoneRaw.filter((id): id is string => typeof id === 'string') : [];
+  if (new Set(undone).size !== undone.length) return badField(fileField('undone'));
+  if (changes.length + undone.length > MAX_CHANGES) return refuse({ kind: 'too_many', what: 'changes' });
   if (changes.reduce<number>((n, change) => n + (isObject(change) && Array.isArray(change.ops) ? change.ops.length : 1), 0) > MAX_OPS) {
     return refuse({ kind: 'too_many', what: 'ops' });
   }
@@ -273,6 +284,8 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
     // Names are shown as text: cleaned as version 1 cleans them (format and bidi characters, zero-width ones, U+2028/9).
     out.push({ group, at, author: cleanText(author, SUGGESTION_BOUNDS.name), ops: read });
   }
+  // A group both sent and undone is the file contradicting itself.
+  if (undone.some((id) => groups.has(id))) return badField(fileField('undone'));
   return {
     ok: true,
     file: {
@@ -286,6 +299,8 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
         personId: typeof sender.person_id === 'string' && cleanText(sender.person_id, SUGGESTION_BOUNDS.id) !== '' ? cleanText(sender.person_id, SUGGESTION_BOUNDS.id) : null,
       },
       changes: out,
+      // Only when the file names it: a file from before D.4c's `undone` reads exactly as it did.
+      ...(Array.isArray(undoneRaw) ? { undone } : {}),
     },
   };
 }
@@ -313,6 +328,8 @@ export interface SignedBody {
   createdAt: string;
   sender: { name: string; personId?: string };
   changes: readonly { group: string; at: string; author: string; ops: readonly { kind: string; target: JsonObject; data?: JsonValue }[] }[];
+  /** The copy's groups since it was made that are undone there now (D.4c); a copy's send always gives it. */
+  undone?: readonly string[];
 }
 
 /**
@@ -323,9 +340,18 @@ export interface SignedBody {
 export async function writeSignedChangeFile(body: SignedBody, key: string): Promise<string> {
   const bytes = keyBytes(key);
   if (bytes === null) throw new Error('That isn’t a copy’s key.');
-  // JSON.stringify writes a lone surrogate as an escape, so the body's text is always whole UTF-16 and reads back as signed.
+  const text = signedBodyText(body);
+  return signedFileText(body, text, await hmacHex(bytes, signedBytes(text)));
+}
+
+/**
+ * The body's text exactly as the writer signs it: the one serializer, so a sender's checks (src/core/storage/
+ * sendChanges.ts) measure the very text that is signed. JSON.stringify writes a lone surrogate as an escape, so the text is
+ * always whole UTF-16 and reads back as signed.
+ */
+export function signedBodyText(body: SignedBody): string {
   const sender: JsonObject = { name: body.sender.name, ...(body.sender.personId === undefined ? {} : { person_id: body.sender.personId }) };
-  const text = JSON.stringify({
+  return JSON.stringify({
     format: CHANGE_BODY_FORMAT,
     id: body.id,
     project_id: body.projectId,
@@ -339,8 +365,12 @@ export async function writeSignedChangeFile(body: SignedBody, key: string): Prom
       author: change.author,
       ops: change.ops.map((op) => ({ kind: op.kind, target: op.target, ...(op.data === undefined ? {} : { data: op.data }) })),
     })),
+    ...(body.undone === undefined ? {} : { undone: [...body.undone] }),
   });
-  const mac = await hmacHex(bytes, signedBytes(text));
+}
+
+/** The whole file's text around a body's text and its MAC (64 lowercase hex): the header repeats the body's ids. */
+export function signedFileText(body: Pick<SignedBody, 'projectId' | 'projectName' | 'copyId'>, text: string, mac: string): string {
   return JSON.stringify({
     format: CHANGE_FILE_FORMAT,
     version: SIGNED_CHANGE_FILE_VERSION,

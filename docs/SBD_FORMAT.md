@@ -2426,6 +2426,27 @@ read as the copy's claim only: what a change may touch comes from the copy's dep
 with (applied or rejected here before: "Already dealt with"). D.4b reads and checks a file; D.4c writes one in the copy;
 D.4d brings its changes in for review.
 
+Writing one, in a copy (D.4c, "Send my changes…", in any department's copy; one made before D.4 has no `copy_key`
+and says to ask for a new copy): the changes are the copy's op groups in effect since "Copy made", oldest first, read by
+replaying the log (Empty Trash ends the undo stack, but the work before it is still the copy's): an undo takes its
+group out and a redo puts it back under its first id; an undo or a redo is never a change of its own; a restore or
+Bring back counts as the change it made. A create names the record by the id it has in the copy (`target.id`;
+copies keep ids), so later changes to it name the same id. A record is the department's own only when it was at "Copy
+made", or was made in the copy for the department; one moved between departments is never sent after the move. A hard
+removal of an own record (History restoring to before it was made) is sent as its `trash`; making it again (Bring
+back) as a `create` with its id. Each group
+becomes one change holding an op per record it touched, kept only to what the copy's department rows allow (D.3:
+`department_status` only the department's own entry, a gear list whole with its before); a group with nothing left is
+left out, and the window counts the edits that stay in the copy. Every send carries every change since the copy was
+made: the project skips what it has already taken in, so a lost file costs nothing. The body also lists in `undone`
+the copy's groups since "Copy made" that are undone now (a group is in `changes` or in `undone`, never both), so a
+change the project took in and the copy has since undone is shown as withdrawn. A record made in the copy is sent as
+a `create` once a group makes it the department's own (the Gear tile's + New, then its department), as it stands
+after that group. A schema upgrade's rewrite is never sent. Empty Trash in a copy erases what
+it empties from the log, so the window says first to send, and a send counts emptied edits as "can't be sent". The
+writer checks version 2's bounds before it signs: an op past a per-op bound stays in the copy and is counted; more
+than 2,000 changes or ops in all is refused with words, and names the file `<Project> <Departments> changes YYYY-MM-DD HH-mm.sbdchanges`.
+
 ## A department's copy (D.1)
 
 Department copy… in the project menu (src/features/export/DepartmentCopyDialog.tsx) writes a new .sbd for the
