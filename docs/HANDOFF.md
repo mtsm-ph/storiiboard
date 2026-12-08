@@ -10,8 +10,9 @@ What only Kevin can do or answer, one line each, with what it unblocks. Nothing 
 Kevin's Dec 7 evening note (`private/DEC07_EVENING_NOTE.md`, complete) answered the list and set the work (see "start
 here", Dec 7 night). Still his:
 
-- **The tile accent (#281):** the note says it waits for his look at the pictures (`private/pictures/tile-accent-v2-*.png`),
-  and its last line says "Accent colors approved". Asked which holds; it stays out of every checkpoint until he says.
+- **The tile accent (#281):** the note says it waits for his look at the pictures
+  (`private/pictures/tile-accent-v2-*.png`), and its last line says "Accent colors approved". Asked which holds; it
+  stays out of every checkpoint until he says.
   Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
   cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
 - **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`): his answers come in his next note.
@@ -384,8 +385,8 @@ locally first (tsc, eslint, Vitest 4,516, mcp 192).
   baselines downloaded at last, and its record of the shared rule following #296). `v2` = dec07-e's tree exactly.
 
 **Open PRs**
-- **#307, the quoted spelled email** (`fix/contact-filter-quoted`, 4a9e2c8): break-it review, nothing high or medium; round
-  2 took its lows (a digit after the quote goes too; "Meet at St.Thomas' Hospital" recorded as taken out, as "St.Mary
+- **#307, the quoted spelled email** (`fix/contact-filter-quoted`, 4a9e2c8): break-it review, nothing high or medium;
+  round 2 took its lows (a digit after the quote goes too; "Meet at St.Thomas' Hospital" recorded as taken out, as "St.Mary
   church" already was). Next checkpoint; after 7.9 merged, add the image prompt's own test of it.
 - **#308, 7.11 a revised script** (`feat/7.11-revised-script`): four rounds, four reviews (the last re-review running).
   The format section in SBD_FORMAT.md first, as Kevin asked. Next checkpoint with #307.
@@ -413,8 +414,8 @@ first (tsc, Vitest 4,421, mcp 167, eslint), since checkpoints run no unit tests.
 - **#304, 7.10 local HTTP** (0e6c575): four rounds, three break-it reviews (the last: nothing high or medium). Next
   checkpoint. When it merges: CLAUDE.md's MCP lines (local HTTP built), PLAN.md.
 - **#306, key image and logo guards** (`fix/key-image-logo-guards`, 54f45fd; this line once said #305, a docs PR):
-  #294's guards for `theme.image_id` and `company.logo_id` through one pointer list; break-it review running. Known: Empty Trash's notice says "frames" for a
-  key image or logo brought out (only after Open anyway).
+  #294's guards for `theme.image_id` and `company.logo_id` through one pointer list; break-it review running. Known:
+  Empty Trash's notice says "frames" for a key image or logo brought out (only after Open anyway).
 - **7.11** (`feat/7.11-revised-script`, empty): stopped: a revised script's characters, a new scene's printed number and
   a new place can't be suggested under the documented scope. Kevin: format change (a second scope row for app-made
   revision suggestions; recommended) or a smaller 7.11.
