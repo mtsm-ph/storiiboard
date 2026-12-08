@@ -56,9 +56,11 @@ asset, breakdown lists on scenes, two props: decisions 4, 6, 8, 9, 12, 13).
 | 7.6 The MCP server: checking and proposing | `run_checks`; the propose tools, each writing a change file into `Suggestions/` (decision 3), attributed to the assistant by the client's own name; Settings → AI assistant lists the tools and holds the contact-details switch | #271 | Merged Dec 6 on checkpoint/dec06-a (every job green but the Mac installer's launch check, red at accents on GitHub's canvas-less Mac in code this PR doesn't touch: merged past it by Kevin's rule); ten rounds; the reviews that tried to break it found contact oracles three times, then none |
 | 7.7 The script kept, and the breakdown | The imported script stored as an asset (decision 8) and `read_script`; five breakdown lists on a scene, typed by hand or approved from `suggest_breakdown` (decision 9) | #288 | Merged (dec07-a) |
 | 7.8 Coverage | "Suggest coverage" on a scene, by rule, as suggestions (decision 11) | #290 | Merged (dec07-a) |
+| 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | | Planned |
+| 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | | Planned |
+| 7.11 A revised script | A newer script's changed, added and dropped scenes as suggestions (decision 17) | #308 | Built: the script revision's scope row (`scope: script_revision`, only with `source: app`; a change file naming it is refused), a revision's preview and its one op group, History's restore to before it |
 | 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | #291 | Merged (dec07-e) |
 | 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | #304 | Merged (dec07-d) |
-| 7.11 A revised script | A newer script's changed, added and dropped scenes as suggestions (decision 17) | #308 | Built, in review |
 | Phase 7 gate | A checkpoint and Kevin's checklist: the checks catch a real scheduling or gear mistake on his own material; an assistant reads a real project and its proposals arrive in the review screen | | |
 
 Not in Phase 7: the in-app chat with the person's own key (decision 10: proposed as its own phase after the
@@ -1573,8 +1575,10 @@ the scene in Blender on their own computer, so heavy 3D work never runs on a ser
   - A scene counts as "On the board" only when the board's scene with its number has the same INT/EXT and place, so
     importing the same draft again adds nothing. A printed number the board has for a different scene ("Number taken
     on the board"), or one in the Trash ("Number in the Trash"), is left out rather than renumbered off the slate. A
-    scene the script doesn't number has no slate number to keep, so it's numbered around the board's instead. A revised script's
-    changed scenes aren't merged; that needs the review screen of Phase 7.
+    scene the script doesn't number has no slate number to keep, so it's numbered around the board's instead. Importing into a
+    project that keeps a script (7.7) is a revision (7.11, docs/SBD_FORMAT.md "Suggestions from a revised script"): its
+    changed, new and dropped scenes become suggestions in the Suggestions tile, and nothing on the board changes until
+    a person applies them.
   - Scenes are added after the board's last scene, in script order, rather than slotted between existing ones.
   - Character records hold only `name` until Phase 3.
 

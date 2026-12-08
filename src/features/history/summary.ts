@@ -26,7 +26,7 @@ import { aFrame, anIcon } from '../birdseye/plan/iconWords';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { SHOT_STATUS_LABELS } from '../../core/model/shotStatus';
 import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/suggestion';
-import type { SuggestionKind } from '../../core/model/suggestionScope';
+import { SCRIPT_REVISION, type SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
 import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
@@ -1988,6 +1988,32 @@ function suggestionWhat(record: SbdRecord, around: ReadonlyMap<string, SbdRecord
 }
 
 /**
+ * A revised script imported (7.11): only pending suggestions this app made from it (`scope` `script_revision`), and the
+ * kept script's own op beside them. Counted as the preview counted them: a scene changed, added or dropped. Null for
+ * any other step.
+ */
+function revisionLine(ops: readonly LoggedOp[]): Line | null {
+  let changed = 0;
+  let added = 0;
+  let dropped = 0;
+  let suggestions = 0;
+  for (const op of ops) {
+    const record = op.after ?? op.before;
+    if (record && op.kind === 'create' && record.type === 'suggestion' && record.props.source === APP_SOURCE && record.props.scope === SCRIPT_REVISION && record.props.status === 'pending') {
+      suggestions += 1;
+      const data = record.props.data;
+      if (record.props.kind === 'trash') dropped += 1;
+      else if (record.props.kind === 'update' && record.props.target_type === 'scene') changed += 1;
+      else if (record.props.kind === 'create' && typeof data === 'object' && data !== null && !Array.isArray(data) && data.type === 'scene') added += 1;
+      continue;
+    }
+    if (record && isKeptScript(record) && (op.kind === 'create' || op.kind === 'update')) continue;
+    return null;
+  }
+  return suggestions === 0 ? null : line('history.scriptRevised', {}, { changed, new: added, dropped });
+}
+
+/**
  * One line for an edit group, from its ops. `stored` holds the pictures still in the file; `around`, records the step
  * names without writing them (a sketch's frame, a scene's location), as they were then. `unsure`: a record of the
  * project then has since been deleted for good (steps.ts), so a place read from `around` says only what it can prove.
@@ -2002,6 +2028,9 @@ export function describeEdit(
   trashed: ReadonlySet<string> = new Set(),
 ): Line {
   if (opsIn.length === 0) return [t('history.noChange')];
+  // A revised script imported (7.11): its suggestions, made by this app, beside the kept script's own op.
+  const revised = revisionLine(opsIn);
+  if (revised) return revised;
   // A change file brought in (7.1): only suggestions made, each pending. Named by its authors' name when they share one,
   // as text, from the records it made.
   if (opsIn.every((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.status === 'pending')) {

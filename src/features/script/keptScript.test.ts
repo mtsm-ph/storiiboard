@@ -94,6 +94,9 @@ const textOf = async (sha: string) => {
   const stored = await readOriginal(project.file, sha);
   return stored ? { text: new TextDecoder().decode(stored.bytes), mime: stored.mime } : null;
 };
+/** Pending suggestions to add a scene, made by a revision (7.11). */
+const pendingSceneCreates = () =>
+  Object.values(records()).filter((r) => r.type === 'suggestion' && r.props.kind === 'create' && r.props.target_type === 'scene' && r.props.status === 'pending' && r.props.source === 'app' && r.props.scope === 'script_revision');
 const sha256 = async (text: string) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -143,7 +146,7 @@ describe('an imported script, kept', () => {
     expect(read.script.scenes).toHaveLength(2);
   });
 
-  it('is replaced in place by a revision, in the same one op as its new scenes, with the earlier text’s hash in History', async () => {
+  it('is replaced in place by a revision, in the same one op as its suggestions, with the earlier text’s hash in History', async () => {
     await writeImport(projectStore, project.projectId, fountain(DRAFT));
     const first = script();
     const before = await sha256(DRAFT);
@@ -152,13 +155,18 @@ describe('an imported script, kept', () => {
     expect(kept?.id).toBe(first?.id);
     expect(kept?.props).toMatchObject({ file: await sha256(REVISED), source_name: 'Harbor Lights v2.fountain' });
     expect(Object.values(records()).filter((r) => r.type === 'media' && r.props.kind === 'script')).toHaveLength(1);
-    // One update of the script, in the group that made the new scene.
+    // One update of the script, in the group that suggested the new scene (7.11: a revision suggests, it makes no scene).
     const ops = await project.file.query('SELECT group_id, kind, before, after FROM ops WHERE record_id = ? ORDER BY seq', [first?.id ?? '']);
     expect(ops.map((op) => op.kind)).toEqual(['create', 'update']);
     const update = ops[1];
     expect((JSON.parse(String(update?.before)) as { props: { file: string } }).props.file).toBe(before);
-    const group = await project.file.query("SELECT count(*) AS n FROM ops WHERE group_id = ? AND kind = 'create' AND json_extract(after, '$.type') = 'scene'", [update?.group_id ?? '']);
+    const group = await project.file.query(
+      "SELECT count(*) AS n FROM ops WHERE group_id = ? AND kind = 'create' AND json_extract(after, '$.type') = 'suggestion' AND json_extract(after, '$.props.kind') = 'create' AND json_extract(after, '$.props.target_type') = 'scene' AND json_extract(after, '$.props.source') = 'app' AND json_extract(after, '$.props.scope') = 'script_revision'",
+      [update?.group_id ?? ''],
+    );
     expect(group[0]?.n).toBe(1);
+    const made = await project.file.query("SELECT count(*) AS n FROM ops WHERE group_id = ? AND kind = 'create' AND json_extract(after, '$.type') = 'scene'", [update?.group_id ?? '']);
+    expect(made[0]?.n).toBe(0);
     // Both texts are in the file.
     expect((await textOf(before))?.text).toBe(DRAFT);
     expect((await textOf(await sha256(REVISED)))?.text).toBe(REVISED);
@@ -167,10 +175,13 @@ describe('an imported script, kept', () => {
   it('goes with its scenes on one undo: the import, and a revision back to the draft', async () => {
     await writeImport(projectStore, project.projectId, fountain(DRAFT));
     await writeImport(projectStore, project.projectId, fountain(REVISED));
-    expect(scenes()).toHaveLength(3);
+    // 7.11: the revision's new scene waits as a pending suggestion; the board keeps the draft's two.
+    expect(scenes()).toHaveLength(2);
+    expect(pendingSceneCreates()).toHaveLength(1);
     await projectStore.getState().undo();
     expect(scenes()).toHaveLength(2);
     expect(script()?.props.file).toBe(await sha256(DRAFT));
+    expect(Object.values(records()).filter((r) => r.type === 'suggestion')).toEqual([]);
     await projectStore.getState().undo();
     expect(scenes()).toEqual([]);
     expect(script()).toBeNull();
@@ -232,7 +243,12 @@ describe('an imported script, kept', () => {
     await project.file.tx([{ sql: 'DELETE FROM media_files WHERE sha256 = ?', params: [sha] }]);
     expect(await textOf(sha)).toBeNull();
     const again = await writeImport(projectStore, project.projectId, fountain(DRAFT));
-    expect(again.made).toHaveLength(2);
+    // 7.11: a revision suggests, it makes no scene. The draft prints no scene numbers, so the import's rule (importNumbers.ts)
+    // numbers its two scenes past the trashed 1 and 2, as a first import would: two new scenes, suggested as 3 and 4, in
+    // the group that puts the text back.
+    expect(again.made).toEqual([]);
+    expect(again.revision).toMatchObject({ changed: 0, new: 2, dropped: 0 });
+    expect(pendingSceneCreates().map((r) => (r.props.data as { props: { number: string } }).props.number)).toEqual(['3', '4']);
     // The script record names the same text, unchanged; its bytes are back.
     expect(again.scriptKept).toBe(false);
     expect(script()?.props.file).toBe(sha);
@@ -259,7 +275,10 @@ describe('an imported script, kept', () => {
     const long = `${REVISED}\n${'The ferry rocks. '.repeat(Math.ceil(MAX_SCRIPT_BYTES / 17) + 10)}\n`;
     const done = await writeImport(projectStore, project.projectId, fountain(long));
     expect(done).toMatchObject({ written: true, hadScript: true, scriptKept: false });
-    expect(done.made).toHaveLength(1);
+    // 7.11: a revision suggests, it makes no scene: the revised script's new scene waits as one pending create.
+    expect(done.made).toEqual([]);
+    expect(done.revision).toMatchObject({ changed: 0, new: 1, dropped: 0 });
+    expect(pendingSceneCreates()).toHaveLength(1);
     expect(script()?.props.file).toBe(await sha256(DRAFT));
     const words = t('script.importedNotKeptEarlierStays', { scenes: '1 scene', name: 'Harbor Lights.fountain', size: '5.1 MB', undo: 'Ctrl+Z' });
     expect(words).toContain('the script kept before stays kept');
