@@ -10,7 +10,7 @@ import { makeTestFolder } from './testFolder';
 
 // Saving on native SQLite with a 300-frame project with pictures (quality pass, Nov 5): the same edit, undo and open
 // code the desktop runs, on node:sqlite in place of rusqlite (no window, no IPC). Run on request:
-// `SB_PERF=1 npx vitest run src/core/storage/perf.test.ts` (PowerShell: `$env:SB_PERF='1'; npx vitest run …`, and set
+// `SB_PERF=1 npm run test:unit -- src/core/storage/perf.test.ts` (PowerShell: `$env:SB_PERF='1'; npm run test:unit -- …`, and set
 // it back to '' before the gate). The screen side is e2e/perf.spec.ts.
 
 const SCENES = 10;

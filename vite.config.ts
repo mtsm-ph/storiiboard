@@ -20,6 +20,16 @@ import {
 
 const E2E = process.env.STORIIBOARD_E2E === '1';
 
+// Vitest started from a `c:\...` folder loads its runner twice (scripts/vitest.mjs says why), and every test file then
+// fails to load. Said once here instead; only Vitest's own entry is checked, so `vite` and Playwright's server never are.
+const STARTED = process.argv[1] ?? '';
+if (process.platform === 'win32' && /^[a-z]:/.test(STARTED) && /[\\/]node_modules[\\/]vitest[\\/]/.test(STARTED)) {
+  throw new Error(
+    'Vitest was started from a path with a lower-case drive letter, which loads its runner twice. ' +
+      'Run `npm run test:unit -- <paths>` (or `npm test`) instead of `npx vitest`.',
+  );
+}
+
 // A socket that never connects, never fails and never says anything: what the test server's page gets in place of
 // Vite's hot-reload socket.
 const QUIET_SOCKET = `class QuietSocket {
