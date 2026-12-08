@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -292,6 +292,43 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     const before = readFileSync(copyPath);
     await expect(writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow();
     expect(readFileSync(copyPath).equals(before)).toBe(true);
+  });
+});
+
+describe('a department’s copy is whole or not there (Kevin, Dec 8)', () => {
+  /** A driver whose copy's write fails as a full disk would, once the schema is in and the rows go. */
+  const failing = (driver: SqlDriver): SqlDriver => ({
+    ...driver,
+    createWhole: (path, fill) =>
+      driver.createWhole(path, (file) =>
+        fill({ ...file, tx: (statements, options) => (options?.imported ? Promise.reject(new Error('database or disk is full')) : file.tx(statements, options)) }),
+      ),
+  });
+
+  it('leaves nothing at its path, and nothing beside it, when its write fails partway; written whole otherwise', async () => {
+    const copyPath = folder.path('Harbor Lights Wardrobe copy.sbd');
+    const before = readdirSync(folder.dir).sort();
+    await expect(writeDepartmentCopy(failing(nodeDriver), copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow('database or disk is full');
+    expect(existsSync(copyPath)).toBe(false);
+    expect(readdirSync(folder.dir).sort()).toEqual(before);
+    const written = await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    expect(readdirSync(folder.dir).sort()).toEqual([...before, 'Harbor Lights Wardrobe copy.sbd'].sort());
+    const copy = await openProject(copyPath, { driver: nodeDriver, backups: false, now: at });
+    try {
+      expect((await readCopyMeta(copy.file))?.copy_id).toBe(written.meta.copy_id);
+    } finally {
+      await copy.close();
+    }
+  });
+
+  it('in the page’s memory files too: a failed write leaves no file at its path', async () => {
+    const memory = await createMemoryDriver({ wasm: createRequire(import.meta.url).resolve('sql.js/dist/sql-wasm.wasm') });
+    const copyPath = '/memory/Harbor Lights Wardrobe copy.sbd';
+    await expect(writeDepartmentCopy(failing(memory), copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow('database or disk is full');
+    await expect(memory.open(copyPath)).rejects.toThrow("There's no project file at that path.");
+    await writeDepartmentCopy(memory, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    const copy = await memory.open(copyPath);
+    await copy.close();
   });
 });
 

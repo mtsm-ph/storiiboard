@@ -639,6 +639,64 @@ mod project_file {
         );
         h.call("sbd_close", json!({ "handle": opened })).unwrap();
     }
+
+    /// Import project data and a department's copy (Kevin, Dec 8): written under a staged name, then finished under the
+    /// target's name or abandoned.
+    #[test]
+    fn writes_a_new_project_whole_or_not_at_all() {
+        let h = Harness::new("staged");
+        let target = h.path("Bey County.sbd");
+        let made = h
+            .call("sbd_create_staged", json!({ "path": target }))
+            .unwrap();
+        let handle = made["handle"].clone();
+        let staged = made["path"].as_str().unwrap().to_owned();
+        assert!(std::path::Path::new(&staged).is_file());
+        assert!(!std::path::Path::new(&target).exists());
+        h.call(
+            "sbd_tx",
+            json!({ "handle": handle, "statements": [
+                { "sql": SHOTS, "params": [] },
+                { "sql": "INSERT INTO shots VALUES ('1A', 50)", "params": [] }
+            ] }),
+        )
+        .unwrap();
+        assert_eq!(
+            h.call("sbd_finish_staged", json!({ "handle": handle })),
+            Ok(json!({ "stagedLeft": false }))
+        );
+        assert!(!std::path::Path::new(&staged).exists());
+        // Taken now: another staged create of it is refused, and the file opens with what was written.
+        assert_eq!(
+            refused(h.call("sbd_create_staged", json!({ "path": target }))),
+            "A file already exists at that path."
+        );
+        let opened = h.call("sbd_open", json!({ "path": target })).unwrap();
+        assert_eq!(
+            h.call(
+                "sbd_query",
+                json!({ "handle": opened, "sql": "SELECT id, lens FROM shots", "params": [] })
+            ),
+            Ok(json!([{ "id": "1A", "lens": 50 }]))
+        );
+        h.call("sbd_close", json!({ "handle": opened })).unwrap();
+        // Abandoned: nothing at its target, the staged file gone, and its handle no longer staged.
+        let other = h.path("Harbor Lights.sbd");
+        let made = h
+            .call("sbd_create_staged", json!({ "path": other }))
+            .unwrap();
+        let handle = made["handle"].clone();
+        assert_eq!(
+            h.call("sbd_abandon_staged", json!({ "handle": handle })),
+            Ok(Json::Null)
+        );
+        assert!(!std::path::Path::new(made["path"].as_str().unwrap()).exists());
+        assert!(!std::path::Path::new(&other).exists());
+        assert_eq!(
+            refused(h.call("sbd_finish_staged", json!({ "handle": handle }))),
+            "That isn't a file Storiiboard is making."
+        );
+    }
 }
 
 /// Backups and the lock file (sbd.rs, lock.rs), the recent list (app_data.rs) and synced folders (synced.rs).

@@ -4,7 +4,7 @@ import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isBackupName, isMigrationBackupName, isReplacedName } from './backups';
-import { blobOf, CHANGED_ON_DISK, NOT_REPLACED, refuseBytes, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
+import { blobOf, CHANGED_ON_DISK, fillWhole, NOT_REPLACED, refuseBytes, STAGED_NAME_TAKEN, stagedName, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
 import { fileStem } from './paths';
 
 // The same contract as the Rust commands in src-tauri/src/sbd.rs, on Node's built-in SQLite: Vitest runs on it now,
@@ -218,6 +218,8 @@ function nodeFile(
   machine: NodeMachine,
   drafts: Drafts,
   open: Map<string, number>,
+  // createWhole's staged file takes no lock file, as in sbd.rs: nobody else opens a file that isn't named .sbd.
+  lockFile = true,
 ): ProjectFile {
   const dir = dirname(path);
   let backupsDir = join(dir, 'Backups');
@@ -366,7 +368,7 @@ function nodeFile(
     refreshed_at: now,
   };
   const writeLock = () => {
-    writeFileSync(lockPath(path), JSON.stringify(lock));
+    if (lockFile) writeFileSync(lockPath(path), JSON.stringify(lock));
   };
   try {
     writeLock();
@@ -655,6 +657,85 @@ function openFile(path: string, isNew: boolean, machine: NodeMachine, drafts: Dr
   });
 }
 
+/**
+ * As sbd.rs's create_staged, finish_staged and abandon_staged: a new project made under a staged name beside `path`
+ * (create_new, so nothing there is touched), filled, closed, then linked to `path` (a hard link refuses a name that's
+ * taken) and the staged name removed; or removed after a failure, only while it is still the file made (its identity).
+ */
+function createWhole<T>(path: string, fill: (file: ProjectFile) => Promise<T>, machine: NodeMachine, drafts: Drafts, open: Map<string, number>): Promise<T> {
+  const staged = join(dirname(path), stagedName(basename(path)));
+  let made: string | null = null;
+  const removeIfMade = () => {
+    if (made !== null && stableIdentity(staged) === made) rmSync(staged, { force: true });
+  };
+  return settle(() => {
+    checkExtension(path);
+    if (existsSync(path)) throw new Error('A file already exists at that path.');
+    try {
+      closeSync(openSync(staged, 'wx'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(STAGED_NAME_TAKEN, { cause: error });
+      throw error;
+    }
+    made = stableIdentity(staged);
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(staged);
+      configure(db);
+      const version = dataVersion(db);
+      const snapshot = openSnapshot(staged, machine);
+      if (snapshot === null) throw new Error(CHANGED_ON_DISK);
+      open.set(staged, (open.get(staged) ?? 0) + 1);
+      return nodeFile(db, staged, snapshot.identity, snapshot.stat, version, machine, drafts, open, false);
+    } catch (error) {
+      try {
+        db?.close();
+      } catch {
+        // configure closes the connection itself when the file isn't a database.
+      }
+      removeIfMade();
+      throw error;
+    }
+  }).then((file) =>
+    fillWhole(
+      file,
+      fill,
+      async () => {
+        try {
+          // Inside the try: a close that throws still removes the staged file it leaves.
+          await file.close();
+          if (made !== null && stableIdentity(staged) !== made) throw new Error("The new project's file changed on disk while it was written.");
+          try {
+            linkSync(staged, path);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file already exists at that path.', { cause: error });
+            throw error;
+          }
+        } catch (error) {
+          removeIfMade();
+          throw error;
+        }
+        // Linked under its name, the project is whole: the staged name goes, tried twice, as sbd.rs's remove_staged_name.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            rmSync(staged, { force: true });
+            break;
+          } catch {
+            // Tried again; then the staged name stays beside it, hidden, and the project under its own name is whole.
+          }
+        }
+      },
+      async () => {
+        try {
+          await file.close();
+        } finally {
+          removeIfMade();
+        }
+      },
+    ),
+  );
+}
+
 /** The draft, once it's known to be one saveCopy made and is closed, as sbd.rs checks it. */
 function checkDraft(draft: string, drafts: Drafts, open: Map<string, number>): void {
   if (!drafts.has(draft)) throw new Error("That isn't a copy Storiiboard is making.");
@@ -668,6 +749,7 @@ export function nodeDriverFor(machine: NodeMachine): SqlDriver {
   const open = new Map<string, number>();
   return {
     create: (path) => openFile(path, true, machine, drafts, open),
+    createWhole: (path, fill) => createWhole(path, fill, machine, drafts, open),
     open: (path) => openFile(path, false, machine, drafts, open),
     copy: (source, dest) => copyFile(source, dest),
     keepCopy: (draft, dest) =>
