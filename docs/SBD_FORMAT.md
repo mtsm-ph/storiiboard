@@ -2514,6 +2514,30 @@ board and its items, its people's availability, its own notes on a frame, files 
 copy will also be held to what that copy held (D.1's table and its switches), so nothing a department couldn't see is
 overwritten.
 
+## A copy's key and the project's copies (D.4)
+
+Departments decision 8 (Nov 16): a random 32-byte key is made when a department's copy is written, kept in the copy and
+in the complete project, per copy; every change file a copy sends (D.4) carries an HMAC-SHA256 under it. Two `meta`
+rows hold it, never a record, so the key is never in History, the op log, undo, a restore, the assistant's reads or a
+record a view shows:
+
+| Key | Where | Value |
+|---|---|---|
+| `copy_key` | the copy | the copy's key, 32 random bytes (`crypto.getRandomValues`) as base64url without padding: 43 characters |
+| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at"}]}`: every copy listed by this project, in the order listed; `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6) |
+
+- The `copies` entry is written to the project before the copy's file is made, so a copy never exists that its project
+  doesn't know; read and written in one transaction, so two copies made at once both stay listed. A copy whose file
+  then fails to be made, or is cancelled, stays listed with `made: false`, never used.
+- Export → Project data leaves both rows out, and importing a Project data file drops them, so a project shared
+  without its History carries no keys. Export → Full archive keeps them (it is the .sbd as JSON and must round-trip; its
+  description says it holds every copy's key). A twin with the same id and the keys (a Full archive imported, Open
+  version, Open backup) can take in the copies' files as the project can: whoever holds it already holds every byte,
+  and a change only ever arrives for a person to review. A department's copy never carries `copies`, and carries only its own `copy_key`.
+- The assistant (the MCP server) never reads either row.
+- A copy made before D.4 has no `copy_key` and can't send changes: "Ask for a new copy."
+- An older version keeps both rows as they are and never reads them.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects

@@ -636,7 +636,7 @@ export const en = {
   'export.json.what': 'the project data',
   'export.json.tooLarge': 'This project is too large to export as one JSON file that could be imported again: the pictures it shows come to more than about 300 MB.',
   'export.archive.label': 'Full archive (JSON)',
-  'export.archive.description': 'Everything, the Trash and History included, as one file that imports back as a new project. It can hold deleted material and everyone’s names. Videos stay where they are.',
+  'export.archive.description': 'Everything, the Trash and History included, as one file that imports back as a new project. It can hold deleted material and everyone’s names, and the key of every department’s copy made from this project: whoever has the file can send changes as those departments. Videos stay where they are.',
   'export.archive.fileWord': 'full archive',
   'export.archive.what': 'the full archive',
   'export.archive.tooLarge': 'This project is too large to export as one JSON file that could be imported again: its pictures and History come to more than about 300 MB.',
@@ -4309,6 +4309,8 @@ export const en = {
   'error.mcpHttpOff': 'Off takes no port and no token.',
   'error.copyProjectId': 'This project’s id can’t be written into a copy.',
   'error.copyEntryCheck': 'The copy’s description didn’t pass its own check, so nothing was written.',
+  'error.copiesUnreadable': 'This project’s list of its copies can’t be read, so no copy was made.',
+  'error.copiesFull': 'This project’s list of its copies is full, so no copy was made.',
   // src/features/suggestions: the review screen (7.2; the words are Kevin's, departments answer 7: Apply, Reject, Apply the rest)
   'changes.review': 'Review',
   'notifications.suggestions.one': '{count} suggestion from {from}',

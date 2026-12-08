@@ -1,5 +1,6 @@
 import { version as appVersion } from '../../../package.json';
 import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
+import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopyListed } from '../model/copyKeys';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { loadRecords } from '../ops/ops';
@@ -13,12 +14,18 @@ import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 // It goes through Import project data's own writer (projectJson.ts, importProjectJson): the rows are put together here
 // as that file's tables, and the import builds the schema and fills it in one transaction, every stored file checked
 // against its name at the import's door. So nothing reaches the file but what is listed here:
-// - meta: the schema version, the app that wrote it, a new file id, the slate numbers' flag, and the `copy` entry;
+// - meta: the schema version, the app that wrote it, a new file id, the slate numbers' flag, the `copy` entry and the
+//   copy's own key (`copy_key`, D.4); never the project's list of its copies (`copies`) nor any other row;
 // - records: the chosen ones, each with only its props that go;
 // - op_groups: one, "Copy made" (kind `copy_made`, no ops, off the undo stack), by the person exporting;
 // - media_files and thumbnails: only those a chosen record names; luts: only those a chosen video names;
 // - slate_numbers: only the chosen scenes' (numbers, never text: a number once on a slate is never given again).
 // Every other table (ops, versions, lookups, read marks, Seen) is left empty.
+//
+// Before the copy's file is made, the open project lists it in its `copies` meta row with the same key (D.4, decision 8;
+// src/core/model/copyKeys.ts), `made: false` until the file is under its name, so a copy never exists that its project
+// doesn't know. That row is not an op: no History step and nothing ⌘Z takes back, since the key must never be in the log
+// and undo must never forget a copy.
 
 /** The `copy` entry's format: a reader that finds a higher one reads the file as an ordinary project. */
 export const COPY_FORMAT = 1;
@@ -31,6 +38,12 @@ export const COPY_PROJECT_ID_REFUSED = 'This project’s id can’t be written i
 
 /** Said when the entry, every field put in shape, still doesn't read back through copyEntry (`error.copyEntryCheck`). */
 export const COPY_ENTRY_CHECK_FAILED = 'The copy’s description didn’t pass its own check, so nothing was written.';
+
+/** Said when the project's `copies` row can't be read: it is never written over, so no copy is made (`error.copiesUnreadable`). */
+export const COPIES_UNREADABLE = 'This project’s list of its copies can’t be read, so no copy was made.';
+
+/** Said when one more entry would take the `copies` row past its bound (`error.copiesFull`). */
+export const COPIES_FULL = 'This project’s list of its copies is full, so no copy was made.';
 
 /** The op group a copy's History starts with. */
 export const COPY_MADE = 'copy_made';
@@ -96,7 +109,7 @@ async function projectIdOf(file: ProjectFile): Promise<string> {
  * The copy's tables, read from the open project. Read again from the start when an edit landed meanwhile, as the JSON
  * export is, so a picture and the record that names it are never from two moments.
  */
-export async function departmentCopyData(file: ProjectFile, run: CopyRun): Promise<{ data: ProjectJson } & CopyWritten> {
+export async function departmentCopyData(file: ProjectFile, run: CopyRun): Promise<{ data: ProjectJson; key: string } & CopyWritten> {
   for (let attempt = 0; attempt < READ_TRIES; attempt += 1) {
     const before = await changes(file);
     const read = await readCopy(file, run);
@@ -105,7 +118,7 @@ export async function departmentCopyData(file: ProjectFile, run: CopyRun): Promi
   throw new ProjectJsonChangedError();
 }
 
-async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: ProjectJson } & CopyWritten> {
+async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: ProjectJson; key: string } & CopyWritten> {
   const now = (run.now ?? (() => new Date()))();
   const at = now.toISOString();
   const schema = await schemaOf(file);
@@ -139,6 +152,7 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
   };
   // Every field is in shape by now, so this only fails on a bug (a department this version doesn't know, say): its own line.
   if (!copyEntry(meta)) throw new Error(COPY_ENTRY_CHECK_FAILED);
+  const key = makeCopyKey();
 
   const tables: Record<string, JsonTable> = {};
   const metaRows: [string, string][] = [
@@ -146,6 +160,7 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
     ['app_version', appVersion],
     ['file_id', crypto.randomUUID()],
     [COPY_META_KEY, JSON.stringify(meta)],
+    [COPY_KEY_META_KEY, key],
     ...(slateFlag ? [[SLATE_NUMBERS_UNKNOWN, String(slateFlag.value)] as [string, string]] : []),
   ];
   tables.meta = rowsFor(columnsOf('meta'), metaRows.map(([key, value]) => ({ id: crypto.randomUUID(), key, value, created_at: at, updated_at: at })));
@@ -200,7 +215,7 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
     contents: 'project_data',
     tables,
   };
-  return { data, meta, contents };
+  return { data, key, meta, contents };
 }
 
 /** A table's rows from objects by column, in the schema's column order; a column an object lacks is null. */
@@ -208,16 +223,101 @@ function rowsFor(columns: string[], rows: Record<string, JsonValue>[]): JsonTabl
   return { columns, rows: rows.map((row) => columns.map((column) => row[column] ?? null)) };
 }
 
+const MAX = String(MAX_COPIES_LENGTH);
+
+/**
+ * Whether the `copies` row (`meta.value`) is one readCopies takes as a list, and then `then`: so a row this version can't
+ * read is never written over. Text within the bound, JSON, an object whose `format` is the number 1, and whose `copies`
+ * is a list of objects. Nested CASEs, so no JSON function ever runs on text that isn't JSON (it would throw, failing the
+ * write) whatever order SQLite takes the terms of a WHERE in. Every column is named by its table, as json_each has
+ * columns of its own (`value`, `type`).
+ */
+const readable = (then = '1'): string => `(CASE WHEN typeof(meta.value) = 'text' AND length(meta.value) <= ${MAX} AND json_valid(meta.value) THEN
+  (CASE WHEN json_type(meta.value) = 'object' AND json_type(meta.value, '$.format') IN ('integer', 'real') AND json_extract(meta.value, '$.format') = 1
+    AND json_type(meta.value, '$.copies') = 'array' AND NOT EXISTS (SELECT 1 FROM json_each(meta.value, '$.copies') AS e WHERE e.type <> 'object')
+  THEN (${then}) ELSE 0 END) ELSE 0 END) = 1`;
+
+/** Where the row's entry for a copy is (`$.copies[3]`), by its id; null where it lists none. Only inside readable(). */
+const ENTRY_PATH = `(SELECT e.fullkey FROM json_each(meta.value, '$.copies') AS e WHERE json_extract(e.value, '$.copy_id') = ? LIMIT 1)`;
+
+/**
+ * Why the row didn't take an entry: unreadable (anything readCopies can't read, a value that isn't text included, read
+ * by its type first so no bytes or number ever come back as a row) or full.
+ */
+async function refusal(file: ProjectFile): Promise<Error> {
+  const [row] = await file.query(
+    `SELECT typeof(value) AS kind, CASE WHEN typeof(value) = 'text' THEN substr(value, 1, ${String(MAX_COPIES_LENGTH + 1)}) END AS value FROM meta WHERE key = ?`,
+    [COPIES_META_KEY],
+  );
+  const read = row === undefined || row.kind !== 'text' ? { kind: 'unreadable' as const } : readCopies(row.value);
+  return new Error(read.kind === 'list' ? COPIES_FULL : COPIES_UNREADABLE);
+}
+
+/**
+ * Lists a copy in the open project's `copies` meta row, appended to the copies already there, with `made: false`. One
+ * transaction whose statements read and write the row themselves, so two copies made at once both end up listed: the
+ * entry goes at the end of a row this version can read (readable()) while the result stays within its bound, or starts the
+ * row when there is none. It is not an op: no History step, nothing ⌘Z takes back. A row this version can't read is
+ * never written over: the copy is refused (COPIES_UNREADABLE), as it is when the row would grow past its bound
+ * (COPIES_FULL). Whether it took is read back by the copy's id.
+ */
+export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date): Promise<void> {
+  const at = now.toISOString();
+  const json = JSON.stringify(entry);
+  await file.tx([
+    {
+      sql: `UPDATE meta SET value = json_insert(value, '$.copies[#]', json(?)), updated_at = ?
+        WHERE key = ? AND ${readable(`length(json_insert(meta.value, '$.copies[#]', json(?))) <= ${MAX}`)}`,
+      params: [json, at, COPIES_META_KEY, json],
+    },
+    {
+      sql: `INSERT INTO meta (id, key, value, created_at, updated_at)
+        SELECT ?, ?, json_object('format', ${String(COPIES_FORMAT)}, 'copies', json_array(json(?))), ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)`,
+      params: [crypto.randomUUID(), COPIES_META_KEY, json, at, at, COPIES_META_KEY],
+    },
+  ]);
+  if (!(await isListed(file, entry.copy_id))) throw await refusal(file);
+}
+
+/** Whether the project's `copies` row, read as readable() reads it, lists the copy. */
+async function isListed(file: ProjectFile, copyId: string): Promise<boolean> {
+  const rows = await file.query(`SELECT 1 AS listed FROM meta WHERE key = ? AND ${readable(`${ENTRY_PATH} IS NOT NULL`)}`, [COPIES_META_KEY, copyId]);
+  return rows.length === 1;
+}
+
+/**
+ * Marks a listed copy as made (`made: true`), once its file is under its name: one statement that finds the entry by its
+ * id in the row as it is then. A row that can no longer be read, or no longer lists it, is left as it is.
+ */
+export async function markCopyMade(file: ProjectFile, copyId: string, now: Date): Promise<void> {
+  await file.tx([
+    {
+      sql: `UPDATE meta SET value = json_set(value, ${ENTRY_PATH} || '.made', json('true')), updated_at = ?
+        WHERE key = ? AND ${readable(`${ENTRY_PATH} IS NOT NULL`)}`,
+      params: [copyId, now.toISOString(), COPIES_META_KEY, copyId],
+    },
+  ]);
+}
+
 /**
  * Writes a department's copy of the open project as a new .sbd at `path` (refused if one is there), through Import
- * project data's writer. Resolves to the `copy` entry it wrote, what went in, and the import's report of stored files it
- * left out as damaged (leftOutNote says them, as Import project data does).
+ * project data's writer. The open project lists the copy and its key first (listCopy, `made: false`), so a copy never
+ * exists that its project doesn't know, and marks it made once the file is under its name; one whose file fails to be
+ * made, or whose run is cancelled, stays listed with `made: false`, never used. Resolves to the `copy` entry it wrote,
+ * what went in, and the import's report of stored files it left out as damaged (leftOutNote says them, as Import project
+ * data does). The key is never in what it resolves to.
  */
 export async function writeDepartmentCopy(driver: SqlDriver, path: string, file: ProjectFile, run: CopyRun): Promise<CopyWriteResult> {
   if (run.choice.departments.length === 0) throw new Error('A department’s copy is for at least one department.');
-  const { data, meta, contents } = await departmentCopyData(file, run);
+  const { data, key, meta, contents } = await departmentCopyData(file, run);
   run.signal?.throwIfAborted();
-  const report = await importProjectJson(driver, path, data, (run.now ?? (() => new Date()))());
+  const now = (run.now ?? (() => new Date()))();
+  const listed: CopyListed = { copy_id: meta.copy_id, departments: [...meta.departments], made_at: meta.made_at, made_by: meta.made_by, key, revoked_at: null, made: false };
+  await listCopy(file, listed, now);
+  run.signal?.throwIfAborted();
+  const report = await importProjectJson(driver, path, data, now, { copyKey: true });
+  await markCopyMade(file, meta.copy_id, now);
   return { meta, contents, report };
 }
 
