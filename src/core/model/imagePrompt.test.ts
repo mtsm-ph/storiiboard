@@ -136,6 +136,13 @@ describe('the image prompt', () => {
     expect(prompt(board({ action: 'Mara calls 555-0123.Then turns' }))).toBe('Action: Mara calls.Then turns. 16:9 frame.');
   });
 
+  it('drops an email spelled with " at " in quotes, as the shared rule now does (Kevin, Dec 7)', () => {
+    const said = prompt(board({ action: "Mara writes to 'robin at gmail.com' and leaves" }));
+    expect(said).not.toMatch(/robin|gmail/);
+    // The quotes stay where the email was: the prompt drops the placeholder, never the text round it.
+    expect(said).toBe("Action: Mara writes to '' and leaves. 16:9 frame.");
+  });
+
   it('with nothing known is the frame shape alone, which a project always has', () => {
     expect(prompt(board())).toBe('16:9 frame.');
     expect(prompt(board({}, {}, { aspect_ratio: '9:16' }))).toBe('9:16 frame.');
