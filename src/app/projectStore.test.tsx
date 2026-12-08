@@ -437,6 +437,59 @@ describe('opening a project with a frame showing a picture in the Trash (Kevin, 
     await store.getState().close();
   });
 
+  // The project's key image and company logo in the Trash while the project still names them (Kevin, Dec 7).
+  const brokenPointers = async (name: string, named: boolean) => {
+    const project = await open(name);
+    await apply(project.file, [
+      { kind: 'create', record: { id: 'pk', type: 'media', parentId: project.projectId, sortKey: 'V', props: { kind: 'image' } } },
+      { kind: 'create', record: { id: 'pl', type: 'media', parentId: project.projectId, sortKey: 'W', props: { kind: 'image', role: 'company_logo' } } },
+      ...(named
+        ? [{ kind: 'update' as const, id: project.projectId, set: { theme: { image_id: 'pk' }, company: { profile_id: 'co1', name: 'Zima Blue Pictures', logo_id: 'pl' } } }]
+        : []),
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'pk' }, { kind: 'trash', id: 'pl' }]);
+    return project;
+  };
+
+  it('brings the key image and the company logo out of the Trash, names each, and one undo puts them back', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenPointers('Pointers.sbd', true);
+    const steps = (await log(project.file)).length;
+    await store.getState().open(project);
+    const trashed = (id: string) => store.getState().records[id]?.trashedAt ?? null;
+    expect(trashed('pk')).toBeNull();
+    expect(trashed('pl')).toBeNull();
+    const groups = await log(project.file);
+    expect(groups.length).toBe(steps + 1);
+    expect(groups.at(-1)?.opCount).toBe(2);
+    expect(noticeStore.getState().message).toBe(
+      'Brought the key image out of the Trash: the project still uses it. Brought the company logo out of the Trash: the project still uses it.',
+    );
+    setLocale('es');
+    expect(t('trash.mendedKeyImage')).toBe('Se sacó la imagen clave de la Papelera: el proyecto todavía la usa.');
+    expect(t('trash.mendedCompanyLogo')).toBe('Se sacó el logo de la empresa de la Papelera: el proyecto todavía lo usa.');
+    setLocale('en');
+
+    await store.getState().undo();
+    expect(trashed('pk')).not.toBeNull();
+    expect(trashed('pl')).not.toBeNull();
+    await store.getState().close();
+  });
+
+  it('writes nothing on opening a project whose key image and logo in the Trash it no longer names', async () => {
+    clearNotice();
+    const store = createProjectStore();
+    const project = await brokenPointers('Replaced.sbd', false);
+    const steps = (await log(project.file)).length;
+    await store.getState().open(project);
+    expect((await log(project.file)).length).toBe(steps);
+    expect(store.getState().records.pk?.trashedAt).not.toBeNull();
+    expect(store.getState().records.pl?.trashedAt).not.toBeNull();
+    expect(noticeStore.getState().message).toBeNull();
+    await store.getState().close();
+  });
+
   it('writes nothing on opening an ordinary project', async () => {
     clearNotice();
     const store = createProjectStore();

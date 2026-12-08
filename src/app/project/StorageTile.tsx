@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { historyOnlyPictures } from '../../core/ops/ops';
+import { historyOnlyPictures, type PicturePointer } from '../../core/ops/ops';
 import { fileSpace } from '../../core/storage/compact';
+import { broughtOutLine } from '../../features/trash/broughtOutLine';
 import { oldCompanyLogos, trashItems } from '../../features/trash/trash';
 import { Button } from '../../ui/Button';
 import { confirmForGood, sizeLabel } from '../confirm';
@@ -88,7 +89,7 @@ export function StorageTile() {
   const logosInTrash = oldCompanyLogos(records, project.projectId);
 
   const run = async (
-    act: () => Promise<ForGood<{ freed: number; broughtOut?: number } | null>>,
+    act: () => Promise<ForGood<{ freed: number; broughtOut?: number; broughtOutBy?: PicturePointer[] } | null>>,
     doneMessage: string,
     status: RefObject<HTMLParagraphElement | null>,
   ) => {
@@ -101,9 +102,10 @@ export function StorageTile() {
       const result = done.result;
       if (result) {
         const said = result.freed > 0 ? t('storage.doneFreed', { done: doneMessage, size: sizeLabel(result.freed) }) : t('storage.done', { done: doneMessage });
-        // Empty Trash first brings a picture a frame still shows out of the Trash (Kevin, Dec 7), and says so.
-        const broughtOut = result.broughtOut ?? 0;
-        showInfo(broughtOut > 0 ? `${said} ${tn('trash.mendedShown', broughtOut)}` : said);
+        // Empty Trash first brings a picture a frame still shows (or the key image, or the company logo) out of the Trash
+        // (Kevin, Dec 7), and says so, naming each as opening a project does.
+        const out = broughtOutLine(result.broughtOut ?? 0, result.broughtOutBy);
+        showInfo(out === '' ? said : `${said} ${out}`);
       }
       // The button turns off with nothing left to do; focus goes to the line that says what's left.
       requestAnimationFrame(() => {

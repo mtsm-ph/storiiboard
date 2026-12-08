@@ -7,6 +7,7 @@ import { usePlanUnit } from '../../app/planUnits';
 import { projectStore, useProject } from '../../app/projectStore';
 import { Button } from '../../ui/Button';
 import { Select } from '../../ui/fields';
+import { broughtOutLine } from './broughtOutLine';
 import { trashFocus, useTrashAsk } from './trashFocus';
 import { northClash, oldCompanyLogos, restoreChanges, restoreClash, restoredName, TRASH_KIND_IN_SENTENCE, TRASH_KIND_LABEL, TRASH_KIND_PLURAL, trashItems, type TrashKind } from './trash';
 import { formatDate, t, tn } from '../../core/i18n';
@@ -78,14 +79,14 @@ export function TrashTile() {
       return;
     }
     if (!done.result) return;
-    const { items, freed, broughtOut = 0 } = done.result;
+    const { items, freed, broughtOut = 0, broughtOutBy } = done.result;
     const emptied =
       freed > 0
         ? t('trash.emptiedFreed', { items: tn('count.items', items), size: sizeLabel(freed) })
         : t('trash.emptiedCount', { items: tn('count.items', items) });
-    // A picture a frame still shows comes out of the Trash first (Kevin, Dec 7), and the line says so; alone when that
-    // was all there was.
-    const out = broughtOut > 0 ? tn('trash.mendedShown', broughtOut) : '';
+    // A picture a frame still shows, or the project's key image or company logo, comes out of the Trash first (Kevin,
+    // Dec 7), and the line says so, naming each as opening a project does; alone when that was all there was.
+    const out = broughtOutLine(broughtOut, broughtOutBy);
     showInfo(out === '' ? emptied : items === 0 && freed === 0 ? out : `${emptied} ${out}`);
     // The button turns off with nothing left; focus goes to the message that says so.
     requestAnimationFrame(() => {
