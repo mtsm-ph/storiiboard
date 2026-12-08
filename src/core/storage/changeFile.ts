@@ -52,7 +52,9 @@ export type ChangeFileRefusal =
   | { kind: 'too_many'; what: 'suggestions' | 'people' }
   | { kind: 'too_long'; at: ChangeFileAt }
   | { kind: 'bad_field'; at: ChangeFileAt }
-  | { kind: 'suggestion_too_large'; position: number };
+  | { kind: 'suggestion_too_large'; position: number }
+  /** Its `id` is a group of suggestions this app made in the project (a revised script's, 7.11 round 3). */
+  | { kind: 'own_group' };
 
 const fileField = (field: ChangeFileField): ChangeFileAt => ({ in: 'file', field });
 const inSuggestion = (index: number): ChangeFileAt => ({ in: 'suggestion', position: index + 1 });
@@ -323,5 +325,7 @@ export function refusalWords(refusal: ChangeFileRefusal): string {
       return refusal.at.field === null ? t('changes.refused.badFieldField') : t('changes.refused.badField', { field: refusal.at.field });
     case 'suggestion_too_large':
       return t('changes.refused.suggestionTooLarge', { n: refusal.position });
+    case 'own_group':
+      return t('changes.refused.ownGroup');
   }
 }

@@ -2037,7 +2037,8 @@ decision 3: it never writes the .sbd). Its props:
 | target_label | The target as the suggester saw it, shown as text |
 | target_updated_at | The target's `updated_at` when it was suggested |
 | status | `pending`, then `approved` (applied) or `rejected` |
-| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage) |
+| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage; 7.11, a revised script) |
+| scope | The scope row it is read under (7.11): absent for the assistant's; `script_revision` for a revised script's, read only when `source` is `app`; any other value is flagged outside the scope |
 | change_file_id | The change file's id; for one made in the app, the id of the group it was made in |
 | author | `{ "name", "role", "person_id"? }`, copied from the file's `people`; never contact details |
 | note | The suggester's words, shown as text |
@@ -2122,6 +2123,117 @@ applied, the first is flagged (what it went after is gone) and Apply the rest, w
 (decision 5), takes none of the group, since each of the rest waits for the one before it; the first is applied by hand
 (it goes at the scene's end), and Apply the rest then takes the rest.
 
+### Suggestions from a revised script (7.11)
+
+Importing a script into a project that already keeps one (The kept script, 7.7) is a revision (Phase 7 decision 17):
+the new script is compared with the kept one and with the board, and its changed, new and dropped scenes become pending
+suggestions, written by the app in one op group with the kept script's update, as Suggest coverage's are: `source`
+`app`, one `change_file_id` of their own for the group, the author as coverage's. A dropped scene is a `trash`, never a
+deletion. Only what the script itself changed is suggested (rounds 2 to 4). The kept script's scenes are numbered
+against the board as it is now, by the import's own rule; a board scene is the script's where a kept scene matches it
+there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision's
+update of that scene (a `script_revision` update by the app, pending, applied or rejected, whose record is in the file,
+not in the Trash) proposed the kept scene's heading or replaced it: the heading proposed is its `data.props`'
+`int_ext` and `name`, the one replaced its `data.before`'s, each field the update doesn't hold read from the board as it
+is now, and headings are compared as the import matches them (INT/EXT and place, whatever the case). An update of
+characters alone claims nothing, and a hand change of such a scene's INT/EXT or place ends its claim (it then reads as
+*Number taken*, so nothing is suggested for it: the safe side). Any other scene is never the script's: one the import flagged *Number taken*, one
+added by hand, one renamed by hand that no revision has touched, one a revision touched that has since taken this
+number by hand. Only the script's scenes are changed or dropped; a new script's scene under another scene's number is
+shown as *Number taken* and gets nothing. A field is suggested only where the new script differs from the kept one
+and the board doesn't hold the new value already, so a hand edit (a relinked location, an added character) stays;
+characters are the board's list plus what the script added, minus what it removed. For a scene the kept script didn't
+have, or when the kept script can't be read, the comparison is with the board alone and characters are only added,
+never taken off; when it can't be read, nothing is suggested for the Trash and the preview says so. In a script
+without printed numbers a changed heading is a new scene, so it reads as a trash of the old scene and a create of the
+new one; when both are rejected, every later revision suggests that create again.
+Nothing applies without a person: one at a time, or Apply the rest behind its one confirmation, which takes, as today,
+only the group's creates that carry no flag (never an update or a trash).
+
+A suggestion names its row in one more prop (Kevin, Dec 7: a second row, only for what the app makes from a script a
+person imported):
+
+| Prop | Value |
+|---|---|
+| scope | Absent: the assistant's row, as every suggestion before 7.11. `script_revision`: the script revision's row, read only when `source` is `app` |
+
+- Every suggestion of a revision carries `scope: script_revision`, even one the assistant's row could apply (a changed
+  name, a dropped scene's trash), so an older version applies none of the group rather than the half it knows.
+- Read: no `scope`, the assistant's row; `script_revision` with `source` `app`, the revision's row; any other value, or
+  `script_revision` with any other `source`, is flagged *outside the scope* on `scope` and never applied.
+- Why a prop of its own and not a new `source` value: an older version reads any `source` under the assistant's row
+  and would apply a changed scene's name or INT/EXT, while an unknown prop is *needs a newer Storiiboard* in every
+  version that reads suggestions (7.0 on). Why `source` must say `app` too: `source` is the one prop a change file has
+  never been able to set (below), while `scope` alone could already sit on a record a 7.1 to 7.10 app brought in, since
+  those keep a file's unknown field under its own name.
+
+What the row adds to the assistant's, exactly three things:
+
+| Record | Kinds | Fields |
+|---|---|---|
+| `scene` | `update`, `create` | the assistant's, and `character_ids`; `number` on a `create` only |
+| `character` | `create` | `name` |
+| `location` | `create` | `name` |
+
+- **A scene's characters.** `character_ids`: ids in the script's order, each once, at most 500, each a live
+  `character` or a `create` of a `character` in the same group (the same `change_file_id`, `source` `app` and `scope`
+  `script_revision`). A script's name is matched to the project's live characters as the first import matches it
+  (trimmed, any case, the first by sort key); only a name with no match gets a new character, as its own `create`
+  holding only its `name`. Its own suggestion, not something the scene's Apply makes on the side: every record a
+  revision makes is one a person sees and can refuse (a name the parser misread), History shows it as its own step, and
+  a character in five new scenes is one suggestion, not five; the engine already links creates of one group
+  (`after_suggestion`, `after_id`), and this is the same link on one more field. An entry naming such a create reads as
+  the character it made once applied, makes the scene's suggestion *waiting* while it is pending, and is left out of
+  the list once it is rejected (it made nothing). Applied, the list is written whole in the suggested order by one
+  edit made for it (no hand edit sets it; 7.7's breakdown brings it back with this one), every stored entry that isn't
+  a live character (in the Trash, gone) kept at the end, as a gear list keeps what a person can't see; *changed since*
+  compares only live characters. A scene still holding 3.13's `characters` names keeps them; `character_ids` is read
+  first. Changed characters show every department's approval as *Changed since approval* (3.18), as they should.
+- **A new character.** Applied, it is made as the import makes one: `{ name }`, after the project's characters. When a
+  live character has that name by then (trimmed, any case), Apply makes nothing and links to it (`created_id` names
+  it), as the import would, and the review says so.
+- **A new scene's printed number.** `number`, on a scene's `create` only: an `update` naming it is *outside the scope*,
+  so a scene already on the board never takes a number from a revision, and no suggestion sets or takes off a lock. The
+  value is the slate's spelling of the printed number (the import's `slateNumber`: `1-a` is 1A) and must be a scene
+  number. Applied, the scene is the board's own add, placed after its `after_id` (the board's scene the new script puts
+  just before it, or the group's `create` before it, else the board's last: never first), its number this one instead
+  of the board's; its frames number from it by the board's rule. A number any scene of the project has, live or in the
+  Trash, is flagged *can't be applied* (`taken`, with words naming the number and where it is), as the first import
+  leaves such a scene out; checked at every review, so a scene added by hand after the import is caught too. A
+  revision proposes a `create` only for a scene the import's rule reads as new (src/core/script/importNumbers.ts); one
+  whose number is in the Trash gets none, and the preview says "in the Trash: restore it yourself".
+- **A new place.** A `create` of a `location` holding `name` only (at most 200 characters, one line, not empty): no
+  address, contact, coordinates or notes. Made as the import makes one: `{ name }`, after the project's locations, those
+  in the Trash too. A scene's `location_id` (the assistant's field) may name such a `create` of the same group, read as
+  a character's entry is; once it is rejected, `location_id` is left out of what Apply writes (the scene keeps its
+  place; a new scene has none). A place the project has live by name (as the import matches it) gets no `create`; nor
+  does one only in the Trash, which the first import restores but a suggestion can't: the scene's `location_id` names
+  the trashed one, flagged *can't be applied* until a person restores it, and the preview says so. A live location of
+  that name by the time it is applied is linked to, as a character is.
+
+A change file can never carry the row:
+
+- The row is chosen by `source`, which only the app writes: the change file reader (src/core/storage/changeFile.ts)
+  refuses a suggestion with a field named `source`, as it has since 7.1's first build, and writes `mcp` or
+  `change_file` itself. The assistant and the web reach the project only through change files.
+- `scope` joins the props the app reads, and with them the props only the app sets: from 7.11 a file whose suggestion
+  has a `scope` field is refused whole, rather than kept under its own name.
+- A `scope` an earlier version brought in from a file sits on a record whose `source` is `change_file` or `mcp`: flagged
+  *outside the scope*, never applied.
+- An entry in `character_ids` or `location_id` is followed only to a `create` with `source` `app` and `scope`
+  `script_revision` in the same group, so no file's `create` can stand in for a revision's character or place.
+- Tests prove each: a file naming `scope` refused, one naming `source` refused, and a brought-in record with `scope`
+  `script_revision` and either other `source` never applied under the revision's row.
+
+An older version (7.0 to 7.10) keeps such a suggestion as it is, shows it, and never applies it: `scope` is a prop it
+doesn't know, so the suggestion is *needs a newer Storiiboard*, which blocks Apply and Apply the rest; it can still be
+rejected. Without that flag nothing new would apply either: `character_ids` and `number` are fields outside its row, a
+`character` or `location` `create` is a type outside it, and a `location_id` naming a suggestion isn't a live location.
+A version before 7.0 has no review screen and keeps the record as any other.
+
+Additive: `suggestion`, `character` and `location` are record types every version keeps, so no table, column, op
+group kind, schema number or change-file version (no change file carries the row).
+
 ### Importing (7.1)
 
 A change file is untrusted input: anyone can write one by hand. Whatever is in it, importing it only ever adds
@@ -2149,9 +2261,12 @@ A file is refused whole, nothing stored, with words that say why (never a stack 
 - holding a suggestion that isn't an object, has no lowercase UUID `id`, or shares its `id` with another in the file; a
   person with no `id` or one shared; or a suggestion field named as one of the record's own props (`status`, `source`,
   `change_file_id`, `target_id`, `target_type`, `target_label`, `target_updated_at`, `suggested_at`, `decided_by`,
-  `decided_at`, `created_id`, `after_suggestion`), which only the app sets;
+  `decided_at`, `created_id`, `after_suggestion`, and from 7.11 `scope`), which only the app sets;
 - holding a target field `target.<x>` this version doesn't map whose record prop, `target_<x>`, is already a field of
-  the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused.
+  the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused;
+- named by its `id` as a group of suggestions the app made in this project (`source` `app`: a revised script's or
+  Suggest coverage's; 7.11), one undone included, as the op log has it (`own_group`): "its id belongs to suggestions
+  Storiiboard made itself".
 
 The words name a field only by its position, "suggestion 12, a field" or "person 3, a field", or by the format's own
 name for a field of the file (`version`, `id`, `project_id`, …), never by a key the file itself wrote.

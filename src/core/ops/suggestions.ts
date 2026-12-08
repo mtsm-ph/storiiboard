@@ -1,6 +1,6 @@
 import type { JsonValue, SbdRecord } from '../model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../model/shotNumbers';
-import { readSuggestion, reviewSuggestion, sharedAuthor, type SuggestionReview } from '../model/suggestion';
+import { APP_SOURCE, readSuggestion, reviewSuggestion, sharedAuthor, type SuggestionReview } from '../model/suggestion';
 import { readChangeFile, type ChangeFile, type ChangeFileRefusal } from '../storage/changeFile';
 import type { ProjectFile } from '../storage/driver';
 import { loadSlateNumbers } from '../storage/slateNumbers';
@@ -99,6 +99,40 @@ export interface BroughtIn {
   taken: number;
   /** The authors' name when every one added shares one, as text; null for none or several. */
   authorName: string | null;
+  /**
+   * Set when the file was refused whole (7.11 rounds 2 and 3): its `id` is a group this app made (a revised script's),
+   * which no change file may stand in for. Nothing of it is written.
+   */
+  refusal?: ChangeFileRefusal;
+}
+
+/**
+ * Every group this app ever made in the file (`source` `app`: a revised script's, Suggest coverage's), by its
+ * `change_file_id`, from the op log, so a group undone (and one undone and then redone) is still known (7.11 round 3).
+ * Read as everBroughtIn reads the log: an undo's op keeps the kind it reverses with its sides swapped, so both sides.
+ */
+export async function appGroupsEver(file: ProjectFile): Promise<Set<string>> {
+  const rows = await file.query(
+    `SELECT DISTINCT coalesce(json_extract(after, '$.props.change_file_id'), json_extract(before, '$.props.change_file_id')) AS file
+      FROM ops WHERE kind = 'create'
+        AND (instr(substr(after, 1, 300), '"type":"suggestion"') > 0 OR instr(substr(before, 1, 300), '"type":"suggestion"') > 0)
+        AND (json_extract(after, '$.type') = 'suggestion' OR json_extract(before, '$.type') = 'suggestion')
+        AND coalesce(json_extract(after, '$.props.source'), json_extract(before, '$.props.source')) = 'app'`,
+  );
+  const ids = new Set<string>();
+  for (const row of rows) if (typeof row.file === 'string') ids.add(row.file);
+  return ids;
+}
+
+/** Every group this app made (`source` `app`: a revised script's, Suggest coverage's) live in the records, by its `change_file_id`. */
+function appGroups(records: Readonly<Record<string, SbdRecord>>, projectId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const record of Object.values(records)) {
+    if (record.type !== 'suggestion' || record.parentId !== projectId) continue;
+    const { source, change_file_id: id } = record.props;
+    if (source === APP_SOURCE && typeof id === 'string') ids.add(id);
+  }
+  return ids;
 }
 
 /**
@@ -106,8 +140,8 @@ export interface BroughtIn {
  * placed after the project's suggestions. An id that is already a suggestion is the same file (or one sharing it)
  * brought in before; an id that is any other record's is left out, so a file can never write over a frame by naming it.
  */
-export function bringInChanges(records: Readonly<Record<string, SbdRecord>>, projectId: string, file: ChangeFile): BroughtIn {
-  return bringInManyChanges(records, projectId, [file]).each[0] ?? { changes: [], added: 0, already: 0, taken: 0, authorName: null };
+export function bringInChanges(records: Readonly<Record<string, SbdRecord>>, projectId: string, file: ChangeFile, appMade: ReadonlySet<string> = new Set()): BroughtIn {
+  return bringInManyChanges(records, projectId, [file], new Set(), appMade).each[0] ?? { changes: [], added: 0, already: 0, taken: 0, authorName: null };
 }
 
 /** Several files brought in as one op group (the folder's pass, 7.1 round 2): each file's part, and every create. */
@@ -120,13 +154,15 @@ export interface BroughtInMany {
  * Bring-in's change list for several files read already, in order, as one op group: what bringInChanges does for each,
  * an id an earlier file of the same pass adds counting as already in for a later one. `skip` holds suggestion ids
  * brought in before whose records are gone (an undone bring-in, everBroughtIn): they count as already in, so the folder
- * never brings back what a person undid.
+ * never brings back what a person undid. `appMade` holds the groups this app made that the log knows (appGroupsEver):
+ * a file naming one, or one live in the records, is refused.
  */
 export function bringInManyChanges(
   records: Readonly<Record<string, SbdRecord>>,
   projectId: string,
   files: readonly ChangeFile[],
   skip: ReadonlySet<string> = new Set(),
+  appMade: ReadonlySet<string> = new Set(),
 ): BroughtInMany {
   const keys = Object.values(records)
     .filter((record) => record.parentId === projectId && record.type === 'suggestion')
@@ -135,7 +171,13 @@ export function bringInManyChanges(
   const changes: Change[] = [];
   const each: BroughtIn[] = [];
   const added = new Set<string>();
+  const ours = new Set([...appGroups(records, projectId), ...appMade]);
   for (const file of files) {
+    // A file naming a group this app made would join it, and its creates could stand in for the app's own: refused.
+    if (ours.has(file.id)) {
+      each.push({ changes: [], added: 0, already: 0, taken: 0, authorName: null, refusal: { kind: 'own_group' } });
+      continue;
+    }
     const own: Change[] = [];
     const made: SbdRecord[] = [];
     let already = 0;
@@ -205,7 +247,8 @@ export type BringInResult = { ok: true; broughtIn: BroughtIn } | { ok: false; re
 export async function bringInChangeFile(file: ProjectFile, projectId: string, bytes: Uint8Array, options: OpOptions = {}): Promise<BringInResult> {
   const read = readChangeFile(bytes, projectId);
   if (!read.ok) return read;
-  const broughtIn = bringInChanges(await recordsOf(file), projectId, read.file);
+  const broughtIn = bringInChanges(await recordsOf(file), projectId, read.file, await appGroupsEver(file));
+  if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
   if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, options);
   return { ok: true, broughtIn };
 }

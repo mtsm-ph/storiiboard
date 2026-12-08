@@ -15,6 +15,8 @@ vi.mock('./ask', () => ({ ask: askMock }));
 
 import { setLocale } from '../core/i18n';
 import { log } from '../core/ops/ops';
+import { parseFountain } from '../core/script/fountain';
+import { writeImport } from '../features/script/keepScript';
 import { nodeDriver } from '../core/storage/nodeDriver';
 import { createProject, openProject, type Project } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
@@ -382,6 +384,41 @@ describe('the suggestions folder, round 3: two budgets, one line, nothing left b
     await bringInWaiting();
     expect(reads).toEqual(['2.sbdchanges']);
     expect(suggestions()).toHaveLength(1);
+  });
+
+  it('refuses a folder file named by a revision’s group written after the log was read, and undone (7.11 round 4)', async () => {
+    disk.files.set('1.sbdchanges', { bytes: changeFile(project.projectId, 1), modified: 1 });
+    await openAs(project, 7);
+    await bringInFolder();
+    expect(suggestions()).toHaveLength(1);
+    // A script, then a revision of it: the app's own group G, written after the folder's log was read.
+    const draft = 'Title: Harbor Lights\n\nINT. TICKET OFFICE - DAWN #1#\n\nMARA\nLast run tonight.\n';
+    const fountain = (text: string) => ({ fileName: 'Harbor Lights.fountain', script: parseFountain(text), text, format: 'fountain' as const });
+    await writeImport(projectStore, project.projectId, fountain(draft));
+    const done = await writeImport(projectStore, project.projectId, fountain(draft.replace('DAWN', 'NIGHT')));
+    const group = done.revision?.groupId ?? '';
+    expect(group).not.toBe('');
+    expect(suggestions()).toHaveLength(2);
+    await projectStore.getState().undo();
+    expect(suggestions()).toHaveLength(1);
+    // A file naming G in the folder: refused, with its words, and nothing written.
+    const named = new TextEncoder().encode(
+      JSON.stringify({
+        format: 'storiiboard.changes',
+        version: 1,
+        id: group,
+        project_id: project.projectId,
+        created_by: 'mcp',
+        people: [{ id: 'r1', name: 'Robin Vale', role: 'dp' }],
+        suggestions: [{ id: id(9, 1), kind: 'trash', target: { id: 'b', type: 'shot', label: '4B' }, author: 'r1', data: {} }],
+      }),
+    );
+    disk.files.set('g.sbdchanges', { bytes: named, modified: 2 });
+    const before = await groups();
+    await bringInWaiting();
+    expect(suggestions()).toHaveLength(1);
+    expect(await groups()).toBe(before);
+    expect(notice().message).toBe('g.sbdchanges: This change file wasn’t brought in: its id belongs to suggestions Storiiboard made itself.');
   });
 
   it('reads nothing of the log when no file is waiting', async () => {
