@@ -1,7 +1,10 @@
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { lutStatements, prepareLut } from '../media/lut';
 import { apply, undo } from '../ops/ops';
-import type { ProjectFile, Row } from './driver';
+import type { ProjectFile, Row, SqlDriver } from './driver';
+import { createMemoryDriver } from './memoryDriver';
 import { MIGRATIONS } from './migrations';
 import { nodeDriver } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
@@ -691,21 +694,22 @@ describe('project data as JSON (2.9)', () => {
       await expect(importProjectJson(nodeDriver, folder.path(`Broken ${String(n)}.sbd`), json, at())).rejects.toMatchObject({ problem: 'tables' });
     }
     // The disk, not the data: said as it is.
+    // The import writes through createWhole (whole or not there, Kevin Dec 8), so the fake wraps that, not create.
     const full: typeof nodeDriver = {
       ...nodeDriver,
-      create: async (path) => {
-        const file = await nodeDriver.create(path);
-        return {
-          ...file,
-          path: file.path,
-          tx: (statements) =>
-            statements.some((s) => s.sql.startsWith('PRAGMA defer_foreign_keys'))
-              ? Promise.reject(new Error('database or disk is full'))
-              : file.tx(statements),
-          query: (sql, params) => file.query(sql, params),
-          close: () => file.close(),
-        };
-      },
+      createWhole: (path, fill) =>
+        nodeDriver.createWhole(path, (file) =>
+          fill({
+            ...file,
+            path: file.path,
+            tx: (statements, options) =>
+              statements.some((s) => s.sql.startsWith('PRAGMA defer_foreign_keys'))
+                ? Promise.reject(new Error('database or disk is full'))
+                : file.tx(statements, options),
+            query: (sql, params) => file.query(sql, params),
+            close: () => file.close(),
+          }),
+        ),
     };
     await expect(importProjectJson(full, folder.path('Full.sbd'), data, at())).rejects.toThrow('database or disk is full');
   });
@@ -867,5 +871,93 @@ describe('project data as JSON (2.9)', () => {
     };
     await expect(importProjectJson(nodeDriver, folder.path('Injected.sbd'), injected, at())).rejects.toBeInstanceOf(ProjectJsonError);
     await expect(importProjectJson(nodeDriver, project.file.path, data, at())).rejects.toThrow();
+  });
+});
+
+describe('a new project from JSON is whole or not there (Kevin, Dec 8)', () => {
+  const exported = async () => readProjectJson(new TextDecoder().decode(await projectJsonBytes(project.file, at())));
+  /** A thumbnail of a picture that isn't there: rows SQLite refuses at commit. */
+  const orphaned = (data: ProjectJson): ProjectJson => {
+    const pictures = data.tables.media_files;
+    if (!pictures) throw new Error('media_files');
+    return { ...data, tables: { ...data.tables, media_files: { ...pictures, rows: [] } } };
+  };
+  /** The Node driver, its import's write failing as a full disk would, after the schema went in. */
+  const fullDisk: SqlDriver = {
+    ...nodeDriver,
+    createWhole: (path, fill) =>
+      nodeDriver.createWhole(path, (file) =>
+        fill({ ...file, tx: (statements, options) => (options?.imported ? Promise.reject(new Error('database or disk is full')) : file.tx(statements, options)) }),
+      ),
+  };
+
+  it('leaves nothing at the path, and nothing beside it, when SQLite refuses the rows or the disk fails partway', async () => {
+    const data = await exported();
+    const before = readdirSync(folder.dir).sort();
+    const target = folder.path('Imported.sbd');
+    await expect(importProjectJson(nodeDriver, target, orphaned(data), at())).rejects.toMatchObject({ problem: 'tables' });
+    expect(existsSync(target)).toBe(false);
+    expect(readdirSync(folder.dir).sort()).toEqual(before);
+    await expect(importProjectJson(fullDisk, target, data, at())).rejects.toThrow('database or disk is full');
+    expect(existsSync(target)).toBe(false);
+    expect(readdirSync(folder.dir).sort()).toEqual(before);
+    // Tables the schema doesn't have, found once the schema is in: nothing left either.
+    await expect(importProjectJson(nodeDriver, target, { ...data, tables: { ...data.tables, secrets: { columns: ['id'], rows: [['x']] } } }, at())).rejects.toBeInstanceOf(ProjectJsonError);
+    expect(readdirSync(folder.dir).sort()).toEqual(before);
+    // Whole, it is there under its name alone, closed (no lock beside it), and opens with every record.
+    await importProjectJson(nodeDriver, target, data, at());
+    expect(readdirSync(folder.dir).sort()).toEqual([...before, 'Imported.sbd'].sort());
+    const imported = await openProject(target, { driver: nodeDriver, backups: false });
+    try {
+      expect((await imported.file.query('SELECT count(*) AS n FROM records'))[0]?.n).toBe(data.tables.records?.rows.length);
+    } finally {
+      await imported.close();
+    }
+  });
+
+  it('never writes over a file that appears at the path while it writes, and leaves no staged file', async () => {
+    const before = readdirSync(folder.dir).sort();
+    const target = folder.path('Arriving.sbd');
+    await expect(
+      nodeDriver.createWhole(target, async (file) => {
+        await file.tx([{ sql: 'CREATE TABLE shots (number TEXT)' }]);
+        // Beside the target, hidden, never named .sbd.
+        expect(file.path).not.toBe(target);
+        expect(file.path.endsWith('.sbd')).toBe(false);
+        expect(existsSync(target)).toBe(false);
+        writeFileSync(target, 'another computer’s project');
+      }),
+    ).rejects.toThrow('A file already exists at that path.');
+    expect(readFileSync(target, 'utf8')).toBe('another computer’s project');
+    expect(readdirSync(folder.dir).sort()).toEqual([...before, 'Arriving.sbd'].sort());
+    // A path that's taken is refused before anything is made.
+    await expect(nodeDriver.createWhole(target, () => Promise.resolve())).rejects.toThrow('A file already exists at that path.');
+    expect(readdirSync(folder.dir).sort()).toEqual([...before, 'Arriving.sbd'].sort());
+  });
+
+  it('in the page’s memory files too: a failed import leaves no file, a whole one is there under its name alone', async () => {
+    const stored = new Map<string, string>();
+    const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => void stored.set(key, value) };
+    const memory = await createMemoryDriver({ wasm: createRequire(import.meta.url).resolve('sql.js/dist/sql-wasm.wasm'), storage });
+    const names = () => Object.keys(JSON.parse(stored.get('storiiboard.memory-files') ?? '{}') as Record<string, string>);
+    const data = await exported();
+    const target = '/memory/Imported.sbd';
+    await expect(importProjectJson(memory, target, orphaned(data), at())).rejects.toMatchObject({ problem: 'tables' });
+    expect(names()).toEqual([]);
+    await expect(memory.open(target)).rejects.toThrow("There's no project file at that path.");
+    const failing: SqlDriver = {
+      ...memory,
+      createWhole: (path, fill) => memory.createWhole(path, (file) => fill({ ...file, tx: (statements, options) => (options?.imported ? Promise.reject(new Error('database or disk is full')) : file.tx(statements, options)) })),
+    };
+    await expect(importProjectJson(failing, target, data, at())).rejects.toThrow('database or disk is full');
+    expect(names()).toEqual([]);
+    await importProjectJson(memory, target, data, at());
+    expect(names()).toEqual([target]);
+    const imported = await openProject(target, { driver: memory, backups: false });
+    try {
+      expect((await imported.file.query('SELECT count(*) AS n FROM records'))[0]?.n).toBe(data.tables.records?.rows.length);
+    } finally {
+      await imported.close();
+    }
   });
 });
