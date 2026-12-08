@@ -293,3 +293,27 @@ test('an issued call sheet on a copy day goes with the phones it printed: never 
   await expect(list.locator('[data-copy-contacts]')).toHaveCount(0);
   await expect(list).not.toContainText('No phone numbers or emails');
 });
+
+test('a hand-typed hospital address with a phone, and untitled places named once with how many', async ({ page }) => {
+  const list = await listFor(page, [
+    record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
+    record('h', 'location', 'p', { name: 'Harbor Pier', hospital_address: '12 Bay Rd, ER desk 555-0111' }),
+    ...['x1', 'x2', 'x3'].map((id) => record(id, 'location', 'p', { notes: 'Gate +1 555 0142' })),
+  ]);
+  await copyWindow(page).getByRole('switch', { name: 'Leave out contact details' }).click();
+  await expect(list.locator('[data-copy-contacts]')).toHaveText('No phone numbers or emails, except the nearest hospital’s (1 location) and as typed in 3 texts: untitled (3)');
+  await expect(list).not.toContainText('555');
+});
+
+test('texts typed with a phone are said beside the other contact lines, never only in place of the plain line', async ({ page }) => {
+  const list = await listFor(page, [
+    record('p', 'project', null, { title: 'Harbor Lights', state: 'active' }),
+    record('pier', 'location', 'p', { name: 'Harbor Pier', notes: 'Gate guard +1 555 0142' }),
+    record('sc1', 'scene', 'p', { number: '1' }),
+    record('s1', 'shot', 'sc1', { number: '1A', custom: { Owner: 'Ida' } }),
+  ]);
+  await expect(list.locator('[data-copy-own-fields]')).toHaveText('Custom fields of 1 frame or location');
+  await expect(list.locator('[data-copy-typed-contacts]')).toHaveText('Phone numbers or emails as typed in 1 text: Harbor Pier');
+  await expect(list).not.toContainText('No phone numbers or emails');
+  await expect(list).not.toContainText('555');
+});

@@ -2447,10 +2447,10 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
 - A location's and a frame's `custom`, and a scout photo's `taken_at`, `gps_latitude` and `gps_longitude`, go unless
   "Leave out contact details" is on. With it on, no person's or location's phone, email or custom fields go either, nor
   a scout photo's place and time (a setup lit from a scout photo then can't draw its sun). Notes typed on a location,
-  the project or the copy's own gear go as typed either way. Before the copy is written, the window names every text that goes as
-  stored holding a phone number or an email the shared filter recognises (src/core/model/assistantView.ts), by its
-  record's name and never the value, and the nearest hospital's numbers and issued call sheets that go; it says "No
-  phone numbers or emails" only when there are none (Kevin, Dec 8).
+  the project or the copy's own gear go as typed either way. Before the copy is written, the window names every text
+  that goes as stored holding a phone number or an email the shared filter recognises (src/core/model/assistantView.ts),
+  by its record's name and never the value, and the nearest hospital's numbers and issued call sheets that go; it says
+  "No phone numbers or emails" only when there are none (Kevin, Dec 8).
 - A location's `address` and `parking`, and the nearest hospital's details (`hospital_address` and `hospital_phone`
   among them: public, for safety), always go: every call sheet prints them.
 - The project's `company` is rebuilt from an allow-list, never copied raw: `name`, `profile_id`, `logo_id` and

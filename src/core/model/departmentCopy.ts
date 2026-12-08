@@ -683,18 +683,44 @@ export function countsByType(contents: CopyContents): ReadonlyMap<RecordType, { 
 /** Copy rules under which a prop goes whatever the contact switch says (as stored, or the part of it that goes). */
 export const KEPT_EITHER_WAY: ReadonlySet<CopyProp> = new Set(['keep', 'company', 'day_notes', 'script_text', 'by_department', 'relative_path', 'contact_public']);
 
-/**
- * Which strings of a checked prop are text people type: all of them (the default), only those under some keys (the
- * company's name, the watermark's text), all but those under some keys at any depth (a department's entry, less its
- * approvals' fingerprints, roles and times), or one key of each item in a list (a preset's own workspaces' names).
- */
-export type TypedPick =
-  | 'all'
-  | { readonly keys: readonly string[] }
-  | { readonly except: readonly string[] }
-  | { readonly list: string; readonly key: string };
+/** Why a prop a copy keeps either way holds no text people type (NOT_TYPED). */
+export type NotTypedReason = 'id' | 'choice' | 'number' | 'slate' | 'look' | 'time' | 'hash' | 'hospital';
 
-const BY_DEPARTMENT_NOT_TYPED = { except: ['basis', 'roles', 'at'] } as const;
+/**
+ * Which strings of a checked prop are text people type: every string in it, however deep (`all`); or every string but
+ * those under some keys at any depth, which are read by a reason's shape instead (SHAPES: an approval's fingerprint, the
+ * company's ids and brand colours). A top-level number where text is expected is read as its decimal text.
+ */
+export type TypedPick = 'all' | { readonly shaped: Readonly<Record<string, NotTypedReason>> };
+
+const BY_DEPARTMENT_SHAPED: TypedPick = { shaped: { basis: 'hash', roles: 'choice', at: 'time' } };
+
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HASH_SHAPE = /^(?:\d{1,3}:)?[0-9a-f]+$/i;
+const DATE_TIME_SHAPE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const CLOCK_SHAPE = /^\d{1,2}:\d{2}(?::\d{2}(?:[:;.]\d{2,3})?)?$/;
+const OFFSET_SHAPE = /^[+\-\u2212]\d{2}:?\d{2}$/;
+const LOOK_SHAPE = /^(?:#[0-9a-f]{3,8}|[a-z][a-z_-]{0,31})$/i;
+
+/**
+ * Round 4 (fail closed): the shape each reason's strings have when the app wrote them. A string that has it is never
+ * read as text, so an id, a hash, a date or a time is never taken for a phone; one that doesn't (a hand-edited, imported
+ * or newer file's) is read as typed text. `null`: no cheap shape, so every string is read as text anyway (a word of the
+ * app's, a number, a slate number: none holds a phone or an email, so reading them costs nothing). The nearest
+ * hospital's address and phone are said on their own line (hospitalPhones).
+ */
+export const SHAPES: Readonly<Record<Exclude<NotTypedReason, 'hospital'>, ((text: string) => boolean) | null>> = {
+  id: (text) => text === '' || UUID_SHAPE.test(text),
+  hash: (text) => text === '' || HASH_SHAPE.test(text),
+  time: (text) => text === '' || DATE_TIME_SHAPE.test(text) || CLOCK_SHAPE.test(text) || OFFSET_SHAPE.test(text),
+  look: (text) => text === '' || LOOK_SHAPE.test(text),
+  choice: null,
+  number: null,
+  slate: null,
+};
+
+/** The key alphabet order.ts writes sort keys in: a key in it is never read as text. */
+const SORT_KEY_SHAPE = /^[0-9A-Za-z]*$/;
 
 /**
  * Every prop a copy keeps either way that holds text people type, as `type.prop`, with which of its strings are typed.
@@ -715,18 +741,20 @@ export const TYPED_TEXT_PROPS: Readonly<Record<string, TypedPick>> = {
       ...['settings_preset.name'],
     ].map((name) => [name, 'all' as const]),
   ),
-  'project.company': { keys: ['name'] },
-  'project.watermark': { keys: ['text'] },
-  'scene.department_approvals': BY_DEPARTMENT_NOT_TYPED,
-  'shot.department_status': BY_DEPARTMENT_NOT_TYPED,
-  'settings_preset.settings': { list: 'customWorkspaces', key: 'name' },
+  // Every string key but the ones read by shape (round 4): an extra key, or brand fonts typed by hand, are read.
+  'project.company': { shaped: { profile_id: 'id', logo_id: 'id', brand_colors: 'look' } },
+  'project.watermark': { shaped: { position: 'choice', applies_to: 'choice' } },
+  'scene.department_approvals': BY_DEPARTMENT_SHAPED,
+  'shot.department_status': BY_DEPARTMENT_SHAPED,
+  // Every string anywhere in it (round 4): workspaces' names, and whatever a newer version or a hand-edited file holds.
+  'settings_preset.settings': 'all',
 };
 
 /**
- * Every prop a copy keeps either way that holds no text people type, as `type.prop`, by why: never checked, so an id, a
- * date, a time, a hash or a number is never taken for a phone.
+ * Every prop a copy keeps either way that holds no text people type, as `type.prop`, by why. Its strings are read by
+ * their reason's shape (SHAPES): one without it is read as typed text.
  */
-export const NOT_TYPED: Readonly<Record<string, string>> = Object.fromEntries(
+export const NOT_TYPED: Readonly<Record<string, NotTypedReason>> = Object.fromEntries(
   Object.entries({
     // Ids of other records.
     id: [
@@ -777,7 +805,7 @@ export const NOT_TYPED: Readonly<Record<string, string>> = Object.fromEntries(
     hash: ['media.file', 'media.poster', 'media.lut', 'media.fingerprint', 'board_item.file', 'board_item.poster'],
     // The nearest hospital's address and phone: they always go, and the window says so on their own (hospitalPhones).
     hospital: ['location.hospital_address', 'location.hospital_phone'],
-  }).flatMap(([why, names]) => names.map((name) => [name, why] as const)),
+  } satisfies Record<NotTypedReason, string[]>).flatMap(([why, names]) => names.map((name) => [name, why as NotTypedReason] as const)),
 );
 
 /** A text that goes as typed and holds a phone number or an email: where it is, never what. */
@@ -790,23 +818,44 @@ export interface TypedContact {
   readonly name: string;
 }
 
-/** Every string in a value, however deep (a breakdown's list, an object's values), less those under `skip` keys. */
-function textsOf(value: JsonValue | undefined, skip: ReadonlySet<string> = new Set(), depth = 0): string[] {
+/** Every string in a value, however deep (a breakdown's list, an object's values). */
+function textsOf(value: JsonValue | undefined, depth = 0): string[] {
   if (depth > 16 || value === undefined || value === null) return [];
   if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap((inner) => textsOf(inner, skip, depth + 1));
-  if (typeof value === 'object') return Object.entries(value).flatMap(([key, inner]) => (skip.has(key) ? [] : textsOf(inner, skip, depth + 1)));
+  if (Array.isArray(value)) return value.flatMap((inner) => textsOf(inner, depth + 1));
+  if (typeof value === 'object') return Object.values(value).flatMap((inner) => textsOf(inner, depth + 1));
   return [];
 }
 
-/** The typed strings of a prop by its pick. */
-function typedStrings(pick: TypedPick, value: JsonValue | undefined): string[] {
-  if (pick === 'all') return textsOf(value);
-  if ('except' in pick) return textsOf(value, new Set(pick.except));
-  if (!isObject(value)) return [];
-  if ('keys' in pick) return pick.keys.flatMap((key) => textsOf(value[key]));
-  const list = value[pick.list];
-  return Array.isArray(list) ? list.flatMap((item) => (isObject(item) ? textsOf(item[pick.key]) : [])) : [];
+/** A not-typed value's strings that lack their reason's shape, so are read as typed text (round 4: fail closed). */
+function offShape(reason: NotTypedReason, value: JsonValue | undefined): string[] {
+  if (reason === 'hospital') return [];
+  const shape = SHAPES[reason];
+  return textsOf(value).filter((text) => shape === null || !shape(text));
+}
+
+/** Every string in a value but those under `shaped` keys, at any depth, which are read by shape instead. */
+function shapedTexts(value: JsonValue | undefined, shaped: Readonly<Record<string, NotTypedReason>>, depth = 0): string[] {
+  if (depth > 16 || value === undefined || value === null) return [];
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap((inner) => shapedTexts(inner, shaped, depth + 1));
+  if (typeof value === 'object') {
+    return Object.entries(value).flatMap(([key, inner]) => {
+      const reason = Object.hasOwn(shaped, key) ? shaped[key] : undefined;
+      return reason === undefined ? shapedTexts(inner, shaped, depth + 1) : offShape(reason, inner);
+    });
+  }
+  return [];
+}
+
+/** The strings of a kept prop that are read as typed text, by its place on TYPED_TEXT_PROPS or NOT_TYPED. */
+function typedStrings(key: string, value: JsonValue | undefined): string[] {
+  const reason = Object.hasOwn(NOT_TYPED, key) ? NOT_TYPED[key] : undefined;
+  if (reason !== undefined) return offShape(reason, value);
+  // A number where text is expected (round 4): read as its decimal text.
+  if (typeof value === 'number') return [String(value)];
+  const pick = Object.hasOwn(TYPED_TEXT_PROPS, key) ? (TYPED_TEXT_PROPS[key] ?? 'all') : 'all';
+  return pick === 'all' ? textsOf(value) : shapedTexts(value, pick.shaped);
 }
 
 const textProp = (record: SbdRecord, prop: string): string => {
@@ -845,27 +894,31 @@ function recordName(records: Records, record: SbdRecord, depth = 0): string {
   }
 }
 
+/** The `prop` a record's sort key is found under (round 4): it goes as stored, so a key out of shape is read too. */
+export const SORT_KEY_PROP = 'sortKey';
+
 /**
  * The texts of a copy that go as typed and hold a phone number or an email by the shared free-text rule
  * (holdsPhoneOrEmail), one entry per text (a record's prop), in the copy's order. Every string the copy keeps either way
- * (KEPT_EITHER_WAY) is read unless NOT_TYPED names its prop. `records` are the project's, for the names. A name that
- * itself holds a contact is given without it, so no value found is ever in the answer.
+ * (KEPT_EITHER_WAY) is read, but a NOT_TYPED prop's only where it lacks its reason's shape; and a record's sort key
+ * where it isn't in order.ts's alphabet. `records` are the project's, for the names. A name that itself holds a contact
+ * is given without it, so no value found is ever in the answer.
  */
 export function typedContactsIn(contents: CopyContents, records: Records): TypedContact[] {
   const found: TypedContact[] = [];
   for (const record of contents.records) {
     const rules = COPY_TYPES[record.type].props;
     let name: string | null = null;
+    const nameOf = () => (name ??= withoutContactsDropped(recordName(records, records[record.id] ?? record)));
     for (const [prop, value] of Object.entries(record.props)) {
       const key = `${record.type}.${prop}`;
       const how = Object.hasOwn(rules, prop) ? rules[prop] : undefined;
-      if (how === undefined || !KEPT_EITHER_WAY.has(how) || Object.hasOwn(NOT_TYPED, key)) continue;
-      const pick = Object.hasOwn(TYPED_TEXT_PROPS, key) ? (TYPED_TEXT_PROPS[key] ?? 'all') : 'all';
-      if (!typedStrings(pick, value).some(holdsPhoneOrEmail)) continue;
-      name ??= withoutContactsDropped(recordName(records, records[record.id] ?? record));
+      if (how === undefined || !KEPT_EITHER_WAY.has(how)) continue;
+      if (!typedStrings(key, value).some(holdsPhoneOrEmail)) continue;
       // The watermark is the project's, but a person finds it as the watermark.
-      found.push({ type: record.type, id: record.id, prop, name: key === 'project.watermark' ? t('departmentCopy.watermarkPlace') : name });
+      found.push({ type: record.type, id: record.id, prop, name: key === 'project.watermark' ? t('departmentCopy.watermarkPlace') : nameOf() });
     }
+    if (!SORT_KEY_SHAPE.test(record.sortKey) && holdsPhoneOrEmail(record.sortKey)) found.push({ type: record.type, id: record.id, prop: SORT_KEY_PROP, name: nameOf() });
   }
   return found;
 }
@@ -886,7 +939,12 @@ export function typedPlaces(found: readonly TypedContact[]): TypedContact[] {
   });
 }
 
-/** The locations in a copy whose nearest hospital's phone goes (always, as every call sheet prints it), with one set. */
+/**
+ * The locations in a copy whose nearest hospital's phone goes (always, as every call sheet prints it): one with a phone
+ * set, or whose hospital address, typed by hand, holds a phone or an email (round 4).
+ */
 export function hospitalPhones(contents: CopyContents): number {
-  return contents.records.filter((r) => r.type === 'location' && textsOf(r.props.hospital_phone).some((text) => text.trim() !== '')).length;
+  return contents.records.filter(
+    (r) => r.type === 'location' && (textsOf(r.props.hospital_phone).some((text) => text.trim() !== '') || textsOf(r.props.hospital_address).some(holdsPhoneOrEmail)),
+  ).length;
 }

@@ -22,10 +22,10 @@ import { COPY_FORMATS } from './registry';
 // copy is "left out", and what the copy may hold but not change is "refused when changes come back"; never "locked" or
 // "protected", since a file can't hide what it holds.
 
-/** How each record type is counted in the list, in its order; a type not here isn't listed (it goes, uncounted). */
 /** How many places of texts holding a contact the list names before "and N more". */
 const NAMES_SHOWN = 5;
 
+/** How each record type is counted in the list, in its order; a type not here isn't listed (it goes, uncounted). */
 const COUNTED: readonly (readonly [RecordType, PluralBase])[] = [
   ['scene', 'count.scenes'],
   ['shot', 'count.frames'],
@@ -86,12 +86,16 @@ export function DepartmentCopyDialog() {
   // What still goes when no contact line does: the nearest hospital's phone (always) and texts that go as typed (Kevin,
   // Dec 8). The texts are counted; their places named once each, five at most.
   const hospitals = contents ? hospitalPhones(contents) : 0;
-  const places = typedPlaces(typed).map((r) => r.name || t('departmentCopy.unnamed'));
+  // Places that read the same (several untitled ones, two locations of one name) are named once, with how many.
+  const times = new Map<string, number>();
+  for (const place of typedPlaces(typed)) {
+    const shown = place.name || t('departmentCopy.unnamed');
+    times.set(shown, (times.get(shown) ?? 0) + 1);
+  }
+  const places = [...times].map(([name, n]) => tn('departmentCopy.nameTimes', n, { name }));
   const named = places.length > NAMES_SHOWN ? [...places.slice(0, NAMES_SHOWN), tn('departmentCopy.moreNames', places.length - NAMES_SHOWN)] : places;
-  const except = [
-    ...(hospitals > 0 ? [tn('departmentCopy.exceptHospital', hospitals)] : []),
-    ...(typed.length > 0 ? [tn('departmentCopy.exceptTyped', typed.length, { names: list(named) })] : []),
-  ];
+  const typedLine = typed.length > 0 ? tn('departmentCopy.exceptTyped', typed.length, { names: list(named) }) : null;
+  const except = [...(hospitals > 0 ? [tn('departmentCopy.exceptHospital', hospitals)] : []), ...(typedLine !== null ? [typedLine] : [])];
 
   const close = () => {
     stopper.current?.abort();
@@ -207,6 +211,8 @@ export function DepartmentCopyDialog() {
                 {contents.locationContacts.size > 0 && <li data-copy-location-contacts="">{tn('departmentCopy.locationContacts', contents.locationContacts.size)}</li>}
                 {contents.ownFields.size > 0 && <li data-copy-own-fields="">{tn('departmentCopy.ownFields', contents.ownFields.size)}</li>}
                 {contents.places.size > 0 && <li data-copy-places="">{tn('departmentCopy.places', contents.places.size)}</li>}
+                {/* Texts that go as typed with a phone or an email are said whatever else goes (round 4). */}
+                {typedLine !== null && <li data-copy-typed-contacts="">{t('departmentCopy.typedContacts', { texts: typedLine })}</li>}
               </>
             )}
             {contents && contents.videosWithoutPath > 0 && <li data-copy-videos="">{t('departmentCopy.videosWithoutPath')}</li>}
