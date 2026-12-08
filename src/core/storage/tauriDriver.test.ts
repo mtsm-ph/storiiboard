@@ -88,3 +88,49 @@ describe('the desktop driver', () => {
     await expect(tauriDriver.create('/Projects/Bey.sbd')).rejects.toThrow('A file already exists at that path.');
   });
 });
+
+// A new project that is whole or not there (Kevin, Dec 8): created staged, filled, then finished, or abandoned with the
+// fill's own error said.
+describe('the desktop driver’s whole-or-none create', () => {
+  const answer = (failing: string[] = []) =>
+    invokeMock.mockImplementation((command: string) => {
+      if (failing.includes(command)) return Promise.reject(new Error(`${command} failed`));
+      if (command === 'sbd_create_staged') return Promise.resolve({ handle: 9, path: '/Projects/.Bey.sbd.partial-00ff' });
+      if (command === 'sbd_finish_staged') return Promise.resolve({ stagedLeft: false });
+      return Promise.resolve(null);
+    });
+
+  it('creates staged, fills the staged file, then finishes it, and resolves to what the fill did', async () => {
+    answer();
+    const made = await tauriDriver.createWhole('/Projects/Bey.sbd', async (file) => {
+      expect(file.path).toBe('/Projects/.Bey.sbd.partial-00ff');
+      await file.tx([{ sql: 'DELETE FROM t' }]);
+      return 'filled';
+    });
+    expect(made).toBe('filled');
+    expect(invokeMock.mock.calls).toEqual([
+      ['sbd_create_staged', { path: '/Projects/Bey.sbd' }],
+      ['sbd_tx', { handle: 9, statements: [{ sql: 'DELETE FROM t', params: [] }] }],
+      ['sbd_finish_staged', { handle: 9 }],
+    ]);
+  });
+
+  it('abandons that handle when the fill fails, and throws the fill’s own error, even when the abandon fails too', async () => {
+    for (const failing of [[], ['sbd_abandon_staged']]) {
+      invokeMock.mockReset();
+      answer(failing);
+      const refused = new Error('database or disk is full');
+      await expect(tauriDriver.createWhole('/Projects/Bey.sbd', () => Promise.reject(refused))).rejects.toBe(refused);
+      expect(invokeMock.mock.calls).toEqual([
+        ['sbd_create_staged', { path: '/Projects/Bey.sbd' }],
+        ['sbd_abandon_staged', { handle: 9 }],
+      ]);
+    }
+  });
+
+  it('says a refused finish as Rust words it, and never abandons after it', async () => {
+    answer(['sbd_finish_staged']);
+    await expect(tauriDriver.createWhole('/Projects/Bey.sbd', () => Promise.resolve())).rejects.toThrow('sbd_finish_staged failed');
+    expect(invokeMock.mock.calls.map(([command]) => command)).toEqual(['sbd_create_staged', 'sbd_finish_staged']);
+  });
+});

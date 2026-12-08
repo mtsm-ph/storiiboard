@@ -621,15 +621,18 @@ function refusesData(error: unknown): boolean {
 /**
  * Makes a new .sbd at `path` holding exactly the JSON's project, at the JSON's schema; opening it then upgrades it as
  * any older file is (project.ts). Refuses a path that's taken. The rows go in in one transaction, so none or all of
- * them land. Its tables and columns can only be checked against the schema once the new file has it; a JSON whose
- * don't match (hand-edited, or not one Storiiboard wrote) leaves the new file empty, which opens as an empty project.
+ * them land, and the file takes its name only once they have (driver.ts, createWhole): a failure leaves nothing at
+ * `path`. Its tables and columns can only be checked against the schema once the new file has it; a JSON whose don't
+ * match (hand-edited, or not one Storiiboard wrote) is refused, and nothing is left at `path` either.
  * A stored file whose bytes don't match its name is left out (leaveOutDamagedFiles); the report says which.
  */
 export async function importProjectJson(driver: SqlDriver, path: string, json: ProjectJson, now = new Date()): Promise<ImportReport> {
   if (json.schema_version > MIGRATIONS.length) throw new NewerProjectError(json.schema_version, MIGRATIONS.length);
   const { data, report } = await leaveOutDamagedFiles(json);
-  const file = await driver.create(path);
-  try {
+  // Whole or not there (Kevin, Dec 8): written under a staged name beside the path and given its name only once every
+  // row is in, so a failure partway (rows refused, a full disk, a sync, a quit) never leaves a file that looks like a
+  // project at the person's chosen path.
+  await driver.createWhole(path, async (file) => {
     await migrate(file, { isNew: true, migrations: MIGRATIONS.slice(0, data.schema_version), now: () => now });
     const statements = fillStatements(data, await schemaOf(file));
     try {
@@ -642,8 +645,6 @@ export async function importProjectJson(driver: SqlDriver, path: string, json: P
       if (refusesData(error)) throw new ProjectJsonError('tables');
       throw error;
     }
-  } finally {
-    await file.close();
-  }
+  });
   return report;
 }
