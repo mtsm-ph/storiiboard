@@ -1501,7 +1501,7 @@ impl Default for ClipWatch {
 /// `save_clip` with these encoders, tried in turn: the computer's in the app; in tests, FFmpeg's own MPEG-4, as the
 /// copies' tests do (playback.rs `LIGHT_ENCODER`), since VideoToolbox on the Mac runner's virtual GPU wedges once a
 /// run opens many sessions. What's tested here, the frames, the window, the sound and the files, doesn't depend on
-/// the encoder, whose own tests are the copies'.
+/// the encoder, whose own test is the copies' one VideoToolbox test (playback.rs, Kevin, Dec 8).
 fn save_clip_with(
     path: &Path,
     frames: (u64, u64),
