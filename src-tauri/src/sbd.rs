@@ -33,6 +33,21 @@ pub const NOT_REPLACED: &str =
 /// The refusal of a name already taken, the one a copy under another name can get past (changedNotice.ts reads it).
 const NAME_TAKEN: &str = "A file already exists at that path.";
 
+/// A new project's staged name (`staged_path`) longer than a volume allows (`name_fits`): the target's name is too long.
+const NAME_TOO_LONG: &str = "That name is too long for this drive. Choose a shorter name.";
+
+/// A staged name already taken: its random part met another file's, which a try again won't.
+const STAGED_NAME_TAKEN: &str = "The new project's temporary file name is taken. Try again.";
+
+/// `finish_staged` and `abandon_staged` asked of a handle that isn't a staged file (any more).
+const NOT_STAGED: &str = "That isn't a file Storiiboard is making.";
+
+/// The staged file isn't the one `create_staged` made any more, so it is never given the target's name.
+const STAGED_CHANGED: &str = "The new project's file changed on disk while it was written.";
+
+/// The open files' lock was poisoned by a panic: nothing more can be opened or closed through it.
+const STORAGE_UNAVAILABLE: &str = "Project storage is unavailable.";
+
 /// How long an edit waits for a lock another program holds on the file: rusqlite's default, set again after a backup
 /// step turns it off.
 const EDIT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -432,6 +447,9 @@ thread_local! {
     /// Tests only: runs in `OpenFiles::create_admitted` once the admit was refused and the new file closed, before what
     /// is at the path is compared with what create left, so a test can put another file there or write to it.
     static REFUSED_CREATE: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
+    /// Tests only: runs in `OpenFiles::finish_staged` and `abandon_staged` once the staged file is closed, before it is
+    /// checked, renamed or removed, so a test can put another file at the staged name or at the target there.
+    static STAGED_CLOSED: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A file's identity (`Fingerprint::id`): device and inode, or volume serial and file index.
@@ -543,6 +561,25 @@ impl SbdFile {
         // Refused once SQLite made the file (its first read, or the snapshot after it), the empty file goes again, so a
         // failed New leaves nothing behind. Nothing was there before (checked above), so what's there is the file it
         // made; `configure` has dropped the connection by the time it returns its error, so Windows lets it go.
+        Self::configure(conn, path).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
+    }
+
+    /// A new, empty project under a staged name (`staged_path`), for a file that must be whole or not there (Import
+    /// project data, a department's copy): made with `create_new`, so it is refused if anything is there, and hidden
+    /// on Windows as a draft is; SQLite then opens the empty file as a new database. Not named .sbd, so no dialog, Recent
+    /// list or backup takes it for a project. Refused once made, it goes again, as in `create`.
+    fn create_staged(path: &Path) -> Result<Self, String> {
+        create_draft(path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => STAGED_NAME_TAKEN.to_string(),
+            _ => text(error),
+        })?;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(text)
+            .inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            })?;
         Self::configure(conn, path).inspect_err(|_| {
             let _ = fs::remove_file(path);
         })
@@ -2156,11 +2193,16 @@ fn create_draft(path: &Path) -> std::io::Result<fs::File> {
 #[cfg(windows)]
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 
-/// Clears Windows' hidden attribute. std can set attributes only when creating a file, so this calls the system
-/// directly (kernel32, which every Windows program links already) rather than adding a crate.
-#[cfg(windows)]
+/// Clears Windows' hidden attribute (`set_hidden`).
 fn unhide(path: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+    set_hidden(path, false)
+}
+
+/// Sets or clears Windows' hidden attribute. std can set attributes only when creating a file, so this calls the system
+/// directly (kernel32, which every Windows program links already) rather than adding a crate. A long path goes in its
+/// extended form (`wide_path`), as std's own calls do.
+#[cfg(windows)]
+fn set_hidden(path: &Path, hidden: bool) -> std::io::Result<()> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     #[link(name = "kernel32")]
@@ -2168,11 +2210,15 @@ fn unhide(path: &Path) -> std::io::Result<()> {
         fn SetFileAttributesW(name: *const u16, attributes: u32) -> i32;
     }
     let attributes = fs::metadata(path)?.file_attributes();
-    let next = attributes & !FILE_ATTRIBUTE_HIDDEN;
+    let next = if hidden {
+        attributes | FILE_ATTRIBUTE_HIDDEN
+    } else {
+        attributes & !FILE_ATTRIBUTE_HIDDEN
+    };
     if next == attributes {
         return Ok(());
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let wide = wide_path(path)?;
     // No attributes at all is spelled NORMAL.
     let next = if next == 0 {
         FILE_ATTRIBUTE_NORMAL
@@ -2188,8 +2234,40 @@ fn unhide(path: &Path) -> std::io::Result<()> {
 
 /// Only Windows has a hidden attribute; elsewhere the leading dot of a draft's name hides it.
 #[cfg(not(windows))]
-fn unhide(_path: &Path) -> std::io::Result<()> {
+fn set_hidden(_path: &Path, _hidden: bool) -> std::io::Result<()> {
     Ok(())
+}
+
+/// A path for a Windows call of our own, NUL-terminated: as it is when short, and in its extended form (`\\?\C:\…`,
+/// `\\?\UNC\server\…`) from 248 characters, std's own threshold, so a path past MAX_PATH works as it does through std.
+/// The extended form isn't normalised by the system, so the path is made absolute and normalised first
+/// (`std::path::absolute`, GetFullPathNameW).
+#[cfg(windows)]
+fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.len() < 248 || wide.starts_with(&verbatim) {
+        return Ok(wide.into_iter().chain(Some(0)).collect());
+    }
+    let full: Vec<u16> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let mut out: Vec<u16> = if full.starts_with(&verbatim) {
+        Vec::new()
+    } else if full.starts_with(&r"\\".encode_utf16().collect::<Vec<u16>>()) {
+        // `\\server\share\…` → `\\?\UNC\server\share\…`.
+        let mut prefix: Vec<u16> = r"\\?\UNC".encode_utf16().collect();
+        prefix.extend_from_slice(&full[1..]);
+        prefix.push(0);
+        return Ok(prefix);
+    } else {
+        verbatim
+    };
+    out.extend_from_slice(&full);
+    out.push(0);
+    Ok(out)
 }
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -2351,6 +2429,9 @@ struct Files {
     /// Copies save_copy made that aren't finished yet (Open version restores one before giving it its name). Only
     /// these can be renamed or deleted through keep_copy and drop_copy, so the page can never name another file.
     drafts: HashSet<PathBuf>,
+    /// Files open under a staged name (`create_staged`), by handle: only these can be finished or abandoned, so the
+    /// page never names a file to rename or delete.
+    staged: HashMap<u32, Staged>,
     /// Files taken out of `open` whose close hasn't dropped them yet, by handle, as they were open: their path and key,
     /// so `same_file` can answer for a closing file without asking the system about its path; their key and identity,
     /// so `add` refuses to open the same file beside it; and the file itself, which quit waits on.
@@ -2360,6 +2441,161 @@ struct Files {
     quitting: bool,
     /// Tests only set it: `close_all`'s limit, QUIT_WAIT when None.
     quit_wait: Option<Duration>,
+}
+
+/// A new project being written under a staged name beside its target (`OpenFiles::create_staged`).
+struct Staged {
+    /// The staged file: `.<target's name>.partial-<hex>`, in the target's folder.
+    path: PathBuf,
+    /// Where it goes once whole.
+    target: PathBuf,
+    /// Its trusted identity as it was made (`stable_identity`): only the file that still has it is ever removed.
+    made: Option<Identity>,
+}
+
+/// The name a staged file is written under: beside the target, so the rename stays on one volume; a leading dot, so a
+/// Mac hides it (Windows hides it by attribute, `create_draft`); never ending in .sbd, so nothing takes it for a
+/// project; and a random part, so two writes to one target, or one a crash left behind, never meet.
+fn staged_path(target: &Path) -> Result<PathBuf, String> {
+    use std::sync::atomic::AtomicU64;
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("The project's file name isn't valid text.")?;
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or_default();
+    let seed = format!(
+        "{name}\n{nanos}\n{}\n{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::SeqCst)
+    );
+    let random = fnv1a(seed.as_bytes());
+    Ok(target.with_file_name(format!(".{name}.partial-{random:016x}")))
+}
+
+/// What a no-replace rename left: the file under its new name alone, or under its new name with its staged name still
+/// beside it (`remove_staged_name`), the one hard link whose old name wouldn't go.
+#[derive(Debug, PartialEq)]
+enum Renamed {
+    Whole,
+    StagedNameLeft,
+}
+
+/// Whether a file name fits the volumes the app writes to: at most 255 UTF-16 units on Windows (NTFS, exFAT), 255 UTF-8
+/// bytes on a Mac (APFS) and Linux.
+fn name_fits(name: &std::ffi::OsStr) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        name.encode_wide().count() <= 255
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        name.as_bytes().len() <= 255
+    }
+}
+
+/// Gives `from` the name `to` without ever replacing a file there: refused when `to` is taken, in NAME_TAKEN's words.
+/// On Windows MoveFileExW without MOVEFILE_REPLACE_EXISTING, which refuses an existing name in the same step as the
+/// rename (std's rename replaces there); write-through, so the new name is on disk when this returns. Both paths go in
+/// their extended form when long (`wide_path`).
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let source = wide_path(from).map_err(text)?;
+    let dest = wide_path(to).map_err(text)?;
+    // SAFETY: both are NUL-terminated UTF-16 paths that outlive the call, which only reads them.
+    if unsafe { MoveFileExW(source.as_ptr(), dest.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        return Ok(Renamed::Whole);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(code) if code == ERROR_ALREADY_EXISTS as i32 || code == ERROR_FILE_EXISTS as i32 => {
+            Err(NAME_TAKEN.into())
+        }
+        _ => Err(text(error)),
+    }
+}
+
+/// macOS: renamex_np with RENAME_EXCL, which refuses a taken name in the same step. A volume without it (exFAT, FAT,
+/// some SMB shares answer ENOTSUP, EOPNOTSUPP or EINVAL) goes to `link_or_checked_rename`.
+#[cfg(target_os = "macos")]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let source = CString::new(from.as_os_str().as_bytes()).map_err(text)?;
+    let dest = CString::new(to.as_os_str().as_bytes()).map_err(text)?;
+    // SAFETY: both paths are NUL-terminated and outlive the call.
+    if unsafe { libc::renamex_np(source.as_ptr(), dest.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(Renamed::Whole);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EEXIST) => Err(NAME_TAKEN.into()),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL) => link_or_checked_rename(from, to),
+        _ => Err(text(error)),
+    }
+}
+
+/// Linux (tested, not shipped): `link_or_checked_rename`.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+    link_or_checked_rename(from, to)
+}
+
+/// A hard link, which refuses a taken name in the same step, then the staged name removed (`remove_staged_name`). A
+/// volume without hard links (exFAT, FAT, some SMB shares) gets `checked_rename`, the last resort. Compiled on Windows
+/// for its tests only.
+#[cfg(any(not(windows), test))]
+fn link_or_checked_rename(from: &Path, to: &Path) -> Result<Renamed, String> {
+    match fs::hard_link(from, to) {
+        Ok(()) => Ok(remove_staged_name(from)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(NAME_TAKEN.into()),
+        Err(_) => checked_rename(from, to).map(|()| Renamed::Whole),
+    }
+}
+
+/// After the hard link: the project is whole under its name, and the staged name goes, tried twice. If it still won't,
+/// the import has still succeeded (the file under its name is the whole project, and failing now would send the person
+/// to try again onto a name that is taken), so it says so (`Renamed::StagedNameLeft`), and the page notes it; the
+/// staged name is a second, hidden name of the same file, never a project of its own (not named .sbd).
+#[cfg(any(not(windows), test))]
+fn remove_staged_name(from: &Path) -> Renamed {
+    for _ in 0..2 {
+        match fs::remove_file(from) {
+            Ok(()) => return Renamed::Whole,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Renamed::Whole,
+            Err(_) => {}
+        }
+    }
+    Renamed::StagedNameLeft
+}
+
+/// The last resort, on a volume with neither an exclusive rename nor hard links (a Mac's exFAT or FAT shuttle drive, some
+/// SMB shares): refused if anything is at `to`, then a plain rename. Between the check and the rename lies a window of
+/// microseconds in which a file put at `to` would be replaced, as changes.rs's `excl_or_plain` accepts for the same
+/// volumes; refusing outright instead would make every import and department copy onto such a drive fail.
+#[cfg(any(not(windows), test))]
+fn checked_rename(from: &Path, to: &Path) -> Result<(), String> {
+    if to.symlink_metadata().is_ok() {
+        return Err(NAME_TAKEN.into());
+    }
+    fs::rename(from, to).map_err(text)
+}
+
+/// Removes a staged file only while it is still the one `create_staged` made: the same trusted identity. Its size grew
+/// as it was written, so size can't be compared; the identity alone can, since nothing else is ever written under its
+/// random hidden name, and a file another program put there has another identity. With no identity to trust (a volume
+/// that keeps none), it is left: a hidden leftover costs less than someone's file deleted.
+fn remove_if_made(staged: &Staged) {
+    if staged.made.is_some() && stable_identity(&staged.path) == staged.made {
+        let _ = fs::remove_file(&staged.path);
+    }
 }
 
 /// Takes the file out of its slot and drops it, which closes the connection and removes its lock file, all under the
@@ -2527,11 +2763,151 @@ impl OpenFiles {
         })
     }
 
+    /// A new project that is whole or not there (Import project data, a department's copy; Kevin, Dec 8): opened under a
+    /// staged name beside `target` (`staged_path`), which `finish_staged` renames to `target` once written, or
+    /// `abandon_staged` removes. Refused when `target` is taken, as create is, and when the staged name would be longer
+    /// than a volume allows (NAME_TOO_LONG), before anything is made. No lock file: nobody else can open a file that
+    /// isn't named .sbd, and one would be a second leftover beside it after a crash. A crash or a quit mid-write leaves
+    /// the staged file, hidden and not a project. Returns the handle and the staged file's path.
+    pub fn create_staged(&self, target: &Path) -> Result<(u32, PathBuf), String> {
+        check_extension(target)?;
+        if target.exists() {
+            return Err(NAME_TAKEN.into());
+        }
+        let path = staged_path(target)?;
+        if !path.file_name().is_some_and(name_fits) {
+            return Err(NAME_TOO_LONG.into());
+        }
+        let file = SbdFile::create_staged(&path)?;
+        let staged = Staged {
+            made: stable_identity(&path),
+            path: path.clone(),
+            target: target.to_path_buf(),
+        };
+        let handle = match self.add(file) {
+            Ok(handle) => handle,
+            Err(error) => {
+                remove_if_made(&staged);
+                return Err(error);
+            }
+        };
+        match self.0.lock() {
+            Ok(mut files) => {
+                files.staged.insert(handle, staged);
+                Ok((handle, path))
+            }
+            Err(_) => {
+                let _ = self.close(handle);
+                remove_if_made(&staged);
+                Err(STORAGE_UNAVAILABLE.into())
+            }
+        }
+    }
+
+    /// Takes a staged file out under the outer lock, its note and its connection together, so no other call can finish,
+    /// abandon or close it meanwhile, then closes the connection (`close_staged`). The connection comes from the open
+    /// files (noted as closing, as `close` notes one), or from the closing ones when a quit (`close_all`) took it first.
+    fn claim_staged(&self, handle: u32) -> Result<Staged, String> {
+        let (staged, entry) = {
+            let mut files = self.0.lock().map_err(|_| STORAGE_UNAVAILABLE)?;
+            let staged = files.staged.remove(&handle).ok_or(NOT_STAGED)?;
+            let entry = match files.open.remove(&handle) {
+                Some(entry) => {
+                    files.closing.insert(handle, entry.clone());
+                    Some(entry)
+                }
+                None => files.closing.get(&handle).cloned(),
+            };
+            (staged, entry)
+        };
+        self.close_staged(handle, entry);
+        #[cfg(test)]
+        STAGED_CLOSED.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(&staged.path);
+            }
+        });
+        Ok(staged)
+    }
+
+    /// Closes a claimed staged file's connection and returns only once it is gone: `drop_under_lock` takes the file's own
+    /// lock, which waits for a step in flight, or for another thread already dropping it (a quit), to end. So nothing
+    /// after this (a sync, the rename, a removal) ever runs beside a connection still open on the file.
+    fn close_staged(&self, handle: u32, entry: Option<Entry>) {
+        if let Some(entry) = entry {
+            drop_under_lock(&entry.file);
+            if let Ok(mut files) = self.0.lock() {
+                files.closing.remove(&handle);
+            }
+        }
+    }
+
+    /// Closes a staged file (the connection, so the file is whole on its own: the rollback journal leaves nothing beside
+    /// it once a transaction has ended) and gives it its target's name without replacing anything (`rename_no_replace`).
+    /// When anything stops it (a file put at the target meanwhile, the staged file no longer the one made, a failed
+    /// sync or rename), the staged file is removed if it is still the one made (`remove_if_made`), since its handle is
+    /// gone and nothing could reach it again, and hidden again if it stays; whatever is at the target is never touched.
+    /// Not left open: the page opens the target afterwards as any project. Answers whether the staged name was left
+    /// beside the finished project (`remove_staged_name`).
+    pub fn finish_staged(&self, handle: u32) -> Result<bool, String> {
+        let staged = self.claim_staged(handle)?;
+        let mut shown = false;
+        let finished = (|| {
+            // Another file put at the staged name is never given the target's name.
+            if staged.made.is_some() && stable_identity(&staged.path) != staged.made {
+                return Err(STAGED_CHANGED.to_string());
+            }
+            // Opened for writing, as Windows needs to flush a file.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&staged.path)
+                .and_then(|file| file.sync_all())
+                .map_err(text)?;
+            // Shown before it takes the target's name, as a kept draft is.
+            unhide(&staged.path).map_err(text)?;
+            shown = true;
+            rename_no_replace(&staged.path, &staged.target)
+        })();
+        match finished {
+            Ok(renamed) => Ok(renamed == Renamed::StagedNameLeft),
+            Err(error) => {
+                remove_if_made(&staged);
+                // Still there (a volume with no identity to check it by): hidden again, as it was while written.
+                if shown && staged.path.exists() {
+                    let _ = set_hidden(&staged.path, true);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Closes a staged file and removes it if it is still the one made (`remove_if_made`), after a write that failed.
+    pub fn abandon_staged(&self, handle: u32) -> Result<(), String> {
+        let staged = self.claim_staged(handle)?;
+        remove_if_made(&staged);
+        Ok(())
+    }
+
     /// Closes one project: its entry leaves the map under the outer lock, then the file is taken under its own lock,
     /// which waits for a step in flight on this file alone (it finishes or fails on its own file), and dropped, which
     /// closes the connection and removes the lock file before this returns. Until then it's noted as closing, so
     /// `same_file` still knows its key, `add` refuses the same file, and quit waits for it.
     pub fn close(&self, handle: u32) -> Result<(), String> {
+        // A staged file (create_staged) closed this way is abandoned: closed by the same path finish and abandon take,
+        // and removed, so it never lingers as a file nobody can finish.
+        let staged = self
+            .0
+            .lock()
+            .map_err(|_| STORAGE_UNAVAILABLE)?
+            .staged
+            .contains_key(&handle);
+        if staged {
+            match self.abandon_staged(handle) {
+                // Finished or abandoned by another call since: closed as any handle is (nothing left to close).
+                Err(error) if error == NOT_STAGED => {}
+                done => return done,
+            }
+        }
         let entry = {
             let mut files = self
                 .0
@@ -2784,6 +3160,63 @@ pub async fn sbd_create<R: tauri::Runtime>(
     })
     .await
     .map_err(text)?
+}
+
+/// What `sbd_create_staged` answers: the handle, and the staged file's path, which the page only shows as the file's.
+#[derive(Serialize)]
+pub struct StagedFile {
+    handle: u32,
+    path: String,
+}
+
+/// A new project that is whole or not there: written under a staged name beside `path`, then `sbd_finish_staged` or
+/// `sbd_abandon_staged` (`OpenFiles::create_staged`).
+#[tauri::command]
+pub async fn sbd_create_staged<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    path: String,
+) -> Result<StagedFile, String> {
+    on_files(app, move |files| {
+        let (handle, staged) = files.create_staged(Path::new(&path))?;
+        Ok(StagedFile {
+            handle,
+            path: staged.to_string_lossy().into_owned(),
+        })
+    })
+    .await
+    .map_err(text)?
+}
+
+/// What `sbd_finish_staged` answers: the project is whole under its name; `stagedLeft` when its staged name couldn't be
+/// removed after the hard link that named it (`remove_staged_name`, never on Windows).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedStaged {
+    staged_left: bool,
+}
+
+#[tauri::command]
+pub async fn sbd_finish_staged<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<FinishedStaged, String> {
+    on_files(app, move |files| {
+        files
+            .finish_staged(handle)
+            .map(|staged_left| FinishedStaged { staged_left })
+    })
+    .await
+    .map_err(text)?
+}
+
+#[tauri::command]
+pub async fn sbd_abandon_staged<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<(), String> {
+    on_files(app, move |files| files.abandon_staged(handle))
+        .await
+        .map_err(text)?
 }
 
 #[tauri::command]
@@ -6821,6 +7254,371 @@ mod tests {
         }
         REFUSED_CREATE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         Clear
+    }
+
+    /// Runs `hook` in `finish_staged` and `abandon_staged` on this thread, once the staged file is closed, until the
+    /// guard is dropped.
+    fn staged_closed(hook: impl FnMut(&Path) + Send + 'static) -> impl Drop {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                STAGED_CLOSED.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        STAGED_CLOSED.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        Clear
+    }
+
+    /// A staged file with one table and one row, written through its handle.
+    fn staged_with_a_row(files: &OpenFiles, target: &Path) -> (u32, PathBuf) {
+        let (handle, staged) = files.create_staged(target).unwrap();
+        files
+            .with(handle, |file| {
+                file.tx(&[
+                    statement("CREATE TABLE shots (number TEXT)", vec![]),
+                    statement("INSERT INTO shots VALUES ('1A')", vec![]),
+                ])
+            })
+            .unwrap();
+        (handle, staged)
+    }
+
+    #[test]
+    fn a_staged_create_puts_nothing_at_the_target_and_finish_gives_it_the_name() {
+        let dir = temp_dir("staged-finish");
+        let target = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        // Beside the target, hidden by its dot, never named .sbd; nothing at the target, and no lock file.
+        assert_eq!(staged.parent(), target.parent());
+        let name = staged.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(".Bey County.sbd.partial-"), "{name}");
+        assert!(!name.ends_with(".sbd"));
+        assert!(staged.is_file());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        files.finish_staged(handle).unwrap();
+        // Renamed: the target alone, closed, and whole with its row; the handle is gone.
+        assert!(!staged.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(files.with(handle, |_| Ok(())).is_err());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(
+                fs::metadata(&target).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0
+            );
+        }
+        let opened = SbdFile::open(&target).unwrap();
+        assert_eq!(
+            opened.query("SELECT number FROM shots", &[]).unwrap()[0]["number"],
+            "1A"
+        );
+        drop(opened);
+        // Only once: a finished handle is no longer staged.
+        assert_eq!(
+            files.finish_staged(handle).unwrap_err(),
+            "That isn't a file Storiiboard is making."
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_staged_create_refuses_a_target_that_is_taken() {
+        let dir = temp_dir("staged-taken");
+        let target = dir.join("Bey County.sbd");
+        fs::write(&target, b"someone's project").unwrap();
+        let files = OpenFiles::default();
+        assert_eq!(files.create_staged(&target).unwrap_err(), NAME_TAKEN);
+        assert_eq!(fs::read(&target).unwrap(), b"someone's project");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // A target that isn't a .sbd is refused before anything is made.
+        assert!(files.create_staged(&dir.join("notes.txt")).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_refuses_a_target_that_appeared_meanwhile_and_leaves_that_file_as_it_was() {
+        let dir = temp_dir("staged-appeared");
+        let target = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        let theirs = b"another computer's project".to_vec();
+        let put = target.clone();
+        let bytes = theirs.clone();
+        let hook = staged_closed(move |_: &Path| fs::write(&put, &bytes).unwrap());
+        assert_eq!(files.finish_staged(handle).unwrap_err(), NAME_TAKEN);
+        drop(hook);
+        // Their file byte for byte; the staged file, which nothing can reach again, gone.
+        assert_eq!(fs::read(&target).unwrap(), theirs);
+        assert!(!staged.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_no_replace_refuses_a_name_that_is_taken() {
+        let dir = temp_dir("rename-no-replace");
+        let (from, to) = (dir.join("a"), dir.join("b"));
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"theirs").unwrap();
+        assert_eq!(rename_no_replace(&from, &to).unwrap_err(), NAME_TAKEN);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        assert_eq!(fs::read(&from).unwrap(), b"new");
+        fs::remove_file(&to).unwrap();
+        rename_no_replace(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_staged_name_taken_has_its_own_words() {
+        let dir = temp_dir("staged-name-taken");
+        let staged = dir.join(".Bey County.sbd.partial-0123456789abcdef");
+        drop(SbdFile::create_staged(&staged).unwrap());
+        assert_eq!(
+            SbdFile::create_staged(&staged).err().unwrap(),
+            STAGED_NAME_TAKEN
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_staged_create_refuses_a_name_too_long_for_its_staged_name_before_making_anything() {
+        let dir = temp_dir("staged-too-long");
+        // 240 characters: a name a volume takes, but not with the staged name's 26 more.
+        let target = dir.join(format!("{}.sbd", "B".repeat(236)));
+        let files = OpenFiles::default();
+        assert_eq!(files.create_staged(&target).unwrap_err(), NAME_TOO_LONG);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_a_staged_handle_abandons_it() {
+        let dir = temp_dir("staged-close");
+        let target = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        files.close(handle).unwrap();
+        assert!(!staged.exists());
+        assert!(!target.exists());
+        assert_eq!(files.finish_staged(handle).unwrap_err(), NOT_STAGED);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_waits_for_a_quit_still_closing_the_staged_connection() {
+        let dir = temp_dir("staged-quit");
+        let target = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&dropped);
+        files
+            .with(handle, |file| {
+                file.on_drop = Some(OnDrop(
+                    Box::new(move |_: &Path| {
+                        let _ = at_gate.send(());
+                        let _ = opened.recv_timeout(Duration::from_secs(10));
+                        seen.store(true, Ordering::SeqCst);
+                    }),
+                    staged.clone(),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        files.quit_within(Duration::from_secs(10));
+        let files = &files;
+        std::thread::scope(|scope| {
+            scope.spawn(move || files.close_all());
+            // The quit is dropping the connection, held at the gate.
+            entered.recv_timeout(Duration::from_secs(10)).unwrap();
+            let (said, finished) = std::sync::mpsc::channel();
+            let dropped = Arc::clone(&dropped);
+            scope.spawn(move || {
+                let result = files.finish_staged(handle);
+                // Only once the connection is gone.
+                let _ = said.send((result, dropped.load(Ordering::SeqCst)));
+            });
+            assert!(finished.recv_timeout(Duration::from_millis(300)).is_err());
+            open.send(()).unwrap();
+            let (result, after_drop) = finished.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(result, Ok(false));
+            assert!(after_drop);
+        });
+        assert!(target.is_file());
+        assert!(!staged.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hard_link_names_the_project_and_the_staged_name_goes() {
+        let dir = temp_dir("link-rename");
+        let (from, to) = (dir.join(".a.partial-1"), dir.join("a.sbd"));
+        fs::write(&from, b"whole").unwrap();
+        fs::write(&to, b"theirs").unwrap();
+        assert_eq!(link_or_checked_rename(&from, &to).unwrap_err(), NAME_TAKEN);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        fs::remove_file(&to).unwrap();
+        assert_eq!(link_or_checked_rename(&from, &to), Ok(Renamed::Whole));
+        assert_eq!(fs::read(&to).unwrap(), b"whole");
+        assert!(!from.exists());
+        // Its name already gone: nothing left.
+        assert_eq!(remove_staged_name(&from), Renamed::Whole);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_resort_rename_still_refuses_a_name_that_is_taken() {
+        let dir = temp_dir("checked-rename");
+        let (from, to) = (dir.join(".a.partial-1"), dir.join("a.sbd"));
+        fs::write(&from, b"whole").unwrap();
+        fs::write(&to, b"theirs").unwrap();
+        assert_eq!(checked_rename(&from, &to).unwrap_err(), NAME_TAKEN);
+        assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        fs::remove_file(&to).unwrap();
+        checked_rename(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"whole");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn hidden(path: &Path) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        fs::metadata(path).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hides_the_staged_file_on_windows_while_written_and_shows_the_project() {
+        let dir = temp_dir("staged-hidden");
+        let target = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        assert!(hidden(&staged));
+        files.finish_staged(handle).unwrap();
+        assert!(!hidden(&target));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hides_a_staged_file_again_when_finish_fails_and_it_stays() {
+        let dir = temp_dir("staged-hidden-again");
+        let target = dir.join("Bey County.sbd");
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        // As on a volume that keeps no identity: the staged file can't be removed after a failure.
+        files
+            .0
+            .lock()
+            .unwrap()
+            .staged
+            .get_mut(&handle)
+            .unwrap()
+            .made = None;
+        let put = target.clone();
+        let hook = staged_closed(move |_: &Path| fs::write(&put, b"theirs").unwrap());
+        assert_eq!(files.finish_staged(handle).unwrap_err(), NAME_TAKEN);
+        drop(hook);
+        assert!(staged.exists());
+        assert!(hidden(&staged));
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn renames_and_hides_past_max_path_on_windows() {
+        let dir = temp_dir("long-path");
+        let deep = dir.join("d".repeat(120)).join("e".repeat(120));
+        fs::create_dir_all(&deep).unwrap();
+        let (from, to) = (deep.join(".a.partial-1"), deep.join("a.sbd"));
+        assert!(to.as_os_str().len() > 260);
+        fs::write(&from, b"whole").unwrap();
+        set_hidden(&from, true).unwrap();
+        assert!(hidden(&from));
+        unhide(&from).unwrap();
+        assert!(!hidden(&from));
+        fs::write(&to, b"theirs").unwrap();
+        assert_eq!(rename_no_replace(&from, &to).unwrap_err(), NAME_TAKEN);
+        fs::remove_file(&to).unwrap();
+        assert_eq!(rename_no_replace(&from, &to), Ok(Renamed::Whole));
+        assert_eq!(fs::read(&to).unwrap(), b"whole");
+        assert!(!from.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abandon_removes_only_its_own_staged_file() {
+        let dir = temp_dir("staged-abandon");
+        let target = dir.join("Bey County.sbd");
+        let beside = dir.join("Harbor Lights.sbd");
+        fs::write(&beside, b"another project").unwrap();
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        files.abandon_staged(handle).unwrap();
+        assert!(!staged.exists());
+        assert!(!target.exists());
+        assert_eq!(fs::read(&beside).unwrap(), b"another project");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // Neither finished nor abandoned twice, and a handle that was never staged can't be.
+        assert!(files.abandon_staged(handle).is_err());
+        assert!(files.finish_staged(handle).is_err());
+        let other = files.add_for_test(SbdFile::create(&dir.join("Open.sbd")).unwrap());
+        assert_eq!(
+            files.abandon_staged(other).unwrap_err(),
+            "That isn't a file Storiiboard is making."
+        );
+        assert!(dir.join("Open.sbd").is_file());
+        files.close(other).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abandon_leaves_a_file_that_replaced_the_staged_one() {
+        let dir = temp_dir("staged-replaced");
+        let target = dir.join("Bey County.sbd");
+        let incoming = dir.join("incoming");
+        fs::write(&incoming, b"someone else's file").unwrap();
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        let moved = incoming.clone();
+        let hook = staged_closed(move |path: &Path| {
+            fs::remove_file(path).unwrap();
+            fs::rename(&moved, path).unwrap();
+        });
+        files.abandon_staged(handle).unwrap();
+        drop(hook);
+        assert_eq!(fs::read(&staged).unwrap(), b"someone else's file");
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_never_gives_the_target_name_to_a_file_that_replaced_the_staged_one() {
+        let dir = temp_dir("staged-replaced-finish");
+        let target = dir.join("Bey County.sbd");
+        let incoming = dir.join("incoming");
+        fs::write(&incoming, b"someone else's file").unwrap();
+        let files = OpenFiles::default();
+        let (handle, staged) = staged_with_a_row(&files, &target);
+        let moved = incoming.clone();
+        let hook = staged_closed(move |path: &Path| {
+            fs::remove_file(path).unwrap();
+            fs::rename(&moved, path).unwrap();
+        });
+        assert!(files.finish_staged(handle).is_err());
+        drop(hook);
+        assert!(!target.exists());
+        assert_eq!(fs::read(&staged).unwrap(), b"someone else's file");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

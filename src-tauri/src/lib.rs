@@ -58,6 +58,9 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
         .manage(export::Chosen::default())
         .invoke_handler(tauri::generate_handler![
             sbd::sbd_create,
+            sbd::sbd_create_staged,
+            sbd::sbd_finish_staged,
+            sbd::sbd_abandon_staged,
             sbd::sbd_open,
             sbd::sbd_close,
             sbd::same_file,

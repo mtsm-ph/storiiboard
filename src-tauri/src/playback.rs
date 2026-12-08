@@ -1172,7 +1172,11 @@ impl PlaybackCache {
             unsaved: false,
             quitting: AtomicBool::new(false),
             checked_silent: Mutex::new(HashSet::new()),
+            #[cfg(not(test))]
             encoders: encoders(),
+            // Tests' copies: FFmpeg's own encoder on a Mac (`tests::test_encoders`, Kevin, Dec 8).
+            #[cfg(test)]
+            encoders: tests::test_encoders(),
             stall: STALL,
             check_quiet: CHECK_QUIET,
             check_span: CHECK_SPAN,
@@ -1767,7 +1771,7 @@ impl PlaybackCache {
         mut on_frame: impl FnMut(f64),
     ) -> Result<Said, Stop> {
         // The tests on a Mac: one encode at a time, as the app makes them, which spares a CI runner's virtual GPU (its
-        // VideoToolbox wedges once a run opens many sessions; the sound tests leave it alone, LIGHT_ENCODER).
+        // VideoToolbox wedges once a run opens many sessions; only one test still asks for it, LIGHT_ENCODER).
         #[cfg(all(test, target_os = "macos"))]
         let _one_at_a_time = mac_test_encode_turn();
         let (fps_num, fps_den) = run.rate;
@@ -2735,13 +2739,40 @@ pub(crate) mod tests {
         )
     }
 
-    /// The picture encoder for tests of the sound: FFmpeg's own MPEG-4, as on Linux. They test the sound, and on a CI
-    /// Mac the virtual GPU's VideoToolbox wedges once a run has opened many sessions in a row (checkpoints D2 and
-    /// 2.3c r1 to r4: a copy hung opening its session, and every encode after it); the other tests still use it.
+    /// FFmpeg's own MPEG-4, as Linux makes its copies. On a CI Mac the virtual GPU's VideoToolbox wedges once a run has
+    /// opened many sessions in a row (checkpoints D2, 2.3c r1 to r4 and dec08-a: a copy hung opening its session, and
+    /// every encode after it), so every playback test makes its copies with this on a Mac (`test_encoders`), except
+    /// `makes_a_whole_copy_at_most_1920_wide_at_the_exact_rate_with_a_keyframe_every_12_frames`, which keeps
+    /// VideoToolbox so one test proves it start to finish (Kevin, Dec 8).
     const LIGHT_ENCODER: [&str; 6] = ["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"];
 
-    /// A cache in `folder` whose copies use `LIGHT_ENCODER`: for the tests of sound, the queue, the stall watch and the
-    /// Move, which aren't about the encoder.
+    /// The encoders a test's cache starts with (`PlaybackCache::new` in tests): the computer's own (`encoders()`),
+    /// except on a Mac, where `LIGHT_ENCODER` (see there).
+    pub(super) fn test_encoders() -> Vec<Vec<&'static str>> {
+        #[cfg(target_os = "macos")]
+        return vec![LIGHT_ENCODER.to_vec()];
+        #[cfg(not(target_os = "macos"))]
+        encoders()
+    }
+
+    #[test]
+    fn the_tests_copies_use_ffmpegs_own_encoder_on_a_mac_and_the_app_keeps_its_own() {
+        let cache = PlaybackCache::in_folder(&std::env::temp_dir().join("sbd-playback-encoders"));
+        assert_eq!(cache.encoders, test_encoders());
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(cache.encoders, [LIGHT_ENCODER.to_vec()]);
+            assert!(
+                encoders()[0].contains(&"h264_videotoolbox"),
+                "the app still makes H.264 on a Mac"
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(cache.encoders, encoders());
+    }
+
+    /// A cache in `folder` whose copies use `LIGHT_ENCODER` on every computer: for the tests of sound, the queue, the
+    /// stall watch and the Move, which aren't about the encoder.
     fn sound_test_cache(folder: &Path) -> PlaybackCache {
         let mut cache = PlaybackCache::in_folder(folder);
         cache.encoders = vec![LIGHT_ENCODER.to_vec()];
@@ -3350,7 +3381,10 @@ pub(crate) mod tests {
     fn makes_a_whole_copy_at_most_1920_wide_at_the_exact_rate_with_a_keyframe_every_12_frames() {
         let dir = temp_dir("make");
         let clip = sbd_clip(&dir, "A001_C003.mov", 2);
-        let cache = PlaybackCache::in_folder(&dir.join("cache"));
+        let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
+        // The computer's own encoders, VideoToolbox on a Mac: the one test that proves them start to finish, as the
+        // others make their copies with FFmpeg's own there (LIGHT_ENCODER, Kevin, Dec 8).
+        cache.encoders = encoders();
         let mut seen = Vec::new();
         let made = cache.make(&clip, |done| seen.push(done)).unwrap();
         assert!(!made.silent);
@@ -3499,7 +3533,7 @@ pub(crate) mod tests {
     fn two_requests_for_one_video_share_one_copy_and_one_cancel_stops_both() {
         let dir = temp_dir("twice");
         let clip = pcm_clip(&dir, "C0052.mov");
-        // The queue is tested here, not the encoder: the light one (VideoToolbox wedges on the Mac runner).
+        // The queue is tested here, not the encoder: the light one on every computer (LIGHT_ENCODER).
         let cache = Arc::new(sound_test_cache(&dir.join("cache")));
         let name = clip.to_string_lossy().into_owned();
         let encodes = Arc::new(AtomicU64::new(0));
@@ -3652,7 +3686,7 @@ pub(crate) mod tests {
         assert!(names(&folder).is_empty(), "nothing kept");
         // An attempt that fails only while the sound is in it, though the sound itself reads (here a sample rate the
         // AAC encoder refuses, which the sound test doesn't ask for): still no copy without sound.
-        let mut picky = encoders().pop().unwrap();
+        let mut picky = test_encoders().pop().unwrap();
         picky.extend(["-ar", "1"]);
         cache.encoders = vec![picky];
         assert_eq!(video::sound_plays(&clip), Ok(true));
@@ -3661,9 +3695,9 @@ pub(crate) mod tests {
             names(&folder).is_empty(),
             "nothing kept, with sound or without"
         );
-        // Hardware first, then software: the second makes a whole copy, with its sound. (The computer's last encoder:
-        // Windows' software one, as a CI runner has no GPU.)
-        cache.encoders = vec![broken, encoders().pop().unwrap()];
+        // Hardware first, then software: the second makes a whole copy, with its sound. (The tests' last encoder:
+        // Windows' software one, as a CI runner has no GPU; FFmpeg's own on a Mac, LIGHT_ENCODER.)
+        cache.encoders = vec![broken, test_encoders().pop().unwrap()];
         let made = cache.make(&clip, |_| {}).unwrap();
         assert!(!made.silent);
         assert!(video::probe(&made.path).unwrap().has_audio);
@@ -3912,7 +3946,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         cache.check_quiet = Duration::from_millis(500);
         // Hardware then software, as on Windows: after the first stall the read past it hangs, so the copy ends there as
         // stalled, and the second is never tried (Kevin, Nov 20).
-        let encoder = encoders().pop().unwrap();
+        let encoder = test_encoders().pop().unwrap();
         cache.encoders = vec![encoder.clone(), encoder];
         let cache = Arc::new(cache);
         let (sent, outcome) = mpsc::channel();
@@ -3988,7 +4022,7 @@ ssize_t read(int fd, void *buf, size_t count) {
     fn stops_an_encode_that_says_nothing_for_the_stall_time_and_frees_the_turn() {
         let dir = temp_dir("stall");
         let clip = long_clip(&dir);
-        // The stall watch is tested here, not the encoder: the light one (VideoToolbox wedges on the Mac runner).
+        // The stall watch is tested here, not the encoder: the light one on every computer (LIGHT_ENCODER).
         let mut cache = sound_test_cache(&dir.join("cache"));
         // Shorter than ffmpeg takes to say anything at all.
         cache.stall = Duration::from_millis(1);
@@ -4533,7 +4567,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         let dir = temp_dir("moving");
         // Its 2 GB copy goes even when an assertion fails (NTFS sets the space aside).
         let _gone = Gone(dir.clone());
-        // The Move is tested here, not the encoder: the light one (VideoToolbox wedges on the Mac runner).
+        // The Move is tested here, not the encoder: the light one on every computer (LIGHT_ENCODER).
         let cache = sound_test_cache(&dir.join("cache"));
         let clip = pcm_clip(&dir, "C0062.mov");
         let made = cache.make(&clip, |_| {}).unwrap();
@@ -5051,7 +5085,10 @@ ssize_t read(int fd, void *buf, size_t count) {
         // answers however slow the open (see `Clock`).
         cache.check_clock = Clock::held();
         // The hardware encoder hangs; the software one then fails outright, saying nothing of its own.
-        cache.encoders = vec![encoders().pop().unwrap(), vec!["-c:v", "no_such_encoder"]];
+        cache.encoders = vec![
+            test_encoders().pop().unwrap(),
+            vec!["-c:v", "no_such_encoder"],
+        ];
         let cache = Arc::new(cache);
         let (sent, outcome) = mpsc::channel();
         let making = {
@@ -5087,7 +5124,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
         through_shim(&mut cache, &shim, "hang", size / 2);
         cache.stall = Duration::from_secs(2);
-        cache.encoders = vec![encoders().pop().unwrap()];
+        cache.encoders = vec![test_encoders().pop().unwrap()];
         // The byte the check is asked to start at; then a read that never answers, as the share that stopped.
         let asked_at = Arc::new(Mutex::new(None));
         {
@@ -5141,7 +5178,7 @@ ssize_t read(int fd, void *buf, size_t count) {
         cache.stall = Duration::from_secs(2);
         // The check after the stall on a held clock: it answers however slow the open (see `Clock`).
         cache.check_clock = Clock::held();
-        let encoder = encoders().pop().unwrap();
+        let encoder = test_encoders().pop().unwrap();
         cache.encoders = vec![encoder.clone(), encoder];
         let cache = Arc::new(cache);
         let (sent, outcome) = mpsc::channel();

@@ -72,6 +72,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] Export → Project data (JSON) and Full archive, then Import project data… on the Projects screen: everything back,
   PDFs too, the Trash and History in the archive, undo works. (2.9, 3.14)
 - [ ] Import a project made by an older build on the Mac: its pictures open as they were. (6.27b)
+- [ ] [Mac] Import project data and Export → Department copy… onto an exFAT or FAT drive (a shuttle drive): each makes
+  its file, and nothing named `.… .partial-…` is left beside it. [Windows] The same onto a network share. (Dec 8)
 - [ ] [Kevin] The same with your largest board on the Mac and on Windows: how long each takes, and whether the app
   strains. (2.9)
 - [ ] Your workspaces: save one from the Layout menu; rename, duplicate and delete in Manage workspaces…; it is there

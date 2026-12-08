@@ -4,6 +4,50 @@ import { refusedPicture } from '../media/cleanPicture';
 // and, from Phase 7, the MCP server use Node's own SQLite (nodeDriver.ts). Both behave the same, so everything above
 // this layer runs unchanged on either.
 
+/**
+ * The staged name of a new project's file (createWhole), as sbd.rs's `staged_path` makes it: `.<name>.partial-<hex>`,
+ * beside the target so the rename stays on one volume, hidden by its dot on a Mac, never ending in .sbd, so no dialog,
+ * Recent list or backup takes one a crash left behind for a project.
+ */
+export function stagedName(name: string): string {
+  const random = crypto.getRandomValues(new Uint8Array(8));
+  const staged = `.${name}.partial-${Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  // A volume's limit on a name, as sbd.rs's `name_fits` checks it, before anything is made.
+  if (staged.length > 255) throw new Error(NAME_TOO_LONG);
+  return staged;
+}
+
+/** A new project's staged name longer than a volume allows: the target's name is too long (sbd.rs, the same text). */
+export const NAME_TOO_LONG = 'That name is too long for this drive. Choose a shorter name.';
+
+/** A staged name already taken by another file (sbd.rs, the same text). */
+export const STAGED_NAME_TAKEN = "The new project's temporary file name is taken. Try again.";
+
+/**
+ * createWhole's order, the same in every driver: `fill` on the staged file, then `finish` (close and rename); when `fill`
+ * fails, `abandon` (close and remove), and `fill`'s own error is the one thrown, whatever the abandon did.
+ */
+export async function fillWhole<T>(
+  file: ProjectFile,
+  fill: (file: ProjectFile) => Promise<T>,
+  finish: () => Promise<void>,
+  abandon: () => Promise<void>,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await fill(file);
+  } catch (error) {
+    try {
+      await abandon();
+    } catch {
+      // The write's own failure is what the person needs to know; a staged file left is hidden and not a project.
+    }
+    throw error;
+  }
+  await finish();
+  return result;
+}
+
 /** What SQLite stores. Objects and arrays go in as JSON text; bytes (images, schema 3) as Uint8Array. */
 export type SqlValue = string | number | null | Uint8Array;
 
@@ -553,6 +597,15 @@ export interface ProjectFile {
 export interface SqlDriver {
   /** Makes a new, empty .sbd; refuses if a file is already there. */
   create(path: string): Promise<ProjectFile>;
+  /**
+   * A new .sbd that is whole or not there (Import project data, a department's copy; Kevin, Dec 8): made empty under a
+   * staged name beside `path` (`stagedName`: hidden, never named .sbd), handed to `fill`, then closed and given `path`'s
+   * name without replacing anything. When `fill` fails, the staged file is closed and removed (only while it is still
+   * the file made) and `fill`'s own error is thrown; when the rename is refused (a file appeared at `path`), the staged
+   * file goes too and what is at `path` is never touched. Refuses a path that's taken. `fill` never closes the file:
+   * this does. Resolves to what `fill` resolved to, once the file is under its name and closed.
+   */
+  createWhole<T>(path: string, fill: (file: ProjectFile) => Promise<T>): Promise<T>;
   open(path: string): Promise<ProjectFile>;
   /**
    * Copies a .sbd that isn't open, such as a backup, to a new file with VACUUM INTO, for Open backup. Refuses to
