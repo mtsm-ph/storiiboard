@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { departmentAssistantChange } from '../ops/assistantEdits';
 import { newGearItem } from '../ops/gearEdits';
-import { ASSISTANT_PROPS } from './assistantView';
+import { ASSISTANT_PROPS, contactDetailsAllowed, holdsPhoneOrEmail } from './assistantView';
 import { addStretch } from './availability';
-import { CONTACT_PROPS, COPY_TYPES, copyContents, dayLocations, relativePath, SCRIPT_TEXT_PROPS, type CopyChoice } from './departmentCopy';
+import {
+  CONTACT_PROPS,
+  COPY_TYPES,
+  SHAPES,
+  SORT_KEY_PROP,
+  copyContents,
+  dayLocations,
+  hospitalPhones,
+  KEPT_EITHER_WAY,
+  NOT_TYPED,
+  relativePath,
+  SCRIPT_TEXT_PROPS,
+  TYPED_TEXT_PROPS,
+  typedContacts,
+  typedPlaces,
+  type CopyChoice,
+} from './departmentCopy';
 import { cameraBody } from './planCamera';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
@@ -324,8 +340,9 @@ describe('what a copy holds', () => {
       ['p', 'mara', 'rosa', 'teo', 'd1', 'd2', 'cs1', 'cs2', 'i1', 'loc', 'loc2', 'sc9', 'f1', 'f2', 'sc', 's1', 'st', 'coat', 'cam', 'cable', 'wb', 'wbi', 'photo', 'pre'].sort(),
     );
     expect([...contents.own].sort()).toEqual(['coat', 'wb', 'wbi']);
-    // Another department's gear goes as view only (round 2's ruling); its board doesn't.
-    expect([...contents.viewOnly]).toEqual(['cam']);
+    // Another department's gear goes as view only (round 2's ruling), and so does gear with no department (Kevin, Dec 8,
+    // overruling D.1's "shared"); another department's board doesn't.
+    expect([...contents.viewOnly].sort()).toEqual(['cable', 'cam']);
     // Parents before children.
     const at = (id: string) => contents.records.findIndex((r) => r.id === id);
     expect(at('p')).toBeLessThan(at('sc'));
@@ -341,10 +358,11 @@ describe('what a copy holds', () => {
     expect(withText.get('s1')?.props).toMatchObject({ action: 'Mara turns.', dialogue: 'Not tonight.' });
   });
 
-  it('takes each department picked, and records with no department of their own as shared', () => {
+  it('takes each department picked as its own, and gear with no department of its own as view only', () => {
     const contents = copyContents(harbor(extra), 'p', { ...WARDROBE, departments: ['wardrobe', 'camera'] });
     expect([...contents.own].sort()).toEqual(['cam', 'cb', 'cbi', 'coat', 'wb', 'wbi']);
     expect(byId(contents).get('s1')?.props.department_status).toEqual({ wardrobe: { done: true }, camera: { working: true } });
+    expect(contents.viewOnly.has('cable')).toBe(true);
   });
 });
 
@@ -473,5 +491,318 @@ describe('another department’s gear (round 2, M3)', () => {
     expect(body?.fields.sensorWidthMm).toBe(28.25);
     expect(contents.viewOnly.has('bodyA')).toBe(true);
     expect(contents.own.has('bodyA')).toBe(false);
+  });
+});
+
+describe('gear with no department (Kevin, Dec 8: goes as another department’s does)', () => {
+  it('goes as view only, without its day rate, owner and notes; the copy’s own gear keeps them', () => {
+    const records = harbor([
+      record('cable', 'gear_item', 'p', { name: 'Stinger', quantity: 4, source: 'rented', owner: 'Lou Rentals', day_rate: 12, notes: 'Return by Friday' }),
+      record('blank', 'gear_item', 'p', { name: 'Apple box', department: '', day_rate: 3, owner: 'Ida', notes: 'Full set' }),
+      record('coat', 'gear_item', 'p', { name: 'Rain coat', department: 'wardrobe', day_rate: 20, owner: 'Rosa', notes: 'Size M' }),
+    ]);
+    const contents = copyContents(records, 'p', WARDROBE);
+    const copy = byId(contents);
+    expect(copy.get('cable')?.props).toEqual({ name: 'Stinger', quantity: 4, source: 'rented' });
+    expect(copy.get('blank')?.props).toEqual({ name: 'Apple box', department: '' });
+    expect(contents.viewOnly.has('cable')).toBe(true);
+    expect(contents.viewOnly.has('blank')).toBe(true);
+    expect(contents.own.has('cable')).toBe(false);
+    expect(copy.get('coat')?.props).toEqual({ name: 'Rain coat', department: 'wardrobe', day_rate: 20, owner: 'Rosa', notes: 'Size M' });
+    expect(COPY_TYPES.gear_item.noDepartment).toBe('view_only');
+  });
+});
+
+describe('“Let the assistant read contact details” (Kevin, Dec 8: never travels)', () => {
+  it('is left out of every copy, so the copy reads it off whatever the project has', () => {
+    const records = harbor([record('p', 'project', null, { title: 'Harbor Lights', assistant_contact_details: true })]);
+    expect(contactDetailsAllowed(records, 'p')).toBe(true);
+    for (const leaveOutContacts of [false, true]) {
+      const copy = Object.fromEntries(copyContents(records, 'p', { ...WARDROBE, leaveOutContacts }).records.map((r) => [r.id, r]));
+      expect(Object.hasOwn(copy.p?.props ?? {}, 'assistant_contact_details')).toBe(false);
+      expect(contactDetailsAllowed(copy, 'p')).toBe(false);
+    }
+    expect(COPY_TYPES.project.props.assistant_contact_details).toBe('left_out');
+  });
+});
+
+describe('contacts typed in text that goes as typed (Kevin, Dec 8)', () => {
+  const NO_CONTACTS: CopyChoice = { ...WARDROBE, leaveOutContacts: true };
+  const PHONE = '+1 555 0142';
+  const EMAIL = 'gate@harbor.example';
+  /** Each text found as [type, id, prop, name], in the copy's order. */
+  const texts = (found: ReturnType<typeof typedContacts>) => found.map((r) => [r.type, r.id, r.prop, r.name]);
+
+  it('puts every prop a copy keeps either way on one list: typed text (checked) or not typed, with why', () => {
+    const kept = Object.entries(COPY_TYPES).flatMap(([type, rule]) =>
+      Object.entries(rule.props)
+        .filter(([, how]) => KEPT_EITHER_WAY.has(how))
+        .map(([prop]) => `${type}.${prop}`),
+    );
+    // A prop on neither list fails here, so a new one is decided before it ships (it would be checked whole meanwhile).
+    for (const name of kept) expect(Object.hasOwn(TYPED_TEXT_PROPS, name) !== Object.hasOwn(NOT_TYPED, name), name).toBe(true);
+    // And neither list names a prop the copy doesn't keep either way.
+    for (const name of [...Object.keys(TYPED_TEXT_PROPS), ...Object.keys(NOT_TYPED)]) expect(kept, name).toContain(name);
+    // The ones the review found, typed: links, file names, the map's name of a place, a department's name, a preset's
+    // own workspaces' names, the watermark's text.
+    for (const name of ['board_item.url', 'board_item.source_name', 'media.source_name', 'location.map_name', 'department.name']) {
+      expect(TYPED_TEXT_PROPS[name], name).toBe('all');
+    }
+    // Round 4: a preset's settings read whole; the watermark and the company by every key but those read by shape.
+    expect(TYPED_TEXT_PROPS['settings_preset.settings']).toBe('all');
+    expect(TYPED_TEXT_PROPS['project.watermark']).toEqual({ shaped: { position: 'choice', applies_to: 'choice' } });
+    expect(TYPED_TEXT_PROPS['project.company']).toEqual({ shaped: { profile_id: 'id', logo_id: 'id', brand_colors: 'look' } });
+    // Every reason but the hospital's has a shape, or reads its strings anyway (null).
+    for (const reason of new Set(Object.values(NOT_TYPED))) expect(reason === 'hospital' || Object.hasOwn(SHAPES, reason), reason).toBe(true);
+    // A contact prop the switch takes out (or that never goes) is on neither list: with the switch off it goes as a
+    // contact, and its own line says so. The company is read by every key but its ids and colours; the nearest hospital's
+    // address and phone always go, and are said on their own (hospitalPhones).
+    for (const [name, how] of Object.entries(CONTACT_PROPS)) {
+      if (how === 'company') expect(TYPED_TEXT_PROPS[name], name).toEqual({ shaped: { profile_id: 'id', logo_id: 'id', brand_colors: 'look' } });
+      else if (how === 'contact_public') expect(NOT_TYPED[name], name).toBe('hospital');
+      else expect(Object.hasOwn(TYPED_TEXT_PROPS, name) || Object.hasOwn(NOT_TYPED, name), name).toBe(false);
+    }
+  });
+
+  it('never takes an id, a date or an ISO time for a phone', () => {
+    for (const text of [
+      '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b',
+      '12345678-1234-4123-8123-123456789012',
+      '2026-12-14',
+      '14/12/2026',
+      '2026-12-07T10:00:00.000Z',
+      '2026-12-07T10:00:00-05:00',
+      'Shoot 2026-12-14 06:30, wrap 18:30',
+    ]) {
+      expect(holdsPhoneOrEmail(text), text).toBe(false);
+    }
+    expect(holdsPhoneOrEmail(`Gate ${PHONE}`)).toBe(true);
+    expect(holdsPhoneOrEmail(`Keys: ${EMAIL}`)).toBe(true);
+  });
+
+  it('names a location whose notes hold a phone and one whose notes hold an email, never one with neither, and never the value', () => {
+    const records = harbor([
+      record('pier', 'location', 'p', { name: 'Harbor Pier', notes: `Gate guard ${PHONE} after dark` }),
+      record('mill', 'location', 'p', { name: 'Old Mill', notes: `Keys: ${EMAIL}` }),
+      record('shed', 'location', 'p', { name: 'Net shed', notes: 'Low ceiling, 2.4 m. Shoot on 2026-12-14 at 06:30, ISO 800 1600 3200.' }),
+    ]);
+    const found = typedContacts(records, 'p', NO_CONTACTS);
+    // In the copy's order: by sort key, here the id.
+    expect(found).toEqual([
+      { type: 'location', id: 'mill', prop: 'notes', name: 'Old Mill' },
+      { type: 'location', id: 'pier', prop: 'notes', name: 'Harbor Pier' },
+    ]);
+    const said = JSON.stringify(found);
+    for (const value of [PHONE, '5550142', '555 0142', EMAIL, 'gate@']) expect(said).not.toContain(value);
+    // The notes go as typed: the copy never disagrees with the project on what a note says.
+    expect(byId(copyContents(records, 'p', NO_CONTACTS)).get('pier')?.props.notes).toBe(`Gate guard ${PHONE} after dark`);
+  });
+
+  it('counts texts, names each place once in the copy’s order, and only what goes', () => {
+    const records = harbor([
+      record('sc4', 'scene', 'p', { number: '4', name: 'Docks' }),
+      record('f4', 'shot', 'sc4', { number: '4A', title: `Call ${PHONE} for the boat`, move: `Dolly guy ${EMAIL}` }),
+      record('n4', 'note', 'f4', { text: `Ask ${EMAIL}` }),
+      record('park', 'location', 'p', { name: 'Lot C', parking: `Text ${PHONE} on arrival` }),
+      // Day 2 has no one from wardrobe: its notes don't go, so they aren't named.
+      record('d2', 'shoot_day', 'p', { date: '2026-12-15', people_ids: ['teo'], notes: `Teo ${PHONE}` }),
+      record('d1', 'shoot_day', 'p', { date: '2026-12-14', people_ids: ['mara', 'rosa'], notes: `Mara ${PHONE}` }),
+      // Another department's gear goes without its notes, so they aren't named; the copy's own gear's notes are.
+      record('cam', 'gear_item', 'p', { name: 'Alexa Mini', department: 'camera', notes: `Rental desk ${PHONE}` }),
+      record('coat', 'gear_item', 'p', { name: 'Rain coat', department: 'wardrobe', notes: `Tailor ${EMAIL}` }),
+      // A name that itself holds a contact is a text found, and is given without it.
+      record('odd', 'location', 'p', { name: `Pier ${PHONE}`, notes: `Lou ${PHONE}` }),
+    ]);
+    const found = typedContacts(records, 'p', NO_CONTACTS);
+    expect(texts(found).sort()).toEqual(
+      [
+        ['shot', 'f4', 'title', 'Frame 4A'],
+        ['shot', 'f4', 'move', 'Frame 4A'],
+        ['note', 'n4', 'text', 'Frame 4A'],
+        ['location', 'park', 'parking', 'Lot C'],
+        ['shoot_day', 'd1', 'notes', '2026-12-14'],
+        ['gear_item', 'coat', 'notes', 'Rain coat'],
+        ['location', 'odd', 'name', 'Pier'],
+        ['location', 'odd', 'notes', 'Pier'],
+      ].sort(),
+    );
+    expect(JSON.stringify(found)).not.toContain('0142');
+    // Each place once, in the copy's order (parents first): the frame's two texts are one place, the note under it another.
+    const places = typedPlaces(found).map((r) => r.id);
+    expect(places).toEqual([...new Set(found.map((r) => r.id))]);
+    expect(places.filter((id) => id === 'f4')).toHaveLength(1);
+    expect(places.filter((id) => id === 'odd')).toHaveLength(1);
+  });
+
+  it('checks the watermark’s text, and names it as the watermark, apart from the project', () => {
+    const records = harbor([
+      record('p', 'project', null, { title: 'Harbor Lights', notes: `Office ${PHONE}`, watermark: { text: `Leaks: ${EMAIL} or ${PHONE}`, position: 'center', opacity: 0.35 } }),
+    ]);
+    const found = typedContacts(records, 'p', NO_CONTACTS);
+    expect(texts(found)).toEqual([
+      ['project', 'p', 'notes', 'Harbor Lights'],
+      ['project', 'p', 'watermark', 'Watermark'],
+    ]);
+    expect(typedPlaces(found).map((r) => r.name)).toEqual(['Harbor Lights', 'Watermark']);
+    expect(JSON.stringify(found)).not.toContain(EMAIL);
+    // Its other values, as the app writes them, hold none; one out of shape is read too (round 4).
+    const plain = harbor([record('p', 'project', null, { title: 'Harbor Lights', watermark: { text: 'DRAFT', position: 'center', opacity: 0.35, applies_to: ['pdf'] } })]);
+    expect(typedContacts(plain, 'p', NO_CONTACTS)).toEqual([]);
+    const odd = harbor([record('p', 'project', null, { title: 'Harbor Lights', watermark: { text: 'DRAFT', position: '5550142123', opacity: 0.35 } })]);
+    expect(typedContacts(odd, 'p', NO_CONTACTS).map((r) => r.prop)).toEqual(['watermark']);
+  });
+
+  it('reads a board’s link and file name, a picture’s file name, a place’s map name, a department’s name and a preset’s own workspaces’ names', () => {
+    const records = harbor([
+      record('sc', 'scene', 'p', { number: '1' }),
+      record('s1', 'shot', 'sc', { number: '1A' }),
+      record('pic', 'media', 's1', { kind: 'image', source_name: `Call ${PHONE}.jpg`, file: '5550142123'.repeat(6) }),
+      record('wb', 'board', 'p', { department: 'wardrobe', name: 'Looks' }),
+      record('lnk', 'board_item', 'wb', { kind: 'link', url: 'https://wa.me/15550142123', title: 'Chat' }),
+      record('ref', 'board_item', 'wb', { kind: 'picture', source_name: `${EMAIL}.png`, file: '5550142123'.repeat(6) }),
+      record('map', 'location', 'p', { name: 'Yard', map_name: `Yard, ask ${EMAIL}` }),
+      record('dep', 'department', 'p', { department: 'wardrobe', name: `Wardrobe ${PHONE}` }),
+      record('pre', 'settings_preset', 'p', { name: 'Night', settings: { theme: 'dark', customWorkspaces: [{ id: '5550142123456', name: `Ida ${PHONE}`, layout: { id: '5550142123' } }] } }),
+    ]);
+    expect(texts(typedContacts(records, 'p', NO_CONTACTS)).sort()).toEqual(
+      [
+        ['media', 'pic', 'source_name', 'Frame 1A'],
+        ['board_item', 'lnk', 'url', 'Looks'],
+        ['board_item', 'ref', 'source_name', 'Looks'],
+        ['location', 'map', 'map_name', 'Yard'],
+        ['department', 'dep', 'name', 'Wardrobe'],
+        ['settings_preset', 'pre', 'settings', 'Night'],
+      ].sort(),
+    );
+    // A stored file's hash in its shape: never read. A preset's settings are read whole (round 4), ids and all.
+    const quiet = harbor([
+      record('sc', 'scene', 'p', { number: '1' }),
+      record('s1', 'shot', 'sc', { number: '1A' }),
+      record('pic', 'media', 's1', { kind: 'image', file: '5550142123'.repeat(6) }),
+      record('pre', 'settings_preset', 'p', { name: 'Night', settings: { customWorkspaces: [{ id: 'w1', name: 'Mine', layout: { id: 'l1' } }] } }),
+    ]);
+    expect(typedContacts(quiet, 'p', NO_CONTACTS)).toEqual([]);
+  });
+
+  it('reads a department’s entry on a frame, but never its approvals’ fingerprints and times', () => {
+    const records = harbor([
+      record('sc', 'scene', 'p', { number: '1', department_approvals: { wardrobe: [{ name: 'Kevin', roles: ['dp'], at: '2026-12-07T10:00:00.000Z', basis: '3:5550142123456789' }] } }),
+      record('s1', 'shot', 'sc', { number: '1A', department_status: { wardrobe: { working: true, note: `Fitter ${PHONE}` }, camera: { note: `Rental ${PHONE}` } } }),
+    ]);
+    expect(texts(typedContacts(records, 'p', NO_CONTACTS))).toEqual([['shot', 's1', 'department_status', 'Frame 1A']]);
+  });
+
+  it('leaves dialogue and action out of the list with that switch on, as they leave the copy', () => {
+    const records = harbor([record('sc4', 'scene', 'p', { number: '4' }), record('f4', 'shot', 'sc4', { number: '4A', dialogue: `My number is ${PHONE}.` })]);
+    expect(typedContacts(records, 'p', NO_CONTACTS).map((r) => r.id)).toEqual(['f4']);
+    expect(typedContacts(records, 'p', { ...NO_CONTACTS, leaveOutText: true })).toEqual([]);
+  });
+
+  it('finds none in the Harbor Lights fixture, whose typed texts hold no phone or email', () => {
+    expect(typedContacts(harbor(), 'p', NO_CONTACTS)).toEqual([]);
+  });
+
+  it('counts the locations whose nearest hospital’s phone goes, which it always does', () => {
+    // Harbor Lights' Pier 9 has one; the boat shed none.
+    for (const leaveOutContacts of [false, true]) expect(hospitalPhones(copyContents(harbor(), 'p', { ...WARDROBE, leaveOutContacts }))).toBe(1);
+    const more = harbor([record('yard', 'location', 'p', { name: 'Yard', hospital_phone: '555-0112' }), record('lot', 'location', 'p', { name: 'Lot', hospital_phone: '  ' })]);
+    expect(hospitalPhones(copyContents(more, 'p', NO_CONTACTS))).toBe(2);
+  });
+});
+
+describe('a board’s pages and sections (D.1’s follow-up, Dec 8)', () => {
+  it('keep their name, a page its format and background, in the copy’s own board; a name holding a phone is a text found', () => {
+    const records = harbor([
+      record('wb', 'board', 'p', { department: 'wardrobe', kind: 'deck', name: 'Looks' }),
+      record('pg', 'board_item', 'wb', { kind: 'page', x: 0, y: 0, width: 210, height: 297, name: 'Act one', format: 'A4', background: '#112233', orientation: 'landscape' }),
+      record('sec', 'board_item', 'wb', { kind: 'section', x: 0, y: 400, width: 600, height: 400, name: 'Coats, ask +1 555 0142' }),
+    ]);
+    const contents = copyContents(records, 'p', { ...WARDROBE, leaveOutContacts: true });
+    expect(byId(contents).get('pg')?.props).toEqual({ kind: 'page', x: 0, y: 0, width: 210, height: 297, name: 'Act one', format: 'A4', background: '#112233', orientation: 'landscape' });
+    expect(byId(contents).get('sec')?.props.name).toBe('Coats, ask +1 555 0142');
+    expect(TYPED_TEXT_PROPS['board_item.name']).toBe('all');
+    expect([NOT_TYPED['board_item.format'], NOT_TYPED['board_item.background']]).toEqual(['choice', 'look']);
+    expect(typedContacts(records, 'p', { ...WARDROBE, leaveOutContacts: true }).map((r) => [r.id, r.prop, r.name])).toEqual([['sec', 'name', 'Coats, ask']]);
+  });
+});
+
+describe('strings kept as stored, read by shape (round 4: fail closed)', () => {
+  const NO_CONTACTS: CopyChoice = { ...WARDROBE, leaveOutContacts: true };
+  const PHONE = '+1 555 0142';
+  const texts = (records: Record<string, SbdRecord>) => typedContacts(records, 'p', NO_CONTACTS).map((r) => [r.id, r.prop]);
+  const UUID = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+
+  it('never reads an id, a hash, a date, a time or a colour in its shape', () => {
+    const records = harbor([
+      record('sc', 'scene', 'p', { number: '1', location_id: '12345678-1234-4123-8123-123456789012', palette: ['#555014', '#123456'] }),
+      record('s1', 'shot', 'sc', { number: '1A', shoot_day_id: UUID, gear_ids: [UUID, '55501421-2345-4123-8123-123456789012'] }),
+      record('pic', 'media', 's1', { kind: 'image', file: '5550142123'.repeat(6), fingerprint: '3:5550142123456789abcdef', issued_at: '2026-12-07T10:00:00.000Z' }),
+      record('d1', 'shoot_day', 'p', { date: '2026-12-14', call_time: '06:30', wrap_time: '18:30', people_ids: ['mara', 'rosa'] }),
+      record('cs1', 'callsheet', 'd1', { department_calls: { wardrobe: '05:45' }, person_times: { mara: { call: '06:00', hmu: '05:30:00' } } }),
+    ]);
+    expect(texts(records)).toEqual([]);
+    for (const [reason, text] of [['id', UUID], ['hash', 'ab12cd'], ['time', '2026-12-07T10:00:00-05:00'], ['time', '06:30'], ['look', '#112233']] as const) {
+      expect(SHAPES[reason]?.(text), `${reason} ${text}`).toBe(true);
+    }
+  });
+
+  it('reads a not-typed value out of its shape as typed text: an id, a hash, a time, a colour, a word of the app’s', () => {
+    const records = harbor([
+      record('sc', 'scene', 'p', { number: '1', location_id: `Lou ${PHONE}`, palette: [`call ${PHONE}`] }),
+      record('s1', 'shot', 'sc', { number: '1A', size: `CU ${PHONE}` }),
+      record('pic', 'media', 's1', { kind: 'image', file: `${PHONE}.jpg`, issued_at: `ask ${PHONE}` }),
+    ]);
+    expect(texts(records).sort()).toEqual(
+      [
+        ['sc', 'location_id'],
+        ['sc', 'palette'],
+        ['s1', 'size'],
+        ['pic', 'file'],
+        ['pic', 'issued_at'],
+      ].sort(),
+    );
+  });
+
+  it('reads every string key of the watermark and the company but those in their shape, and a preset’s settings whole', () => {
+    const records = harbor([
+      record('p', 'project', null, {
+        title: 'Harbor Lights',
+        watermark: { text: 'DRAFT', position: 'center', opacity: 0.35, label: `Leaks ${PHONE}` },
+        company: { name: 'Harbor Films', profile_id: UUID, logo_id: UUID, brand_colors: ['#555014'], brand_fonts: [`Grotesk ${PHONE}`] },
+      }),
+      record('pre', 'settings_preset', 'p', { name: 'Night', settings: { theme: 'dark', planLayers: { note: `Gaffer ${PHONE}` } } }),
+    ]);
+    // In the props' stored order.
+    expect(texts(records)).toEqual([
+      ['p', 'watermark'],
+      ['p', 'company'],
+      ['pre', 'settings'],
+    ]);
+    // In their shape, the company's ids and colours are never read.
+    const plain = harbor([record('p', 'project', null, { title: 'Harbor Lights', company: { name: 'Harbor Films', profile_id: UUID, brand_colors: ['#555014'] } })]);
+    expect(texts(plain)).toEqual([]);
+  });
+
+  it('reads a number stored where text is expected as its decimal text', () => {
+    const records = harbor([record('yard', 'location', 'p', { name: 'Yard', notes: 15550142123 }), record('lot', 'location', 'p', { name: 'Lot', notes: 12 })]);
+    expect(texts(records)).toEqual([['yard', 'notes']]);
+  });
+
+  it('reads a sort key out of order.ts’s alphabet, never one in it', () => {
+    const odd = { ...record('yard', 'location', 'p', { name: 'Yard' }), sortKey: `a ${PHONE}` };
+    const fine = { ...record('lot', 'location', 'p', { name: 'Lot' }), sortKey: '5550142123' };
+    expect(texts(harbor([odd, fine]))).toEqual([['yard', SORT_KEY_PROP]]);
+  });
+
+  it('counts a location whose hand-typed hospital address holds a phone or an email, with no hospital phone', () => {
+    const records = harbor([
+      record('yard', 'location', 'p', { name: 'Yard', hospital_address: '12 Bay Rd, ER desk 555-0111' }),
+      record('lot', 'location', 'p', { name: 'Lot', hospital_address: 'Ask er@bay.example' }),
+      record('shed', 'location', 'p', { name: 'Shed', hospital_address: '3 Bay Road' }),
+    ]);
+    // Harbor Lights' Pier 9 has a hospital phone; the yard and the lot by their addresses; the shed none.
+    expect(hospitalPhones(copyContents(records, 'p', NO_CONTACTS))).toBe(3);
+    // Said on the hospital's line, never as a typed text.
+    expect(texts(records)).toEqual([]);
   });
 });

@@ -29,7 +29,7 @@ export function departmentsLabel(choice: Pick<CopyChoice, 'departments'>): strin
   return list(choice.departments.map((d) => DEPARTMENT_LABELS[d]));
 }
 
-/** The new file's suggested name: "Bey County Wardrobe copy". */
+/** The new file's suggested name: "Harbor Lights Wardrobe copy". */
 export function departmentCopyName(title: string, choice: Pick<CopyChoice, 'departments'>): string {
   return safeName(t('departmentCopy.fileName', { title, departments: choice.departments.map((d) => DEPARTMENT_LABELS[d]).join(' ') }));
 }

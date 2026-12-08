@@ -128,6 +128,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'source_name:not_read source_path:not_read url:not_read shot_id:not_read scene_id:not_read field:not_read',
       'from:not_read to:not_read route:not_read start_head:not_read end_head:not_read orientation:not_read',
       'crop:not_read border:not_read border_color:not_read border_width:not_read poster:not_read',
+      'name:not_read format:not_read background:not_read',
     ],
   },
   design: { given: [], leftOut: [] },
@@ -1197,5 +1198,19 @@ describe('the contact switch, round 7: the question names everything the switch 
 
   it.each(Object.entries(NAMED))('the English question names %s', (field, word) => {
     expect(en['assistant.contactsConfirm.text'], field).toContain(word);
+  });
+});
+
+describe('a board item’s name, format and background (D.1’s follow-up, Dec 8)', () => {
+  it('are in the table as not read, so the assistant is given exactly what it was given without them', () => {
+    expect(ASSISTANT_PROPS.board_item.given).toEqual({});
+    for (const prop of ['name', 'format', 'background']) expect(ASSISTANT_PROPS.board_item.leftOut[prop], prop).toBe('not_read');
+    const project = { ...record('project', { title: 'Harbor Lights' }), id: 'p' };
+    const board = { ...record('board', { department: 'wardrobe', kind: 'deck' }), id: 'b', parentId: 'p' };
+    const page = (props: Props) => ({ ...record('board_item', { kind: 'page', x: 0, y: 0, width: 1920, height: 1080, ...props }), id: 'pg', parentId: 'b' });
+    // What the assistant is given (`given`; `scoped` is the records as stored, for the readers that work things out).
+    const view = (props: Props) => JSON.stringify(assistantView({ p: project, b: board, pg: page(props) }).given);
+    expect(view({ name: 'Looks 1', format: 'A4', background: '#112233' })).toBe(view({}));
+    expect(view({ name: 'Looks 1' })).not.toContain('Looks 1');
   });
 });

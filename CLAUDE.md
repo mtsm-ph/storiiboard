@@ -65,7 +65,9 @@
   another: when a checkpoint is red in one job and a PR in it can't have caused that (it touches nothing the failing
   tests run; Kevin, Nov 20 night), that PR merges, the report says why, and the session checks that `v2` plus the
   held PR is the checkpoint's tree. A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
-  merge on its own PR checks, as #272 did (Kevin, Dec 6).
+  merge on its own PR checks, as #272 did (Kevin, Dec 6). A PR that changes Rust merges only on a run where both
+  installers were built and both launch checks passed (Kevin, Dec 7 night). A test that flakes a second time gets a
+  fix, not a rerun.
 - The end-to-end tests run under the installed app's content security policy (6.13): a violation fails the test.
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
@@ -121,6 +123,9 @@
 - Every table has id (UUID v4), created_at, updated_at.
 - The meta table holds schema_version. Migrations live in src/core/storage/migrations.
 - Copy the file to a backup before running any migration.
+- A new file made from data (Import project data, a department's copy) is whole or not there (Kevin, Dec 8): written
+  under a hidden `.<name>.partial-<hex>` beside the target and renamed without replacing when whole; on a failure only
+  the file it made goes, by its identity (src-tauri/src/sbd.rs, `createWhole` in src/core/storage/driver.ts).
 - Backups: every 5 minutes, only if the project changed, write a copy named `<Project> YYYY-MM-DD HH-mm.sbd`
   (<Project> is its file name).
   - Where: in `Backups/` next to the .sbd. For a project in a synced folder (iCloud Drive, Dropbox, Google Drive,
@@ -476,9 +481,12 @@
   project data's writer), never the project with rows deleted. Always left out: History (the copy starts at "Copy
   made"), the Trash, lookups, read and Seen marks, versions, the kept script, Assets' files, suggestions, availability,
   other departments' boards, notes and ticks, originals' paths. Contacts by the call sheets' print rule, or none with a
-  switch; "Leave out dialogue and action". The gate: a test reads the copy's raw bytes (UTF-8, UTF-16LE, after VACUUM
-  INTO) and finds no marker of anything left out. The window says "left out" and "refused when changes come back",
-  never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
+  switch; "Leave out dialogue and action". Gear with no department goes view only, as another department's (no rate,
+  owner or notes); "Let the assistant read contact details" never travels; the window names each text that goes as typed
+  holding a phone or an email (the shared filter, by its record's name, never the value), the hospital's numbers and
+  issued sheets, and says "No phone numbers or emails" only when none go (Kevin, Dec 8). The gate: a test reads the
+  copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO) and finds no marker of anything left out. The window says "left
+  out" and "refused when changes come back", never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
@@ -575,6 +583,7 @@
   WebKit runs on a Mac.
 - Ask before adding a dependency or changing the .sbd schema or the MCP tools.
 - Update the status in docs/PLAN.md at the end of each PR.
+- A doc says a thing is built only once it is merged (Kevin, Dec 8): never ahead of the merge.
 - Who does what (Kevin, Nov 9; models Nov 13): the main session plans each milestone, writes the briefs, diagnoses
   what a builder can't fix, judges review findings, does all of git (commits, PRs, merges), runs the CI checkpoints,
   keeps CLAUDE.md, PLAN.md and HANDOFF.md and writes Kevin's reports. The builder (.claude/agents/builder.md) writes
@@ -621,6 +630,8 @@
     releases on this repo, and nothing that links to it from outside.
   - Never commit a user name or a path with one (Kevin, Nov 18): briefs say "the repo folder", tests use made-up
     paths (`C:/Users/robin/…`).
+  - New tests, fixtures and code comments use made-up project names (Harbor Lights), never one of Kevin's (Dec 7
+    night).
   - What Kevin must open, check or delete himself (Dec 7) gets its exact full path in chat and in his private notes
     and reports, in a code block; committed files, PRs and comments keep paths from the repo's root.
   - Never commit Kevin's email address, a password, a key or a real person's contact details. Fixtures use made-up

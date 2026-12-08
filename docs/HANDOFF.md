@@ -7,26 +7,27 @@ It replaces nothing in either; it says where the work stands and what comes next
 ## Only Kevin (keep current; the same list ends every report)
 
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
-Kevin's Dec 7 evening note (`private/DEC07_EVENING_NOTE.md`, complete) answered the list and set the work (see "start
-here", Dec 7 night). Still his:
+Kevin's Dec 8 note (`private/` report of Dec 7 night, answered) settled the tile accent, 7.11's claim, D.1's readings,
+who is asking, the partly written file and the Mac encoder. Still his:
 
-- **The tile accent (#281):** the note says it waits for his look at the pictures
-  (`private/pictures/tile-accent-v2-*.png`), and its last line says "Accent colors approved". Asked which holds; it
-  stays out of every checkpoint until he says.
-  Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
-  cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
-- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`): his answers come in his next note.
-  Unblocks: building it; until then departments by file is next.
-- **How the MCP server learns who is asking** (departments by file): recommended, the person picked with This is me,
-  written by the app beside `mcp-http.json`; a director or DP reads every department. Until he says, a department
-  marked not for the assistant is read by no assistant. Unblocks: D.8's assistant part.
-- **7.11, a claim tied to the number the revision saw** (a small format addition, `data.at` on the update): recommended
-  yes, before the alpha. **D.1's two readings:** gear with no department keeps its rate, owner and notes; a location's
-  notes go as typed with the contacts switch on. Recommended: keep both.
-- **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty; the Nov 19 scratch folder and
-  `private/samples/.probe` are already gone, checked Dec 7).
+- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`), printed in chat Dec 8 with
+  recommendations. Unblocks: building it.
+- **Departments by file, format answers for D.3b to D.8:** the copy records its two switches in its `copy` entry; the
+  complete project keeps a list of the copies it made (a `meta` row); copies carry their own people's availability; a
+  `note` key in a department's own entry on a frame. Recommended: yes to each. Readings: the room (walls, doors,
+  windows, north) belongs to no department; cast and client rows hold availability only; Priority isn't a
+  department's; a department may change its own gear's day rate; camera bodies and lenses only in the camera row;
+  board pictures wait for D.7. Unblocks: D.3b to D.3d, D.4.
+- **The three plans** (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): their
+  questions, each with a recommendation; two are format additions (the kept script's `txt`, `docx`, `md`; a credit
+  line on a board picture). Unblocks: building each.
 - **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
   the old picture live rather than Clean up ending the redo stack; the mend at open; the contact filter's " at " rule.
+- **Readings he can overrule (Dec 8):** the department copy names the nearest hospital's numbers as an exception;
+  on a drive with neither an exclusive rename nor hard links (exFAT on a Mac) a new project from data uses a checked
+  rename (a microsecond window, as changes.rs); `list_suggestions` names availability's and a board item's fields
+  where it said "unknown fields".
+- **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty).
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -374,7 +375,36 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 8: Phase 7 built; D.1 merged; D.2 on dec08-b)
+### Next session: start here (Dec 8, evening: D.2, the Mac tests, D.1's follow-up and whole-or-none merged)
+
+Kevin's Dec 8 note sets the order and the rules (answers 1 to 8; the work in order 1 to 8).
+
+**`checkpoint/dec08-b`** (v2 + #312): every job green. **Merged:** #312 (D.2, opening a department's copy).
+
+**`checkpoint/dec08-c`** (v2 + #314): every job green but the Mac installer, red at the disk image ("hdiutil: create
+failed - Resource busy", GitHub's machine) after its Rust tests passed (554, 0 failed, in 104 s against 28 minutes
+before). Its rerun was cancelled by GitHub after 15 minutes with no log; dec08-d carries #314 and proved it.
+
+**`checkpoint/dec08-d`** (run 48097577110; v2 + #314 + #315 + #316): every job green, both installers and both launch
+checks passed strictly. Linux 756 passed, Mac WebKit 753, Rust 568 (Mac) and 555 (Windows); nothing failed or flaky.
+Checked locally first (tsc; Vitest 467 on the touched files).
+- **Merged:** #314 (on a Mac, the playback tests make their copies with FFmpeg's own encoder; one test keeps
+  VideoToolbox), #315 (D.1's follow-up: Kevin's rulings, two break-it reviews), #316 (a new project from data is whole
+  or not there: staged name, rename without replacing; one break-it review). `v2` = dec08-d's tree exactly.
+
+**Open PRs**
+- **#317, 7.11's `data.at`** (`fix/revision-claim-at`): a revision's claim holds only while the scene keeps the number
+  it saw. SBD_FORMAT.md first. Green locally (Vitest 4735, mcp 192, three e2e specs).
+- **#318, D.3a** (`feat/d3a-department-rows`): a row per department in the one scope table, not reachable until D.4;
+  the assistant's and revision's rows pinned field by field from v2. One break-it review, fixed. Green locally.
+- **#281, the tile accent** (approved Dec 8): merge v2 in (only its 32 baselines conflict), regenerate baselines on
+  `checkpoint/baselines-dec08a`, then the next checkpoint.
+
+**Next:** the tile accent's baselines; a checkpoint for #317, #318 and #281; D.3b to D.3d wait for Kevin's format
+answers (Only Kevin), so D.4's parts that don't depend on them come next, brief first. The three plans are written
+(private/). cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 8: Phase 7 built; D.1 merged; D.2 on dec08-b)
 
 `private/DEC07_EVENING_NOTE.md` sets the order and the rules.
 

@@ -2425,12 +2425,13 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   by its `department` and a `board_item` by its board's. The copy's departments' go as its own. Another department's
   gear goes as view only (plans read bodies and lenses, and frames and day lists name gear, so a body or lens never
   falls back to another one); another department's `department` record, boards and board items don't go. A gear item
-  with no department is shared; a board with none (a free board or a deck) isn't in a partial copy.
+  with no department goes as another department's does, view only (Kevin, Dec 8); a board with none (a free board or a
+  deck) isn't in a partial copy.
 - Media by allow-list: a picture (`image`) or a video (`video`) under a record that goes, and an issued call sheet's PDF
   (a `pdf` under a `callsheet`) as issued, only for a day with someone from one of the copy's departments on it and
   never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
-  kept script (7.7: "the script file itself is never in a department's copy unless chosen", and D.1 offers no choice),
-  Assets' PDFs and links, or a kind a later version adds.
+  kept script (7.7: the script file itself is never in a department's copy), Assets' PDFs and links, or a kind a later
+  version adds.
 - Never: suggestions, availability, comments, designs.
 - A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
   copy's departments' entries.
@@ -2446,7 +2447,10 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
 - A location's and a frame's `custom`, and a scout photo's `taken_at`, `gps_latitude` and `gps_longitude`, go unless
   "Leave out contact details" is on. With it on, no person's or location's phone, email or custom fields go either, nor
   a scout photo's place and time (a setup lit from a scout photo then can't draw its sun). Notes typed on a location,
-  the project or the copy's own gear go as typed either way.
+  the project or the copy's own gear go as typed either way. Before the copy is written, the window names every text
+  that goes as stored holding a phone number or an email the shared filter recognises (src/core/model/assistantView.ts),
+  by its record's name and never the value, and the nearest hospital's numbers and issued call sheets that go; it says
+  "No phone numbers or emails" only when there are none (Kevin, Dec 8).
 - A location's `address` and `parking`, and the nearest hospital's details (`hospital_address` and `hospital_phone`
   among them: public, for safety), always go: every call sheet prints them.
 - The project's `company` is rebuilt from an allow-list, never copied raw: `name`, `profile_id`, `logo_id` and
@@ -2454,8 +2458,12 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   website never go, nor a key not on the list. Its `client` never goes.
 - A call sheet's `notes` and `safety_notes`, and a shoot day's `notes`, go only for the copy's days; calls and times
   always.
-- Another department's gear (in as view only) goes without its `day_rate`, `owner` and `notes`; the copy's own gear
-  keeps them.
+- Gear in as view only (another department's, or with no department) goes without its `day_rate`, `owner` and
+  `notes`; only the copy's own departments' gear keeps them.
+- The project's `assistant_contact_details` never goes (Kevin, Dec 8): a copy starts with "Let the assistant read
+  contact details" off, whatever the project has, and whoever opens the copy turns it on themselves, with its question.
+- A board item's `name`, `format` and `background` (a section's or a page's name, a deck page's format and colour) go
+  with the item.
 - A media record's `source_path` goes only when it is relative to the project: no leading slash or backslash, no `~`,
   no space at either end, no control or bidi character, and no segment that is `..` or holds a colon (a drive, a scheme,
   a stream). An absolute one names the computer's folders and never goes, and a video without it is relinked in the

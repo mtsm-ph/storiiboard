@@ -1,4 +1,5 @@
-import { DEPARTMENTS, isDepartment, type Department } from './department';
+import { holdsPhoneOrEmail, withoutContactsDropped } from './assistantView';
+import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { cleanBrandColors, cleanBrandFonts } from './company';
 import { isObject } from './departmentStatus';
 import { isKeptScript } from './keptScript';
@@ -7,6 +8,8 @@ import type { JsonValue, Props, RecordType, SbdRecord } from './record';
 import { sheetFrames } from './callsheet';
 import { dayPeople, locationsOfFrames } from './schedule';
 import { projectShootDays } from './shootDay';
+import { sceneLabel } from './storyboard';
+import { t } from '../i18n';
 
 // A department's copy as a file (D.1, private/DEPARTMENTS_DECISIONS.md, decisions 1, 2 and 12): a new .sbd built from
 // the records chosen, never the project with parts hidden. The rule everything here follows (Kevin): a file on someone's
@@ -66,10 +69,11 @@ export interface CopyTypeRule {
   readonly class: CopyClass;
   /**
    * For a `department` record, how its department is read: its own `department` prop, or its parent's (a board's
-   * items). A record whose department reads as none is `noDepartment`.
+   * items). A record whose department reads as none is `noDepartment`: in as shared, in as view only (as another
+   * department's, `viewOnlyProps` and all), or left out.
    */
   readonly departmentBy?: 'prop' | 'parent';
-  readonly noDepartment?: 'shared' | 'never';
+  readonly noDepartment?: 'shared' | 'view_only' | 'never';
   /**
    * For a `department` record of a department not picked: left out (the default), or in as view only, its changes
    * refused when they come back (gear: plans read bodies and lenses, and frames and day lists name gear, so a body or
@@ -97,8 +101,10 @@ export const COMPANY_KEYS = ['name', 'profile_id', 'logo_id', 'logo_source', 'br
 /**
  * Every record type and every prop (docs/SBD_FORMAT.md describes each). D.1's choices where the decisions are silent:
  * free boards and decks are left out (only a department's own board goes, with that department); every gear item goes,
- * another department's as view only (round 2's ruling); Assets' PDFs and links, the kept script (7.7), availability and suggestions are left out; the
- * client's contact is left out (no call sheet prints it).
+ * the copy's own departments' as their own, every other one as view only, without its day rate, owner and notes: another
+ * department's (round 2's ruling) and gear with no department (Kevin, Dec 8, overruling D.1's "shared"); Assets' PDFs and
+ * links, the kept script (7.7), availability and suggestions are left out; the client's contact is left out (no call
+ * sheet prints it); "Let the assistant read contact details" never travels (Kevin, Dec 8): a copy starts with it off.
  */
 export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   project: {
@@ -106,7 +112,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
     props: {
       ...kept(['title', 'name', 'notes', 'state', 'stage', 'logline', 'format', 'runtime', 'deliverables', 'aspect_ratio']),
       ...kept(['shot_letters_allow_io', 'setup_minutes', 'hmu_minutes', 'currency', 'look', 'theme', 'watermark']),
-      assistant_contact_details: k,
+      // Never travels (Kevin, Dec 8): whoever opens the copy turns it on themselves, and is asked as anyone is.
+      assistant_contact_details: 'left_out',
       company: 'company',
       client: 'left_out',
     },
@@ -188,7 +195,9 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   gear_item: {
     class: 'department',
     departmentBy: 'prop',
-    noDepartment: 'shared',
+    // Gear with no department goes as another department's does (Kevin, Dec 8): the day rate, owner and notes only
+    // for the copy's own departments' gear.
+    noDepartment: 'view_only',
     otherDepartments: 'view_only',
     viewOnlyProps: { day_rate: 'left_out', notes: 'left_out', owner: 'left_out' },
     props: kept([
@@ -311,6 +320,10 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
         'border_color',
         'border_width',
         'poster',
+        // A section's or a page's name, and a page's format and background (items.ts): a page keeps its size and colour.
+        'name',
+        'format',
+        'background',
       ]),
     },
   },
@@ -464,9 +477,8 @@ const MEDIA_KINDS: ReadonlySet<string> = new Set(['image', 'video']);
 /**
  * Whether a media record goes, given that what it sits in goes. By allow-list: a picture or a video, or an issued call
  * sheet's PDF (a `pdf` under a `callsheet`) for one of the copy's days and never with "Leave out contact details", since
- * it prints the phone numbers its day's sheet showed. Nothing else: never a kept script (7.7, decision 12: "the script
- * file itself is never in a department's copy unless chosen"; D.1 offers no choice), an Assets PDF or link, or a kind a
- * later version adds.
+ * it prints the phone numbers its day's sheet showed. Nothing else: never a kept script (7.7, decision 12: the script
+ * file itself is never in a department's copy), an Assets PDF or link, or a kind a later version adds.
  */
 function mediaGoes(record: SbdRecord, parent: SbdRecord, days: ReadonlySet<string>, choice: CopyChoice): boolean {
   const kind = record.props.kind;
@@ -604,8 +616,10 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
           if (rule.class === 'shared') answer = record.type === 'media' ? mediaGoes(record, parent, days, choice) : true;
           else if (rule.class === 'department') {
             const department = ownDepartment(record, records);
-            if (department === null) answer = rule.noDepartment === 'shared';
-            else if (wanted.has(department)) {
+            if (department === null) {
+              answer = rule.noDepartment === 'shared' || rule.noDepartment === 'view_only';
+              if (rule.noDepartment === 'view_only') viewOnly.add(record.id);
+            } else if (wanted.has(department)) {
               answer = true;
               own.add(record.id);
             } else if (rule.otherDepartments === 'view_only') {
@@ -657,4 +671,281 @@ export function countsByType(contents: CopyContents): ReadonlyMap<RecordType, { 
     counts.set(record.type, entry);
   }
   return counts;
+}
+
+// ---- Contacts typed in text that goes as typed (D.1's follow-up, Kevin, Dec 8) ----------------------------------------
+//
+// A text people type that a copy keeps whatever "Leave out contact details" says (a location's notes, its parking, a
+// frame's title) goes as typed: a copy never disagrees with the project on what a note says. So the window can't say
+// "No phone numbers or emails" while one of those texts holds one by the shared free-text rule (assistantView.ts): it
+// counts those texts and names where each is, by the record's name, and never the number or the email. Nor while a
+// location's nearest hospital's phone goes, which it always does (every call sheet prints it): that is said too.
+
+/** Copy rules under which a prop goes whatever the contact switch says (as stored, or the part of it that goes). */
+export const KEPT_EITHER_WAY: ReadonlySet<CopyProp> = new Set(['keep', 'company', 'day_notes', 'script_text', 'by_department', 'relative_path', 'contact_public']);
+
+/** Why a prop a copy keeps either way holds no text people type (NOT_TYPED). */
+export type NotTypedReason = 'id' | 'choice' | 'number' | 'slate' | 'look' | 'time' | 'hash' | 'hospital';
+
+/**
+ * Which strings of a checked prop are text people type: every string in it, however deep (`all`); or every string but
+ * those under some keys at any depth, which are read by a reason's shape instead (SHAPES: an approval's fingerprint, the
+ * company's ids and brand colours). A top-level number where text is expected is read as its decimal text.
+ */
+export type TypedPick = 'all' | { readonly shaped: Readonly<Record<string, NotTypedReason>> };
+
+const BY_DEPARTMENT_SHAPED: TypedPick = { shaped: { basis: 'hash', roles: 'choice', at: 'time' } };
+
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HASH_SHAPE = /^(?:\d{1,3}:)?[0-9a-f]+$/i;
+const DATE_TIME_SHAPE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const CLOCK_SHAPE = /^\d{1,2}:\d{2}(?::\d{2}(?:[:;.]\d{2,3})?)?$/;
+const OFFSET_SHAPE = /^[+\-\u2212]\d{2}:?\d{2}$/;
+const LOOK_SHAPE = /^(?:#[0-9a-f]{3,8}|[a-z][a-z_-]{0,31})$/i;
+
+/**
+ * Round 4 (fail closed): the shape each reason's strings have when the app wrote them. A string that has it is never
+ * read as text, so an id, a hash, a date or a time is never taken for a phone; one that doesn't (a hand-edited, imported
+ * or newer file's) is read as typed text. `null`: no cheap shape, so every string is read as text anyway (a word of the
+ * app's, a number, a slate number: none holds a phone or an email, so reading them costs nothing). The nearest
+ * hospital's address and phone are said on their own line (hospitalPhones).
+ */
+export const SHAPES: Readonly<Record<Exclude<NotTypedReason, 'hospital'>, ((text: string) => boolean) | null>> = {
+  id: (text) => text === '' || UUID_SHAPE.test(text),
+  hash: (text) => text === '' || HASH_SHAPE.test(text),
+  time: (text) => text === '' || DATE_TIME_SHAPE.test(text) || CLOCK_SHAPE.test(text) || OFFSET_SHAPE.test(text),
+  look: (text) => text === '' || LOOK_SHAPE.test(text),
+  choice: null,
+  number: null,
+  slate: null,
+};
+
+/** The key alphabet order.ts writes sort keys in: a key in it is never read as text. */
+const SORT_KEY_SHAPE = /^[0-9A-Za-z]*$/;
+
+/**
+ * Every prop a copy keeps either way that holds text people type, as `type.prop`, with which of its strings are typed.
+ * Each such prop is on this list or on NOT_TYPED (departmentCopy.test.ts walks COPY_TYPES), and one on neither would be
+ * checked whole anyway, so a new prop is never missed.
+ */
+export const TYPED_TEXT_PROPS: Readonly<Record<string, TypedPick>> = {
+  ...Object.fromEntries(
+    [
+      ...['project.title', 'project.name', 'project.notes', 'project.logline', 'project.format', 'project.runtime', 'project.deliverables', 'project.look'],
+      ...['scene.name', 'scene.heading', 'scene.characters', 'scene.breakdown_props', 'scene.breakdown_wardrobe', 'scene.breakdown_vehicles'],
+      ...['scene.breakdown_stunts', 'scene.breakdown_vfx', 'shot.title', 'shot.support', 'shot.height', 'shot.move', 'shot.action', 'shot.dialogue'],
+      ...['setup.name', 'note.text', 'character.name', 'media.source_name', 'media.title', 'media.source_path', 'media.issued_by'],
+      ...['location.name', 'location.power', 'location.notes', 'location.address', 'location.parking', 'location.map_name', 'location.hospital_name'],
+      ...['person.name', 'person.title', 'department.name', 'gear_item.name', 'gear_item.owner', 'gear_item.notes', 'gear_item.sensor_mode'],
+      ...['shoot_day.notes', 'callsheet.notes', 'callsheet.safety_notes', 'plan.name', 'plan_item.name', 'board.name'],
+      ...['board_item.text', 'board_item.title', 'board_item.label', 'board_item.source_name', 'board_item.url', 'board_item.name'],
+      ...['settings_preset.name'],
+    ].map((name) => [name, 'all' as const]),
+  ),
+  // Every string key but the ones read by shape (round 4): an extra key, or brand fonts typed by hand, are read.
+  'project.company': { shaped: { profile_id: 'id', logo_id: 'id', brand_colors: 'look' } },
+  'project.watermark': { shaped: { position: 'choice', applies_to: 'choice' } },
+  'scene.department_approvals': BY_DEPARTMENT_SHAPED,
+  'shot.department_status': BY_DEPARTMENT_SHAPED,
+  // Every string anywhere in it (round 4): workspaces' names, and whatever a newer version or a hand-edited file holds.
+  'settings_preset.settings': 'all',
+};
+
+/**
+ * Every prop a copy keeps either way that holds no text people type, as `type.prop`, by why. Its strings are read by
+ * their reason's shape (SHAPES): one without it is read as typed text.
+ */
+export const NOT_TYPED: Readonly<Record<string, NotTypedReason>> = Object.fromEntries(
+  Object.entries({
+    // Ids of other records.
+    id: [
+      'scene.location_id', 'scene.room_id', 'scene.character_ids', 'shot.lens_id', 'shot.media_id', 'shot.shoot_day_id', 'shot.setup_id',
+      'shot.location_id', 'shot.gear_ids', 'character.cast_id', 'location.light_photo_id', 'shoot_day.people_ids', 'shoot_day.gear_ids',
+      'plan.location_id', 'plan_item.wall_id', 'plan_item.body_id', 'plan_item.shot_ids', 'plan_item.shown_shot_id', 'plan_item.lens_id',
+      'plan_item.gear_id', 'plan_item.character_id', 'plan_item.camera_id', 'plan_item.media_id', 'plan_item.copied_from', 'board.scene_ids',
+      'board.location_ids', 'board.character_ids', 'board_item.media_id', 'board_item.shot_id', 'board_item.scene_id', 'media.from_video',
+    ],
+    // A word of the app's own: a kind, a state, a department, a unit, a zone, a code.
+    choice: [
+      'project.state', 'project.stage', 'project.currency', 'scene.int_ext', 'scene.day_night', 'shot.size', 'shot.status', 'shot.departments',
+      'stroke.tool', 'media.kind', 'media.mime', 'media.color_space', 'media.role', 'media.codec', 'media.issued_zone', 'media.format',
+      'location.status', 'location.time_zone', 'location.country_code', 'location.hospital_source', 'person.role', 'person.departments',
+      'department.department', 'gear_item.department', 'gear_item.source', 'gear_item.kind', 'gear_item.camera_letter', 'plan.kind',
+      'plan_item.kind', 'plan_item.icon', 'plan_item.hinge', 'plan_item.swing', 'board.kind', 'board.department', 'board.page_format',
+      'board.page_orientation', 'board_item.kind', 'board_item.font_family', 'board_item.align', 'board_item.field', 'board_item.orientation',
+      'board_item.start_head', 'board_item.end_head', 'board_item.route', 'board_item.format',
+    ],
+    // A number, a switch, a size or a place on a canvas or a map.
+    number: [
+      'project.aspect_ratio', 'project.shot_letters_allow_io', 'project.setup_minutes', 'project.hmu_minutes', 'scene.page_eighths',
+      'scene.numbers_locked', 'shot.lens_mm', 'shot.t_stop', 'shot.picture_ai', 'shot.crop', 'shot.clip', 'stroke.points', 'stroke.width',
+      'stroke.pressures', 'media.width', 'media.height', 'media.source_size', 'media.byte_size', 'media.duration_frames', 'media.fps',
+      'media.sar', 'media.rotation', 'media.has_audio', 'media.hdr', 'media.bit_depth', 'media.issue_version', 'media.fingerprint_version',
+      'location.latitude', 'location.longitude', 'location.map_moved', 'location.hospital_emergency', 'location.hospital_latitude',
+      'location.hospital_longitude', 'person.full_view', 'person.contact_on_sheet', 'person.assistant_all_departments',
+      'department.assistant_may_read', 'gear_item.quantity', 'gear_item.day_rate', 'gear_item.sensor_width_mm', 'gear_item.sensor_height_mm',
+      'gear_item.focal_equivalent', 'gear_item.focal_min_mm', 'gear_item.focal_max_mm', 'gear_item.squeeze', 'gear_item.watts',
+      'plan.ceiling_height_m', 'plan_item.x', 'plan_item.y', 'plan_item.width', 'plan_item.height', 'plan_item.rotation', 'plan_item.locked',
+      'plan_item.height_m', 'plan_item.points', 'plan_item.from', 'plan_item.to', 'plan_item.along_m', 'plan_item.width_m',
+      'plan_item.sill_height_m', 'plan_item.top_height_m', 'plan_item.lens_mm', 'plan_item.on_side', 'plan_item.stop_at_walls',
+      'plan_item.watts', 'plan_item.beam_deg', 'plan_item.at_photo', 'plan_item.order', 'plan_item.scaled', 'plan_item.scale_m',
+      'plan_item.own_latitude', 'plan_item.own_longitude', 'board_item.x', 'board_item.y', 'board_item.width', 'board_item.height',
+      'board_item.rotation', 'board_item.font_size', 'board_item.font_weight', 'board_item.font_italic', 'board_item.from', 'board_item.to',
+      'board_item.crop', 'board_item.border', 'board_item.border_width',
+    ],
+    // A number as people read it on a slate: never a phone, and checked by its own rules.
+    slate: ['scene.number', 'shot.number'],
+    // A colour or a look.
+    look: ['project.theme', 'scene.palette', 'board.background', 'board_item.color', 'board_item.fill', 'board_item.stroke', 'board_item.border_color', 'board_item.background'],
+    // A date, a time or a timecode.
+    time: [
+      'media.start_timecode', 'media.taken_offset', 'media.issued_at', 'media.imported_at', 'shoot_day.date', 'shoot_day.call_time',
+      'shoot_day.wrap_time', 'shoot_day.crew', 'callsheet.department_calls', 'callsheet.person_times', 'plan_item.time', 'plan_item.own_date',
+    ],
+    // A stored file's hash or a fingerprint.
+    hash: ['media.file', 'media.poster', 'media.lut', 'media.fingerprint', 'board_item.file', 'board_item.poster'],
+    // The nearest hospital's address and phone: they always go, and the window says so on their own (hospitalPhones).
+    hospital: ['location.hospital_address', 'location.hospital_phone'],
+  } satisfies Record<NotTypedReason, string[]>).flatMap(([why, names]) => names.map((name) => [name, why as NotTypedReason] as const)),
+);
+
+/** A text that goes as typed and holds a phone number or an email: where it is, never what. */
+export interface TypedContact {
+  readonly type: RecordType;
+  readonly id: string;
+  /** The prop that holds it. */
+  readonly prop: string;
+  /** Where it is as a person finds it ("Pier 9", "Frame 1A", "SC 04", "Watermark"), or '' when it has no name. */
+  readonly name: string;
+}
+
+/** Every string in a value, however deep (a breakdown's list, an object's values). */
+function textsOf(value: JsonValue | undefined, depth = 0): string[] {
+  if (depth > 16 || value === undefined || value === null) return [];
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap((inner) => textsOf(inner, depth + 1));
+  if (typeof value === 'object') return Object.values(value).flatMap((inner) => textsOf(inner, depth + 1));
+  return [];
+}
+
+/** A not-typed value's strings that lack their reason's shape, so are read as typed text (round 4: fail closed). */
+function offShape(reason: NotTypedReason, value: JsonValue | undefined): string[] {
+  if (reason === 'hospital') return [];
+  const shape = SHAPES[reason];
+  return textsOf(value).filter((text) => shape === null || !shape(text));
+}
+
+/** Every string in a value but those under `shaped` keys, at any depth, which are read by shape instead. */
+function shapedTexts(value: JsonValue | undefined, shaped: Readonly<Record<string, NotTypedReason>>, depth = 0): string[] {
+  if (depth > 16 || value === undefined || value === null) return [];
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap((inner) => shapedTexts(inner, shaped, depth + 1));
+  if (typeof value === 'object') {
+    return Object.entries(value).flatMap(([key, inner]) => {
+      const reason = Object.hasOwn(shaped, key) ? shaped[key] : undefined;
+      return reason === undefined ? shapedTexts(inner, shaped, depth + 1) : offShape(reason, inner);
+    });
+  }
+  return [];
+}
+
+/** The strings of a kept prop that are read as typed text, by its place on TYPED_TEXT_PROPS or NOT_TYPED. */
+function typedStrings(key: string, value: JsonValue | undefined): string[] {
+  const reason = Object.hasOwn(NOT_TYPED, key) ? NOT_TYPED[key] : undefined;
+  if (reason !== undefined) return offShape(reason, value);
+  // A number where text is expected (round 4): read as its decimal text.
+  if (typeof value === 'number') return [String(value)];
+  const pick = Object.hasOwn(TYPED_TEXT_PROPS, key) ? (TYPED_TEXT_PROPS[key] ?? 'all') : 'all';
+  return pick === 'all' ? textsOf(value) : shapedTexts(value, pick.shaped);
+}
+
+const textProp = (record: SbdRecord, prop: string): string => {
+  const value = record.props[prop];
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+/**
+ * A record's name as a person finds it: its own name, a frame's or a scene's number, a day's date; a note, a board's
+ * item or a call sheet by what it sits in. Read from the project's records, so it is the name the person knows.
+ */
+function recordName(records: Records, record: SbdRecord, depth = 0): string {
+  switch (record.type) {
+    case 'project':
+      return textProp(record, 'title') || textProp(record, 'name');
+    case 'scene': {
+      const number = textProp(record, 'number');
+      return number ? sceneLabel(number) : textProp(record, 'name');
+    }
+    case 'shot': {
+      const number = textProp(record, 'number');
+      return number ? t('assets.onFrame', { frame: number }) : '';
+    }
+    case 'shoot_day':
+      return textProp(record, 'date');
+    case 'board': {
+      const department = record.props.department;
+      return textProp(record, 'name') || (isDepartment(department) ? DEPARTMENT_LABELS[department] : '');
+    }
+    default: {
+      const own = textProp(record, 'name');
+      if (own || depth > 16) return own;
+      const parent = record.parentId ? records[record.parentId] : undefined;
+      return parent && parent.type !== 'project' ? recordName(records, parent, depth + 1) : '';
+    }
+  }
+}
+
+/** The `prop` a record's sort key is found under (round 4): it goes as stored, so a key out of shape is read too. */
+export const SORT_KEY_PROP = 'sortKey';
+
+/**
+ * The texts of a copy that go as typed and hold a phone number or an email by the shared free-text rule
+ * (holdsPhoneOrEmail), one entry per text (a record's prop), in the copy's order. Every string the copy keeps either way
+ * (KEPT_EITHER_WAY) is read, but a NOT_TYPED prop's only where it lacks its reason's shape; and a record's sort key
+ * where it isn't in order.ts's alphabet. `records` are the project's, for the names. A name that itself holds a contact
+ * is given without it, so no value found is ever in the answer.
+ */
+export function typedContactsIn(contents: CopyContents, records: Records): TypedContact[] {
+  const found: TypedContact[] = [];
+  for (const record of contents.records) {
+    const rules = COPY_TYPES[record.type].props;
+    let name: string | null = null;
+    const nameOf = () => (name ??= withoutContactsDropped(recordName(records, records[record.id] ?? record)));
+    for (const [prop, value] of Object.entries(record.props)) {
+      const key = `${record.type}.${prop}`;
+      const how = Object.hasOwn(rules, prop) ? rules[prop] : undefined;
+      if (how === undefined || !KEPT_EITHER_WAY.has(how)) continue;
+      if (!typedStrings(key, value).some(holdsPhoneOrEmail)) continue;
+      // The watermark is the project's, but a person finds it as the watermark.
+      found.push({ type: record.type, id: record.id, prop, name: key === 'project.watermark' ? t('departmentCopy.watermarkPlace') : nameOf() });
+    }
+    if (!SORT_KEY_SHAPE.test(record.sortKey) && holdsPhoneOrEmail(record.sortKey)) found.push({ type: record.type, id: record.id, prop: SORT_KEY_PROP, name: nameOf() });
+  }
+  return found;
+}
+
+/** The same for a choice: what the window lists before the copy is written (copyContents, then typedContactsIn). */
+export function typedContacts(records: Records, projectId: string, choice: CopyChoice): TypedContact[] {
+  return typedContactsIn(copyContents(records, projectId, choice), records);
+}
+
+/** Each place of these texts once, in their order: a record, and the project's watermark apart from the project. */
+export function typedPlaces(found: readonly TypedContact[]): TypedContact[] {
+  const seen = new Set<string>();
+  return found.filter((text) => {
+    const place = `${text.id}|${text.prop === 'watermark' && text.type === 'project' ? 'watermark' : ''}`;
+    if (seen.has(place)) return false;
+    seen.add(place);
+    return true;
+  });
+}
+
+/**
+ * The locations in a copy whose nearest hospital's phone goes (always, as every call sheet prints it): one with a phone
+ * set, or whose hospital address, typed by hand, holds a phone or an email (round 4).
+ */
+export function hospitalPhones(contents: CopyContents): number {
+  return contents.records.filter(
+    (r) => r.type === 'location' && (textsOf(r.props.hospital_phone).some((text) => text.trim() !== '') || textsOf(r.props.hospital_address).some(holdsPhoneOrEmail)),
+  ).length;
 }
