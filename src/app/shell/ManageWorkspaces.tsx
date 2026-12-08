@@ -39,7 +39,8 @@ function closeManageWorkspaces(): void {
 /** A new workspace from another one's layout as it is now, named "<name> copy", with focus on its name to rename it. */
 function duplicate(from: WorkspaceId): CustomWorkspaceId | null {
   const source = workspaceById(from);
-  const id = createCustomWorkspace(copyNameOf(source.label), layoutsOf(layoutStore.getState().layouts, from).current, source.order);
+  const entry = layoutsOf(layoutStore.getState().layouts, from);
+  const id = createCustomWorkspace(copyNameOf(source.label), entry.current, source.order, entry.accents);
   if (id) {
     requestAnimationFrame(() => {
       const field = document.querySelector<HTMLInputElement>(`[data-workspace-name="${CSS.escape(id)}"]`);

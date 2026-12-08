@@ -321,6 +321,18 @@ export const en = {
   'tile.restore': 'Restore {title}',
   'tile.maximize': 'Maximize {title}',
   'tile.close': 'Close {title}',
+  'tile.accent.button': 'Color of {title}',
+  'tile.accent.automatic': 'Automatic',
+  'tile.accent.automaticWith': 'Automatic ({color})',
+  'tile.accent.orange': 'Orange',
+  'tile.accent.red': 'Red',
+  'tile.accent.pink': 'Pink',
+  'tile.accent.purple': 'Purple',
+  'tile.accent.blue': 'Blue',
+  'tile.accent.cyan': 'Cyan',
+  'tile.accent.green': 'Green',
+  'tile.accent.yellow': 'Yellow',
+  'tile.accent.white': 'White',
   // src/app/shell/docking/LayoutMenu.tsx
   'layoutMenu.layout': 'Layout',
   // src/app/shell/docking/Splitter.tsx

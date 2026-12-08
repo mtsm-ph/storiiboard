@@ -359,3 +359,61 @@ describe('the Checks tile added to Production (7.4)', () => {
     expect(loadSettings(storage).tilesOffered).toContain('production:checks');
   });
 });
+
+describe('tiles’ own colours (Kevin, Dec 6)', () => {
+  it('are kept beside the layout across restarts, Automatic taking a tile out of the map', () => {
+    const storage = memory();
+    const store = createLayoutStore(storage);
+    store.getState().setAccent('storyboard', 'board', 'blue');
+    store.getState().setAccent('storyboard', 'scenes', 'yellow');
+    // A colour is no layout change: nothing to undo, nothing unsaved.
+    expect(canUndoLayout(store.getState().past, 'storyboard')).toBe(false);
+    expect(isUnsaved(layoutsOf(store.getState().layouts, 'storyboard'))).toBe(false);
+    expect(layoutsOf(createLayoutStore(storage).getState().layouts, 'storyboard').accents).toEqual({ board: 'blue', scenes: 'yellow' });
+
+    store.getState().setAccent('storyboard', 'scenes', null);
+    expect(layoutsOf(createLayoutStore(storage).getState().layouts, 'storyboard').accents).toEqual({ board: 'blue' });
+    store.getState().setAccent('storyboard', 'board', null);
+    expect(layoutsOf(createLayoutStore(storage).getState().layouts, 'storyboard')).not.toHaveProperty('accents');
+    // Another workspace's tiles keep theirs.
+    expect(layoutsOf(store.getState().layouts, 'production')).not.toHaveProperty('accents');
+  });
+
+  it('read a saved layout with or without the map, dropping a colour this version doesn’t know', () => {
+    const layout = workspaceById('storyboard').defaultLayout();
+    const without = createLayoutStore(memory(JSON.stringify({ storyboard: { current: layout, saved: layout } }))).getState().layouts;
+    expect(layoutsOf(without, 'storyboard')).not.toHaveProperty('accents');
+    expect(tilesIn(layoutsOf(without, 'storyboard').current)).toEqual(tilesIn(layout));
+
+    const stored = { storyboard: { current: layout, saved: layout, accents: { board: 'green', scenes: 'chartreuse', inspector: 3 } } };
+    const withMap = layoutsOf(createLayoutStore(memory(JSON.stringify(stored))).getState().layouts, 'storyboard');
+    expect(withMap.accents).toEqual({ board: 'green' });
+    expect(tilesIn(withMap.current)).toEqual(tilesIn(layout));
+    // A map of nothing it knows is no map, and the layout still reads.
+    const unknown = { storyboard: { current: layout, saved: layout, accents: { board: 'chartreuse' } } };
+    expect(layoutsOf(createLayoutStore(memory(JSON.stringify(unknown))).getState().layouts, 'storyboard')).not.toHaveProperty('accents');
+  });
+
+  it('stay through layout changes, saving, undo, resets and a preset’s layouts', () => {
+    const store = createLayoutStore(memory());
+    store.getState().setAccent('storyboard', 'board', 'pink');
+    const current = layoutsOf(store.getState().layouts, 'storyboard').current;
+    store.getState().change('storyboard', removeTile(current, 'player'));
+    store.getState().save('storyboard');
+    store.getState().undo('storyboard');
+    store.getState().resetToSaved('storyboard');
+    store.getState().resetToDefault('storyboard');
+    store.getState().put('storyboard', current);
+    expect(layoutsOf(store.getState().layouts, 'storyboard').accents).toEqual({ board: 'pink' });
+  });
+
+  it('go with a workspace of the person’s own made from them', () => {
+    const storage = memory();
+    const store = createLayoutStore(storage);
+    const layout = workspaceById('storyboard').defaultLayout();
+    store.getState().add('custom-1', layout, { board: 'cyan' });
+    expect(layoutsOf(store.getState().layouts, 'custom-1').accents).toEqual({ board: 'cyan' });
+    store.getState().add('custom-2', layout);
+    expect(layoutsOf(store.getState().layouts, 'custom-2')).not.toHaveProperty('accents');
+  });
+});
