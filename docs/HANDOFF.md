@@ -17,6 +17,12 @@ here", Dec 7 night). Still his:
   cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
 - **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`): his answers come in his next note.
   Unblocks: building it; until then departments by file is next.
+- **How the MCP server learns who is asking** (departments by file): recommended, the person picked with This is me,
+  written by the app beside `mcp-http.json`; a director or DP reads every department. Until he says, a department
+  marked not for the assistant is read by no assistant. Unblocks: D.8's assistant part.
+- **7.11, a claim tied to the number the revision saw** (a small format addition, `data.at` on the update): recommended
+  yes, before the alpha. **D.1's two readings:** gear with no department keeps its rate, owner and notes; a location's
+  notes go as typed with the contacts switch on. Recommended: keep both.
 - **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty; the Nov 19 scratch folder and
   `private/samples/.probe` are already gone, checked Dec 7).
 - **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
@@ -368,7 +374,7 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 7 night: dec07-e merged; 7.11 and the quoted email in review)
+### Next session: start here (Dec 8, early: dec07-f merged, Phase 7 built; D.1 on dec08-a)
 
 `private/DEC07_EVENING_NOTE.md` sets the order and the rules.
 
@@ -384,15 +390,26 @@ locally first (tsc, eslint, Vitest 4,516, mcp 192).
   naming exactly what is sent; a unit test ties the words to the list), #291 (7.9, Kevin's two wordings, the Mac
   baselines downloaded at last, and its record of the shared rule following #296). `v2` = dec07-e's tree exactly.
 
-**Open PRs**
-- **#307, the quoted spelled email** (`fix/contact-filter-quoted`, 4a9e2c8): break-it review, nothing high or medium;
-  round 2 took its lows (a digit after the quote goes too; "Meet at St.Thomas' Hospital" recorded as taken out, as "St.Mary
-  church" already was). Next checkpoint; after 7.9 merged, add the image prompt's own test of it.
-- **#308, 7.11 a revised script** (`feat/7.11-revised-script`): four rounds, four reviews (the last re-review running).
-  The format section in SBD_FORMAT.md first, as Kevin asked. Next checkpoint with #307.
+**`checkpoint/dec07-f`** (run 47981805456; v2 + #307 + #308): every job green, both installers and both launch
+checks. Linux 732 passed, Mac WebKit 729, smoke 26, Rust 553 and 537; nothing failed or flaky. Checked locally first
+(tsc, eslint, Vitest 4,566, mcp 192).
+- **Merged on it:** #307 (a spelled " at " email before a closing quote is taken out; the image prompt's own test) and
+  #308 (7.11, a revised script: four rounds, four reviews; the format section in SBD_FORMAT.md first). #308 then
+  differed from dec07-f's tree only in PLAN.md (one 7.11 row after merging v2), docs only, and merged on its own checks.
+- **Phase 7 is built:** 7.0 to 7.11 merged.
 
-**Next:** #308's re-review; `checkpoint/dec07-f` with #307 and #308; then departments by file, brief first (unless
-Kevin's web page export answers have come). cross-spawn 7.1.2 on or after Dec 13.
+**Open PRs**
+- **#310, D.1 a department's copy as a file** (`feat/d1-department-copy`): departments by file's first milestone
+  (`private/DEPARTMENTS_BUILD_PLAN.md`, D.1 to D.8). Four rounds, four reviews, nothing high or medium left. The gate:
+  markers in every left-out kind, none found in the copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO), with the
+  contacts switch off and on. On **`checkpoint/dec08-a`** (v2 + #310), pushed; the tree checked locally (tsc, eslint,
+  Vitest 4,600, mcp 192). Merging v2 into it needed one table line: 7.11's suggestion `scope`, left out.
+
+**Next:** dec08-a's result, then merge #310 and add its CLAUDE.md lines (the project menu's Department copy…, the copy's
+rules). Then D.2 (opening a copy: "Who are you?"), brief first. Only Kevin: the tile accent (#281), the web page
+export's six questions, how the MCP server learns who is asking (recommended: This is me, written beside
+`mcp-http.json`), 7.11's claim tied to a number (a small format addition), D.1's two readings. cross-spawn 7.1.2 on or
+after Dec 13.
 
 ### Earlier: start here (Dec 7, late: dec07-c merged; 7.10 built; 7.11 waits for Kevin)
 
