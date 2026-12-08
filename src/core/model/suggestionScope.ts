@@ -586,7 +586,14 @@ const ownGear = (records: Records, id: JsonValue, department: Department): boole
  * A day's gear list as the department's lines on it: what it adds and takes off since what the suggester saw (`before`;
  * the list as stored when none was given), each a live gear item of its own, or `not_own` for another department's
  * (`not_found` for something that isn't live gear). Applying would add and take off only those, as the Gear picker
- * does, so another department's lines stay whatever the list says. A list where something else is stored is never written over.
+ * does. A list where something else is stored is never written over.
+ *
+ * Failing closed too (D.3a review): `before` is the suggester's word, so the list it sends is also held to the list as
+ * stored now. Every entry that isn't its own live gear (another department's, gear with none, an id in the Trash or
+ * gone, which the stored list keeps for good) must stand in both or in neither; one that differs is refused, `not_own`
+ * for another department's live gear and `not_found` for the rest. So a copy made before Camera added its body, whose
+ * list lacks it, can't take Camera's line off, whatever `before` says; and a list that leaves out an id in the Trash
+ * that the stored list keeps is refused rather than read.
  */
 function ownGearLines(department: Department): ScopeField {
   const shape = (value: JsonValue): ValueProblem | null => {
@@ -610,6 +617,11 @@ function ownGearLines(department: Department): ScopeField {
       for (const id of changed) {
         if (!(typeof id === 'string' && liveOf(records, id, 'gear_item'))) return 'not_found';
         if (!ownGear(records, id, department)) return 'not_own';
+      }
+      const now: readonly JsonValue[] = Array.isArray(stored) ? stored : [];
+      for (const id of [...wanted.filter((v) => !now.includes(v)), ...now.filter((v) => !wanted.includes(v))]) {
+        if (ownGear(records, id, department)) continue;
+        return typeof id === 'string' && liveOf(records, id, 'gear_item') ? 'not_own' : 'not_found';
       }
       return null;
     },
@@ -667,9 +679,13 @@ const focalEquivalent: ScopeField = { label: 'history.field.focalEquivalent', ch
 const assistantMayReadShape = (value: JsonValue): ValueProblem | null => (value === null || value === false ? null : 'type');
 const assistantMayRead: ScopeField = { label: 'history.field.assistantMayRead', check: assistantMayReadShape, shape: assistantMayReadShape, stored: { kind: 'short' }, takesOff: isNull };
 
-/** A gear item's fields, as the Gear tile edits them (src/core/ops/gearEdits.ts), its department given on a create only. */
+/**
+ * A gear item's fields, as the Gear tile edits them (src/core/ops/gearEdits.ts), its department given on a create only.
+ * What makes an item a camera body or a lens (its `kind`) and a body's or a lens's own fields only in the camera
+ * department's row (D.3a review): bodies and lenses are listed across departments (plans read them, frames pick them).
+ */
 function gearItemFields(department: Department): Readonly<Record<string, ScopeField>> {
-  return {
+  const fields = {
     department: ownDepartmentField(department),
     name: text('history.field.name', SHORT_TEXT, false, STORED_TEXT),
     quantity: numberIn('history.field.quantity', (n) => Number.isInteger(n) && n >= 1 && n <= MAX_QUANTITY, false),
@@ -689,7 +705,23 @@ function gearItemFields(department: Department): Readonly<Record<string, ScopeFi
     squeeze: numberIn('history.field.squeeze', isSqueeze, true),
     watts: numberIn('history.field.watts', (n) => n > 0 && n <= MAX_WATTS, true),
   };
+  if (department === 'camera') return fields;
+  const cameraOnly: ReadonlySet<string> = new Set(CAMERA_GEAR_FIELDS);
+  return Object.fromEntries(Object.entries(fields).filter(([name]) => !cameraOnly.has(name)));
 }
+
+/** A gear item's fields only the camera department's row has (D.3a review). */
+export const CAMERA_GEAR_FIELDS = [
+  'kind',
+  'sensor_width_mm',
+  'sensor_height_mm',
+  'sensor_mode',
+  'camera_letter',
+  'focal_equivalent',
+  'focal_min_mm',
+  'focal_max_mm',
+  'squeeze',
+] as const;
 
 /** A record whose `department` is this one; a gear item with none is no department's. */
 const ofDepartment = (_records: Records, record: OwnedRecord, department: Department): boolean => record.props.department === department;

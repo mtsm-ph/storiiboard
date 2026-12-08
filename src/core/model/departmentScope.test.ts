@@ -3,7 +3,7 @@ import { setLocale, t } from '../i18n';
 import { DEPARTMENT_LABELS, DEPARTMENTS } from './department';
 import type { Props, SbdRecord } from './record';
 import { NO_SLATE_NUMBERS } from './shotNumbers';
-import { proposedChange, reviewFlagWords, reviewSuggestion, scopeRowFor, type Proposal, type SuggestionFlag } from './suggestion';
+import { ownFieldFlags, proposedChange, reviewFlagWords, reviewSuggestion, scopeRowFor, type Proposal, type SuggestionFlag } from './suggestion';
 import { DEPARTMENT_ROWS, departmentRow, SCOPE_ROWS, scopeField, scopeType, scopeWords, type ScopeRow } from './suggestionScope';
 
 // A department's row (D.3a, docs/SBD_FORMAT.md "What a department may change"): its own Working on it and Done on each
@@ -63,8 +63,14 @@ const create = (type: string, props: Props): Proposal => ({
 });
 const trash = (type: string, id: string): Proposal => ({ kind: 'trash', targetId: id, targetType: type, targetUpdatedAt: at, data: { kind: 'trash' } });
 
-/** The flags a proposal gets under a row, checked only. */
-const flagsOf = (proposal: Proposal, records = harbor(), row: ScopeRow = WARDROBE): SuggestionFlag[] => proposedChange(records, 'p', proposal, row, NO_SLATE_NUMBERS, 'flags').flags;
+const NO_EDIT: SuggestionFlag = { kind: 'cant_apply', why: 'no_edit' };
+const isNoEdit = (flag: SuggestionFlag): boolean => flag.kind === 'cant_apply' && flag.why === 'no_edit';
+
+/** The flags a proposal gets under a row, checked only, but for `no_edit`, which every one it takes gets (tested on its own). */
+const flagsOf = (proposal: Proposal, records = harbor(), row: ScopeRow = WARDROBE): SuggestionFlag[] =>
+  proposedChange(records, 'p', proposal, row, NO_SLATE_NUMBERS, 'flags').flags.filter((flag) => !isNoEdit(flag));
+
+const CAMERA = departmentRow('camera');
 
 const outsideRecord = (name: string): SuggestionFlag => ({ kind: 'outside_scope', what: 'record', name });
 
@@ -76,36 +82,34 @@ describe('the departments’ rows', () => {
   });
 
   it('allows a frame’s own ticks, its settings record, its gear and its gear’s lines on a day, and nothing else', () => {
+    // Bodies and lenses, and their own fields, only in camera's row (D.3a review).
+    const cameraGear = ['kind', 'sensor_width_mm', 'sensor_height_mm', 'sensor_mode', 'camera_letter', 'focal_equivalent', 'focal_min_mm', 'focal_max_mm', 'squeeze'];
     for (const row of Object.values(DEPARTMENT_ROWS)) {
       const allowed = Object.fromEntries(Object.entries(row.types).map(([type, entry]) => [type, { kinds: [...entry.kinds], fields: Object.keys(entry.fields) }]));
+      const gear = ['department', 'name', 'quantity', 'source', 'owner', 'day_rate', 'notes', ...(row.department === 'camera' ? cameraGear : []), 'watts'];
       expect(allowed, row.id).toEqual({
         shot: { kinds: ['update'], fields: ['department_status'] },
         department: { kinds: ['create', 'update'], fields: ['department', 'assistant_may_read'] },
-        gear_item: {
-          kinds: ['create', 'update', 'trash'],
-          fields: [
-            'department',
-            'name',
-            'quantity',
-            'source',
-            'owner',
-            'day_rate',
-            'notes',
-            'kind',
-            'sensor_width_mm',
-            'sensor_height_mm',
-            'sensor_mode',
-            'camera_letter',
-            'focal_equivalent',
-            'focal_min_mm',
-            'focal_max_mm',
-            'squeeze',
-            'watts',
-          ],
-        },
+        gear_item: { kinds: ['create', 'update', 'trash'], fields: gear },
         shoot_day: { kinds: ['update'], fields: ['gear_ids'] },
       });
     }
+  });
+
+  it('lets only camera make a body or a lens, or set what only a body or a lens has', () => {
+    const outside = (name: string) => [{ kind: 'outside_scope', what: 'field', name }];
+    expect(flagsOf(create('gear_item', { department: 'wardrobe', name: 'Phone', kind: 'camera_body' }))).toEqual(outside('kind'));
+    expect(flagsOf(update('gear_item', 'coat', { kind: 'lens' }))).toEqual(outside('kind'));
+    for (const field of ['sensor_width_mm', 'sensor_height_mm', 'focal_min_mm', 'focal_max_mm', 'squeeze']) {
+      expect(flagsOf(update('gear_item', 'coat', { [field]: 24 })), field).toEqual(outside(field));
+    }
+    expect(flagsOf(update('gear_item', 'coat', { sensor_mode: 'Open Gate' }))).toEqual(outside('sensor_mode'));
+    expect(flagsOf(update('gear_item', 'coat', { camera_letter: 'B' }))).toEqual(outside('camera_letter'));
+    expect(flagsOf(update('gear_item', 'coat', { focal_equivalent: true }))).toEqual(outside('focal_equivalent'));
+    // Camera's row has them, for camera's own gear.
+    expect(flagsOf(create('gear_item', { department: 'camera', name: '50mm', kind: 'lens', focal_min_mm: 50, focal_max_mm: 50 }), harbor(), CAMERA)).toEqual([]);
+    expect(flagsOf(update('gear_item', 'cam', { sensor_mode: 'Open Gate' }, { sensor_mode: null }), harbor(), CAMERA)).toEqual([]);
+    expect(flagsOf(update('gear_item', 'coat', { kind: 'lens' }), harbor(), CAMERA)).toEqual([outsideRecord('gear_item')]);
   });
 
   it('never reaches the project record, people, or either of the assistant’s wider switches (Kevin, Dec 8)', () => {
@@ -210,10 +214,11 @@ describe('a department’s own records, as they are and as they would be', () =>
     expect(flagsOf(update('gear_item', 'coat', { day_rate: -1 }))).toEqual(invalid('day_rate', 'range'));
     expect(flagsOf(update('gear_item', 'coat', { source: 'borrowed' }))).toEqual(invalid('source', 'choice'));
     expect(flagsOf(update('gear_item', 'coat', { watts: 0 }))).toEqual(invalid('watts', 'range'));
-    expect(flagsOf(update('gear_item', 'coat', { squeeze: 3 }))).toEqual(invalid('squeeze', 'range'));
+    // Camera's own: a body's and a lens's fields.
+    expect(flagsOf(update('gear_item', 'cam', { squeeze: 3 }), harbor(), CAMERA)).toEqual(invalid('squeeze', 'range'));
     // A camera letter another live body has isn't one the Gear tile offers.
-    expect(flagsOf(create('gear_item', { department: 'wardrobe', kind: 'camera_body', camera_letter: 'A' }))).toEqual(invalid('camera_letter', 'choice'));
-    expect(flagsOf(create('gear_item', { department: 'wardrobe', kind: 'camera_body', camera_letter: 'B' }))).toEqual([]);
+    expect(flagsOf(create('gear_item', { department: 'camera', kind: 'camera_body', camera_letter: 'A' }), harbor(), CAMERA)).toEqual(invalid('camera_letter', 'choice'));
+    expect(flagsOf(create('gear_item', { department: 'camera', kind: 'camera_body', camera_letter: 'B' }), harbor(), CAMERA)).toEqual([]);
   });
 
   it('changes its own settings record, and makes one only while it has none', () => {
@@ -256,6 +261,25 @@ describe('a department’s lines on a day’s gear list', () => {
     expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'boots'] })).filter((f) => f.kind === 'invalid')).toEqual([]);
   });
 
+  it('holds the list to what is stored now, whatever before says: a stale copy can’t take Camera’s line off (D.3a review)', () => {
+    // The copy was made before Camera put its body on the day: Wardrobe saw ['coat'] and adds its boots.
+    const stale = update('shoot_day', 'day1', { gear_ids: ['coat', 'boots'] }, { gear_ids: ['coat'] });
+    expect(flagsOf(stale)).toContainEqual({ kind: 'invalid', field: 'gear_ids', problem: 'not_own' });
+    // A before that lies about the list changes nothing: the stored list decides.
+    expect(flagsOf(update('shoot_day', 'day1', { gear_ids: ['coat', 'boots'] }, { gear_ids: ['coat', 'boots'] }))).toContainEqual({ kind: 'invalid', field: 'gear_ids', problem: 'not_own' });
+    // Gear with no department, added to the list since, is held the same way.
+    const tape = harbor(record('day3', 'shoot_day', 'p', { date: '2026-12-12', gear_ids: ['tape', 'coat'] }));
+    expect(flagsOf(update('shoot_day', 'day3', { gear_ids: ['coat'] }, { gear_ids: ['coat'] }), tape)).toContainEqual({ kind: 'invalid', field: 'gear_ids', problem: 'not_own' });
+  });
+
+  it('refuses a list that leaves out an id the stored list keeps for gear in the Trash, and takes one that keeps it', () => {
+    // The stored list keeps a trashed item's id for good; a copy holds the list as stored, so its own list keeps it too.
+    const trashed = harbor(record('lamp', 'gear_item', 'p', { name: 'Lamp', department: 'art' }, at), record('day4', 'shoot_day', 'p', { date: '2026-12-13', gear_ids: ['lamp', 'coat'] }));
+    expect(flagsOf(update('shoot_day', 'day4', { gear_ids: ['coat', 'boots'] }, { gear_ids: ['coat'] }), trashed)).toEqual([{ kind: 'invalid', field: 'gear_ids', problem: 'not_found' }]);
+    expect(flagsOf(update('shoot_day', 'day4', { gear_ids: ['coat', 'boots'] }, { gear_ids: ['lamp', 'coat'] }), trashed)).toEqual([{ kind: 'invalid', field: 'gear_ids', problem: 'not_found' }]);
+    expect(flagsOf(update('shoot_day', 'day4', { gear_ids: ['lamp', 'coat', 'boots'] }, { gear_ids: ['lamp', 'coat'] }), trashed)).toEqual([]);
+  });
+
   it('never writes over a list it can’t read, and changes nothing else on the day', () => {
     const odd = harbor(record('day2', 'shoot_day', 'p', { date: '2026-12-11', gear_ids: 'odd' }));
     expect(flagsOf(update('shoot_day', 'day2', { gear_ids: ['coat'] }), odd)).toEqual([{ kind: 'invalid', field: 'gear_ids', problem: 'unreadable' }]);
@@ -280,6 +304,22 @@ describe('checked only, until D.4', () => {
     }
     // A refused one keeps its own flags, without the extra one.
     expect(proposedChange(harbor(), 'p', trash('gear_item', 'cam'), WARDROBE).flags).toEqual([outsideRecord('gear_item')]);
+  });
+
+  it('says so in flags mode too, so a review never reads Apply as open', () => {
+    const flags = proposedChange(harbor(), 'p', update('gear_item', 'coat', { name: 'Coat' }, { name: 'Pea coat' }), WARDROBE, NO_SLATE_NUMBERS, 'flags').flags;
+    expect(flags).toEqual([NO_EDIT]);
+    expect(proposedChange(harbor(), 'p', trash('gear_item', 'cam'), WARDROBE, NO_SLATE_NUMBERS, 'flags').flags).toEqual([outsideRecord('gear_item')]);
+  });
+
+  it('checks a waiting create as its own too: another department’s gear is outside the row', () => {
+    const data = (props: Props) => ({ kind: 'create' as const, type: 'gear_item', parentId: 'p', afterId: null, props: new Map(Object.entries(props)) });
+    expect(ownFieldFlags(harbor(), 'gear_item', data({ department: 'wardrobe', name: 'Scarf' }), WARDROBE)).toEqual([NO_EDIT]);
+    expect(ownFieldFlags(harbor(), 'gear_item', data({ name: 'Scarf' }), WARDROBE)).toEqual([outsideRecord('gear_item')]);
+    expect(ownFieldFlags(harbor(), 'gear_item', data({ department: 'camera', name: 'Lens' }), WARDROBE)).toEqual([
+      { kind: 'invalid', field: 'department', problem: 'not_own' },
+      outsideRecord('gear_item'),
+    ]);
   });
 
   it('reads no suggestion under a department’s row: its scope is outside the scope', () => {
@@ -315,7 +355,7 @@ describe('What a department can change, in words', () => {
       lines: [
         'Frames (only Wardrobe’s own entry): change. Fields: Working on it and Done.',
         'Department settings (only Wardrobe’s own): add and change. Fields: department and assistant may read its files.',
-        'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes, kind, sensor width, sensor height, recording mode, camera letter, full-frame equivalents, shortest focal length, longest focal length, squeeze and watts.',
+        'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes and watts.',
         'Shoot days (only lines of Wardrobe’s own gear): change. Fields: gear list lines.',
       ],
     },
@@ -324,6 +364,12 @@ describe('What a department can change, in words', () => {
   it('says what Wardrobe can change, from the table', () => {
     const words = scopeWords(WARDROBE);
     expect(words).toEqual(wardrobe.en);
+  });
+
+  it('lists a body’s and a lens’s fields only in what Camera can change', () => {
+    expect(scopeWords(CAMERA).lines[2]).toBe(
+      'Gear (only Camera’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes, kind, sensor width, sensor height, recording mode, camera letter, full-frame equivalents, shortest focal length, longest focal length, squeeze and watts.',
+    );
   });
 
   it('names every department in its heading and its limits, in English and Spanish, with no key left as it is', () => {
@@ -345,6 +391,12 @@ describe('What a department can change, in words', () => {
     setLocale('es');
     expect(scopeWords(WARDROBE).title).toBe('Lo que puede cambiar Vestuario');
     expect(scopeWords(WARDROBE).lines[0]).toBe('Cuadros (solo la entrada propia de Vestuario): cambiar. Campos: En proceso y Listo.');
+  });
+
+  it('names a field only a department’s row has by its name, not as the suggestion’s data', () => {
+    expect(reviewFlagWords({ kind: 'invalid', field: 'department_status', problem: 'not_own' }, 'shot')).toBe('Can’t be applied: Working on it and Done names another department’s.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'quantity', problem: 'range' }, 'gear_item')).toBe('Can’t be applied: quantity is out of range.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'squeeze', problem: 'range' }, 'gear_item')).toBe('Can’t be applied: squeeze is out of range.');
   });
 
   it('has words for the flags only a department’s row raises', () => {

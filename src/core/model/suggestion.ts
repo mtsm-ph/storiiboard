@@ -25,6 +25,7 @@ import { NO_SLATE_NUMBERS, type SlateNumbers } from './shotNumbers';
 import { sceneLabel, shotFields } from './storyboard';
 import {
   ASSISTANT_SCOPE,
+  DEPARTMENT_ROWS,
   isPersonTimeKey,
   isSuggestionKind,
   OWN_TICKS,
@@ -762,12 +763,18 @@ export function proposedChange(
   slate: SlateNumbers = NO_SLATE_NUMBERS,
   mode: ReviewMode = 'full',
 ): ProposedChange {
-  // A department's row (D.3) is checked only: the edits that would apply one come with D.4, so it never writes.
-  if (row.department !== undefined && mode === 'full') {
-    const checked = proposedChange(records, projectId, proposal, row, slate, 'flags');
+  // A department's row (D.3) is checked only, in either mode: the edits that would apply one come with D.4, so it never
+  // writes, and `no_edit` keeps Apply closed (a review in `flags` mode reads Apply from the flags alone).
+  if (row.department !== undefined) {
+    const checked = changeUnderRow(records, projectId, proposal, row, slate, 'flags');
     if (checked.flags.every(flagAllowsApply)) checked.flags.push({ kind: 'cant_apply', why: 'no_edit' });
     return checked;
   }
+  return changeUnderRow(records, projectId, proposal, row, slate, mode);
+}
+
+/** proposedChange's own work, for any row: what a proposal would write and every flag on it. */
+function changeUnderRow(records: Records, projectId: string, proposal: Proposal, row: ScopeRow, slate: SlateNumbers, mode: ReviewMode): ProposedChange {
   const flags: SuggestionFlag[] = [];
   const flagsOnly = (): ProposedChange => ({ flags, writes: [], createdId: null });
   const none = (): ProposedChange => ({ flags, writes: [], createdId: null });
@@ -1065,15 +1072,22 @@ function loopsBack(records: Records, start: Suggestion, first: string): boolean 
 /**
  * A waiting create's own fields (7.2): what proposedChange checks of the create itself, never of its place, so a field it
  * can never be applied with (a size the board doesn't know) is flagged while its place still waits, and the review
- * screen keeps it out of Apply the rest from the start rather than at its turn.
+ * screen keeps it out of Apply the rest from the start rather than at its turn. Under a department's row (D.3), whether
+ * the record would be its own, and `no_edit` as proposedChange gives it. Exported for tests: a department's row isn't
+ * reached through reviewSuggestion until D.4.
  */
-function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow): SuggestionFlag[] {
+export function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow): SuggestionFlag[] {
   const flags: SuggestionFlag[] = [];
   const entry = scopeType(row, targetType);
   if (!entry) return [{ kind: 'outside_scope', what: 'type', name: cleanText(targetType, MAX_WORD) || '?' }];
   if (!entry.kinds.includes('create')) return [{ kind: 'outside_scope', what: 'kind', name: 'create' }];
   if (data.type !== targetType) flags.push({ kind: 'invalid', field: 'type', problem: 'type' });
   checkFields(entry, data.props, records, null, flags, null, true);
+  // A department's own record (D.3), as the create would make it.
+  if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
+    flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(targetType, MAX_WORD) || '?' });
+  }
+  if (row.department !== undefined && flags.every(flagAllowsApply)) flags.push({ kind: 'cant_apply', why: 'no_edit' });
   if (targetType === 'shot' && offDayStatus(records, undefined, data.props.get('shoot_day_id'), data.props.get('status'))) flags.push({ kind: 'cant_apply', why: 'not_need' });
   return flags;
 }
@@ -1194,10 +1208,14 @@ const PLACE_FIELDS: ReadonlySet<string> = new Set(['parent_id', 'after_id', 'aft
 /** A field's name in the words: its name in the scope row for the target's type, its place, or else the suggestion's data. */
 function fieldName(field: string, targetType: string): string {
   if (PLACE_FIELDS.has(field)) return t('suggestion.field.place');
-  // The script revision's row holds every field of the assistant's, under the same names (7.11).
-  const entry = scopeType(SCRIPT_REVISION_SCOPE, targetType);
-  const rule = entry ? scopeField(entry, field) : null;
-  return rule ? t(rule.label) : t('suggestion.field.data');
+  // The script revision's row holds every field of the assistant's, under the same names (7.11); then the departments'
+  // rows (D.3), whose fields a field of the same name names alike.
+  for (const row of [SCRIPT_REVISION_SCOPE, ...Object.values(DEPARTMENT_ROWS)]) {
+    const entry = scopeType(row, targetType);
+    const rule = entry ? scopeField(entry, field) : null;
+    if (rule) return t(rule.label);
+  }
+  return t('suggestion.field.data');
 }
 
 /**

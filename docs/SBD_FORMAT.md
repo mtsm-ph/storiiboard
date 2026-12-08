@@ -2485,8 +2485,10 @@ change and as it would be after it, so nothing can be moved into or out of a dep
 - its `department` record: "The assistant may read this department's files" (`assistant_may_read`), and creating that
   record when the department has none.
 - its gear (`gear_item` whose `department` is its own): create, update and trash. A gear item with no department is no
-  department's.
-- a shoot day's gear list (`gear_ids`): adding and removing its own gear's ids, never another department's.
+  department's. Camera bodies and lenses (`kind` and the camera fields) only in the camera department's row, since
+  every department's pickers read them.
+- a shoot day's gear list (`gear_ids`): adding and removing its own gear's ids, never another department's, held both to
+  what the sender saw and to the list as stored now, so a stale or forged "before" can't take another's line off.
 
 Never in any department's row: the project record (so never the project's "Let the assistant read contact details") and
 people (so never a person's "May let the assistant read every department"). The assistant's row and the script
