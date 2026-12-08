@@ -1091,3 +1091,34 @@ describe('the contact switch, round 5: the opened project’s own people and loc
     expect(openedContactValues(records, 'p').size).toBe(0);
   });
 });
+
+describe('the contact switch, round 7: the question names everything the switch sends (Kevin, Dec 7)', () => {
+  // Each field the switch opens, to the words the question must hold for it. A field added to CONTACT_SWITCH_GIVES
+  // without a line here fails, and so does a line here for a field the switch no longer sends.
+  const NAMED: Readonly<Record<string, string>> = {
+    'person.phone': 'phone numbers',
+    'person.email': 'emails',
+    'location.address': 'addresses',
+    'location.contact_name': 'contacts',
+    'location.contact_phone': 'contacts',
+    'location.contact_email': 'contacts',
+    'location.parking': 'parking',
+    'location.latitude': 'coordinates',
+    'location.longitude': 'coordinates',
+    'location.hospital_address': 'nearest hospital’s',
+    'location.hospital_phone': 'nearest hospital’s',
+    'location.hospital_latitude': 'nearest hospital’s',
+    'location.hospital_longitude': 'nearest hospital’s',
+    'project.client': 'client’s',
+    'project.company': 'company’s',
+  };
+  const opened = Object.entries(CONTACT_SWITCH_GIVES).flatMap(([type, props]) => Object.keys(props).map((prop) => `${type}.${prop}`));
+
+  it('has a word for every field the switch sends, and none for a field it doesn’t', () => {
+    expect(Object.keys(NAMED).sort()).toEqual([...opened].sort());
+  });
+
+  it.each(Object.entries(NAMED))('the English question names %s', (field, word) => {
+    expect(en['assistant.contactsConfirm.text'], field).toContain(word);
+  });
+});

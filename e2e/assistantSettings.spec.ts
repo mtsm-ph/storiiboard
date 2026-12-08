@@ -6,8 +6,8 @@ import { skipOnboarding } from './onboarding';
 import { applySettings, closeSettings, openSettings } from './settings';
 
 // Settings → AI assistant (7.6, Phase 7 decision 14): every tool of the MCP server's one list with its line, in English
-// and Spanish; what the assistant can suggest, from the scope row; that stored contact details are never read; and
-// where its change files go. Axe, light and dark. Made-up projects only.
+// and Spanish; what the assistant can suggest, from the scope row; that stored contact details are read only
+// when the project's own switch, Let the assistant read contact details, allows it; and where its change files go. Axe, light and dark. Made-up projects only.
 
 async function fresh(page: Page) {
   await page.goto('/?files=memory');
@@ -128,7 +128,7 @@ test('turning contact details on asks first, Cancel focused; Enter, Escape, Clos
 
   await asks();
   await expect(question).toHaveAccessibleDescription(
-    'The assistant will be sent the phone numbers, emails and addresses of the people and places in this project, and whatever it reads goes to the assistant’s maker. This is saved in this project’s file, so it holds for anyone who opens the file with an assistant, on any computer.',
+    'The assistant will be sent the phone numbers and emails of the people in this project; the addresses, contacts, parking and coordinates of its locations (the nearest hospital’s too); and the client’s and the company’s contact details. Whatever it reads goes to the assistant’s maker. This is saved in this project’s file, so it holds for anyone who opens the file with an assistant, on any computer.',
   );
   // Cancel is drawn first, then the action.
   await expect(question.locator('[data-window-body] button')).toHaveText(['Cancel', 'Let it read them']);
@@ -198,7 +198,7 @@ test('in Spanish: the question before contact details go on', async ({ page }) =
   await panel.getByRole('switch', { name: 'Permitir que el asistente lea los datos de contacto' }).click();
   const question = page.getByRole('alertdialog', { name: '¿Permitir que el asistente lea los datos de contacto?' });
   await expect(question).toHaveAccessibleDescription(
-    'Se enviarán al asistente los teléfonos, correos y direcciones de las personas y los lugares de este proyecto, y todo lo que lee llega a la empresa que hizo el asistente. Queda guardado en el archivo de este proyecto, así que vale para cualquiera que abra el archivo con un asistente, en cualquier computadora.',
+    'Se enviarán al asistente los teléfonos y correos de las personas de este proyecto; las direcciones, contactos, estacionamiento y coordenadas de sus locaciones (también los del hospital más cercano), y el contacto del cliente y de la productora. Todo lo que lee llega a la empresa que hizo el asistente. Queda guardado en el archivo de este proyecto, así que vale para cualquiera que abra el archivo con un asistente, en cualquier computadora.',
   );
   await expect(question.locator('[data-window-body] button')).toHaveText(['Cancelar', 'Permitir']);
   await expect(question.getByRole('button', { name: 'Cancelar', exact: true })).toBeFocused();

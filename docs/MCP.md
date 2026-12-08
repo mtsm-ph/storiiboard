@@ -7,8 +7,8 @@ suggest changes. Built in 7.5 (reading) and 7.6 (checking and proposing; Phase 7
 person applies or rejects each one in the app ("The one write", below).
 
 **Everything the server returns goes to the assistant's maker** (Anthropic for Claude, and so on), as part of the
-conversation. That is why it never returns contact details, never returns a stored file, and reads only the project
-files it was started with.
+conversation. That is why it returns stored contact details only when the project's own switch, Let the assistant
+read contact details, allows it, never returns a stored file, and reads only the project files it was started with.
 
 ## What it is
 
@@ -495,7 +495,9 @@ decided before an assistant can read it.
     changes no answer (mcp/test/server.test.ts proves the flag is read and every answer is the same).
 - **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
   AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
-  with History. The server reads it from the file it opened (read-only, as everything). On, the view gives the props
+  with History. Turning it on asks first, naming what is sent (Kevin, Dec 7); turning it off asks nothing. ⌘Z, ⌘⇧Z
+  and a History restore are project edits like any other, so they can turn it back on without the question; each
+  shows in History. The server reads it from the file it opened (read-only, as everything). On, the view gives the props
   `CONTACT_SWITCH_GIVES` lists, as stored: a person's phone and email; a location's address, contact name, phone and
   email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client's and the
   company's contact (the client's and the company's `name`, `company`, `address`, `phone`, `email` and `website`
