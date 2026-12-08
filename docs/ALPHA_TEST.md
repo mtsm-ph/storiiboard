@@ -124,6 +124,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 
 - [ ] [Windows] A real FX3 clip on a PC with a GPU: the playback copy starts on its own, and Task Manager's GPU "Video
   Encode" graph rises while it is made. (2.3a)
+- [ ] [Mac] A real clip's playback copy on Kevin's Mac is H.264 and plays: GitHub's Mac tests make their copies with
+  FFmpeg's own encoder, and one test alone makes one with VideoToolbox, start to finish (Kevin, Dec 7). (2.3a)
 - [ ] [Mac] A long take on an external drive; unplug the drive halfway through its copy: the Inspector says it failed,
   with Try again, and the copies' folder holds nothing of it. (2.3a)
 - [ ] [Mac] [Windows] A clip on a network share; cut the network halfway through its copy: after about a minute and a

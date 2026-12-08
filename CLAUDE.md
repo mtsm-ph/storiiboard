@@ -500,7 +500,11 @@
   and zod live; the app's build, tests and lint never need it. It opens the project read-only (no lock, no journal, a
   WAL file refused) and writes only one new change file per propose call into `<Project> Suggestions/`. What the
   assistant is given goes through one table (src/core/model/assistantView.ts: every prop of every record type, given
-  or left out; stored contact fields and coordinates never), a free-text scrub, and a last guard on typed text. No
+  or left out; stored contact fields and coordinates only when the project's own switch, "Let the assistant read
+  contact details", is on: it asks first and names what is sent, Kevin, Dec 7), a free-text scrub, and a last guard
+  on typed text. Local HTTP built (7.10, Dec 7; mcp/src/http.ts): off until switched on in Settings → AI assistant,
+  this computer's, a token shown once whose SHA-256 alone Rust writes (src-tauri/src/mcp_http.rs), 127.0.0.1 only,
+  the switch read again on every request; the app never starts the server. No
   answer, refusal, count, listing or timing may depend on comparing what the assistant sent with a value it can't see.
   docs/MCP.md has the tools and what each returns or writes; Settings → AI assistant lists them from one list.
 - Optional in-app chat uses the user's own key (Anthropic, OpenAI, Gemini, OpenRouter) from the OS keychain.

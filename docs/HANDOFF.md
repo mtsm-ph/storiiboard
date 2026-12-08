@@ -7,12 +7,16 @@ It replaces nothing in either; it says where the work stands and what comes next
 ## Only Kevin (keep current; the same list ends every report)
 
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
-Kevin's Dec 7 note (`private/DEC07_NOTE.md`, complete) answered the list and set the day's work (see "start here",
-Dec 7). Still his:
+Kevin's Dec 7 evening note (`private/DEC07_EVENING_NOTE.md`, complete) answered the list and set the work (see "start
+here", Dec 7 night). Still his:
 
-- **The tile accent's pictures** (`private/pictures/tile-accent-v2-*.png`): it doesn't merge until he has seen them.
+- **The tile accent (#281):** the note says it waits for his look at the pictures
+  (`private/pictures/tile-accent-v2-*.png`), and its last line says "Accent colors approved". Asked which holds; it
+  stays out of every checkpoint until he says.
   Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
   cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
+- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`): his answers come in his next note.
+  Unblocks: building it; until then departments by file is next.
 - **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty; the Nov 19 scratch folder and
   `private/samples/.probe` are already gone, checked Dec 7).
 - **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
@@ -364,7 +368,33 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 7, late: dec07-c merged; 7.10 built; 7.11 waits for Kevin)
+### Next session: start here (Dec 7 night: dec07-e merged; 7.11 and the quoted email in review)
+
+`private/DEC07_EVENING_NOTE.md` sets the order and the rules.
+
+**`checkpoint/dec07-d`** (run 47884189693; v2 + #304 + #306 r2): every job green, both installers and both launch
+checks. **Merged on it:** #304 (7.10, local HTTP).
+
+**`checkpoint/dec07-e`** (run 47966319300; v2 + #306 r3 + #301 r7 + #291): every job green, both installers and both
+launch checks. Linux 726 passed, Mac WebKit 724 passed, smoke 26, Rust 553 and 537. One flaky, first time, touched by no
+PR in it: `e2e/exportWork.spec.ts:41` (Linux Chromium, passed on retry); a second flake gets a fix. The tree was checked
+locally first (tsc, eslint, Vitest 4,516, mcp 192).
+- **Merged on it:** #306 (key image and logo guards; round 3 fixed the re-review's medium: Bring back keeps the whole
+  company when the run's company is another profile), #301 (assistant props, with the question before contacts go on,
+  naming exactly what is sent; a unit test ties the words to the list), #291 (7.9, Kevin's two wordings, the Mac
+  baselines downloaded at last, and its record of the shared rule following #296). `v2` = dec07-e's tree exactly.
+
+**Open PRs**
+- **#307, the quoted spelled email** (`fix/contact-filter-quoted`, 4a9e2c8): break-it review, nothing high or medium;
+  round 2 took its lows (a digit after the quote goes too; "Meet at St.Thomas' Hospital" recorded as taken out, as "St.Mary
+  church" already was). Next checkpoint; after 7.9 merged, add the image prompt's own test of it.
+- **#308, 7.11 a revised script** (`feat/7.11-revised-script`): four rounds, four reviews (the last re-review running).
+  The format section in SBD_FORMAT.md first, as Kevin asked. Next checkpoint with #307.
+
+**Next:** #308's re-review; `checkpoint/dec07-f` with #307 and #308; then departments by file, brief first (unless
+Kevin's web page export answers have come). cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 7, late: dec07-c merged; 7.10 built; 7.11 waits for Kevin)
 
 `private/DEC07_NOTE.md` still sets the order and rules.
 
@@ -383,15 +413,15 @@ first (tsc, Vitest 4,421, mcp 167, eslint), since checkpoints run no unit tests.
 - **#301, assistant props** (e0af9d4): five rounds, four reviews; held for Kevin.
 - **#304, 7.10 local HTTP** (0e6c575): four rounds, three break-it reviews (the last: nothing high or medium). Next
   checkpoint. When it merges: CLAUDE.md's MCP lines (local HTTP built), PLAN.md.
-- **#305, key image and logo guards** (`fix/key-image-logo-guards`, 54f45fd): #294's guards for `theme.image_id` and
-  `company.logo_id` through one pointer list; break-it review running. Known: Empty Trash's notice says "frames" for a
-  key image or logo brought out (only after Open anyway).
+- **#306, key image and logo guards** (`fix/key-image-logo-guards`, 54f45fd; this line once said #305, a docs PR):
+  #294's guards for `theme.image_id` and `company.logo_id` through one pointer list; break-it review running. Known:
+  Empty Trash's notice says "frames" for a key image or logo brought out (only after Open anyway).
 - **7.11** (`feat/7.11-revised-script`, empty): stopped: a revised script's characters, a new scene's printed number and
   a new place can't be suggested under the documented scope. Kevin: format change (a second scope row for app-made
   revision suggestions; recommended) or a smaller 7.11.
 - **#281** tile accent: Kevin's pictures.
 
-**Next:** #305's review; dec07-d with #304 and #305 (and #291 or #301 if Kevin has said); then the web page export
+**Next:** #306's review; dec07-d with #304 and #306 (and #291 or #301 if Kevin has said); then the web page export
 from its plan in private/ (after 7.11 per the note; 7.11 waits for Kevin, so the plan's questions first).
 
 ### Earlier: start here (Dec 7, evening: dec07-b read; #294, #298 merged)
