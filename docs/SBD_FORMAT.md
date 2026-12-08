@@ -2134,7 +2134,8 @@ deletion. Only what the script itself changed is suggested (rounds 2 to 4). The 
 against the board as it is now, by the import's own rule; a board scene is the script's where a kept scene matches it
 there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision's
 update of that scene (a `script_revision` update by the app, pending, applied or rejected, whose record is in the file,
-not in the Trash) proposed the kept scene's heading or replaced it: the heading proposed is its `data.props`'
+not in the Trash, and whose `data.at` is the number the scene has now) proposed the kept scene's heading or replaced
+it: the heading proposed is its `data.props`'
 `int_ext` and `name`, the one replaced its `data.before`'s, each field the update doesn't hold read from the board as it
 is now, and headings are compared as the import matches them (INT/EXT and place, whatever the case). An update of
 characters alone claims nothing, and a hand change of such a scene's INT/EXT or place ends its claim (it then reads as
@@ -2158,6 +2159,12 @@ person imported):
 |---|---|
 | scope | Absent: the assistant's row, as every suggestion before 7.11. `script_revision`: the script revision's row, read only when `source` is `app` |
 
+- A revision's update of a scene also records, in `data.at`, the scene's number as the revision saw it (Kevin, Dec 8):
+  text, the board scene's `number` when the group was written. Its claim holds only while the scene still has that
+  number, so a scene renumbered by hand since claims nothing (it reads as *Number taken*: the safe side). An update
+  without `data.at` (one written before Dec 8), or with one that isn't text, claims nothing. `data.at` is read only on
+  a `script_revision` update by the app; anywhere else it is an unknown key, as before, and applying an update never
+  writes it to the scene.
 - Every suggestion of a revision carries `scope: script_revision`, even one the assistant's row could apply (a changed
   name, a dropped scene's trash), so an older version applies none of the group rather than the half it knows.
 - Read: no `scope`, the assistant's row; `script_revision` with `source` `app`, the revision's row; any other value, or
