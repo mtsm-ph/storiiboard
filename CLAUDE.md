@@ -65,7 +65,9 @@
   another: when a checkpoint is red in one job and a PR in it can't have caused that (it touches nothing the failing
   tests run; Kevin, Nov 20 night), that PR merges, the report says why, and the session checks that `v2` plus the
   held PR is the checkpoint's tree. A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
-  merge on its own PR checks, as #272 did (Kevin, Dec 6).
+  merge on its own PR checks, as #272 did (Kevin, Dec 6). A PR that changes Rust merges only on a run where both
+  installers were built and both launch checks passed (Kevin, Dec 7 night). A test that flakes a second time gets a
+  fix, not a rerun.
 - The end-to-end tests run under the installed app's content security policy (6.13): a violation fails the test.
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
@@ -581,6 +583,7 @@
   WebKit runs on a Mac.
 - Ask before adding a dependency or changing the .sbd schema or the MCP tools.
 - Update the status in docs/PLAN.md at the end of each PR.
+- A doc says a thing is built only once it is merged (Kevin, Dec 8): never ahead of the merge.
 - Who does what (Kevin, Nov 9; models Nov 13): the main session plans each milestone, writes the briefs, diagnoses
   what a builder can't fix, judges review findings, does all of git (commits, PRs, merges), runs the CI checkpoints,
   keeps CLAUDE.md, PLAN.md and HANDOFF.md and writes Kevin's reports. The builder (.claude/agents/builder.md) writes
@@ -627,6 +630,8 @@
     releases on this repo, and nothing that links to it from outside.
   - Never commit a user name or a path with one (Kevin, Nov 18): briefs say "the repo folder", tests use made-up
     paths (`C:/Users/robin/…`).
+  - New tests, fixtures and code comments use made-up project names (Harbor Lights), never one of Kevin's (Dec 7
+    night).
   - What Kevin must open, check or delete himself (Dec 7) gets its exact full path in chat and in his private notes
     and reports, in a code block; committed files, PRs and comments keep paths from the repo's root.
   - Never commit Kevin's email address, a password, a key or a real person's contact details. Fixtures use made-up
