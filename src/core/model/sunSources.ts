@@ -579,7 +579,7 @@ export function atPhotoChanges(records: Records, sunId: string, on: boolean): Ch
   return 'at_photo' in sun.record.props ? [{ kind: 'update', id: sunId, unset: ['at_photo'] }] : [];
 }
 
-/** A sun path's own place as its field shows it: "40.8677, -73.9212", or '' for none. */
+/** A sun path's own place as its field shows it: "41.8826, -87.6226", or '' for none. */
 export const ownPlaceText = (props: Props): string => {
   const place = ownSunOf(props).place;
   return place ? formatCoordinates(place) : '';

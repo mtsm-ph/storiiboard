@@ -65,6 +65,32 @@ export function showInfo(
   noticeStore.setState((s) => ({ message, kind: 'info', seq: s.seq + 1, step, copy, action }));
 }
 
+/**
+ * A sentence an open itself says (projectStore's mend of pictures frames still show, Kevin, Dec 7), kept until the next
+ * open starts. There's one notice at a time, so a notice the same open shows next (Open version's, Open backup's, an
+ * import's left-out files, a backup that failed at the last close) would replace it: those join it after their own words
+ * through `withOpenNote`.
+ */
+let openNote: string | null = null;
+
+/** Shows an open's own sentence and keeps it for the notice that open may show next. */
+export function showOpenNote(text: string): void {
+  showInfo(text);
+  openNote = text;
+}
+
+/** At the start of every open: a sentence from an earlier open is never joined to this one's notice. */
+export function forgetOpenNote(): void {
+  openNote = null;
+}
+
+/** `message` with the open's own sentence after it, if there is one; it's taken, so it's joined only once. */
+export function withOpenNote(message: string): string {
+  const note = openNote;
+  openNote = null;
+  return note === null ? message : `${message} ${note}`;
+}
+
 /** After an undo or a redo that changed something: a notice about a step no longer describes the project. */
 export function clearStepNotice(): void {
   if (noticeStore.getState().step) noticeStore.setState({ message: null, step: false, action: null });

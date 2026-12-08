@@ -4,14 +4,32 @@ import { ASSISTANT_TOOL_KINDS, ASSISTANT_TOOLS, type AssistantToolKind } from '.
 import { ASSISTANT_SCOPE, scopeWords } from '../../core/model/suggestionScope';
 import { assistantContactDetailsChange } from '../../core/ops/assistantEdits';
 import { cx } from '../../ui/cx';
+import { ask } from '../ask';
 import { projectStore, useProject } from '../projectStore';
+import { LocalHttpPanel } from './LocalHttpPanel';
 
 // Settings → AI assistant (7.6, Phase 7 decision 14): what the MCP server reads and writes, said plainly. Every tool with
 // one line, from the one list the server registers (src/core/model/assistantTools.ts); what the assistant can suggest,
 // from the scope row itself (scopeWords), so neither can drift from what the code does; and whether stored contact details
 // are read. "Let the assistant read contact details" (Kevin, Dec 6) is the project's own switch, off by default: a
 // project edit (`assistant_contact_details`), applied at once and undone with ⌘Z as Settings → Project's fields are,
-// never a draft; the server reads it from the file.
+// never a draft; the server reads it from the file. Turning it on asks first (Kevin, Dec 7), in the app's own window
+// with Cancel first and focused, since the choice is saved in the file and holds for anyone who opens it; turning it
+// off asks nothing.
+
+/** True only when the person picks the action; Escape, the close button, Cancel or a second question answer no. */
+async function askContacts(): Promise<boolean> {
+  const answer = await ask({
+    title: t('assistant.contactsConfirm.title'),
+    text: t('assistant.contactsConfirm.text'),
+    choices: [
+      { id: 'cancel', label: t('common.cancel') },
+      { id: 'on', label: t('assistant.contactsConfirm.action'), variant: 'primary' },
+    ],
+    cancel: 'cancel',
+  });
+  return answer === 'on';
+}
 
 const KIND_LABEL: Readonly<Record<AssistantToolKind, 'assistant.kind.read' | 'assistant.kind.check' | 'assistant.kind.propose'>> = {
   read: 'assistant.kind.read',
@@ -40,7 +58,15 @@ export function AssistantTab() {
             aria-describedby={noteId}
             data-assistant-contacts=""
             onClick={() => {
-              void projectStore.getState().applyWith((now) => ({ changes: assistantContactDetailsChange(now, projectId, !contacts) }));
+              if (contacts) {
+                void projectStore.getState().applyWith((now) => ({ changes: assistantContactDetailsChange(now, projectId, false) }));
+                return;
+              }
+              void askContacts().then((yes) => {
+                // The edit reads the records as they are when the answer comes, so a second press, or a project
+                // switched meanwhile, never applies twice or lands in another project.
+                if (yes) void projectStore.getState().applyWith((now) => ({ changes: assistantContactDetailsChange(now, projectId, true) }));
+              });
             }}
             className={cx(
               'self-start border-[1.5px] border-text px-2 py-0.5 text-[12px] font-semibold',
@@ -83,6 +109,7 @@ export function AssistantTab() {
           ))}
         </ul>
       </section>
+      <LocalHttpPanel />
     </div>
   );
 }

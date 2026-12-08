@@ -182,13 +182,57 @@ fn open_at(path: &Path, from: u64) -> std::io::Result<Box<dyn Read + Send>> {
     Ok(Box::new(file))
 }
 
-/// The check after a stall, as a copy and a clip (video.rs `save_clip`) both run it: how it opens the original and its
-/// three limits (`CHECK_QUIET`, `CHECK_SPAN`, `CHECK_BUDGET`), shorter in tests.
+/// The time the stall watches and the check after a stall decide by: in the app, always the real clock. A test can hold
+/// one of its own, whose time moves only when the test moves it, so what a watch decides can't depend on how fast the
+/// machine runs (a slow open on a CI runner once ran out the check's quiet time before the test's Cancel; Dec 6). The
+/// short waits that pace the loops stay real: they only say when to look again.
+#[derive(Clone, Default)]
+pub(crate) struct Clock {
+    /// A test's clock: where it started, and how far the test has moved it (nanoseconds).
+    #[cfg(test)]
+    held: Option<Arc<(Instant, AtomicU64)>>,
+}
+
+impl Clock {
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(held) = &self.held {
+            return held.0 + Duration::from_nanos(held.1.load(Ordering::SeqCst));
+        }
+        Instant::now()
+    }
+
+    /// How long since `earlier`, a time this clock gave.
+    pub(crate) fn since(&self, earlier: Instant) -> Duration {
+        self.now().saturating_duration_since(earlier)
+    }
+}
+
+#[cfg(test)]
+impl Clock {
+    /// A clock that stands still until the test moves it.
+    pub(crate) fn held() -> Self {
+        Self {
+            held: Some(Arc::new((Instant::now(), AtomicU64::new(0)))),
+        }
+    }
+
+    /// Moves a held clock on. A step longer than `SLEPT` reads as the computer waking from sleep, as it would in the app.
+    pub(crate) fn advance(&self, by: Duration) {
+        if let Some(held) = &self.held {
+            held.1.fetch_add(by.as_nanos() as u64, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The check after a stall, as a copy and a clip (video.rs `save_clip`) both run it: how it opens the original, its
+/// three limits (`CHECK_QUIET`, `CHECK_SPAN`, `CHECK_BUDGET`), shorter in tests, and the clock it counts them by.
 pub(crate) struct ReadCheck {
     pub(crate) open: OpenAt,
     pub(crate) quiet: Duration,
     pub(crate) span: u64,
     pub(crate) budget: Duration,
+    pub(crate) clock: Clock,
 }
 
 impl Default for ReadCheck {
@@ -198,6 +242,7 @@ impl Default for ReadCheck {
             quiet: CHECK_QUIET,
             span: CHECK_SPAN,
             budget: CHECK_BUDGET,
+            clock: Clock::default(),
         }
     }
 }
@@ -261,6 +306,10 @@ pub(crate) fn reads_past(
     total: u64,
     stopped: impl Fn() -> bool,
 ) -> Reading {
+    // Counted from before the thread starts, so a test that moves its clock once the read has begun moves it for the
+    // whole check.
+    let clock = &check.clock;
+    let mut started = clock.now();
     let (sent, heard) = mpsc::channel();
     let (open, path, span) = (Arc::clone(&check.open), path.to_path_buf(), check.span);
     std::thread::spawn(move || {
@@ -288,19 +337,18 @@ pub(crate) fn reads_past(
             }
         }
     });
-    let mut started = Instant::now();
     let mut last = started;
     let mut read = 0u64;
     let mut looked = started;
     let tick = TICK.min(check.quiet);
     loop {
         let word = heard.recv_timeout(tick);
-        let now = Instant::now();
+        let now = clock.now();
         (last, started) = after_sleep(last, started, looked, now);
         looked = now;
         match word {
             Ok(Heard::Chunk(n)) => {
-                last = Instant::now();
+                last = clock.now();
                 read = read.saturating_add(n as u64);
                 if read >= check.span {
                     return Reading::Answers;
@@ -313,10 +361,10 @@ pub(crate) fn reads_past(
         if stopped() {
             return Reading::Stopped;
         }
-        if last.elapsed() >= check.quiet {
+        if clock.since(last) >= check.quiet {
             return Reading::Hangs;
         }
-        if started.elapsed() >= check.budget {
+        if clock.since(started) >= check.budget {
             return Reading::Answers;
         }
     }
@@ -414,6 +462,9 @@ pub struct PlaybackCache {
     check_budget: Duration,
     /// See `OpenAt`.
     open_check: OpenAt,
+    /// See `Clock`: the encode's stall watch counts by `clock`, the check after a stall by `check_clock`.
+    clock: Clock,
+    check_clock: Clock,
     /// See `FreeSpace`.
     free: FreeSpace,
     /// See `Held`.
@@ -1127,6 +1178,8 @@ impl PlaybackCache {
             check_span: CHECK_SPAN,
             check_budget: CHECK_BUDGET,
             open_check: Arc::new(open_at),
+            clock: Clock::default(),
+            check_clock: Clock::default(),
             // Tests make copies in the computer's own temp folder, whose free space is none of their business: those that
             // test the floor put in a drive of their own.
             #[cfg(not(test))]
@@ -1702,6 +1755,7 @@ impl PlaybackCache {
             quiet: self.check_quiet,
             span: self.check_span,
             budget: self.check_budget,
+            clock: self.check_clock.clone(),
         };
         reads_past(&check, path, reached, total, stopped)
     }
@@ -1819,11 +1873,12 @@ impl PlaybackCache {
         // ffmpeg's two outputs are read on threads of their own, so neither pipe fills and holds it up, and a read
         // that never returns (ffmpeg stuck on a dead share) never holds up this one. Word that it's working is a
         // progress count that went up; its error output is only listened to.
-        let started = Instant::now();
+        let clock = &self.clock;
+        let started = clock.now();
         let heard = Arc::new(AtomicU64::new(0));
         let (frames_sent, frames) = mpsc::channel::<f64>();
         let progress = stdout.map(|stdout| {
-            let heard = Arc::clone(&heard);
+            let (heard, clock) = (Arc::clone(&heard), clock.clone());
             std::thread::spawn(move || {
                 let mut last: [String; 3] = Default::default();
                 for_each_line(stdout, |line| {
@@ -1832,7 +1887,10 @@ impl PlaybackCache {
                         if let Some(value) = line.strip_prefix(key) {
                             if value != last[i] {
                                 last[i] = value.to_owned();
-                                heard.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
+                                heard.store(
+                                    clock.since(started).as_millis() as u64,
+                                    Ordering::SeqCst,
+                                );
                             }
                         }
                     }
@@ -1876,18 +1934,18 @@ impl PlaybackCache {
         let mut stopped_at: Option<Instant> = None;
         let mut stalled = false;
         let mut no_room = false;
-        let mut last_tick = Instant::now();
+        let mut last_tick = clock.now();
         let status: Option<ExitStatus> = loop {
             match frames.recv_timeout(TICK) {
                 Ok(frame) => on_frame(frame),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => std::thread::sleep(TICK),
             }
-            if last_tick.elapsed() > SLEPT {
-                heard.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
+            if clock.since(last_tick) > SLEPT {
+                heard.store(clock.since(started).as_millis() as u64, Ordering::SeqCst);
                 stopped_at = stopped_at.map(|_| Instant::now());
             }
-            last_tick = Instant::now();
+            last_tick = clock.now();
             // Locked only to look, so a Cancel can always reach the kill in between.
             let exited = lock(&child).try_wait();
             match exited {
@@ -1900,8 +1958,8 @@ impl PlaybackCache {
             }
             match stopped_at {
                 None => {
-                    let quiet = started
-                        .elapsed()
+                    let quiet = clock
+                        .since(started)
                         .saturating_sub(Duration::from_millis(heard.load(Ordering::SeqCst)));
                     let cancel = asked.stopped();
                     let low = low.load(Ordering::SeqCst);
@@ -2511,6 +2569,12 @@ pub async fn playback_move_back<R: Runtime>(app: AppHandle<R>) -> Result<usize, 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// How long a test waits on the wall for a copy or a clip it can't otherwise end (a broken Cancel, a check on a
+    /// held clock) before it fails instead of hanging. The copies in tests take one turn at a time on a Mac (see
+    /// `encode`), and a copy wedged in its encoder holds that turn for the real `STALL` (GitHub's Mac, dec07-b), so the
+    /// guard outlasts two of those plus a minute for the test's own work: never a bare minute.
+    pub(crate) const GUARD: Duration = Duration::from_secs(STALL.as_secs() * 2 + 60);
 
     /// Deletes a test's folder when it goes out of scope, however the test ends.
     struct Gone(PathBuf);
@@ -3928,6 +3992,9 @@ ssize_t read(int fd, void *buf, size_t count) {
         let mut cache = sound_test_cache(&dir.join("cache"));
         // Shorter than ffmpeg takes to say anything at all.
         cache.stall = Duration::from_millis(1);
+        // The check after the stall reads the file on a held clock: a slow open can't run out its quiet time and make it
+        // the drive's words.
+        cache.check_clock = Clock::held();
         let started = Instant::now();
         assert_eq!(cache.make(&clip, |_| {}).unwrap_err(), ENCODER_STALLED);
         assert!(
@@ -3964,12 +4031,14 @@ ssize_t read(int fd, void *buf, size_t count) {
         }
     }
 
-    /// A read that hands over a byte every 50 ms, for good: a slow share that keeps going.
-    struct Slow;
+    /// A read that hands over a byte every 50 ms, for good: a slow share that keeps going. The 50 ms pass on the check's
+    /// held clock as each byte comes, so the bytes are never further apart than that however slow the machine.
+    struct Slow(Clock);
 
     impl Read for Slow {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             std::thread::sleep(Duration::from_millis(50));
+            self.0.advance(Duration::from_millis(50));
             buf[0] = 0;
             Ok(1)
         }
@@ -3989,6 +4058,110 @@ ssize_t read(int fd, void *buf, size_t count) {
         cache.open_check = Arc::new(move |_, _| Ok(reader()));
     }
 
+    /// `reads_on` of `file` by `cache` on a thread of its own, stopped by `stop`, its answer taken within `GUARD`. The
+    /// tests' clocks are held, so nothing would move a broken check on: one that never ends sets the stop (so its
+    /// thread can end) and fails the test with `what`, rather than spinning until CI's own limit.
+    fn reads_on_within_the_guard(
+        cache: PlaybackCache,
+        file: &Path,
+        stop: Arc<AtomicBool>,
+        what: &str,
+    ) -> Reading {
+        let (sent, outcome) = mpsc::channel();
+        let file = file.to_path_buf();
+        let stopping = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let _ = sent.send(cache.reads_on(&file, 0.0, 0, || stopping.load(Ordering::SeqCst)));
+        });
+        outcome.recv_timeout(GUARD).unwrap_or_else(|_| {
+            stop.store(true, Ordering::SeqCst);
+            panic!("{what}");
+        })
+    }
+
+    /// The check of `file` by `cache` with a read that never returns, on a held clock moved on once the read has begun
+    /// (never before: the check's time counts from before its read starts): first to a millisecond short of the quiet
+    /// time, when it must not have answered yet, then past it, when it must answer at once. What it came to, and how
+    /// long that took on the clock. A check that never ends fails the test after `GUARD`.
+    fn stuck_check(mut cache: PlaybackCache, file: &Path) -> (Reading, Duration) {
+        let quiet = cache.check_quiet;
+        let clock = Clock::held();
+        cache.check_clock = clock.clone();
+        let opened = Arc::new(AtomicBool::new(false));
+        {
+            let opened = Arc::clone(&opened);
+            cache.open_check = Arc::new(move |_: &Path, _: u64| {
+                opened.store(true, Ordering::SeqCst);
+                Ok(Box::new(Stuck) as Box<dyn Read + Send>)
+            });
+        }
+        let started = clock.now();
+        let (sent, outcome) = mpsc::channel();
+        let file = file.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = sent.send(cache.reads_on(&file, 0.0, 0, || false));
+        });
+        let waited = Instant::now();
+        while !opened.load(Ordering::SeqCst) {
+            assert!(waited.elapsed() < GUARD, "the read never began");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A millisecond short of the quiet time: a check that gave up early (or at once) answers here.
+        let short = Duration::from_millis(1);
+        clock.advance(quiet - short);
+        assert!(
+            matches!(
+                outcome.recv_timeout(Duration::from_millis(300)),
+                Err(RecvTimeoutError::Timeout)
+            ),
+            "no answer before the quiet time is up"
+        );
+        clock.advance(short);
+        let reading = outcome
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the check gave up at once, the quiet time up");
+        (reading, clock.since(started))
+    }
+
+    #[test]
+    fn a_check_on_a_held_clock_never_gives_up_and_gives_up_at_once_moved_past_the_quiet_time() {
+        let dir = temp_dir("check-clock");
+        let _gone = Gone(dir.clone());
+        let clock = Clock::held();
+        let check = ReadCheck {
+            open: Arc::new(|_: &Path, _: u64| Ok(Box::new(Stuck) as Box<dyn Read + Send>)),
+            quiet: Duration::from_millis(300),
+            clock: clock.clone(),
+            ..ReadCheck::default()
+        };
+        let quiet = check.quiet;
+        let hold = Duration::from_millis(1500);
+        // On a real clock the hold would outlast the quiet time without being taken for a sleep (each look is a tick
+        // apart, and the whole hold is shorter than `SLEPT`), so a real clock would give up during it: only a held one
+        // passes.
+        assert!(hold > quiet && hold < SLEPT);
+        let (sent, outcome) = mpsc::channel();
+        let file = dir.join("A001_C012.mov");
+        std::thread::spawn(move || {
+            let _ = sent.send(reads_past(&check, &file, 0.0, 0, || false));
+        });
+        // Held, the clock doesn't move however long the wall waits: the read never answers, and the check never gives
+        // up on it.
+        assert!(
+            matches!(outcome.recv_timeout(hold), Err(RecvTimeoutError::Timeout)),
+            "no answer while the clock is held"
+        );
+        // Moved on by the quiet time in one step (no longer than `SLEPT`, so not taken for a sleep): it gives up at its
+        // next look.
+        assert!(quiet <= SLEPT);
+        clock.advance(quiet);
+        assert_eq!(
+            outcome.recv_timeout(Duration::from_secs(2)),
+            Ok(Reading::Hangs),
+            "given up at once"
+        );
+    }
+
     #[test]
     fn the_check_after_a_stall_tells_a_file_that_reads_on_from_one_that_hangs() {
         let dir = temp_dir("check");
@@ -3996,49 +4169,78 @@ ssize_t read(int fd, void *buf, size_t count) {
         let file = dir.join("A001_C010.mov");
         fs::write(&file, vec![7u8; 3 * CHECK_CHUNK + 5]).unwrap();
         let never = || false;
+        // The check's time on a clock of the test's own, which moves only when the test (or the slow read) moves it:
+        // no answer here depends on how fast this machine opens or reads a file.
+        let clock = Clock::held();
         // A real file read to its end, from the start and from halfway.
-        let cache = PlaybackCache::in_folder(&dir.join("cache"));
+        let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
+        cache.check_clock = clock.clone();
         assert_eq!(cache.reads_on(&file, 0.0, 0, never), Reading::Answers);
         assert_eq!(cache.reads_on(&file, 50.0, 100, never), Reading::Answers);
         // A missing file is a hang, at once.
         let started = Instant::now();
         assert_eq!(
-            cache.reads_on(&dir.join("gone.mov"), 0.0, 0, never),
+            reads_on_within_the_guard(
+                cache,
+                &dir.join("gone.mov"),
+                Arc::new(AtomicBool::new(false)),
+                "the check of a missing file never ended"
+            ),
             Reading::Hangs
         );
         assert!(started.elapsed() < Duration::from_secs(2));
         // A read that fails is a hang.
         let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
+        cache.check_clock = clock.clone();
         reading_with(&mut cache, || Box::new(Pulled));
         assert_eq!(cache.reads_on(&file, 0.0, 0, never), Reading::Hangs);
-        // A read that never returns is a hang, once the quiet time is up.
-        reading_with(&mut cache, || Box::new(Stuck));
+        // A read that never returns is a hang, once the quiet time is up (on the clock, moved on by it once the read
+        // has begun).
+        let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
         cache.check_quiet = Duration::from_millis(300);
-        let started = Instant::now();
-        assert_eq!(cache.reads_on(&file, 0.0, 0, never), Reading::Hangs);
-        let took = started.elapsed();
-        assert!(
-            took >= cache.check_quiet && took < Duration::from_secs(3),
-            "{took:?}"
-        );
+        let quiet = cache.check_quiet;
+        let (reading, took) = stuck_check(cache, &file);
+        assert_eq!(reading, Reading::Hangs);
+        assert!(took >= quiet && took < Duration::from_secs(3), "{took:?}");
         // A slow read that keeps handing over chunks past the budget keeps answering. The quiet time is shorter than the
         // budget, so only chunks that start it over get it that far.
-        reading_with(&mut cache, || Box::new(Slow));
+        let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
+        let clock = Clock::held();
+        cache.check_clock = clock.clone();
+        {
+            let clock = clock.clone();
+            cache.open_check = Arc::new(move |_: &Path, _: u64| {
+                Ok(Box::new(Slow(clock.clone())) as Box<dyn Read + Send>)
+            });
+        }
         cache.check_quiet = Duration::from_millis(300);
         cache.check_budget = Duration::from_secs(1);
-        let started = Instant::now();
+        let (started, wall) = (clock.now(), Instant::now());
         assert_eq!(cache.reads_on(&file, 0.0, 0, never), Reading::Answers);
-        let took = started.elapsed();
+        let took = clock.since(started);
         assert!(
             took >= cache.check_budget && took < Duration::from_secs(3),
             "{took:?}"
         );
+        // A wall bound too, checked once it has ended (the slow read moves the clock, so it can't hang): the bytes come
+        // every 50 ms of the wall as well.
+        assert!(wall.elapsed() < Duration::from_secs(30));
         // Read as far as the span, it keeps answering, well before the budget.
+        let clock = Clock::held();
+        cache.check_clock = clock.clone();
         reading_with(&mut cache, || Box::new(Endless));
         cache.check_span = 8 * CHECK_CHUNK as u64;
         cache.check_budget = Duration::from_secs(30);
         let started = Instant::now();
-        assert_eq!(cache.reads_on(&file, 0.0, 0, never), Reading::Answers);
+        assert_eq!(
+            reads_on_within_the_guard(
+                cache,
+                &file,
+                Arc::new(AtomicBool::new(false)),
+                "the check of an endless read never ended"
+            ),
+            Reading::Answers
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
@@ -4048,6 +4250,9 @@ ssize_t read(int fd, void *buf, size_t count) {
         let _gone = Gone(dir.clone());
         let mut cache = PlaybackCache::in_folder(&dir.join("cache"));
         reading_with(&mut cache, || Box::new(Stuck));
+        // Held: the quiet time can't run out before the Cancel, however slow this machine.
+        let clock = Clock::held();
+        cache.check_clock = clock.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel = {
             let cancelled = Arc::clone(&cancelled);
@@ -4056,11 +4261,21 @@ ssize_t read(int fd, void *buf, size_t count) {
                 cancelled.store(true, Ordering::SeqCst);
             })
         };
-        let started = Instant::now();
-        let reading = cache.reads_on(&dir.join("A001_C011.mov"), 0.0, 0, || {
-            cancelled.load(Ordering::SeqCst)
-        });
+        let (started, on_clock) = (Instant::now(), clock.now());
+        let reading = reads_on_within_the_guard(
+            cache,
+            &dir.join("A001_C011.mov"),
+            Arc::clone(&cancelled),
+            "a cancel during the check never ended its wait",
+        );
         assert_eq!(reading, Reading::Stopped);
+        // The clock never moved, so the Cancel, not time, ended it.
+        assert_eq!(
+            clock.since(on_clock),
+            Duration::ZERO,
+            "ended by the Cancel, on the check's clock"
+        );
+        // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "well inside the quiet time"
@@ -4137,6 +4352,8 @@ ssize_t read(int fd, void *buf, size_t count) {
         let mut cache = sound_test_cache(&dir.join("cache"));
         cache.encoders = vec![LIGHT_ENCODER.to_vec(), LIGHT_ENCODER.to_vec()];
         cache.stall = Duration::from_millis(1);
+        // The check on a held clock: it answers however slow the open (see `Clock`).
+        cache.check_clock = Clock::held();
         let opened = counting(&mut cache);
         assert_eq!(cache.make(&clip, |_| {}).unwrap_err(), ENCODER_STALLED);
         assert_eq!(
@@ -4157,6 +4374,10 @@ ssize_t read(int fd, void *buf, size_t count) {
         let clip = long_clip(&dir);
         let mut cache = sound_test_cache(&dir.join("cache"));
         cache.stall = Duration::from_millis(1);
+        // Held: the check's quiet time can't run out before the Cancel, however slow the file's metadata or the open.
+        let clock = Clock::held();
+        cache.check_clock = clock.clone();
+        let checked = clock.now();
         let opened = Arc::new(AtomicBool::new(false));
         {
             let opened = Arc::clone(&opened);
@@ -4166,24 +4387,42 @@ ssize_t read(int fd, void *buf, size_t count) {
             });
         }
         let name = clip.to_string_lossy().into_owned();
+        // Shared with the copy's own thread, which is left behind (not joined) if the copy never ends.
+        let cache = Arc::new(cache);
         std::thread::scope(|scope| {
             let cancelling = scope.spawn(|| {
                 let waited = Instant::now();
                 while !opened.load(Ordering::SeqCst) {
-                    assert!(
-                        waited.elapsed() < Duration::from_secs(60),
-                        "the check never started"
-                    );
+                    assert!(waited.elapsed() < GUARD, "the check never started");
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 let at = Instant::now();
                 assert!(cache.cancel(&name));
                 at
             });
-            let made = cache.make(&clip, |_| {});
+            // The copy on a thread of its own, its answer taken within `GUARD`: the clock is held, so nothing else
+            // would end a copy the Cancel didn't.
+            let (sent, outcome) = mpsc::channel();
+            {
+                let (cache, clip) = (Arc::clone(&cache), clip.clone());
+                std::thread::spawn(move || {
+                    let _ = sent.send(cache.make(&clip, |_| {}));
+                });
+            }
+            let made = outcome.recv_timeout(GUARD).unwrap_or_else(|_| {
+                let _ = cache.cancel(&name);
+                panic!("a cancel while the check waited on a stuck read never cancelled the copy");
+            });
             let ended = Instant::now();
             let cancelled_at = cancelling.join().unwrap();
             assert_eq!(made.unwrap_err(), CANCELLED);
+            // The clock never moved, so the Cancel, not time, ended it.
+            assert_eq!(
+                clock.since(checked),
+                Duration::ZERO,
+                "ended by the Cancel, on the check's clock"
+            );
+            // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the quiet time"
@@ -4201,6 +4440,8 @@ ssize_t read(int fd, void *buf, size_t count) {
         let mut cache = sound_test_cache(&dir.join("cache"));
         cache.encoders = vec![LIGHT_ENCODER.to_vec(), LIGHT_ENCODER.to_vec()];
         cache.stall = Duration::from_millis(1);
+        // The check on a held clock: it answers however slow the open (see `Clock`).
+        cache.check_clock = Clock::held();
         assert_eq!(cache.make(&clip, |_| {}).unwrap_err(), ENCODER_STALLED);
         assert_eq!(
             cache.attempts.load(Ordering::SeqCst),
@@ -4806,6 +5047,9 @@ ssize_t read(int fd, void *buf, size_t count) {
             fs::metadata(&clip).unwrap().len() / 2,
         );
         cache.stall = Duration::from_secs(2);
+        // The check after the stall reads the file (past the shim, which only ffmpeg runs through) on a held clock: it
+        // answers however slow the open (see `Clock`).
+        cache.check_clock = Clock::held();
         // The hardware encoder hangs; the software one then fails outright, saying nothing of its own.
         cache.encoders = vec![encoders().pop().unwrap(), vec!["-c:v", "no_such_encoder"]];
         let cache = Arc::new(cache);
@@ -4895,6 +5139,8 @@ ssize_t read(int fd, void *buf, size_t count) {
             fs::metadata(&clip).unwrap().len() / 2,
         );
         cache.stall = Duration::from_secs(2);
+        // The check after the stall on a held clock: it answers however slow the open (see `Clock`).
+        cache.check_clock = Clock::held();
         let encoder = encoders().pop().unwrap();
         cache.encoders = vec![encoder.clone(), encoder];
         let cache = Arc::new(cache);

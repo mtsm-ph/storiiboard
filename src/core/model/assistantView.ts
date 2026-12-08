@@ -517,9 +517,13 @@ function hiddenByDepartment(records: Records, record: SbdRecord, { hidden, fileO
 /** The words put where a contact detail was taken out of free text. */
 export const TAKEN_OUT = '[contact left out]';
 
-/** Text without format characters, normalised (NFKC): what every rule here reads. */
+/**
+ * Text without format characters, normalised (NFKC), with U+0345 (the combining ypogegrammeni) as the iota it case-folds
+ * to: what every rule here reads. Round 4: v2's `i` flag folded U+0345 into "ι", so a letter class matched it; the
+ * patterns read without `i` now, so it is mapped here instead.
+ */
 export function normalText(text: string): string {
-  return text.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/\p{Cf}/gu, '');
+  return text.replace(/\p{Cf}/gu, '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/ͅ/gu, 'ι');
 }
 
 // What may sit right before a link: nothing, a space, a quote or a bracket.
@@ -577,7 +581,33 @@ const NOT_ON_OR_APOSTROPHE = String.raw`(?![\p{L}\p{N}'’])`;
 const COMMON_TLD = String.raw`(?:${COMMON_TLDS.join('|')})`;
 // A domain: plain dots end in any two or more letters ("harbor.example"); one with a spelled-out dot ends in a common
 // top-level domain.
-const domain = (end: string) => String.raw`(?:${LABEL}(?:\.${LABEL})*\.\p{L}{2,}${end}|${LABEL}(?:${DOT}${LABEL})*${DOT}${COMMON_TLD}${end})`;
+const domain = (end: string, dot = DOT, tld = COMMON_TLD) =>
+  String.raw`(?:${LABEL}(?:\.${LABEL})*\.\p{L}{2,}${end}|${LABEL}(?:${dot}${LABEL})*${dot}${tld}${end})`;
+/**
+ * A word in either case without the `i` flag, which would fold `\p{Lu}` and `\p{Ll}` into each other. The same as `i`
+ * for these words: the text is NFKC first, which turns the other forms `i` would match ("ſ", the Kelvin sign) into "s"
+ * and "k", and normalText maps U+0345, which `i` folded into "ι", to "ι" itself.
+ */
+const anyCase = (word: string) => Array.from(word, (char) => `[${char.toLowerCase()}${char.toUpperCase()}]`).join('');
+const SPELLED_DOT_ANY_CASE = String.raw`(?:\s+${anyCase('dot')}\s+|\s*[([{]\s*${anyCase('dot')}\s*[)\]}]\s*)`;
+const DOT_ANY_CASE = String.raw`(?:\.|${SPELLED_DOT_ANY_CASE})`;
+const COMMON_TLD_ANY_CASE = String.raw`(?:${COMMON_TLDS.map(anyCase).join('|')})`;
+/** Endings that are never a sentence's next word after " at " (Dec 7, round 3): "robin at gmail.Com" is an email. */
+// Round 4: the country and other codes in COMMON_TLDS that never open an English or Spanish sentence joined it (not es,
+// de, se, cat, dev, tv, ve, bo, ca, au, pe, ie, pr, cr: each can).
+const NEVER_A_SENTENCE_WORD = [
+  'com', 'org', 'net', 'edu', 'gov', 'io', 'uk', 'biz', 'info', 'co', 'mil', 'mx', 'fr', 'ar', 'cl', 'nz', 'pt', 'br',
+  'nl', 'ch', 'dk', 'fi', 'pl', 'jp', 'cn', 'kr', 'ru', 'eu', 'za', 'uy', 'ec', 'py', 'gt', 'sv', 'hn', 'cu',
+];
+// The one thing after " at " that isn't an email although it reads as one (Dec 7, round 3): a sentence begun with no
+// space after its full stop, "looks at camera.Then turns". The whole would-be domain is one label of lower-case letters
+// only, a plain ".", then a capitalised word not on NEVER_A_SENTENCE_WORD, with no letter, digit, dot, hyphenated part
+// before a dot, or spelled-out dot after it. Everything else after " at " goes as before ("robin at Harbor.Studio",
+// "gmail.Com", "St.Mary", "MARA LOOKS AT CAMERA.Then", "Shoot at 85mm.Next"). A known leak, accepted: an all-lower-case
+// one-label domain with a capitalised ending not on the list ("robin at harbor.Studio") stays. A lookahead tried only
+// right after " at ", with no nested quantifier, so the cost stays linear. Matched without the `i` flag, so the test
+// sees the case; the rest of the pattern takes "at", "dot" and the top-level domains in any case, as `i` did.
+const SENTENCE_AFTER_AT = String.raw`\p{Ll}+\.(?!(?:${NEVER_A_SENTENCE_WORD.map(anyCase).join('|')})(?![\p{L}\p{N}]))\p{Lu}\p{Ll}*(?![\p{L}\p{N}.]|-[\p{L}\p{N}-]*(?:\.|${SPELLED_DOT_ANY_CASE})|${SPELLED_DOT_ANY_CASE})`;
 // After a spaced "@", a dot is "." or " . " with a space each side, never ". " alone (a sentence's end), round 4.
 const SPACED_DOT = String.raw`(?:\.|\s+\.\s+)`;
 const EMAILS = [
@@ -587,16 +617,16 @@ const EMAILS = [
   new RegExp(String.raw`${LOCAL}\s+@\s+${LABEL}(?:${SPACED_DOT}${LABEL})*${SPACED_DOT}${COMMON_TLD}${NOT_ON}`, 'giu'),
   // name (at) example.com, name [at] example (dot) com
   new RegExp(String.raw`${LOCAL}\s*[([{]\s*at\s*[)\]}]\s*${domain(NOT_ON)}`, 'giu'),
-  // name at example.com, name at example dot com
-  new RegExp(String.raw`${LOCAL}\s+at\s+${domain(NOT_ON_OR_APOSTROPHE)}`, 'giu'),
+  // name at example.com, name at example dot com, never "looks at camera.Then" (no `i`: see SENTENCE_AFTER_AT)
+  new RegExp(String.raw`${LOCAL}\s+${anyCase('at')}\s+(?!${SENTENCE_AFTER_AT})${domain(NOT_ON_OR_APOSTROPHE, DOT_ANY_CASE, COMMON_TLD_ANY_CASE)}`, 'gu'),
 ];
 
 // A coordinate: up to three digits, a point and four or more places, with a degree sign and a hemisphere if written.
 const DECIMAL = String.raw`([-+−]?)(\p{Nd}{1,3}\.\p{Nd}{4,})(?:\s?°)?(?:\s?[NSEWnsew](?!\p{L}))?`;
 // The second number is read ahead, not taken (round 4): a pair that isn't on Earth leaves its second number to start
-// the next pair ("190.1234, 40.8677 -73.9212"). Groups: the first's sign and number, then the rest, then the second's.
+// the next pair ("190.1234, 41.8826 -87.6226"). Groups: the first's sign and number, then the rest, then the second's.
 const COORDINATE_PAIR = new RegExp(String.raw`(?<![\p{L}\p{N}.])${DECIMAL}(?=((?:\s*[,;/]\s*|\s+)${DECIMAL}(?!\p{N})))`, 'gu');
-// 40°52'03.8"N, 40° 52′ 3″ N (NFKC writes ″ as ′′), 40°52'N.
+// 41°52'57.5"N, 41° 52′ 57″ N (NFKC writes ″ as ′′), 41°52'N.
 const DMS = /(?<!\p{N})\p{Nd}{1,3}\s?°\s?\p{Nd}{1,2}(?:\.\p{Nd}+)?\s?['′](?:\s?\p{Nd}{1,2}(?:\.\p{Nd}+)?\s?(?:["″]|′′|'')?)?(?:\s?[NSEWnsew](?![\p{L}]))?/gu;
 
 const UUID = String.raw`(?<![\p{L}\p{N}-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\p{L}\p{N}-])`;

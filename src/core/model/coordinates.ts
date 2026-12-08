@@ -1,9 +1,9 @@
 // A place's coordinates as a person types or pastes them (6.5.5, Kevin Nov 16): a sun path's own place and a location's
 // place on the map, with no address search and nothing requested. Pure. Read: decimal degrees as Google Maps copies
-// them ("40.8677, -73.9212", with or without the space, or a space for the comma), with the hemisphere's letter before
-// or after ("40.8677° N, 73.9212° W", "N 40.8677 W 73.9212"), and degrees, minutes and seconds as Google Maps shows them
-// (40°52'03.7"N 73°55'16.3"W). Latitude first unless the letters say otherwise. A decimal comma is refused, never
-// guessed: "40,8677" could as well be two numbers. Written back as "40.86771, -73.92123", five places (about 1 m), the
+// them ("41.8826, -87.6226", with or without the space, or a space for the comma), with the hemisphere's letter before
+// or after ("41.8826° N, 87.6226° W", "N 41.8826 W 87.6226"), and degrees, minutes and seconds as Google Maps shows them
+// (41°52'57.4"N 87°37'21.4"W). Latitude first unless the letters say otherwise. A decimal comma is refused, never
+// guessed: "41,8826" could as well be two numbers. Written back as "41.88261, -87.62263", five places (about 1 m), the
 // same as the Locations tile shows (6.25); the file keeps every place read.
 
 export interface Coordinates {
@@ -99,7 +99,7 @@ export function parseCoordinates(text: string): ParsedCoordinates {
   if (isLongitudeLetter(latitude.letter) || isLatitudeLetter(longitude.letter)) return { ok: false, reason: 'unreadable' };
   const lat = southOrWest(latitude);
   const lon = southOrWest(longitude);
-  // "40,8677" reads as two numbers, one off the Earth: most likely a decimal comma, said so.
+  // "41,8826" reads as two numbers, one off the Earth: most likely a decimal comma, said so.
   const decimalComma = /\d,\d/.test(typed);
   if (!Number.isFinite(lat) || Math.abs(lat) > 90) return { ok: false, reason: decimalComma ? 'decimalComma' : 'latitude' };
   if (!Number.isFinite(lon) || Math.abs(lon) > 180) return { ok: false, reason: decimalComma ? 'decimalComma' : 'longitude' };
@@ -114,7 +114,7 @@ const five = (value: number): string => {
 };
 
 /**
- * "40.86771, -73.92123": how a place is shown and offered back to copy (the file keeps every place). The one number of
+ * "41.88261, -87.62263": how a place is shown and offered back to copy (the file keeps every place). The one number of
  * decimals a person sees for a place (6.25, Kevin Nov 16): the Locations tile, the map, a paste's status and the sun
  * path's own place all come through here.
  */

@@ -27,9 +27,11 @@ files it was started with.
   npm run lint --prefix mcp
   npm test --prefix mcp
   ```
-- Transport: stdio. The assistant's app starts the server itself and talks to it over its standard input and output.
-  Local HTTP (127.0.0.1, an Origin check and a token) comes in 7.10.
-- It makes no request: there is no network code in `mcp/` (a test reads the source and the built file for it).
+- Transports: stdio, where the assistant's app starts the server itself and talks to it over its standard input and
+  output; and local HTTP (7.10), off until switched on in Settings → AI assistant, on 127.0.0.1 with the checks in
+  "Local HTTP" below.
+- It makes no request; it listens only when Local HTTP is switched on, on 127.0.0.1 (a test reads the source and the
+  built file for it).
 
 ## Build and start
 
@@ -100,6 +102,112 @@ claude mcp add storiiboard -- node /Users/robin/Code/storiiboard/mcp/dist/server
 ```
 
 `claude mcp list` shows it; in a session, `/mcp` shows its tools.
+
+## Local HTTP
+
+For an assistant that connects to a server by its address rather than starting it (Phase 7 decision 15). The same
+server and the same tools as stdio, through the SDK's web-standard Streamable HTTP transport
+(`@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js`, not the Node one, which would bring
+`@hono/node-server`), in one module, `mcp/src/http.ts`: the only file in `mcp/` that imports `node:http` and
+`node:crypto` (mcp/test/boundary.test.ts).
+
+**The switch is this computer's, never the project's.** Settings → AI assistant → Local HTTP, off by default. On:
+
+1. The page makes a token (32 random bytes from `crypto.getRandomValues`, as base64url: 43 characters), hashes it with
+   SHA-256 and hands only the hash, with the port, to Rust (`mcp_http_write`, src-tauri/src/mcp_http.rs).
+2. Rust first binds `127.0.0.1` at the port for a moment and lets it go (round 3): when it can't (taken, or in a block
+   Windows reserves), it writes nothing and says so, and the page draws another random port (5 tries in all) or, for a
+   port the person typed, says it is in use. Then it writes `mcp-http.json` in the app's data folder, beside
+   `recent.json`, readable and writable by its owner only on macOS and Linux (0600):
+   `{ "on": true, "port": <port>, "token_sha256": "<64 hex>" }`. The token itself is stored nowhere.
+3. Settings shows the token once, with Copy ("Copy it now: it won't be shown again." and "Clear it from clipboard
+   history after pasting."), the address (`http://127.0.0.1:<port>/mcp`, the only address: never `localhost`, which a
+   client may resolve to `::1`, where something else could be listening) and the command that starts the server.
+   Closing Settings forgets it.
+
+Off writes `{ "on": false }`. New token is off, then on: the old token stops working at its next request. There is no
+fixed port (round 2): one is picked at random from 20000 to 32767 (`crypto.getRandomValues`) whenever the switch is
+off, so each switch-on gets a fresh one, and New token picks a new one too. The range sits below every system's dynamic
+(ephemeral) range (round 3: Linux's starts at 32768, Windows' and a Mac's at 49152), so an outgoing connection is never
+handed the port. While the switch is off the person may type another (1024 to 65535).
+
+**The token goes to whatever answers at that address, so switch Local HTTP off when the server isn't running.**
+
+**You start the server; the app never does.** From the repo folder, after building it:
+
+```sh
+node mcp/dist/server.js --http '/Users/robin/Shoots/Harbor Lights.sbd'
+```
+
+Settings puts the open project's path in the command only when every character in it is on an allow-list (round 3):
+letters and digits of any script, space, `. _ - , + ( ) [ ] @ = ~`, and the system's separators (`\`, `:` and `/` on
+Windows; `/` elsewhere). Anything else (`& ^ % ! ' " $`, a backtick, `;`, `|`, `<`, `>`, `*`, `?`, `#`, a control,
+format, bidi or zero-width character) shows the placeholder instead, with a line saying to type the path yourself in
+quotes. With that set the path is quoted plainly: in double quotes on Windows, which PowerShell and Command Prompt both
+read as one word (Settings says it is for PowerShell and works in Command Prompt too; a path ending in `\` is left out,
+since it would escape the closing quote), and in single quotes on a Mac and Linux, for sh, bash, zsh, fish and pwsh.
+Nothing in the quotes means anything to any of those shells, so nothing in a file name runs where it is pasted.
+
+It finds `mcp-http.json` where Tauri keeps the app's data (`app.storiiboard.desktop` is the app's identifier):
+`%APPDATA%\app.storiiboard.desktop` on Windows, `~/Library/Application Support/app.storiiboard.desktop` on a Mac,
+`$XDG_DATA_HOME/app.storiiboard.desktop` (else `~/.local/share/…`) elsewhere. `--settings <path>` is a test-only
+override that names the file instead: on macOS and Linux it is refused unless it exists, is not a link, belongs to the
+user running the server and no group or other user can write it, as ssh judges its own files; it is read that way at
+start-up and again on every request (round 3: opened with `O_NOFOLLOW`, judged by `fstat` of the open handle, read from
+that handle), so one swapped for a link or made writable by others after the server started reads as off. On Windows,
+node's stat gives no owner and only made-up mode bits, so there is nothing honest to check. It refuses to start while
+the file says off, and binds `127.0.0.1` at the file's port, never `0.0.0.0`, `::` or a name to resolve. It says where
+it listens on standard error, and nothing else: no token, no path. When something else already holds the port, or
+Windows has reserved it (`EADDRINUSE` or `EACCES`), it says "Something else is using this port. Make a new token in
+Settings (it picks a new port), then start the server again." and exits with 1.
+
+The assistant sends `Authorization: Bearer <token>` with every request. Keep the token out of a command line (other
+programs on the computer can read a process's arguments, and shells keep a history): give it to the assistant through
+an environment variable its config expands. With Claude Code, set `STORIIBOARD_MCP_TOKEN` in the environment Claude
+Code starts from, then add the server to your own user-scoped config, which holds only the variable's name:
+
+```sh
+claude mcp add-json --scope user storiiboard '{"type":"http","url":"http://127.0.0.1:<port>/mcp","headers":{"Authorization":"Bearer ${STORIIBOARD_MCP_TOKEN}"}}'
+```
+
+That line works as written in a Mac's or Linux's shell and in PowerShell 7.3 or later. Windows PowerShell 5.1 (the one
+Windows comes with) drops the inner `"` on the way to a program, so there write each inner `"` as `\"`:
+
+```powershell
+claude mcp add-json --scope user storiiboard '{\"type\":\"http\",\"url\":\"http://127.0.0.1:<port>/mcp\",\"headers\":{\"Authorization\":\"Bearer ${STORIIBOARD_MCP_TOKEN}\"}}'
+```
+
+or keep the JSON in a file (`storiiboard-mcp.json`, holding the JSON above, which names the variable and never the
+token) and pass its text:
+
+```powershell
+claude mcp add-json --scope user storiiboard ((Get-Content -Raw storiiboard-mcp.json) -replace '"', '\"')
+```
+
+Never put the token in a project-scoped config (a `.mcp.json` in a repo) or anything else that can be committed. A
+wrong or old token is answered 401: make a new token in Settings and set the variable again.
+
+**Every request**, before anything of MCP is read, reads the file again and is refused unless all of these hold:
+
+| Check | Refused with | Why |
+| --- | --- | --- |
+| The connection comes from 127.0.0.1 (or `::ffff:127.0.0.1`) | 403 | Only this computer. |
+| `Host` is exactly `127.0.0.1:<port>` | 403 | A web page that points its own name at 127.0.0.1 (DNS rebinding) sends its own name as the Host; `localhost` is refused too, so a client is never pointed at a name that may resolve to `::1`. |
+| No `Origin` header at all | 403 | An assistant's app sends none; every request a web page makes carries one, whatever it says. |
+| The file says on, at this server's port | 503 | Switched off (or the file gone, unreadable or of another shape): nothing is answered. |
+| The bearer token's SHA-256 equals the file's hash, compared with `timingSafeEqual` | 401 | Only whoever copied the token from Settings; a new token ends the old one. |
+| The request target is a path on this server (`/…`, not `//…`, `/\…`, absolute-form or `*`) | 400 | The URL handed to the transport is built with `new URL(target, base)` and must stay on `http://127.0.0.1:<port>`. |
+
+Once the body is read, just before the transport sees the request, the file is read once more: switched off, moved to
+another port or given a new token meanwhile, the request is refused with 503 (off means off mid-request). It is read
+once more after the tool has run, just before its answer is written (round 3): changed while the tool ran, the answer
+is dropped and 503 sent instead, so off means off for the answer too. What the tool did is not undone: a propose tool
+may already have written its change file, so the review shows that suggestion once, and a client that retries the call
+once Local HTTP is on again may add another (round 4). A session begun by a dropped initialize is closed and forgotten
+at once, since no client ever learns its id. A refusal's body is a short fixed line, never anything from the request. POST carries the calls and DELETE ends a session; GET (a
+standing event stream) is answered 405, and a body over 4 MiB 413. node:http's limits: at most 32 connections at once,
+10 s for a request's headers, 30 s for the whole request. Sessions are kept in memory, at most 8, each with its own
+server so a change file names the client that wrote it (as over stdio).
 
 ## Read-only, and how that is known
 
@@ -331,9 +439,14 @@ decided before an assistant can read it.
     letters; one with a spelled-out dot, or after a spaced `@` (where a dot is `.` or ` . `, never `. ` alone), ends in
     a common top-level domain (`COMMON_TLDS`: com, net, org, edu, gov, io, co, uk, es, fr, de, mx and others), never
     an English word (in, by, on, to, it, me, at, be, is, us, no, so, do, go, as), so `Eyeline at the dot on the
-    C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. An email in quotes or before `'s` is taken out, the
-    quotes kept; the spelled ` at ` form never runs on into an apostrophe (`Meet at St.Mary's` stays). A handle
-    (`@harbor.lights`) stays;
+    C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. After ` at `, the one exception is a sentence begun
+    with no space after its full stop: one label of lower-case letters, `.`, then a capitalised word other than com,
+    org, net, edu, gov, io, uk, biz, info, co or a country code that never opens a sentence (mx, fr, jp, cl and others;
+    `NEVER_A_SENTENCE_WORD`), so `Mara looks at camera.Then turns` stays and `robin at gmail.Com`,
+    `robin at productora.Mx`, `robin at Harbor.Studio` and `robin at mail.harbor.Studio` are taken out; a known leak,
+    accepted, is a lower-case one-label domain with another capitalised ending (`robin at harbor.Studio` stays). An
+    email in quotes or before `'s` is taken out, the quotes kept; the spelled ` at ` form never runs on into an
+    apostrophe (`Meet at St.Mary's` stays). A handle (`@harbor.lights`) stays;
   - coordinate pairs (two decimals of 4 or more places, one within 90 and the other within 180, either way round, so
     `-118.2437, 34.0522` is one and frame rates such as `23.976, 29.970` stay; a pair that isn't on Earth leaves its
     second number to pair with the next) and degrees-minutes-seconds;
@@ -779,7 +892,8 @@ joiners alone is an empty line; and lines are the same (on the list or twice in 
   so nothing is hidden (see "Department flags" above).
 - The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
   and the director's exemption; the MCP server never can.
-- 7.10: local HTTP. Phase 8: the Claude Desktop bundle.
+- Phase 8: the Claude Desktop bundle; with it, the command Settings shows for local HTTP can name the bundled server
+  instead of the repo's `mcp/dist/server.js`.
 
 ## The probe
 

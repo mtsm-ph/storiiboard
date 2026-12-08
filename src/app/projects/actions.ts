@@ -11,9 +11,9 @@ import { setRecentState } from '../../core/storage/recent';
 import { loadSettings } from '../../core/storage/settings';
 import { appData, appDriver, isTauriApp } from '../fileAccess';
 import { fileStem } from '../../core/storage/paths';
-import { clearNoticeFrom, noticeCount, showInfo, showNotice } from '../notice';
+import { clearNoticeFrom, noticeCount, showInfo, showNotice, withOpenNote } from '../notice';
 import { createProjectFile, openProjectFile, reopenProjectFile, type OpenFileOptions } from '../openFiles';
-import { openVersionCopy, originalChanged } from '../openVersion';
+import { openVersionCopy, originalChanged, versionCopyNote } from '../openVersion';
 import { whileOpeningProject } from '../openingProject';
 import { whileOpening } from '../openingVersion';
 import { projectStore, type LostEdits } from '../projectStore';
@@ -98,7 +98,8 @@ export async function reopenChangedProject(carried: Carried = NOTHING_CARRIED): 
         // With no project to look in, every change counted is said not saved, as when the newer one isn't opened.
         const missing = reopened ? await missingOf(reopened.file, lost) : lostTotal(lost);
         sofar = carryOn(carried, missing, kept);
-        showNotice(reopenedWords(lostTotal(lost), sofar));
+        // What the newer version's open said itself (the mend) goes after it, or it would be hidden (withOpenNote).
+        showNotice(withOpenNote(reopenedWords(lostTotal(lost), sofar)));
       } catch (error) {
         // The open project is on a file that's been replaced, so it can't be saved to: it closes, and the notice says
         // why, how many changes weren't saved, and where the version being edited was kept. The changes are counted
@@ -185,7 +186,8 @@ export async function importProjectData(): Promise<void> {
       made.note = await importChosen();
     });
     // After attempt, which clears the notice once the action worked. Copy list keeps every place (round 4).
-    if (worked && made.note.short !== '') showInfo(made.note.short, { copy: made.note.every });
+    // What the new project's open said itself goes after it, or it would be hidden (notice.ts, withOpenNote).
+    if (worked && made.note.short !== '') showInfo(withOpenNote(made.note.short), { copy: made.note.every });
   } finally {
     importing = false;
   }
@@ -280,16 +282,15 @@ export async function openVersion(version: NamedVersion): Promise<void> {
   });
   const copy = made.copy;
   if (!ran || !made.worked || !copy) return;
-  showInfo(
-    copy.opened
-      ? t('versions.opened', { version: version.name, name: fileStem(copy.path) })
-      : t('versions.saved', { version: version.name, name: fileStem(copy.path) }),
-  );
+  showInfo(versionCopyNote(version, copy));
 }
 
-/** A backup's copy keeps the project's title, so the notice says which file is open and that the original is safe. */
+/**
+ * A backup's copy keeps the project's title, so the notice says which file is open and that the original is safe; with
+ * what the copy's open said itself after it (notice.ts, withOpenNote).
+ */
 function announceBackupCopy(copy: string): void {
-  showInfo(t('backups.openedCopy', { name: fileStem(copy) }));
+  showInfo(withOpenNote(t('backups.openedCopy', { name: fileStem(copy) })));
 }
 
 /**

@@ -834,6 +834,50 @@ mod backups_and_app_data {
     }
 
     #[test]
+    fn mcp_http_switch_writes_the_hash_beside_recent_and_reads_back_without_it() {
+        let h = Harness::new("mcp-http");
+        assert_eq!(
+            h.call("mcp_http_read", json!({})),
+            Ok(json!({ "on": false, "port": null }))
+        );
+        let hash = "ab".repeat(32);
+        assert_eq!(
+            h.call(
+                "mcp_http_write",
+                json!({ "on": true, "port": 47821, "tokenSha256": hash })
+            ),
+            Ok(json!({ "on": true, "port": 47821 }))
+        );
+        // In the app's data folder, where the server finds it; the page is never given the hash back.
+        let file: Json =
+            serde_json::from_str(&fs::read_to_string(h.data_dir().join("mcp-http.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            file,
+            json!({ "on": true, "port": 47821, "token_sha256": hash })
+        );
+        assert_eq!(
+            h.call("mcp_http_read", json!({})),
+            Ok(json!({ "on": true, "port": 47821 }))
+        );
+        assert_eq!(
+            refused(h.call(
+                "mcp_http_write",
+                json!({ "on": true, "port": 47821, "tokenSha256": "a token" })
+            )),
+            "Local HTTP needs a port and the token's SHA-256 in hex."
+        );
+        assert_eq!(
+            h.call("mcp_http_write", json!({ "on": false })),
+            Ok(json!({ "on": false, "port": null }))
+        );
+        assert_eq!(
+            fs::read_to_string(h.data_dir().join("mcp-http.json")).unwrap(),
+            r#"{"on":false}"#
+        );
+    }
+
+    #[test]
     fn a_folder_no_sync_service_has_is_null() {
         let h = Harness::new("synced");
         assert_eq!(

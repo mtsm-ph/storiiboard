@@ -22,7 +22,7 @@ CLAUDE.md holds the working rules. This file holds scope, phases, gates and stat
 | 4 · Call sheets | **Built** and merged (Nov 10, #120 to #134); the gate is Kevin's |
 | 5 · Canvas flow (moodboards and decks) | **Built** and merged (Nov 13, #135 to #150); follow-ups 5.11 (#152) and 5.12 (#153) open; the gate is Kevin's |
 | 6 · Bird's-eye view | **Built and merged** (Nov 15): 6.0 to 6.11 (#154 to #166) and 6.12 to 6.21 (#167 to #178) in `v2`; the gate is Kevin's |
-| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.8 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a); 7.9 in review; then 7.10, 7.11 |
+| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.8 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a); 7.9 waits for Kevin's word on its baselines; then 7.10, 7.11 |
 | 8 · Cloud links and release | Not started |
 | 9 · Web companion | Not started |
 | 10 · 3D set and Blender | Not started |

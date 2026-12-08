@@ -199,17 +199,17 @@ const ROUND_2_SCRUBBED = [
   'ROBIN at harbor.example',
   // Coordinates: a pair of decimals of 4 or more places (round 3; round 2's 3 places is in ROUND_2_KEPT now), or
   // degrees, minutes and seconds.
-  '40.867712, -73.921234',
-  '40.8677 -73.9212',
-  '40.8677° N, 73.9212° W',
-  `40°52'03.8"N`,
-  '40° 52′ 3″ N',
+  '41.882612, -87.622634',
+  '41.8826 -87.6226',
+  '41.8826° N, 87.6226° W',
+  `41°52'57.5"N`,
+  '41° 52′ 57″ N',
   // Map links.
-  'https://maps.google.com/?q=40.8,-73.9',
+  'https://maps.google.com/?q=41.8,-87.6',
   'https://goo.gl/maps/abc123',
   'https://maps.app.goo.gl/xyz',
-  'https://maps.apple.com/?ll=40.8,-73.9',
-  'https://www.openstreetmap.org/#map=17/40.8/-73.9',
+  'https://maps.apple.com/?ll=41.8,-87.6',
+  'https://www.openstreetmap.org/#map=17/41.8/-87.6',
   'https://osm.org/go/ZWp',
 ];
 
@@ -240,12 +240,12 @@ const ROUND_2_KEPT = [
   '1 3/8',
   '24-70',
   'SC 12A',
-  '40.8',
+  '41.8',
   '10000000-0000-4000-8000-000000000003',
   'Meet at the pier.',
   'Gate opens at 5. Night',
   // Round 3: a pair of 3 places each is a pair of numbers, not a place (frame rates, ratios).
-  '40.867;-73.921',
+  '41.882;-87.622',
 ];
 
 /** Round 3's cases (items 4 to 7 of its brief, and the review's innocent film text). */
@@ -268,12 +268,12 @@ const ROUND_3_SCRUBBED = [
   '-33.8688, 151.2093',
   '89.9999 179.9999',
   // Map links, each with what follows it.
-  'https://www.google.com/maps/place/Pier+9/@40.8677,-73.9212,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d40.8677!4d-73.9212',
+  'https://www.google.com/maps/place/Pier+9/@41.8826,-87.6226,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d41.8826!4d-87.6226',
   'google.es/maps?q=Madrid',
   'https://www.google.co.uk/maps/@51.5,-0.12,15z',
   'https://share.google/AbC123',
-  'https://waze.com/ul?ll=40.8,-73.9',
-  'https://www.bing.com/maps?cp=40.8~-73.9',
+  'https://waze.com/ul?ll=41.8,-87.6',
+  'https://www.bing.com/maps?cp=41.8~-87.6',
   '///filled.count.soap',
   'https://w3w.co/filled.count.soap',
   '849VCWC8+R9',
@@ -324,8 +324,8 @@ const ROUND_4_SCRUBBED = [
   // Coordinates, longitude first.
   '-118.2437, 34.0522',
   // Map links to the next whitespace: an apostrophe and brackets in a place's name; Apple's short links.
-  "https://www.google.com/maps/place/St+Mary's+Church/@40.8677,-73.9212,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d40.8677!4d-73.9212",
-  'https://www.google.com/maps/place/Pier+9+(North)/@40.8677,-73.9212,17z',
+  "https://www.google.com/maps/place/St+Mary's+Church/@41.8826,-87.6226,17z/data=!3m1!4b1!4m6!3m5!1s0x89c2f:0x1a2b!8m2!3d41.8826!4d-87.6226",
+  'https://www.google.com/maps/place/Pier+9+(North)/@41.8826,-87.6226,17z',
   'https://maps.apple/p/AbC123xyz',
   // Emails with a spelled-out dot ending in a common top-level domain.
   'robin at example dot co dot uk',
@@ -359,8 +359,69 @@ const ROUND_4_AROUND: readonly (readonly [string, string])[] = [
   ["robin@example.com's", `${TAKEN_OUT}'s`],
   ['"robin @ example . com"', `"${TAKEN_OUT}"`],
   ['(see https://maps.google.com/?q=Pier+9+(North))', `(see ${TAKEN_OUT})`],
-  ['190.12345, 40.8677 -73.9212', `190.12345, ${TAKEN_OUT}`],
-  ['95.1234, 99.1234 40.8677', `95.1234, ${TAKEN_OUT}`],
+  ['190.12345, 41.8826 -87.6226', `190.12345, ${TAKEN_OUT}`],
+  ['95.1234, 99.1234 41.8826', `95.1234, ${TAKEN_OUT}`],
+];
+
+/**
+ * Dec 7, round 3: after " at ", the one thing kept is a sentence begun with no space after its full stop: one label of
+ * lower-case letters, ".", then a capitalised word that is no top-level domain.
+ */
+const SPELLED_AT_KEPT = [
+  'Mara looks at camera.Then turns',
+  'Eyes at frame.Left',
+  'points at window.Light comes in',
+  'Lunch at 10.30',
+  'Grade at v2.5',
+  'Dolly stops at mark.Hold',
+  'Holds at door.Ñandú',
+  'stares at window.Cat jumps',
+  'Waits at door.Dev enters',
+];
+
+/** Dec 7: emails spelled with " at " that still go, in any case. */
+const SPELLED_AT_SCRUBBED = [
+  'robin at example.com',
+  'ROBIN AT EXAMPLE.COM',
+  'Robin At Example.Com',
+  'robin at harbor-lights.example',
+  'robin at example.es',
+  'Robin at Harbor.Co.Uk',
+  'name at example dot com',
+  'NAME AT EXAMPLE DOT COM',
+  'name at mail.harbor.co.uk',
+  'robin.a.vale at example.org',
+  'robin_vale+crew at harbor.example',
+];
+
+/** Dec 7, rounds 2 and 3: a domain spelled with " at " goes, whatever the case of its parts, as on v2. */
+const SPELLED_AT_TITLE_CASED_SCRUBBED = [
+  'robin at Harbor.Studio',
+  'robin at HarborLights.Film',
+  'robin.vale at Vale.Media',
+  'robin at Harbor.Example',
+  'robin at Example.Com',
+  'Robin At Harbor.Co.Uk',
+  'robin at mail.harbor.Studio',
+  'Robin at Harbor dot Co.Uk',
+  'arrives at St.Mary',
+  // Round 3: these got through rounds 1 and 2.
+  'robin at HARBOR.Com',
+  'robin at KMFilms.Com',
+  'robin at HBO.Max',
+  'robin at 24fps.Film',
+  'robin at X.Com',
+  'robin at gmail.Com',
+  'robin at harbor.Org',
+  'robin at harbor dot studio.Com',
+  'robin at harbor.co.Uk',
+  'robin at harbor.Studio-lights.com',
+  // Round 3: in round 1's kept list; each reads as a domain on v2, and only the narrow sentence case is kept.
+  'Cut at 10.Then',
+  'aim at C-stand.Next',
+  'Shoot at 85mm.Next',
+  // Round 3: in round 2's kept list; "Net" is never a sentence word after " at ".
+  'shoots at goal.Net',
 ];
 
 describe('the assistant view', () => {
@@ -524,13 +585,53 @@ describe('the assistant view', () => {
     expect(withoutContacts("Meet at St.Mary's")).toBe("Meet at St.Mary's");
   });
 
+  it('keeps a sentence with no space after its full stop after " at ", and still takes out emails spelled with " at " (Dec 7)', () => {
+    for (const value of SPELLED_AT_KEPT) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
+    for (const value of SPELLED_AT_SCRUBBED) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+    // Round 3: as on v2, the domain runs on through ".Then", so it goes whole.
+    expect(withoutContacts('Write robin at example.com.Then call')).toBe(`Write ${TAKEN_OUT} call`);
+    // The "@" forms are as they were: a capitalised last part still ends an email.
+    expect(withoutContacts('robin@harbor.Example')).toBe(TAKEN_OUT);
+  });
+
+  it('takes out every domain spelled with " at " but the narrow sentence case, as on v2 (Dec 7, rounds 2 and 3)', () => {
+    for (const value of SPELLED_AT_TITLE_CASED_SCRUBBED) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+    expect(withoutContacts('Mail robin at Harbor.Studio please')).toBe(`Mail ${TAKEN_OUT} please`);
+    expect(withoutContacts('arrives at St.Mary church')).toBe(`${TAKEN_OUT} church`);
+    // Round 3: in capitals, "CAMERA.Then" reads as a domain, as on v2.
+    expect(withoutContacts('see MARA LOOKS AT CAMERA.Then turns please')).toBe(`see MARA ${TAKEN_OUT} turns please`);
+    // Round 3: in round 2's kept list; "Net" is never a sentence word after " at ".
+    expect(withoutContacts('see at goal.Net please')).toBe(`${TAKEN_OUT} please`);
+    // Round 3: the whole domain goes, no ".Uk" left behind.
+    expect(withoutContacts('Mail robin at harbor.co.Uk now')).toBe(`Mail ${TAKEN_OUT} now`);
+    // Round 3: a spelled-out dot after the capitalised word makes it no sentence; the name and "harbor.Studio" go, as on v2.
+    expect(withoutContacts('Mail robin at harbor.Studio dot com now')).toBe(`Mail ${TAKEN_OUT} dot com now`);
+  });
+
+  it('keeps an all-lower-case one-label domain with a capitalised ending not on the list: a known leak (Dec 7, round 3)', () => {
+    expect(withoutContacts('Mail robin at harbor.Studio now')).toBe('Mail robin at harbor.Studio now');
+  });
+
+  it('takes out a one-label domain ending in a country code that never opens a sentence (Dec 7, round 4)', () => {
+    for (const value of ['robin at productora.Mx', 'robin at harbor.Fr', 'robin at studio.Jp', 'robin at estudio.Cl'])
+      expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+    // Codes that can open a sentence stay off the list.
+    for (const value of ['Waits at door.Dev enters', 'stares at window.Cat jumps'])
+      expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
+  });
+
+  it('reads U+0345 as the iota v2’s case folding made it, so an email holding one goes whole (Dec 7, round 4)', () => {
+    for (const value of ['robin at harbͅor.com', 'robͅin at harbor.com'])
+      expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
+  });
+
   it('scrubs every case of round 3 and round 2, and keeps the film text that only looks like a contact (round 3)', () => {
     for (const value of [...ROUND_2_SCRUBBED, ...ROUND_3_SCRUBBED]) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${TAKEN_OUT} please`);
     for (const value of [...ROUND_2_KEPT, ...ROUND_3_KEPT]) expect(withoutContacts(`see ${value} please`), value).toBe(`see ${value} please`);
     // A letter right before or after the digits doesn't stop a phone; the letters stay.
     expect(withoutContacts('Robin555-0123 and 555-0123ext')).toBe(`Robin${TAKEN_OUT} and ${TAKEN_OUT}ext`);
     // A map link's whole tail goes with it, and the sentence after it stays.
-    expect(withoutContacts('Pin: https://www.google.com/maps/@40.8,-73.9,17z!3d40.86!4d-73.92 then left')).toBe(`Pin: ${TAKEN_OUT} then left`);
+    expect(withoutContacts('Pin: https://www.google.com/maps/@41.8,-87.6,17z!3d41.88!4d-87.62 then left')).toBe(`Pin: ${TAKEN_OUT} then left`);
     // An email's sentence keeps its full stop, the spaced form too.
     expect(withoutContacts('Write to robin.vale @ example . com.')).toBe(`Write to ${TAKEN_OUT}.`);
   });
@@ -579,7 +680,7 @@ describe('the assistant view', () => {
     const location = record('location', {
       name: 'Pier 9',
       address: '1200 Ocean Avenue, Bayport',
-      latitude: 40.867712,
+      latitude: 41.882612,
       parking: 'Lot C behind the shed',
       contact_name: 'Dana Pierce',
       contact_phone: '555-0107 / 555-0199 x45',
@@ -595,8 +696,8 @@ describe('the assistant view', () => {
     expect([...guard.phones].sort()).toEqual(['5123456', '2345678', '5550107', '5550123', '5550142', '5550161', '5550199'].sort());
     // Whole addresses and emails only: no first comma part, no photo's time.
     expect([...guard.texts].sort()).toEqual(['1200 ocean avenue, bayport', '88 wharf street, bayport', 'robin.vale@example.com']);
-    expect(guard.coordinates).toEqual([40.867712]);
-    for (const text of ['555 0123', '555–0123', '555‑0123', '(555) 0123', '+１ ５５５ ０１２３', '5 5 5 0 1 6 1', 'ROBIN.VALE@EXAMPLE.COM', '1200  ocean avenue, BAYPORT', '40.8677', '40.86771', '-40.8677'])
+    expect(guard.coordinates).toEqual([41.882612]);
+    for (const text of ['555 0123', '555–0123', '555‑0123', '(555) 0123', '+１ ５５５ ０１２３', '5 5 5 0 1 6 1', 'ROBIN.VALE@EXAMPLE.COM', '1200  ocean avenue, BAYPORT', '41.8826', '41.88261', '-41.8826'])
       expect(withoutStoredContacts(guard, `call ${text} now`), text).toBe(`call ${TAKEN_OUT} now`);
     for (const text of [
       'Dana Pierce',
@@ -607,7 +708,7 @@ describe('the assistant view', () => {
       'Bayport',
       // An address's first part, a coordinate to 3 places, a photo's time, a short run.
       '1200 Ocean Avenue',
-      '40.868',
+      '41.883',
       '2026-10-02T07:41:09',
       '555 012',
       // Ids and ISO dates whose digits hold a stored phone's.
