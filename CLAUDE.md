@@ -476,9 +476,12 @@
   project data's writer), never the project with rows deleted. Always left out: History (the copy starts at "Copy
   made"), the Trash, lookups, read and Seen marks, versions, the kept script, Assets' files, suggestions, availability,
   other departments' boards, notes and ticks, originals' paths. Contacts by the call sheets' print rule, or none with a
-  switch; "Leave out dialogue and action". The gate: a test reads the copy's raw bytes (UTF-8, UTF-16LE, after VACUUM
-  INTO) and finds no marker of anything left out. The window says "left out" and "refused when changes come back",
-  never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
+  switch; "Leave out dialogue and action". Gear with no department goes view only, as another department's (no rate,
+  owner or notes); "Let the assistant read contact details" never travels; the window names each text that goes as typed
+  holding a phone or an email (the shared filter, by its record's name, never the value), the hospital's numbers and
+  issued sheets, and says "No phone numbers or emails" only when none go (Kevin, Dec 8). The gate: a test reads the
+  copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO) and finds no marker of anything left out. The window says "left
+  out" and "refused when changes come back", never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
