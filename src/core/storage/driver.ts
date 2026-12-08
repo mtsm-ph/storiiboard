@@ -4,6 +4,50 @@ import { refusedPicture } from '../media/cleanPicture';
 // and, from Phase 7, the MCP server use Node's own SQLite (nodeDriver.ts). Both behave the same, so everything above
 // this layer runs unchanged on either.
 
+/**
+ * The staged name of a new project's file (createWhole), as sbd.rs's `staged_path` makes it: `.<name>.partial-<hex>`,
+ * beside the target so the rename stays on one volume, hidden by its dot on a Mac, never ending in .sbd, so no dialog,
+ * Recent list or backup takes one a crash left behind for a project.
+ */
+export function stagedName(name: string): string {
+  const random = crypto.getRandomValues(new Uint8Array(8));
+  const staged = `.${name}.partial-${Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  // A volume's limit on a name, as sbd.rs's `name_fits` checks it, before anything is made.
+  if (staged.length > 255) throw new Error(NAME_TOO_LONG);
+  return staged;
+}
+
+/** A new project's staged name longer than a volume allows: the target's name is too long (sbd.rs, the same text). */
+export const NAME_TOO_LONG = 'That name is too long for this drive. Choose a shorter name.';
+
+/** A staged name already taken by another file (sbd.rs, the same text). */
+export const STAGED_NAME_TAKEN = "The new project's temporary file name is taken. Try again.";
+
+/**
+ * createWhole's order, the same in every driver: `fill` on the staged file, then `finish` (close and rename); when `fill`
+ * fails, `abandon` (close and remove), and `fill`'s own error is the one thrown, whatever the abandon did.
+ */
+export async function fillWhole<T>(
+  file: ProjectFile,
+  fill: (file: ProjectFile) => Promise<T>,
+  finish: () => Promise<void>,
+  abandon: () => Promise<void>,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await fill(file);
+  } catch (error) {
+    try {
+      await abandon();
+    } catch {
+      // The write's own failure is what the person needs to know; a staged file left is hidden and not a project.
+    }
+    throw error;
+  }
+  await finish();
+  return result;
+}
+
 /** What SQLite stores. Objects and arrays go in as JSON text; bytes (images, schema 3) as Uint8Array. */
 export type SqlValue = string | number | null | Uint8Array;
 
@@ -15,10 +59,24 @@ export interface Statement {
 }
 
 /**
- * The refusal when a sync replaced or rewrote the file while it was open (src-tauri/src/sbd.rs has the same text).
- * Nothing was written; the app reopens the new version.
+ * The refusal when a sync replaced or rewrote the file while it was open (src-tauri/src/sbd.rs has the same text). The
+ * app reopens the new version. Most often nothing was written, but not always: a check after a commit that fails (a
+ * share that stalls the file's stat) refuses a write that did land, so the reopen looks for each refused step in the
+ * file it opens rather than take it as lost (src/app/projects/changedNotice.ts).
  */
 export const CHANGED_ON_DISK = 'The project file changed on disk since Storiiboard last saved it.';
+
+/**
+ * keepReplaced's refusal when no other file took the project's place (sbd.rs has the same text): the connection may be
+ * reading the newer version (a rewrite in place), so there's no version of its own to keep. Never shown: nothing kept.
+ */
+export const NOT_REPLACED = "The project file wasn't replaced by another, so there's no other version to keep.";
+
+/**
+ * The desktop app's refusal to open a file that is open or still closing here by another spelling of its path (sbd.rs
+ * `ALREADY_OPEN`, the same text): openFiles.ts takes it for the project already open when nothing else is closing.
+ */
+export const ALREADY_OPEN = 'That project is still open here. Try again once it has closed.';
 
 // B3 (docs/DESKTOP_GAPS.md): sbd.rs refuses a query whose rows hold bytes and a blob read of anything but bytes. The
 // test drivers refuse the same inputs in the same words through these two, so code that did either fails in a test
@@ -518,6 +576,18 @@ export interface ProjectFile {
    * overwrite. The copy is a draft: the driver's keepCopy names it once it's ready, or dropCopy deletes it.
    */
   saveCopy(dest: string): Promise<void>;
+  /**
+   * After a sync replaced the file (file-swapped-words): a copy of the version this connection was editing, which on
+   * macOS and Linux it can still read, written with SQLite's own copy into the backups folder under `fileName`, one of
+   * this project's replaced-version names (backups.ts `replacedFileName`, never a backup's, so pruning leaves it alone).
+   * Unlike saveCopy it skips the check that the file is still the one open, since that is the point. Only when the
+   * project opened with a trusted identity and, on any system, the file at the path now has another identity or none is
+   * found there; otherwise (no trusted identity, the same one, a read that fails another way) it refuses with
+   * NOT_REPLACED and writes nothing, as after a rewrite in place the connection reads the newer file. Written as a
+   * `.partial` draft, synced, then named without replacing anything. Refuses to overwrite. Absent where there is no file
+   * on disk to keep (the page's dev driver), which keeps nothing.
+   */
+  keepReplaced?(fileName: string): Promise<void>;
   /** Rewrites this computer's lock file, so another computer sees the project is still open here. */
   refreshLock(): Promise<void>;
   /** Closes the file and removes its lock. */
@@ -527,6 +597,15 @@ export interface ProjectFile {
 export interface SqlDriver {
   /** Makes a new, empty .sbd; refuses if a file is already there. */
   create(path: string): Promise<ProjectFile>;
+  /**
+   * A new .sbd that is whole or not there (Import project data, a department's copy; Kevin, Dec 8): made empty under a
+   * staged name beside `path` (`stagedName`: hidden, never named .sbd), handed to `fill`, then closed and given `path`'s
+   * name without replacing anything. When `fill` fails, the staged file is closed and removed (only while it is still
+   * the file made) and `fill`'s own error is thrown; when the rename is refused (a file appeared at `path`), the staged
+   * file goes too and what is at `path` is never touched. Refuses a path that's taken. `fill` never closes the file:
+   * this does. Resolves to what `fill` resolved to, once the file is under its name and closed.
+   */
+  createWhole<T>(path: string, fill: (file: ProjectFile) => Promise<T>): Promise<T>;
   open(path: string): Promise<ProjectFile>;
   /**
    * Copies a .sbd that isn't open, such as a backup, to a new file with VACUUM INTO, for Open backup. Refuses to
@@ -542,4 +621,9 @@ export interface SqlDriver {
   dropCopy(draft: string): Promise<void>;
   /** Another computer with this project open now, or null. Asked before opening, so the person can choose. */
   lockHolder(path: string): Promise<LockHolder | null>;
+  /**
+   * Whether two paths name one file, asked of the system: the desktop app's Rust (`same_file`, sbd.rs), which resolves
+   * links and, where it can, a mapped drive. A driver without it is compared by `pathKey` (`isSameFile`, paths.ts).
+   */
+  sameFile?(path: string, other: string): Promise<boolean>;
 }

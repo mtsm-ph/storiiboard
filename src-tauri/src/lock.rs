@@ -200,7 +200,7 @@ impl Lock {
         let path = self.path.clone();
         let mut info = self.info.clone();
         // Builder rather than thread::spawn, which panics when the system can't make a thread: this runs under the open
-        // files' lock, and a panic there would poison it. No thread just means no heartbeat, as before.
+        // file's own lock, and a panic there would poison it. No thread just means no heartbeat, as before.
         let thread = thread::Builder::new()
             .name("storiiboard-lock-heartbeat".into())
             .spawn(move || {

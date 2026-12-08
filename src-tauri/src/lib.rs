@@ -21,6 +21,7 @@ mod hospital;
 mod launch_check;
 mod licences;
 mod lock;
+mod mcp_http;
 mod net;
 mod open;
 mod opened;
@@ -57,10 +58,15 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
         .manage(export::Chosen::default())
         .invoke_handler(tauri::generate_handler![
             sbd::sbd_create,
+            sbd::sbd_create_staged,
+            sbd::sbd_finish_staged,
+            sbd::sbd_abandon_staged,
             sbd::sbd_open,
             sbd::sbd_close,
+            sbd::same_file,
             sbd::sbd_copy,
             sbd::sbd_save_copy,
+            sbd::sbd_keep_replaced,
             sbd::sbd_keep_copy,
             sbd::sbd_drop_copy,
             sbd::sbd_lock_holder,
@@ -79,6 +85,8 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             sbd::sbd_delete_backup,
             app_data::app_data_read,
             app_data::app_data_write,
+            mcp_http::mcp_http_read,
+            mcp_http::mcp_http_write,
             opened::opened_files_take,
             synced::sync_service,
             synced::projects_folder_for_new,
@@ -389,11 +397,13 @@ pub fn run() {
                 return;
             }
             if let tauri::RunEvent::Exit = event {
-                app.state::<sbd::OpenFiles>().close_all();
+                // First the clean-ups that stop work, which never wait on a project's lock: closing the projects may
+                // wait up to sbd::QUIT_WAIT, and a playback copy or a clip's ffmpeg must not run on through it.
                 // A playback copy being made stops with the app, rather than going on alone (playback.rs).
                 app.state::<playback::PlaybackCache>().cancel_all();
                 // And a clip being saved (video.rs): its ffmpeg ends, and its unfinished file goes, before the app does.
                 video::stop_clip_for_exit();
+                app.state::<sbd::OpenFiles>().close_all();
             }
             // On a Mac a double-click arrives as an Apple Event, whether or not the app was running.
             #[cfg(target_os = "macos")]

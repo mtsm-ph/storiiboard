@@ -7,6 +7,7 @@ import { useProject } from '../projectStore';
 import { tn } from '../../core/i18n';
 import { ThemeSwitch } from '../../ui/theme/ThemeSwitch';
 import { SavedSign } from './SavedSignButton';
+import { CopyTag } from '../../features/department/CopySheet';
 import type { Workspace } from './workspaces';
 import { t } from '../../core/i18n';
 
@@ -29,6 +30,8 @@ export function StatusBar({ workspace }: { workspace: Workspace }) {
         {t('statusBar.workspace', { name: workspace.label })}
       </span>
       <div className="ml-auto flex items-center gap-[18px]">
+        {/* While a department's copy is open (D.2): what it's for; a press says what the copy is. */}
+        {open && <CopyTag />}
         {open && <SavedSign />}
         {open && unread > 0 && (
           // The unread count (3.10): what others changed since you last read, shown while there is some. Opens

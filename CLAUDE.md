@@ -65,7 +65,9 @@
   another: when a checkpoint is red in one job and a PR in it can't have caused that (it touches nothing the failing
   tests run; Kevin, Nov 20 night), that PR merges, the report says why, and the session checks that `v2` plus the
   held PR is the checkpoint's tree. A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
-  merge on its own PR checks, as #272 did (Kevin, Dec 6).
+  merge on its own PR checks, as #272 did (Kevin, Dec 6). A PR that changes Rust merges only on a run where both
+  installers were built and both launch checks passed (Kevin, Dec 7 night). A test that flakes a second time gets a
+  fix, not a rerun.
 - The end-to-end tests run under the installed app's content security policy (6.13): a violation fails the test.
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
@@ -73,8 +75,9 @@
 - The launch check (6.27l, Kevin, Nov 20): with `STORIIBOARD_LAUNCH_CHECK=1` in the environment, and only then, the
   app starts in a self-check mode (src-tauri/src/launch_check.rs, src/app/launchCheck). It makes the main window,
   loads the page, breaks the page's policy once on purpose to see it refused and reported, reads a built-in PDF
-  through the PDF worker and a built-in picture through the accent reader's worker, fetches both worker scripts and
-  reads their policy, then quits with 0. A step that fails is named on stdout and by the exit code (10 + n; 30 + n
+  through the PDF worker, fetches both worker scripts and reads their policy, sees no other violation, and only then
+  reads a built-in picture through the accent reader's worker (the one step that needs a canvas, so everything else is
+  proven first on every machine; Kevin, Dec 6), looks once more for violations, then quits with 0. A step that fails is named on stdout and by the exit code (10 + n; 30 + n
   when the 90 s limit ends; 3 for a quit before the end). The mode does nothing else: none of the app's own start-up
   work, no project, no request (net.rs refuses every one). Both installer jobs run it on the app just built
   (scripts/launchCheck.sh). What it can and can't prove is in docs/briefs/launch-check.md. It is the one test that
@@ -85,7 +88,10 @@
   worker alone. When the worker fails at its canvas (not at decoding the picture) and the page reads the same picture,
   the step passes by the page and says so, and scripts/launchCheck.sh refuses such a pass unless it is given
   `--accents-by-page-ok`, which only the Mac installer job gives (6.27r, Kevin, Nov 20: GitHub's Mac has a virtual
-  GPU; Windows and a real Mac stay strict). A branch named `checkpoint/launch-<name>` runs only the ffmpeg sources
+  GPU; Windows and a real Mac stay strict). The verdict is the page's own read (Kevin, Dec 6): when the page itself
+  reads no canvas back, whatever the worker did, the step says "can't be checked on this machine", which the flag lets
+  through with `launch check: canvas: can't be checked on this machine` in the log and the job summary (each report
+  counts those runs) and which is red without it. A branch named `checkpoint/launch-<name>` runs only the ffmpeg sources
   and the two installers, launch check included: about a quarter of an hour. It is a checkpoint to merge on only for a
   PR that changes the launch check alone (its page file, its Rust module, its script, their tests, docs; Kevin, Nov 21),
   since no other run exercises it; for anything else, never.
@@ -117,6 +123,9 @@
 - Every table has id (UUID v4), created_at, updated_at.
 - The meta table holds schema_version. Migrations live in src/core/storage/migrations.
 - Copy the file to a backup before running any migration.
+- A new file made from data (Import project data, a department's copy) is whole or not there (Kevin, Dec 8): written
+  under a hidden `.<name>.partial-<hex>` beside the target and renamed without replacing when whole; on a failure only
+  the file it made goes, by its identity (src-tauri/src/sbd.rs, `createWhole` in src/core/storage/driver.ts).
 - Backups: every 5 minutes, only if the project changed, write a copy named `<Project> YYYY-MM-DD HH-mm.sbd`
   (<Project> is its file name).
   - Where: in `Backups/` next to the .sbd. For a project in a synced folder (iCloud Drive, Dropbox, Google Drive,
@@ -377,6 +386,11 @@
 - Script import: Fountain, Final Draft (.fdx) and PDF.
   - Parse scene headings by rule, not AI; create scene, location and character records.
   - AI breakdown (props, wardrobe, vehicles, stunts, VFX) arrives only as suggestions.
+  - A revised script (7.11, Dec 7; src/features/script/revision.ts): importing into a project that keeps a script
+    shows "N changed, N new, N dropped" first, then writes them as suggestions (`source: app`, `scope:
+    script_revision`, never from a change file) in one op group with the new kept script; only what the script itself
+    changed since the kept one, on scenes that are the script's (docs/SBD_FORMAT.md, 7.11). A dropped scene is a
+    suggested trash; History restores the board as it was in one step.
 - 3D set (Phase 10): react-three-fiber blockout built from the bird's-eye plan; look through any camera.
   - Export glTF (.glb) with cameras and KHR_lights_punctual lights.
   - Open in Blender: run the user's installed Blender in the background with a bundled Python script.
@@ -405,7 +419,8 @@
   workspaces…; kept in this computer's settings, never in a project. At its foot: the web
   version (Phase 9), Hide sidebar, a Settings gear (Settings is an in-app window, not a section) and the person's
   local profile.
-  - Project menu, top right: History, Watermark Settings, Export Project, Import changes… (7.1), Archive Project.
+  - Project menu, top right: History, Watermark Settings, Export Project, Import changes… (7.1), Department copy… (D.1),
+    Archive Project.
   - Switching projects opens the other .sbd in place, without reloading the window.
 - Project themes (Phase 1): colours come from the project's logo or key image, worked out on the device.
   - The accent is the most saturated usable colour, adjusted only as far as AA needs. Backgrounds come from 12
@@ -459,6 +474,20 @@
 - Cache every lookup in the .sbd with a fetched_at timestamp.
 - Everything except lookups, cloud links and publishing works offline.
 
+## Departments by file (built so far)
+- The decisions: Nov 16 (all 17 answered); the build plan D.1 to D.8 is in private/ until each is built.
+- D.1 (Dec 8): a department's copy is a NEW .sbd built from the chosen records (src/core/model/departmentCopy.ts: one
+  table classifies every prop of every record type; src/core/storage/departmentCopy.ts writes it through Import
+  project data's writer), never the project with rows deleted. Always left out: History (the copy starts at "Copy
+  made"), the Trash, lookups, read and Seen marks, versions, the kept script, Assets' files, suggestions, availability,
+  other departments' boards, notes and ticks, originals' paths. Contacts by the call sheets' print rule, or none with a
+  switch; "Leave out dialogue and action". Gear with no department goes view only, as another department's (no rate,
+  owner or notes); "Let the assistant read contact details" never travels; the window names each text that goes as typed
+  holding a phone or an email (the shared filter, by its record's name, never the value), the hospital's numbers and
+  issued sheets, and says "No phone numbers or emails" only when none go (Kevin, Dec 8). The gate: a test reads the
+  copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO) and finds no marker of anything left out. The window says "left
+  out" and "refused when changes come back", never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
+
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
 - Interactive: comments, suggestions, availability (whole dates only, no hours).
@@ -496,7 +525,11 @@
   and zod live; the app's build, tests and lint never need it. It opens the project read-only (no lock, no journal, a
   WAL file refused) and writes only one new change file per propose call into `<Project> Suggestions/`. What the
   assistant is given goes through one table (src/core/model/assistantView.ts: every prop of every record type, given
-  or left out; stored contact fields and coordinates never), a free-text scrub, and a last guard on typed text. No
+  or left out; stored contact fields and coordinates only when the project's own switch, "Let the assistant read
+  contact details", is on: it asks first and names what is sent, Kevin, Dec 7), a free-text scrub, and a last guard
+  on typed text. Local HTTP built (7.10, Dec 7; mcp/src/http.ts): off until switched on in Settings → AI assistant,
+  this computer's, a token shown once whose SHA-256 alone Rust writes (src-tauri/src/mcp_http.rs), 127.0.0.1 only,
+  the switch read again on every request; the app never starts the server. No
   answer, refusal, count, listing or timing may depend on comparing what the assistant sent with a value it can't see.
   docs/MCP.md has the tools and what each returns or writes; Settings → AI assistant lists them from one list.
 - Optional in-app chat uses the user's own key (Anthropic, OpenAI, Gemini, OpenRouter) from the OS keychain.
@@ -550,6 +583,7 @@
   WebKit runs on a Mac.
 - Ask before adding a dependency or changing the .sbd schema or the MCP tools.
 - Update the status in docs/PLAN.md at the end of each PR.
+- A doc says a thing is built only once it is merged (Kevin, Dec 8): never ahead of the merge.
 - Who does what (Kevin, Nov 9; models Nov 13): the main session plans each milestone, writes the briefs, diagnoses
   what a builder can't fix, judges review findings, does all of git (commits, PRs, merges), runs the CI checkpoints,
   keeps CLAUDE.md, PLAN.md and HANDOFF.md and writes Kevin's reports. The builder (.claude/agents/builder.md) writes
@@ -596,6 +630,10 @@
     releases on this repo, and nothing that links to it from outside.
   - Never commit a user name or a path with one (Kevin, Nov 18): briefs say "the repo folder", tests use made-up
     paths (`C:/Users/robin/…`).
+  - New tests, fixtures and code comments use made-up project names (Harbor Lights), never one of Kevin's (Dec 7
+    night).
+  - What Kevin must open, check or delete himself (Dec 7) gets its exact full path in chat and in his private notes
+    and reports, in a code block; committed files, PRs and comments keep paths from the repo's root.
   - Never commit Kevin's email address, a password, a key or a real person's contact details. Fixtures use made-up
     people.
   - A checkpoint runs only when Kevin asks for one by name.

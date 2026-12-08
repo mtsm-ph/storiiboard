@@ -396,6 +396,48 @@ export function takeCloseBackupFailure(path: string, storage: Writer | undefined
 }
 
 /**
+ * Department's copies already described on this computer (D.2): the sheet that says what a copy is shows the first time
+ * each one opens here, then never again. By the copy's `copy_id` (a file's `file_id` for a copy whose entry can't be
+ * read). Kept under a key of its own beside the settings, as This is me is kept on this computer: bookkeeping, never in a
+ * project and never in a preset.
+ */
+export const COPIES_SEEN_KEY = 'storiiboard.copiesSeen';
+
+/** At most this many copies are remembered; the oldest goes first (one forgotten is only described again). */
+export const MAX_COPIES_SEEN = 500;
+
+/** A remembered key: text, at most this long. */
+const MAX_COPY_SEEN_KEY = 100;
+
+function copiesSeenOf(storage: Reader | undefined): string[] {
+  try {
+    const raw = storage?.getItem(COPIES_SEEN_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((key): key is string => typeof key === 'string' && key !== '' && key.length <= MAX_COPY_SEEN_KEY).slice(-MAX_COPIES_SEEN)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the copy with this key has been described on this computer already. */
+export function copySeen(key: string, storage: Reader | undefined = browserStorage()): boolean {
+  return copiesSeenOf(storage).includes(key);
+}
+
+/** Remembers that the copy with this key has been described here, newest last. */
+export function rememberCopySeen(key: string, storage: Writer | undefined = browserStorage()): void {
+  if (key === '' || key.length > MAX_COPY_SEEN_KEY) return;
+  const next = [...copiesSeenOf(storage).filter((k) => k !== key), key].slice(-MAX_COPIES_SEEN);
+  try {
+    storage?.setItem(COPIES_SEEN_KEY, JSON.stringify(next));
+  } catch {
+    // A full or blocked store only means the sheet shows again next time, never a lost session.
+  }
+}
+
+/**
  * Trackpad mode (6.5.3, Kevin, Nov 16), how a canvas reads the wheel on this computer: on, two fingers pan and a pinch
  * zooms; off, the wheel zooms. Kept under a key of its own beside the settings, as the canvas view is: never a prop of a
  * project and never in a preset. Null is never chosen, so the platform's default stays the default until someone picks.

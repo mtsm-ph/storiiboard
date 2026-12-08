@@ -1,11 +1,11 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openVersionCopy } from '../../app/openVersion';
+import { openVersionCopy, originalChanged } from '../../app/openVersion';
 import { createProjectStore } from '../../app/projectStore';
 import { addShot, board } from '../../features/storyboard/board';
 import { log } from '../ops/ops';
 import { backupFileName, MAX_COPIES, migrationBackupName } from './backups';
-import type { SqlDriver } from './driver';
+import { CHANGED_ON_DISK, type SqlDriver } from './driver';
 import { migrate } from './migrate';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations';
 import { nodeDriver } from './nodeDriver';
@@ -213,6 +213,45 @@ describe('Open version', () => {
     await expect(openVersionCopy(version, { store, driver: nodeDriver })).rejects.toThrow(
       'The project file changed on disk since Storiiboard last saved it.',
     );
+    expect(files().filter((name) => name.endsWith('.sbd'))).toEqual(['Bey County.sbd']);
+    expect(openPath()).toBe(project.file.path);
+  });
+
+  it('blames the open project only for its own file changing, never for the copy’s', async () => {
+    const version = await boardSentToClient();
+    // The open project's file replaced by a sync: its own refusal, which Open version reopens on (actions.ts).
+    const incoming = await createProject(folder.path('incoming.sbd'), { driver: nodeDriver, backups: false });
+    await incoming.close();
+    arriveFromSync(folder.path('incoming.sbd'), folder.path('Bey County.sbd'));
+    const own = await openVersionCopy(version, { store, driver: nodeDriver }).catch((error: unknown) => error);
+    expect(originalChanged(own)).toBe(true);
+    expect((own as Error).message).toBe(CHANGED_ON_DISK);
+  });
+
+  it('never blames the open project for the copy’s own open or writes refused in the same words', async () => {
+    const version = await boardSentToClient();
+    // The copy's open refused as a file changed on disk would be.
+    const opening: SqlDriver = {
+      ...nodeDriver,
+      open: (path) =>
+        path.includes('(Board sent to client)') ? Promise.reject(new Error(CHANGED_ON_DISK)) : nodeDriver.open(path),
+    };
+    const atOpen = await openVersionCopy(version, { store, driver: opening }).catch((error: unknown) => error);
+    expect((atOpen as Error).message).toBe(CHANGED_ON_DISK);
+    expect(originalChanged(atOpen)).toBe(false);
+    // Its writes refused so too.
+    const writing: SqlDriver = {
+      ...nodeDriver,
+      open: async (path) => {
+        const file = await nodeDriver.open(path);
+        if (path.includes('(Board sent to client)')) file.tx = () => Promise.reject(new Error(CHANGED_ON_DISK));
+        return file;
+      },
+    };
+    const atWrite = await openVersionCopy(version, { store, driver: writing }).catch((error: unknown) => error);
+    expect((atWrite as Error).message).toBe(CHANGED_ON_DISK);
+    expect(originalChanged(atWrite)).toBe(false);
+    // Nothing of either copy is left behind, and the original stays open.
     expect(files().filter((name) => name.endsWith('.sbd'))).toEqual(['Bey County.sbd']);
     expect(openPath()).toBe(project.file.path);
   });

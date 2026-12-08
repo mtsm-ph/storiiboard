@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { BackupFile, LockHolder, ProjectFile, Row, SqlDriver, Statement } from './driver';
+import { fillWhole, type BackupFile, type LockHolder, type ProjectFile, type Row, type SqlDriver, type Statement } from './driver';
 
 /**
  * Calls a Rust command. The commands reject with a plain message string; this turns it into an Error. Bytes as the
@@ -75,6 +75,7 @@ function tauriFile(handle: number, path: string): ProjectFile {
     backupsFolder: () => command<string>('sbd_backups_folder', { handle }),
     showBackups: () => command('sbd_show_backups', { handle }),
     saveCopy: (dest) => command('sbd_save_copy', { handle, dest }),
+    keepReplaced: (fileName) => command('sbd_keep_replaced', { handle, fileName }),
     refreshLock: () => command('sbd_lock_refresh', { handle }),
     close: () => command('sbd_close', { handle }),
   };
@@ -83,9 +84,26 @@ function tauriFile(handle: number, path: string): ProjectFile {
 /** The desktop app's driver: every call goes to src-tauri/src/sbd.rs, which holds the open connection. */
 export const tauriDriver: SqlDriver = {
   create: async (path) => tauriFile(await command<number>('sbd_create', { path }), path),
+  // Written under a staged name beside the path, then renamed to it without replacing anything, or removed (sbd.rs).
+  createWhole: async (path, fill) => {
+    const staged = await command<{ handle: number; path: string }>('sbd_create_staged', { path });
+    const { handle } = staged;
+    return fillWhole(
+      tauriFile(handle, staged.path),
+      fill,
+      async () => {
+        const { stagedLeft } = await command<{ stagedLeft: boolean }>('sbd_finish_staged', { handle });
+        // The project is whole under its name; its hidden staged name, a second name of the same file, wouldn't go
+        // (sbd.rs, remove_staged_name). Not an error to the person: the import or copy succeeded. No path in the note.
+        if (stagedLeft) console.warn('The new project is whole; a hidden second name for its file was left beside it.');
+      },
+      () => command('sbd_abandon_staged', { handle }),
+    );
+  },
   open: async (path) => tauriFile(await command<number>('sbd_open', { path }), path),
   copy: (source, dest) => command('sbd_copy', { source, dest }),
   keepCopy: (draft, dest) => command('sbd_keep_copy', { draft, dest }),
   dropCopy: (draft) => command('sbd_drop_copy', { draft }),
   lockHolder: (path) => command<LockHolder | null>('sbd_lock_holder', { path }),
+  sameFile: (path, other) => command<boolean>('same_file', { path, other }),
 };

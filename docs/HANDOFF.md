@@ -7,16 +7,27 @@ It replaces nothing in either; it says where the work stands and what comes next
 ## Only Kevin (keep current; the same list ends every report)
 
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
-Kevin's Dec 6 note (`private/DEC06_NOTE.md`, complete) answered the list and set the day's work: cross-spawn, #271 on
-dec06-a, the tile accent, data safety, then Phase 7 from 7.7. Still his:
+Kevin's Dec 8 note (`private/` report of Dec 7 night, answered) settled the tile accent, 7.11's claim, D.1's readings,
+who is asking, the partly written file and the Mac encoder. Still his:
 
-- **The tile accent's pictures** (`private/pictures/tile-accent-v2-*.png`): it doesn't merge until he has seen them.
-  Readings he can overrule: white becomes a grey on light themes (#868686 on Paper); a near-grey project accent picks
-  cyan as Automatic; an open menu takes a press outside only to close (round 2). Unblocks: merging the tile accent.
-- **The two data-safety PRs** (file identity after a write; a lock per file): neither merges until he has read it on
-  GitHub.
-- **His Mac, the HDR HEIF, the two folders** he will delete himself (the Nov 19 scratch folder, `private/samples/.probe`),
-  and `mcp/.away` (the session's delete was refused).
+- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`), printed in chat Dec 8 with
+  recommendations. Unblocks: building it.
+- **Departments by file, format answers for D.3b to D.8:** the copy records its two switches in its `copy` entry; the
+  complete project keeps a list of the copies it made (a `meta` row); copies carry their own people's availability; a
+  `note` key in a department's own entry on a frame. Recommended: yes to each. Readings: the room (walls, doors,
+  windows, north) belongs to no department; cast and client rows hold availability only; Priority isn't a
+  department's; a department may change its own gear's day rate; camera bodies and lenses only in the camera row;
+  board pictures wait for D.7. Unblocks: D.3b to D.3d, D.4.
+- **The three plans** (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): their
+  questions, each with a recommendation; two are format additions (the kept script's `txt`, `docx`, `md`; a credit
+  line on a board picture). Unblocks: building each.
+- **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
+  the old picture live rather than Clean up ending the redo stack; the mend at open; the contact filter's " at " rule.
+- **Readings he can overrule (Dec 8):** the department copy names the nearest hospital's numbers as an exception;
+  on a drive with neither an exclusive rename nor hard links (exFAT on a Mac) a new project from data uses a checked
+  rename (a microsecond window, as changes.rs); `list_suggestions` names availability's and a board item's fields
+  where it said "unknown fields".
+- **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty).
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -364,7 +375,287 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 6, day: Kevin's Dec 6 note under way)
+### Next session: start here (Dec 8, evening: D.2, the Mac tests, D.1's follow-up and whole-or-none merged)
+
+Kevin's Dec 8 note sets the order and the rules (answers 1 to 8; the work in order 1 to 8).
+
+**`checkpoint/dec08-b`** (v2 + #312): every job green. **Merged:** #312 (D.2, opening a department's copy).
+
+**`checkpoint/dec08-c`** (v2 + #314): every job green but the Mac installer, red at the disk image ("hdiutil: create
+failed - Resource busy", GitHub's machine) after its Rust tests passed (554, 0 failed, in 104 s against 28 minutes
+before). Its rerun was cancelled by GitHub after 15 minutes with no log; dec08-d carries #314 and proved it.
+
+**`checkpoint/dec08-d`** (run 48097577110; v2 + #314 + #315 + #316): every job green, both installers and both launch
+checks passed strictly. Linux 756 passed, Mac WebKit 753, Rust 568 (Mac) and 555 (Windows); nothing failed or flaky.
+Checked locally first (tsc; Vitest 467 on the touched files).
+- **Merged:** #314 (on a Mac, the playback tests make their copies with FFmpeg's own encoder; one test keeps
+  VideoToolbox), #315 (D.1's follow-up: Kevin's rulings, two break-it reviews), #316 (a new project from data is whole
+  or not there: staged name, rename without replacing; one break-it review). `v2` = dec08-d's tree exactly.
+
+**Open PRs**
+- **#317, 7.11's `data.at`** (`fix/revision-claim-at`): a revision's claim holds only while the scene keeps the number
+  it saw. SBD_FORMAT.md first. Green locally (Vitest 4735, mcp 192, three e2e specs).
+- **#318, D.3a** (`feat/d3a-department-rows`): a row per department in the one scope table, not reachable until D.4;
+  the assistant's and revision's rows pinned field by field from v2. One break-it review, fixed. Green locally.
+- **#281, the tile accent** (approved Dec 8): merge v2 in (only its 32 baselines conflict), regenerate baselines on
+  `checkpoint/baselines-dec08a`, then the next checkpoint.
+
+**Next:** the tile accent's baselines; a checkpoint for #317, #318 and #281; D.3b to D.3d wait for Kevin's format
+answers (Only Kevin), so D.4's parts that don't depend on them come next, brief first. The three plans are written
+(private/). cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 8: Phase 7 built; D.1 merged; D.2 on dec08-b)
+
+`private/DEC07_EVENING_NOTE.md` sets the order and the rules.
+
+**`checkpoint/dec07-d`** (run 47884189693; v2 + #304 + #306 r2): every job green, both installers and both launch
+checks. **Merged on it:** #304 (7.10, local HTTP).
+
+**`checkpoint/dec07-e`** (run 47966319300; v2 + #306 r3 + #301 r7 + #291): every job green, both installers and both
+launch checks. Linux 726 passed, Mac WebKit 724 passed, smoke 26, Rust 553 and 537. One flaky, first time, touched by no
+PR in it: `e2e/exportWork.spec.ts:41` (Linux Chromium, passed on retry); a second flake gets a fix. The tree was checked
+locally first (tsc, eslint, Vitest 4,516, mcp 192).
+- **Merged on it:** #306 (key image and logo guards; round 3 fixed the re-review's medium: Bring back keeps the whole
+  company when the run's company is another profile), #301 (assistant props, with the question before contacts go on,
+  naming exactly what is sent; a unit test ties the words to the list), #291 (7.9, Kevin's two wordings, the Mac
+  baselines downloaded at last, and its record of the shared rule following #296). `v2` = dec07-e's tree exactly.
+
+**`checkpoint/dec07-f`** (run 47981805456; v2 + #307 + #308): every job green, both installers and both launch
+checks. Linux 732 passed, Mac WebKit 729, smoke 26, Rust 553 and 537; nothing failed or flaky. Checked locally first
+(tsc, eslint, Vitest 4,566, mcp 192).
+- **Merged on it:** #307 (a spelled " at " email before a closing quote is taken out; the image prompt's own test) and
+  #308 (7.11, a revised script: four rounds, four reviews; the format section in SBD_FORMAT.md first). #308 then
+  differed from dec07-f's tree only in PLAN.md (one 7.11 row after merging v2), docs only, and merged on its own checks.
+- **Phase 7 is built:** 7.0 to 7.11 merged.
+
+**`checkpoint/dec08-a`** (run 47995399011; v2 + #310): end to end on Linux and in Mac WebKit green, smoke, the Windows installer
+and its launch check green. The Mac installer red only at its Rust tests: 16 playback tests, "The video encoder stopped
+responding" (GitHub's Mac encoder wedge, as on dec06-b and dec07-b); D.1 changes no Rust, so it merged by the rule, and
+the job is rerunning. That cause has now been seen three times: it is in Kevin's report.
+- **Merged on it:** #310 (D.1, a department's copy as a file: four rounds, four reviews). `v2` = dec08-a's tree plus
+  docs.
+
+**Open PRs**
+- **#312, D.2 opening a department's copy** (`feat/d2-opening-a-copy`): four rounds, four reviews; nothing high or
+  medium left. A copy's first open says what it is and asks "Who are you?"; the maker's computer never asks; changing an
+  existing This is me asks first. Every confirm now ignores the second press of a double click within 500 ms of opening
+  (src/ui/doublePress.ts), focus staying on Cancel. On **`checkpoint/dec08-b`** (v2 + #312), pushed; checked locally
+  (tsc, eslint, Vitest 4,638, mcp 192).
+
+**Next:** dec08-b, then merge #312; then D.3 (one scope table for departments and the assistant), brief first. Only
+Kevin as in the list at the top. cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 7, late: dec07-c merged; 7.10 built; 7.11 waits for Kevin)
+
+`private/DEC07_NOTE.md` still sets the order and rules.
+
+**`checkpoint/dec07-c`** (run 47861399293; v2 + #295 r3 + #296 r4 + #299 + #301 r5 + #303): every job green. Linux 717
+passed, Mac WebKit 714 passed, nothing failed or flaky; smoke 26; Rust 547 (Mac) and 532 (Windows); both launch checks
+passed (Mac: "canvas: can't be checked on this machine", Mac runs so far: 2). Each tree combination checked locally
+first (tsc, Vitest 4,421, mcp 167, eslint), since checkpoints run no unit tests.
+- **Merged on it:** #295 (video tests on a test clock), #296 (contact filter, v2's rule plus one exception), #299
+  (Chicago coordinates), #303 (OSV-Scanner v2.7.1). Each own checks green. `v2` + #301 = dec07-c's tree exactly.
+- **Held:** #301 (assistant props), for Kevin's two answers (the `department` id prop; a confirmation before the
+  contacts switch turns on).
+
+**Open PRs**
+- **#291, 7.9** (519a154, v2 merged in, `ops.ts` = dec07-b's): Kevin's word on the baselines; Mac baselines still
+  blocked by GitHub's download limit (run 47840490666, `visual-baselines-macos`).
+- **#301, assistant props** (e0af9d4): five rounds, four reviews; held for Kevin.
+- **#304, 7.10 local HTTP** (0e6c575): four rounds, three break-it reviews (the last: nothing high or medium). Next
+  checkpoint. When it merges: CLAUDE.md's MCP lines (local HTTP built), PLAN.md.
+- **#306, key image and logo guards** (`fix/key-image-logo-guards`, 54f45fd; this line once said #305, a docs PR):
+  #294's guards for `theme.image_id` and `company.logo_id` through one pointer list; break-it review running. Known:
+  Empty Trash's notice says "frames" for a key image or logo brought out (only after Open anyway).
+- **7.11** (`feat/7.11-revised-script`, empty): stopped: a revised script's characters, a new scene's printed number and
+  a new place can't be suggested under the documented scope. Kevin: format change (a second scope row for app-made
+  revision suggestions; recommended) or a smaller 7.11.
+- **#281** tile accent: Kevin's pictures.
+
+**Next:** #306's review; dec07-d with #304 and #306 (and #291 or #301 if Kevin has said); then the web page export
+from its plan in private/ (after 7.11 per the note; 7.11 waits for Kevin, so the plan's questions first).
+
+### Earlier: start here (Dec 7, evening: dec07-b read; #294, #298 merged)
+
+`private/DEC07_NOTE.md` still sets the order and rules.
+
+**`checkpoint/dec07-b`** (run 47837562427; v2 + #295 r2 + #298 + #291 + #294, the 7.9/#294 `bringBack` conflict resolved
+on the checkpoint and recorded with `git rerere`, so merging v2 into 7.9 replays it):
+- e2e Linux 707 passed, Mac WebKit 704 passed: the only failures are 8 screenshots each (`board`, `settings`), all
+  7.9's new Copy image prompt button in the Frame Inspector; nothing flaky.
+- Windows installer green (Rust, build, launch check). Mac installer red at Rust: 15 playback tests "The video encoder
+  stopped responding" (GitHub's Mac VideoToolbox wedge, second checkpoint after dec06-b: Kevin's) and 2 from #295 r2's
+  one-minute guard starved by the wedged copy's turn (fixed in #295 r3, 240 s guard).
+- Smoke red on the same 16 screenshots.
+- **Merged on it:** #298 (`create_admitted`) and #294 (Bring back pictures), each own checks green, neither touching
+  the screenshots or the playback tests.
+
+**Open PRs**
+- **#291, 7.9:** Linux baselines committed (9df1cca) with a PR comment; Mac baselines blocked by GitHub ("503 Egress is
+  over the account limit"): download from run 47840490666 (`visual-baselines-macos`) when it lifts. Merges on Kevin's
+  word on the baselines. First merge v2 into it (rerere resolves `src/core/ops/ops.ts`).
+- **#295, video test clock** (r3, 47bed68): next checkpoint.
+- **#296, contact filter** (r4, 86c5fb2): v2's rule plus one exception; next checkpoint. Kevin's: the quoted spelled email.
+- **#299, Chicago coordinates** (8a49aaf): next checkpoint.
+- **#301, assistant props** (r4, c5bbc16): contact switch (fields opened, typed text always scrubbed), department flag
+  (files and folders only; nothing hidden yet), a person's switch. Four rounds, three reviews; r4's re-review running.
+  Kevin's: the `department` id prop, a confirmation before turning the switch on.
+- **#281** tile accent: Kevin's pictures.
+
+**Next:** #301's re-review; dec07-c with #295, #296, #299, #301 (and 7.9 if Kevin has said); OSV-Scanner; the key image
+and company logo holes (same guards as #294); cross-spawn 7.1.2 on or after Dec 13; 7.10, 7.11.
+
+### Earlier: start here (Dec 7, afternoon: dec07-a merged)
+
+Kevin's Dec 7 note and its two additions (`private/DEC07_NOTE.md`) still set the order and rules. New standing rules:
+full paths for what Kevin must open (in chat and private notes only; CLAUDE.md), and a refused command is reported
+with its exact words.
+
+**Merged on `checkpoint/dec07-a`** (run 47816122500): #279, #286, #287 (data safety; descriptions brought up to the
+code first), #288 (7.7), #290 (7.8). Every job green: Linux 714 passed; Mac WebKit 710 passed, 1 flaky
+(`e2e/undoRedo.spec.ts:193`, the undo tip, first time; no PR touched it); Rust 544 (Mac) and 528 (Windows) passed;
+both launch checks passed. Each PR's own checks green. `v2` equals dec07-a's tree plus #293 (HANDOFF).
+
+**Open PRs, where each stands**
+- **#291, 7.9** (`feat/7.9-image-prompt`, f9db0a7, now on `v2`): rounds 2 to 5 done (CSV "AI image" column always
+  there before the custom fields; Copy image prompt last in the frame menu; the prompt's scrub = the assistant's, then
+  placeholders dropped). Rides the next checkpoint.
+- **#294, Bring back** (`fix/bring-back-pictures`, 3dd4e08): a live frame never shows a picture in the Trash (Bring
+  back, redo after Clean up, Empty Trash, mended on open). Five rounds, three break-it reviews; round 4's review left
+  two lows, fixed in round 5 (not re-reviewed). Rides the next checkpoint. Follow-up: the same hole for the key image
+  (`theme.image_id`) and the company logo (`company.logo_id`), confirmed by review.
+- **#295, video test clock** (`test/video-clock`, c88a09b): two rounds, its own checks green on Linux; the next
+  checkpoint runs it on the Mac and Windows.
+- **#296, contact filter " at "** (`fix/contact-filter-at`, bb22dfa): round 2 under review (known: `robin at
+  HARBOR.Studio` kept).
+- **#281** (tile accent): waits for Kevin's pictures.
+
+**Next, in order:** the docs PR for this merge; `create_admitted` (sbd.rs: remove only the file it just made) with the
+driver.ts comment fix; #296's review; then dec07-b with #291, #294, #295, #296; Fort Tryon Park; settingsPreset's
+walk; the three approved props; OSV-Scanner; cross-spawn 7.1.2 on or after Dec 13; 7.10, 7.11.
+
+### Earlier: start here (Dec 7, morning: Kevin's Dec 7 note under way)
+
+**Kevin's Dec 7 note** (`private/DEC07_NOTE.md`) sets the order and the rules; read it first. Checkpoints the session
+may run on its own: `dec07-a` to `-f`, `baselines-dec07a` and `-b`, `launch-dec07-1` to `-3`. A refused push: tell
+Kevin the exact command and the refusal's words, then move on.
+
+**His answers:** #279, #286, #287 read on GitHub: they merge when a checkpoint proves them (Mac and Windows Rust tests
+included), each PR description first brought up to what its code does (they still tell round 1). `source: 'app'`
+(#290): additive, approved; characters stay in the action line. 7.9: the CSV's "AI image" column always there, at a
+fixed place before the custom fields; "Copy image prompt" moves down to the frame's other picture items (the menu still
+opens on "Add to board…"). The Bring back fix comes before 7.10.
+
+**dec06-c's three failures, and what fixed each:**
+- e2e `assistantSettings.spec.ts` (Linux Chromium and Mac WebKit): 7.7 added `suggest_breakdown`, a seventh propose
+  tool; the spec hard-coded 6. Fixed on #288 (48fc7d7): the region is counted from `ASSISTANT_TOOLS`' propose tools and
+  each is found by name. Merged up into #290 and #291.
+- Windows Rust `video::tests::a_cancel_during_a_clips_check_ends_it_at_once`: "took too long to read" instead of
+  "canceled". The read check's 5 s quiet time starts before the check's thread opens the file (`fs::metadata`, then
+  `open`); the test's Cancel waits for the open, so a runner slow to open a fresh file (likely Defender) runs out the
+  quiet time first. Not code 7.7 or 7.8 touch; first time flaky. The real fix is item 4's first small one (the video
+  tests on a clock the test controls).
+
+**`checkpoint/dec07-a`** (pushed Dec 7; tree = v2 at ec2d45f + `fix/file-locks` (#279, #286, #287) + `feat/7.8-coverage`
+(#288, #290); both merged cleanly, root tsc clean). Merge what it proves; HANDOFF after every merge.
+
+**#291, 7.9** (`feat/7.9-image-prompt`, 3fa54d9): rounds 2 and 3 built (`private/briefs/7.9-round2.md`, `-round3.md`),
+round 2 re-reviewed (its medium, a mark or unmark alone not brought back, fixed in round 3). Round 3's re-review is
+running on `test-results/review/7.9-r3/`. Then a builder for the CSV column and the menu (Kevin's answers), and it
+rides the next checkpoint. Known, out of 7.9: the shared contact filter reads "looks at camera.Then" as an email
+spelled with "at" (pinned by a test in imagePrompt.test.ts; item 4 tightens it).
+
+**Next, in order (Kevin's note):**
+1. dec07-a: read it, merge what it proves.
+2. #291: round 3's re-review, the CSV column and the menu.
+3. The Bring back fix, brief first: bringing back a step never leaves a live frame showing a trashed picture; Empty
+   Trash never deletes a picture a live frame still shows. Say whether a project already in that state is mended on
+   open. Break-it review.
+4. Small ones, in order: the Rust video tests on a test clock; `create_admitted` (sbd.rs) removes only the file it just
+   made (same identity, the size create left), else leaves it, with a test, right after the data-safety merge; the
+   contact filter's "camera.Then" (break-it review; no existing contact test may go); Fort Tryon Park replaced by
+   windowSun's place everywhere (app example en/es, mcp fixtures, ~13 tests, docs); settingsPreset.test.ts skips build
+   output; the three approved props (SBD_FORMAT.md first); OSV-Scanner; cross-spawn 7.1.2 on or after Dec 13.
+5. 7.10 (break-it review), 7.11; a checkpoint after each two milestones.
+6. The web page export from its plan in private/, brief first.
+- ALPHA_TEST.md under [Kevin]: a project on an SMB share from Windows and from the Mac, on an exFAT drive, in a synced
+  folder on each system, and on Google Drive's streaming drive; ten minutes of edits on each, no "changed on disk"
+  notice unless another computer really wrote. (Add with the data-safety merge.)
+
+### Earlier: start here (Dec 6, evening: paused by Kevin, his PC was slow)
+
+Kevin paused the work because his PC was very slow. Nothing of the session's is running on the PC, and the checkout is clean
+on `feat/7.9-image-prompt` at 6966d32. Kevin's Dec 6 note (`private/DEC06_NOTE.md`) still sets the order and the rules.
+Read it, then this section.
+
+**Where each PR stands**
+- **#288, 7.7** (`feat/7.7-script-breakdown`, 06d4bcf). The kept script and `read_script`; the five breakdown lists and
+  `suggest_breakdown`. Four review rounds are done (`private/briefs/7.7-round2..4.md`), and round 4 had no high or medium
+  open. 06d4bcf is a cargo fmt fix. Readings Kevin can overrule:
+  - a one-page PDF with no heading reads as a cover, so `read_script` gives no text;
+  - an fdx that isn't Final Draft gives no text;
+  - the joiners U+200C/U+200D are allowed inside a line, never at its ends;
+  - a PDF cover titled like a slug at the action margin reads as a scene (in the import too).
+- **#290, 7.8** (`feat/7.8-coverage`, 380ffc3, stacked on #288). Suggest coverage by rule; round 2 is done
+  (`private/briefs/7.8-round2.md`). Waits for Kevin on `source: 'app'` (Only Kevin). Its e2e specs never loaded on the
+  PC, so they are checked only by checkpoints.
+- **#291, 7.9** (`feat/7.9-image-prompt`, 6966d32, stacked on #290). Copy image prompt, the project's `look`, and
+  `picture_ai`. Not reviewed yet: the session stopped the reviewer for the pause. Next: rerun the review on the frozen
+  copy `test-results/review/7.9/tree` with diff `test-results/review/7.9/diff.patch` (prompt as in the brief
+  `private/briefs/7.9-image-prompt.md`). Points for it:
+  - the builder flagged that History's "restore to a point" can keep an old `picture_ai` on the current picture;
+  - the CSV's AI column appears only when a frame is marked;
+  - the frame menu gained an item, so setups, liveCards, macWebKit and coverage specs need a run.
+  Its e2e (`e2e/imagePrompt.spec.ts`) has never run.
+- **#279, #286, #287** (data safety): wait for Kevin's read on GitHub.
+- **#281** (tile accent): waits for Kevin's pictures.
+
+**`checkpoint/dec06-c`** (run 47690294878, tree = v2 + #290, which contains #288) is **red, not yet diagnosed**:
+- e2e Linux: 711 passed, 1 failed;
+- e2e Mac WebKit: 708 passed, 1 failed;
+- Windows installer: Rust 474 passed, 1 failed.
+
+Smoke, Mac installer, advisories and ffmpeg passed. First step: name the failing tests
+(`gh run view 47690294878 --log-failed`, or the e2e-test-report artifacts). Decide whether 7.7 or 7.8 caused them;
+fix through a builder, or rerun if GitHub's machine was the cause. The PRs' own Checks (Linux) were red only on the
+cargo fmt now fixed: check them again. dec06-d to -f remain for Kevin's note.
+
+**Merged today since the last start-here**
+#282 and #283 merged on dec06-b (run 47661766253). Its Mac installer was red only in 10 `playback::tests` ("The video
+encoder stopped responding") on GitHub's Mac; a rerun was green. #289 is HANDOFF.
+
+**Next, in order (Kevin's note)**
+1. dec06-c's failures.
+2. 7.9's review.
+3. 7.10, local HTTP (decision 15), with a break-it review.
+4. 7.11, a revised script (decision 17).
+5. A checkpoint every two or three milestones.
+6. ALPHA_TEST lines for each milestone.
+7. Small ones:
+   - the video stall-timer tests on a clock the test controls (Kevin: "a rerun isn't a fix"; dec06-b's flake is the
+     case);
+   - OSV-Scanner to its newest release at least two weeks old;
+   - the two approved props, written into SBD_FORMAT.md first: `assistant_contact_details`, and the departments'
+     files prop plus a person's switch;
+   - the settingsPreset walk skipping `mcp/dist`.
+8. After 7.11: the web page export brief.
+9. On or after Dec 13: cross-spawn 7.1.2.
+
+**For Kevin's report**
+- Mac runs that couldn't read a canvas so far: 1 (launch-dec06-1).
+- Notes not built:
+  - a per-file cap on waiting calls;
+  - replaced copies never pruned, outside the 5 GB cap;
+  - History restoring a kept script's `source_name` or `imported_at` alone;
+  - Fort Tryon Park's coordinates in the app's example and tests (recommend one PR moving them).
+- PC behaviour: while the PC was slow, mcp and Vitest tests timed out at 5 s and passed when rerun. Page loads failed
+  (`ERR_ABORTED`, "Page crashed"). Builders' e2e on this PC were unreliable today, so heavy runs go to GitHub.
+- New words (en/es) are in each PR body and in the builders' reports. Among them:
+  - Desglose, Utilería, Vehículos, Acrobacias;
+  - Cobertura, Plano general, Plano medio, Plano individual, Inserto;
+  - "Look para prompts de imagen", Imagen IA.
+
+### Earlier: start here (Dec 6, day: Kevin's Dec 6 note under way)
 
 **Kevin's Dec 6 note** (`private/DEC06_NOTE.md`) confirmed #271's two answers, answered the rest of the list and set
 the order: (1) cross-spawn, then #271 on dec06-a; (2) the tile accent, people choosing each tile's colour; (3) data
@@ -380,11 +671,30 @@ windowSun's place, OSV-Scanner); (6) the web page export. Checkpoints the sessio
   Linux 704 passed and Mac WebKit 701, nothing failed or flaky; the Mac installer red only at the launch check's
   `accents` (GitHub's canvas-less Mac, the known cause, in code #271 doesn't touch), merged past it by the rule. `v2`
   equals dec06-a's tree plus #278's docs.
-- **Built:** the tile accent (`feat/tile-accent`, 1bb6451, three rounds, reviewed with nothing high or medium; round 4
-  for the lows and the pictures, `private/briefs/tile-accent-4.md`); 12 `visual.spec.ts` screenshots change for its one reason; it waits for Kevin's pictures.
-- **Building:** #279 file identity after a write (`fix/file-identity`): round 1 had both break-it reviews (nothing
-  high; four mediums); round 2 building (`private/briefs/file-identity-2.md`). Next: its words and a rescue copy in a
-  PR of their own (`file-swapped-words.md`), then the lock per file (`file-locks.md`, with the reviews' notes).
+- **Merged on `checkpoint/launch-dec06-1`** (run 47652250998, both installers green): #284, the launch check's canvas
+  verdict. Steps now window, loaded, page, policy-watch, pdf-text, worker-policy, no-violation, accents,
+  no-violation-after (codes 11–19, 31–39; passed-but-not-quit 40). GitHub's Mac printed `launch check: canvas: can't be
+  checked on this machine` (Mac runs that couldn't read a canvas so far: 1, this one).
+- **Open, waiting for Kevin:** #281 the tile accent (all four rounds, all 60 screenshots for its one reason, the 20
+  Settings ones also with 7.6's AI assistant tab; checks green; his pictures). #279 file identity (rounds 1 to 5 at
+  9e9b1c9, four break-it reviews, nothing above low open; merges cleanly with v2; checks green): he reads it on GitHub.
+- **Merged on `checkpoint/dec06-b`** (run 47661766253): #282 (windowSun's tests in Chicago) and #283 (the call
+  sheet's "Times in" zone: first typed zone, else first from a pin, else this computer's; fingerprint recipe 1 reads
+  the first zone itself so its output is unchanged), each on its own green checks. Linux 704 passed, Mac WebKit 701,
+  smoke 26, Windows installer green; the Mac installer red only in 10 `playback::tests` ("The video encoder stopped
+  responding") on GitHub's Mac, in Rust neither PR touches, so both merged past it by the rule; `v2`'s tree equals
+  dec06-b's. That job is being rerun; the stall-timer tests on a test clock are the real fix (Kevin: "a rerun isn't a
+  fix").
+- **Open, waiting for Kevin:** #286 (a replaced project's words, on #279; rounds 1 to 3) and #287 (a lock per file,
+  on #286; rounds 1 to 3): two break-it reviews each, all findings addressed; he reads them on GitHub with #279.
+- **Open, in review:** #288, 7.7 (the kept script and `read_script`; the five breakdown lists and `suggest_breakdown`).
+  Its review found one high (a revision changing text under the same headings was never kept) and four mediums
+  (`read_script`'s cut, the title page's address, non-text list entries, created scenes' lines); round 2
+  (`private/briefs/7.7-round2.md`) is building. Then 7.8 (`private/briefs/7.8-coverage.md`, ready), 7.9 to 7.11; small
+  ones left: the stall-timer tests on a test clock, OSV-Scanner, the three approved props (SBD_FORMAT.md first).
+- **For Kevin's report:** Fort Tryon Park's coordinates are also the app's own coordinate-paste example (en, es), the
+  mcp fixtures, about 13 other tests and docs; only windowSun's were in his ask. Probe for the alpha: Google Drive for
+  desktop's streaming drive (`fsutil fsinfo volumeinfo G:`, and whether a file's id survives an upload).
 - **Follow-up:** `src/core/model/settingsPreset.test.ts` walks `mcp/`, git-ignored `mcp/dist/server.js` included, so a
   local MCP build fails it on this PC (never in CI); the walk should skip build output.
 

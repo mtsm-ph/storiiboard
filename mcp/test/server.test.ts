@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,9 +8,18 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SCRIPT_MIME } from '../../src/core/model/keptScript';
+import type { SbdRecord } from '../../src/core/model/record';
+import { textFileStatement } from '../../src/core/media/store';
+import { apply, type Change } from '../../src/core/ops/ops';
+import { nodeDriver } from '../../src/core/storage/nodeDriver';
+import { createProject, openProject } from '../../src/core/storage/project';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
 import { SCHEMA_VERSION } from '../../src/core/storage/migrations';
+import { readProject } from '../src/project';
 import { OPEN_ONCE } from '../src/readOnlyFile';
+import { toolContext } from '../src/server';
+import { functionAsValue, withoutComments } from './codeScan';
 import { CONTACTS, IDS, setSchemaVersion, writeHarborLights } from './fixture';
 
 // The MCP server over stdio, driven by the SDK's own client (7.5): the built bundle, started as Claude Desktop starts it,
@@ -25,10 +35,10 @@ const fromMcp = pathToFileURL(join(import.meta.dirname, 'fromMcp.mjs')).href;
 const folder = makeTestFolder();
 const project = folder.path('Harbor Lights.sbd');
 
-const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions'];
-/** 7.6's seven: the check tool, read-only, and the six propose tools, which each write one change file. */
+const TOOLS = ['project_summary', 'list_scenes', 'list_shots', 'get_schedule', 'get_call_sheet', 'list_people', 'list_gear', 'list_locations', 'get_plan', 'list_suggestions', 'read_script'];
+/** The check tool, read-only (7.6), and the seven propose tools (7.6's six and 7.7's suggest_breakdown), which each write one change file. */
 const CHECK_TOOLS = ['run_checks'];
-const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash'];
+const PROPOSE_TOOLS = ['suggest_shot_changes', 'suggest_new_shots', 'suggest_reorder', 'suggest_gear_for_day', 'suggest_call_sheet_notes', 'suggest_trash', 'suggest_breakdown'];
 
 /** One call of every tool, as an assistant would make them. */
 const EVERY_CALL: { name: string; arguments: Record<string, unknown> }[] = [
@@ -52,6 +62,8 @@ const EVERY_CALL: { name: string; arguments: Record<string, unknown> }[] = [
   { name: 'get_plan', arguments: { scene: '12', setup: '1' } },
   { name: 'list_suggestions', arguments: {} },
   { name: 'list_suggestions', arguments: { status: 'all', include_trashed: true } },
+  { name: 'read_script', arguments: {} },
+  { name: 'read_script', arguments: { offset: 10, limit: 50, include_trashed: true } },
 ];
 
 let client: Client;
@@ -107,7 +119,7 @@ afterAll(async () => {
 });
 
 describe('the MCP server over stdio', () => {
-  it('lists the ten read tools and 7.6’s seven: the read tools and run_checks read-only, the propose tools not, each closed to the world', async () => {
+  it('lists the eleven read tools and 7.6’s seven: the read tools and run_checks read-only, the propose tools not, each closed to the world', async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([...TOOLS, ...CHECK_TOOLS, ...PROPOSE_TOOLS].sort());
     for (const tool of tools) {
@@ -183,6 +195,72 @@ describe('the MCP server over stdio', () => {
       ['12B', false],
       ['13A', true],
     ]);
+  });
+
+  it('gives the look line cut as the app reads it, and a frame’s AI mark only with its picture there (7.9)', async () => {
+    const marks = makeTestFolder();
+    try {
+      const path = marks.path('Harbor Lights.sbd');
+      copyFileSync(project, path);
+      const picture = '30000000-0000-4000-8000-000000000001';
+      const opened = await openProject(path, { driver: nodeDriver, backups: false });
+      await apply(opened.file, [
+        // Over 1,000 characters, with spaces round it: cut to 1,000 when read, as SBD_FORMAT says.
+        { kind: 'update', id: opened.projectId, set: { look: `  Kodak 5219, ${'soft halation '.repeat(100)}  ` } },
+        { kind: 'create', record: { id: picture, type: 'media', parentId: IDS.shotA, sortKey: 'a0000', props: { kind: 'image', file: 'e'.repeat(64), mime: 'image/jpeg', width: 1600, height: 900 } } },
+        { kind: 'update', id: IDS.shotA, set: { media_id: picture, picture_ai: true } },
+        // A mark on a frame whose picture is missing (deleted for good, named again by a restore) reads as none.
+        { kind: 'update', id: IDS.shotB, set: { media_id: '30000000-0000-4000-8000-000000000002', picture_ai: true } },
+      ]);
+      await opened.close();
+      const c = await connect([path]);
+      try {
+        const summary = JSON.parse((await call(c, 'project_summary')).text) as { project: { look: string } };
+        expect(Array.from(summary.project.look)).toHaveLength(1000);
+        expect(summary.project.look.startsWith('Kodak 5219, soft halation soft')).toBe(true);
+        const shots = (JSON.parse((await call(c, 'list_shots', { scene: '12' })).text) as { shots: Record<string, unknown>[] }).shots;
+        expect(shots.map((s) => [s.number, s.has_picture, s.picture_ai])).toEqual([
+          ['12A', true, true],
+          ['12B', false, false],
+        ]);
+      } finally {
+        await c.close();
+      }
+    } finally {
+      marks.remove();
+    }
+    // The fixture as written has no look line and no mark.
+    expect((await json('project_summary')).project).toMatchObject({ look: '' });
+    const plain = (await json('list_shots', { scene: '12' })).shots as Record<string, unknown>[];
+    expect(plain.map((s) => s.picture_ai)).toEqual([false, false]);
+  });
+
+  it('never reads a frame’s mark on a picture in the Trash, with include_trashed or without (7.9 round 3)', async () => {
+    const marks = makeTestFolder();
+    try {
+      const path = marks.path('Harbor Lights.sbd');
+      copyFileSync(project, path);
+      const picture = '30000000-0000-4000-8000-000000000003';
+      const opened = await openProject(path, { driver: nodeDriver, backups: false });
+      await apply(opened.file, [
+        { kind: 'create', record: { id: picture, type: 'media', parentId: IDS.shotA, sortKey: 'a0000', props: { kind: 'image', file: 'f'.repeat(64), mime: 'image/jpeg', width: 1600, height: 900 } } },
+        { kind: 'update', id: IDS.shotA, set: { media_id: picture, picture_ai: true } },
+      ]);
+      await apply(opened.file, [{ kind: 'trash', id: picture }]);
+      await opened.close();
+      const c = await connect([path]);
+      try {
+        for (const args of [{ scene: '12' }, { scene: '12', include_trashed: true }]) {
+          const shots = (JSON.parse((await call(c, 'list_shots', args)).text) as { shots: Record<string, unknown>[] }).shots;
+          const first = shots.find((s) => s.number === '12A');
+          expect(first?.picture_ai, JSON.stringify(args)).toBe(false);
+        }
+      } finally {
+        await c.close();
+      }
+    } finally {
+      marks.remove();
+    }
   });
 
   it('gives the schedule with the app’s own totals', async () => {
@@ -287,6 +365,59 @@ describe('the MCP server over stdio', () => {
     }
   });
 
+  it('gives stored contact details when the project’s own switch is on, read from the file it opened (Kevin, Dec 6)', async () => {
+    const opened = folder.path('Pier Run.sbd');
+    await writeHarborLights(opened, { contacts: true });
+    const on = await connect([opened]);
+    try {
+      const people = await call(on, 'list_people');
+      expect(people.isError, people.text).toBe(false);
+      const robin = (JSON.parse(people.text) as { people: Record<string, unknown>[] }).people.find((p) => p.id === IDS.robin);
+      expect(robin).toMatchObject({ phone: CONTACTS.robinPhone, email: CONTACTS.robinEmail });
+      const locations = await call(on, 'list_locations');
+      for (const value of [CONTACTS.address, CONTACTS.contactPhone, CONTACTS.contactEmail, CONTACTS.parking]) expect(locations.text).toContain(value);
+      // Still never: a person's own fields, a location's, a photo's place and time, a suggested phone, a stored path.
+      for (const { name, arguments: args } of EVERY_CALL) {
+        const answer = await call(on, name, args);
+        expect(answer.isError, `${name} ${answer.text}`).toBe(false);
+        for (const value of [CONTACTS.personCustom, '+1 555 0177', CONTACTS.photoTakenAt, '+1 555 0999', 'IMG_4012.JPG', 'C:/Users/robin']) expect(answer.text, name).not.toContain(value);
+      }
+    } finally {
+      await on.close();
+    }
+    // The same server's other project, switch off, as before.
+    const off = await call(client, 'list_people');
+    expect(off.text).not.toContain(CONTACTS.robinPhone);
+  });
+
+  it('reads a department marked no from the file it opened, exempts no one, and hides nothing until departments have files (Kevin, Dec 6)', async () => {
+    const flagged = folder.path('Sound Says No.sbd');
+    await writeHarborLights(flagged, { soundMarkedNo: true });
+    // The context every tool is given: sound hidden, read from its department record; no one exempt.
+    const flaggedData = await readProject(flagged);
+    const plainData = await readProject(project);
+    const context = toolContext(flaggedData, 'storiiboard-test');
+    expect([...(context.departments?.hidden ?? [])]).toEqual(['sound']);
+    expect(context.departments?.exempt.size).toBe(0);
+    expect(toolContext(plainData, 'storiiboard-test').departments?.hidden.size).toBe(0);
+    // Over stdio, every tool answers as for the same project unflagged: the boom kit carries sound but is no file of it.
+    // Only what differs between two files written apart is set aside: the project's id, its file name, record times.
+    const same = (text: string, data: typeof plainData, name: string) =>
+      text.replaceAll(data.projectId, 'PROJECT').replaceAll(`"file_name":"${name}"`, '"file_name":"FILE"').replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, 'TIME');
+    const marked = await connect([flagged]);
+    try {
+      for (const { name, arguments: args } of EVERY_CALL) {
+        const answer = await call(marked, name, args);
+        const plain = await call(client, name, args);
+        expect(answer.isError, `${name} ${answer.text}`).toBe(false);
+        expect(same(answer.text, flaggedData, 'Sound Says No'), `${name} ${JSON.stringify(args)}`).toBe(same(plain.text, plainData, 'Harbor Lights'));
+      }
+      expect((await call(marked, 'list_gear')).text).toContain('Boom kit Sennheiser');
+    } finally {
+      await marked.close();
+    }
+  });
+
   it('answers a bad argument as a tool error in words', async () => {
     const noScene = await call(client, 'list_shots', { scene: '99' });
     expect(noScene).toEqual({ isError: true, text: 'There\'s no scene numbered "99". The scenes are 12.' });
@@ -307,6 +438,68 @@ describe('the MCP server over stdio', () => {
     expect(elsewhere).toEqual({ isError: true, text: 'This server reads only Harbor Lights.' });
     const byName = await call(client, 'project_summary', { project: 'Harbor Lights' });
     expect(byName.isError).toBe(false);
+  });
+
+  it('reads the script in parts within the cap, and says so when none is kept (7.7)', async () => {
+    expect(await call(client, 'read_script', { limit: 200_001 })).toEqual({ isError: true, text: 'read_script: limit is a whole number of characters, from 1 to 200,000.' });
+    expect(await call(client, 'read_script', { offset: -1 })).toEqual({
+      isError: true,
+      text: 'read_script: offset is a whole number of characters from the start of the text, 0 or more.',
+    });
+    // This fixture imported no script: an answer, not an error.
+    expect(await json('read_script')).toMatchObject({ kept: false });
+  });
+
+  it('gives a part of the kept script that is exactly the slice of the whole answer, through the server’s own call (7.7 round 3)', async () => {
+    const scriptFolder = makeTestFolder();
+    try {
+      const path = scriptFolder.path('Ticket Office.sbd');
+      const text = 'INT. TICKET OFFICE - DAWN\n\nMara walks down 21 Main Street to the office.\n';
+      const made = await createProject(path, { driver: nodeDriver, backups: false });
+      const bytes = new TextEncoder().encode(text);
+      const sha = createHash('sha256').update(text, 'utf8').digest('hex');
+      const create = (id: string, type: SbdRecord['type'], sortKey: string, props: SbdRecord['props']): Change => ({ kind: 'create', record: { id, type, parentId: made.projectId, sortKey, props } });
+      await apply(
+        made.file,
+        [
+          create('32000000-0000-4000-8000-000000000001', 'location', 'a0001', { name: 'Ticket office', address: '1 Main St' }),
+          create('32000000-0000-4000-8000-000000000002', 'media', 'a0002', {
+            kind: 'script',
+            file: sha,
+            source_name: 'Ticket Office.fountain',
+            format: 'fountain',
+            byte_size: bytes.length,
+            imported_at: '2026-12-06T09:30:00.000Z',
+          }),
+        ],
+        { alsoWrite: [textFileStatement(sha, bytes, SCRIPT_MIME, new Date())] },
+      );
+      await made.close();
+      const c = await connect([path]);
+      try {
+        const read = async (args: Record<string, unknown>) => {
+          const answer = await call(c, 'read_script', args);
+          expect(answer.isError, answer.text).toBe(false);
+          return JSON.parse(answer.text) as Record<string, unknown>;
+        };
+        const whole = String((await read({})).text);
+        // "21 Main Street" isn't the stored "1 Main St": the whole keeps it.
+        expect(whole).toContain('21 Main Street');
+        const at = whole.indexOf('21 Main Street') + 1;
+        expect(whole.slice(at).startsWith('1 Main Street')).toBe(true);
+        for (const limit of [3, 9, 13, 40]) {
+          const part = await read({ offset: at, limit });
+          // The part starts at "1 Main Street", and is the whole's slice: never redacted by where it was cut.
+          expect(String(part.text).startsWith('1 Main Street'.slice(0, limit)), String(limit)).toBe(true);
+          const end = typeof part.next_offset === 'number' ? part.next_offset : whole.length;
+          expect(part.text, String(limit)).toBe(whole.slice(at, end));
+        }
+      } finally {
+        await c.close();
+      }
+    } finally {
+      scriptFolder.remove();
+    }
   });
 
   it('scrubs a refusal’s words, which can repeat what the assistant asked for (round 3)', async () => {
@@ -440,20 +633,47 @@ describe('the MCP server over stdio', () => {
     }
   });
 
-  it('is built into one file that imports only Node’s fs, path and sqlite, the SDK’s stdio server and zod', () => {
+  it('is built into one file that imports only Node’s crypto, fs, http, path and sqlite, the SDK’s stdio and web-standard HTTP servers and zod', () => {
     const bundle = readFileSync(server, 'utf8');
     const imports = [...bundle.matchAll(/^import\b.*?from\s*"([^"]+)";?$/gm)].map((m) => m[1]);
     expect([...new Set(imports)].sort()).toEqual([
       '@modelcontextprotocol/sdk/server/mcp.js',
       '@modelcontextprotocol/sdk/server/stdio.js',
+      // Local HTTP (7.10): the web-standard transport, without @hono/node-server.
+      '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js',
       // The call request's schema (round 2): calls are answered by the server's own argument check.
       '@modelcontextprotocol/sdk/types.js',
+      'node:crypto',
       'node:fs',
+      'node:http',
       'node:path',
       'node:sqlite',
       'zod',
     ]);
     expect(bundle).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket|\brequire\s*\(/);
+    // A dynamic import is held to the same list (round 3): one plain string literal, naming a module in it.
+    const allowed = new Set(imports);
+    for (const call of bundle.matchAll(/\bimport\s*\(/g)) {
+      const named = /^\s*(['"])([^'"`$\\]+)\1\s*\)/.exec(bundle.slice(call.index + call[0].length));
+      expect(named?.[2], bundle.slice(call.index, call.index + 80)).toBeDefined();
+      expect(allowed.has(named?.[2] ?? ''), named?.[2]).toBe(true);
+    }
+    // Round 4: the same on the code with its comments left out, so a comment can't hide a call or stand in for one.
+    const code = withoutComments('server.js', bundle);
+    for (const call of code.matchAll(/\bimport\s*\(/g)) {
+      const named = /^\s*(['"])([^'"`$\\]+)\1\s*\)/.exec(code.slice(call.index + call[0].length));
+      expect(named?.[2], code.slice(call.index, call.index + 80)).toBeDefined();
+      expect(allowed.has(named?.[2] ?? ''), named?.[2]).toBe(true);
+    }
+    // A side-effect import (`import "…"`) and a re-export (`export … from "…"`) reach a module too: the same list.
+    const sideEffects = [...bundle.matchAll(/^\s*import\s*(['"])([^'"]+)\1/gm)].map((m) => m[2] ?? '');
+    const reExports = [...bundle.matchAll(/^\s*export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(['"])([^'"]+)\1/gm)].map((m) => m[2] ?? '');
+    for (const name of [...sideEffects, ...reExports]) expect(allowed.has(name), name).toBe(true);
+    // And the bans the sources are held to (boundary.test.ts), on what actually runs.
+    expect(bundle).not.toMatch(/\beval\b/);
+    expect(functionAsValue('server.js', bundle)).toEqual([]);
+    expect(bundle).not.toMatch(/process\s*\.\s*dlopen/);
+    expect(bundle).not.toMatch(/\.constructor\s*\(/);
   });
 
   it('runs Kevin’s probe: the Node it runs on, and node:sqlite opening a file read-only', async () => {

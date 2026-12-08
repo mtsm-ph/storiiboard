@@ -94,6 +94,16 @@ export function personFullViewChange(records: Records, id: string, on: boolean):
 }
 
 /**
+ * "May let the assistant read every department" (Kevin, Dec 6), beside Full view: stored only as `true`, taken off
+ * when turned off. Nothing when it's already so.
+ */
+export function personAssistantAllDepartmentsChange(records: Records, id: string, on: boolean): Change[] {
+  const person = live(records, id);
+  if (!person || (person.props.assistant_all_departments === true) === on) return [];
+  return on ? [{ kind: 'update', id, set: { assistant_all_departments: true } }] : [{ kind: 'update', id, unset: ['assistant_all_departments'] }];
+}
+
+/**
  * Whether their phone and email print on call sheets (4.2), set on the person from then on; the default (off for cast,
  * on for crew) is only what's shown until it is. Nothing when it's already so.
  */

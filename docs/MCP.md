@@ -7,8 +7,8 @@ suggest changes. Built in 7.5 (reading) and 7.6 (checking and proposing; Phase 7
 person applies or rejects each one in the app ("The one write", below).
 
 **Everything the server returns goes to the assistant's maker** (Anthropic for Claude, and so on), as part of the
-conversation. That is why it never returns contact details, never returns a stored file, and reads only the project
-files it was started with.
+conversation. That is why it returns stored contact details only when the project's own switch, Let the assistant
+read contact details, allows it, never returns a stored file, and reads only the project files it was started with.
 
 ## What it is
 
@@ -27,9 +27,11 @@ files it was started with.
   npm run lint --prefix mcp
   npm test --prefix mcp
   ```
-- Transport: stdio. The assistant's app starts the server itself and talks to it over its standard input and output.
-  Local HTTP (127.0.0.1, an Origin check and a token) comes in 7.10.
-- It makes no request: there is no network code in `mcp/` (a test reads the source and the built file for it).
+- Transports: stdio, where the assistant's app starts the server itself and talks to it over its standard input and
+  output; and local HTTP (7.10), off until switched on in Settings → AI assistant, on 127.0.0.1 with the checks in
+  "Local HTTP" below.
+- It makes no request; it listens only when Local HTTP is switched on, on 127.0.0.1 (a test reads the source and the
+  built file for it).
 
 ## Build and start
 
@@ -91,7 +93,7 @@ of them when a call names only the shared name. A number whose label is another 
 real `Harbor Lights (2).sbd` beside them, the two are `(1)` and `(3)`), and a path given twice is one project. It never
 tells the assistant a folder's name, which can name a person or a client.
 
-Quit Claude Desktop and open it again; the seventeen Storiiboard tools are listed under the tools button.
+Quit Claude Desktop and open it again; the nineteen Storiiboard tools are listed under the tools button.
 
 ## Connect Claude Code
 
@@ -100,6 +102,112 @@ claude mcp add storiiboard -- node /Users/robin/Code/storiiboard/mcp/dist/server
 ```
 
 `claude mcp list` shows it; in a session, `/mcp` shows its tools.
+
+## Local HTTP
+
+For an assistant that connects to a server by its address rather than starting it (Phase 7 decision 15). The same
+server and the same tools as stdio, through the SDK's web-standard Streamable HTTP transport
+(`@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js`, not the Node one, which would bring
+`@hono/node-server`), in one module, `mcp/src/http.ts`: the only file in `mcp/` that imports `node:http` and
+`node:crypto` (mcp/test/boundary.test.ts).
+
+**The switch is this computer's, never the project's.** Settings → AI assistant → Local HTTP, off by default. On:
+
+1. The page makes a token (32 random bytes from `crypto.getRandomValues`, as base64url: 43 characters), hashes it with
+   SHA-256 and hands only the hash, with the port, to Rust (`mcp_http_write`, src-tauri/src/mcp_http.rs).
+2. Rust first binds `127.0.0.1` at the port for a moment and lets it go (round 3): when it can't (taken, or in a block
+   Windows reserves), it writes nothing and says so, and the page draws another random port (5 tries in all) or, for a
+   port the person typed, says it is in use. Then it writes `mcp-http.json` in the app's data folder, beside
+   `recent.json`, readable and writable by its owner only on macOS and Linux (0600):
+   `{ "on": true, "port": <port>, "token_sha256": "<64 hex>" }`. The token itself is stored nowhere.
+3. Settings shows the token once, with Copy ("Copy it now: it won't be shown again." and "Clear it from clipboard
+   history after pasting."), the address (`http://127.0.0.1:<port>/mcp`, the only address: never `localhost`, which a
+   client may resolve to `::1`, where something else could be listening) and the command that starts the server.
+   Closing Settings forgets it.
+
+Off writes `{ "on": false }`. New token is off, then on: the old token stops working at its next request. There is no
+fixed port (round 2): one is picked at random from 20000 to 32767 (`crypto.getRandomValues`) whenever the switch is
+off, so each switch-on gets a fresh one, and New token picks a new one too. The range sits below every system's dynamic
+(ephemeral) range (round 3: Linux's starts at 32768, Windows' and a Mac's at 49152), so an outgoing connection is never
+handed the port. While the switch is off the person may type another (1024 to 65535).
+
+**The token goes to whatever answers at that address, so switch Local HTTP off when the server isn't running.**
+
+**You start the server; the app never does.** From the repo folder, after building it:
+
+```sh
+node mcp/dist/server.js --http '/Users/robin/Shoots/Harbor Lights.sbd'
+```
+
+Settings puts the open project's path in the command only when every character in it is on an allow-list (round 3):
+letters and digits of any script, space, `. _ - , + ( ) [ ] @ = ~`, and the system's separators (`\`, `:` and `/` on
+Windows; `/` elsewhere). Anything else (`& ^ % ! ' " $`, a backtick, `;`, `|`, `<`, `>`, `*`, `?`, `#`, a control,
+format, bidi or zero-width character) shows the placeholder instead, with a line saying to type the path yourself in
+quotes. With that set the path is quoted plainly: in double quotes on Windows, which PowerShell and Command Prompt both
+read as one word (Settings says it is for PowerShell and works in Command Prompt too; a path ending in `\` is left out,
+since it would escape the closing quote), and in single quotes on a Mac and Linux, for sh, bash, zsh, fish and pwsh.
+Nothing in the quotes means anything to any of those shells, so nothing in a file name runs where it is pasted.
+
+It finds `mcp-http.json` where Tauri keeps the app's data (`app.storiiboard.desktop` is the app's identifier):
+`%APPDATA%\app.storiiboard.desktop` on Windows, `~/Library/Application Support/app.storiiboard.desktop` on a Mac,
+`$XDG_DATA_HOME/app.storiiboard.desktop` (else `~/.local/share/…`) elsewhere. `--settings <path>` is a test-only
+override that names the file instead: on macOS and Linux it is refused unless it exists, is not a link, belongs to the
+user running the server and no group or other user can write it, as ssh judges its own files; it is read that way at
+start-up and again on every request (round 3: opened with `O_NOFOLLOW`, judged by `fstat` of the open handle, read from
+that handle), so one swapped for a link or made writable by others after the server started reads as off. On Windows,
+node's stat gives no owner and only made-up mode bits, so there is nothing honest to check. It refuses to start while
+the file says off, and binds `127.0.0.1` at the file's port, never `0.0.0.0`, `::` or a name to resolve. It says where
+it listens on standard error, and nothing else: no token, no path. When something else already holds the port, or
+Windows has reserved it (`EADDRINUSE` or `EACCES`), it says "Something else is using this port. Make a new token in
+Settings (it picks a new port), then start the server again." and exits with 1.
+
+The assistant sends `Authorization: Bearer <token>` with every request. Keep the token out of a command line (other
+programs on the computer can read a process's arguments, and shells keep a history): give it to the assistant through
+an environment variable its config expands. With Claude Code, set `STORIIBOARD_MCP_TOKEN` in the environment Claude
+Code starts from, then add the server to your own user-scoped config, which holds only the variable's name:
+
+```sh
+claude mcp add-json --scope user storiiboard '{"type":"http","url":"http://127.0.0.1:<port>/mcp","headers":{"Authorization":"Bearer ${STORIIBOARD_MCP_TOKEN}"}}'
+```
+
+That line works as written in a Mac's or Linux's shell and in PowerShell 7.3 or later. Windows PowerShell 5.1 (the one
+Windows comes with) drops the inner `"` on the way to a program, so there write each inner `"` as `\"`:
+
+```powershell
+claude mcp add-json --scope user storiiboard '{\"type\":\"http\",\"url\":\"http://127.0.0.1:<port>/mcp\",\"headers\":{\"Authorization\":\"Bearer ${STORIIBOARD_MCP_TOKEN}\"}}'
+```
+
+or keep the JSON in a file (`storiiboard-mcp.json`, holding the JSON above, which names the variable and never the
+token) and pass its text:
+
+```powershell
+claude mcp add-json --scope user storiiboard ((Get-Content -Raw storiiboard-mcp.json) -replace '"', '\"')
+```
+
+Never put the token in a project-scoped config (a `.mcp.json` in a repo) or anything else that can be committed. A
+wrong or old token is answered 401: make a new token in Settings and set the variable again.
+
+**Every request**, before anything of MCP is read, reads the file again and is refused unless all of these hold:
+
+| Check | Refused with | Why |
+| --- | --- | --- |
+| The connection comes from 127.0.0.1 (or `::ffff:127.0.0.1`) | 403 | Only this computer. |
+| `Host` is exactly `127.0.0.1:<port>` | 403 | A web page that points its own name at 127.0.0.1 (DNS rebinding) sends its own name as the Host; `localhost` is refused too, so a client is never pointed at a name that may resolve to `::1`. |
+| No `Origin` header at all | 403 | An assistant's app sends none; every request a web page makes carries one, whatever it says. |
+| The file says on, at this server's port | 503 | Switched off (or the file gone, unreadable or of another shape): nothing is answered. |
+| The bearer token's SHA-256 equals the file's hash, compared with `timingSafeEqual` | 401 | Only whoever copied the token from Settings; a new token ends the old one. |
+| The request target is a path on this server (`/…`, not `//…`, `/\…`, absolute-form or `*`) | 400 | The URL handed to the transport is built with `new URL(target, base)` and must stay on `http://127.0.0.1:<port>`. |
+
+Once the body is read, just before the transport sees the request, the file is read once more: switched off, moved to
+another port or given a new token meanwhile, the request is refused with 503 (off means off mid-request). It is read
+once more after the tool has run, just before its answer is written (round 3): changed while the tool ran, the answer
+is dropped and 503 sent instead, so off means off for the answer too. What the tool did is not undone: a propose tool
+may already have written its change file, so the review shows that suggestion once, and a client that retries the call
+once Local HTTP is on again may add another (round 4). A session begun by a dropped initialize is closed and forgotten
+at once, since no client ever learns its id. A refusal's body is a short fixed line, never anything from the request. POST carries the calls and DELETE ends a session; GET (a
+standing event stream) is answered 405, and a body over 4 MiB 413. node:http's limits: at most 32 connections at once,
+10 s for a request's headers, 30 s for the whole request. Sessions are kept in memory, at most 8, each with its own
+server so a change file names the client that wrote it (as over stdio).
 
 ## Read-only, and how that is known
 
@@ -149,7 +257,9 @@ existing file.
   stored list that isn't an id (a number, an object) is kept out of `before` rather than refused: it names no live
   record, so *changed since* reads the same. Then every size (round 5): the file as it would be with each `before`
   value at a fixed reserve, the largest its field's stored bound lets it be as UTF-8 JSON at its worst (`stored` in the
-  scope row: a text's characters at 6 bytes each, a list of ids at 2,000 UUIDs, a short value at 20 characters), and
+  scope row: a text's characters at 6 bytes each, a list of ids at 2,000 UUIDs, a short value at 20 characters; 7.7: a
+  breakdown list at as many lines as it holds, each 200 characters at 3 bytes, the most a line within its rule can be,
+  and the stored lines a suggested list starts with likewise), and
   the project's name at a fixed stand-in (round 6: 100 UTF-16 units at 6 bytes each, the most 7.1's reader takes, so the
   size never turns on the name's length), read by the app's own change-file reader (7.1, src/core/storage/changeFile.ts)
   within its bounds (5 MB, 256 KB a suggestion, 10,000 characters a string, 2,000 suggestions), so whether the call is
@@ -286,7 +396,14 @@ existing file.
 Settings → AI assistant says it in one line (en and es): "Stored contact details (phone numbers, emails, addresses,
 parking, coordinates) are never sent to the assistant; the server reads them only to keep them out of what it sends.
 Sun times worked out from a location's place are sent. Text people type goes as typed, with phone numbers, emails,
-coordinates and map links taken out where they can be recognised."
+coordinates and map links taken out where they can be recognised." With the project's contact switch on (below), the
+line says so instead: "This project lets the assistant read its stored contact details (phone numbers, emails,
+addresses, parking, coordinates), so they are sent as stored when it asks. Text people type is always sent with phone
+numbers, emails, coordinates and map links taken out where they can be recognised. Still never sent: people's notes,
+people's own fields, whether a person's contact prints on call sheets, a location's own fields, a frame's own fields,
+the map's name of a place, a scout photo's date and time, a scout photo's time offset, a scout photo's GPS place, and a
+sun path's own coordinates. Sun times worked out from a location's place are sent." (A test holds a phrase for each
+entry of `LEFT_OUT_WITH_CONTACTS_ON`, in both languages.)
 
 One function decides what an assistant may read of each record type: `assistantView` in
 src/core/model/assistantView.ts. Every tool reads the project through it. Its table lists every prop of every record
@@ -322,9 +439,15 @@ decided before an assistant can read it.
     letters; one with a spelled-out dot, or after a spaced `@` (where a dot is `.` or ` . `, never `. ` alone), ends in
     a common top-level domain (`COMMON_TLDS`: com, net, org, edu, gov, io, co, uk, es, fr, de, mx and others), never
     an English word (in, by, on, to, it, me, at, be, is, us, no, so, do, go, as), so `Eyeline at the dot on the
-    C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. An email in quotes or before `'s` is taken out, the
-    quotes kept; the spelled ` at ` form never runs on into an apostrophe (`Meet at St.Mary's` stays). A handle
-    (`@harbor.lights`) stays;
+    C-stand` and `Crew call @ 0630. Shooting call @ 0730.` stay. After ` at `, the one exception is a sentence begun
+    with no space after its full stop: one label of lower-case letters, `.`, then a capitalised word other than com,
+    org, net, edu, gov, io, uk, biz, info, co or a country code that never opens a sentence (mx, fr, jp, cl and others;
+    `NEVER_A_SENTENCE_WORD`), so `Mara looks at camera.Then turns` stays and `robin at gmail.Com`,
+    `robin at productora.Mx`, `robin at Harbor.Studio` and `robin at mail.harbor.Studio` are taken out; a known leak,
+    accepted, is a lower-case one-label domain with another capitalised ending (`robin at harbor.Studio` stays). An
+    email in quotes or before `'s` is taken out, the quotes kept; the spelled ` at ` form never runs on into a
+    possessive, an apostrophe with a letter after it (`Meet at St.Mary's` stays), but before a closing quote
+    it is taken out (`'robin at gmail.com'`). A handle (`@harbor.lights`) stays;
   - coordinate pairs (two decimals of 4 or more places, one within 90 and the other within 180, either way round, so
     `-118.2437, 34.0522` is one and frame rates such as `23.976, 29.970` stay; a pair that isn't on Earth leaves its
     second number to pair with the next) and degrees-minutes-seconds;
@@ -346,23 +469,63 @@ decided before an assistant can read it.
   field only when it is a known prop, and counts the rest ("2 unknown fields"); its `type` only as text of at most 100
   characters, or null, and its `parent_id` and `after_id` only as UUIDs, or null. Its kind, target type and source are
   scrubbed and kept to 64 characters.
-- **Files**: no picture, video, PDF, link or script, and no file path. A frame says only whether it has a picture.
+- **Files**: no picture, video, PDF or link, and no file path. A frame says only whether it has a picture, and whether
+  that picture is marked AI-generated (`picture_ai`, 7.9). The one
+  exception is the kept script's text (7.7), and only through `read_script`, scrubbed as any text (below).
 - **The Trash**, unless a call asks with `include_trashed: true`; each trashed item is then marked `trashed`.
 - **Board items, sketches, settings presets and availability**: no tool returns them (run_checks reads availability
   for its own check, and says only who is called while away).
-- **Department flags** (Kevin, Nov 21): each department can say whether the assistant may read its files; what's
-  marked no, the assistant can't touch, except for the director and people given permission. No record is a
-  department's file yet (that comes with departments by file) and nothing stores the flag yet, so today nothing is
-  hidden this way. The view already takes the flags (`DepartmentAccess`: `hidden`, the departments marked no, and
-  `exempt`, the departments whose no doesn't hold for this reader: all of them for the director, and each that gave
-  permission): a hidden department's material (a record carrying that `department`, and everything under it) is left
-  out of every tool, and so is a suggestion whose target is hidden or whose data names the department. Tests prove
-  both. Whether a frame's per-department statuses, a call sheet's department calls and a plan's layers count as a
-  department's files is Kevin's question; until he answers, they are given as before.
-- The project's switch "Let the assistant read contact details" (decision 14) isn't built: until it is, these tools
-  never return them.
+- **Department flags** (Kevin, Nov 21 and Dec 6): each department can say whether the assistant may read its files
+  and folders; what's marked no, the assistant can't touch, except for the director and people given permission. The
+  flag is stored (`assistant_may_read: false` on the department's `department` record, set from "The assistant may
+  read this department's files" in the department's own view), and so is a person's permission
+  (`assistant_all_departments: true`, "May let the assistant read every department", beside Full view in Cast and
+  crew); docs/SBD_FORMAT.md has both.
+  - **Built: stored and read.** The server reads the flags from the file it opened and passes them to every tool
+    (`toolContext` in mcp/src/server.ts, through `departmentFlagsOf` in assistantView.ts): `hidden` = every live
+    department record marked no.
+  - **Who is asking.** The server opens the file read-only, and who is at the assistant (This is me) is this
+    computer's setting, not the file's, so it can't tell. So `exempt` is empty: when it can't tell who is asking,
+    flagged files stay unread. A person's permission is kept for a reader that can tell (the in-app chat, later); the
+    server never reads it.
+  - **Files and folders only** (Kevin, Dec 6). A department marked no hides only its files and folders, what sits
+    under them, and a suggestion whose target is one of them. One function says which records those are
+    (`departmentFileOf` in assistantView.ts). A gear item, a frame, a note or a call sheet that carries a department,
+    and a suggestion that names one, are given whatever the flag.
+  - **Nothing to hide yet.** No record is a department's file or folder: they come with departments by file, a later
+    plan, which adds their record types to `departmentFileOf`. Until then it names none, so a department's flag
+    changes no answer (mcp/test/server.test.ts proves the flag is read and every answer is the same).
+- **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
+  AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
+  with History. Turning it on asks first, naming what is sent (Kevin, Dec 7); turning it off asks nothing. ⌘Z, ⌘⇧Z
+  and a History restore are project edits like any other, so they can turn it back on without the question; each
+  shows in History. The server reads it from the file it opened (read-only, as everything). On, the view gives the props
+  `CONTACT_SWITCH_GIVES` lists, as stored: a person's phone and email; a location's address, contact name, phone and
+  email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client's and the
+  company's contact (the client's and the company's `name`, `company`, `address`, `phone`, `email` and `website`
+  only, never the rest of what they hold). `list_people` adds each person's `phone` and `email`, `list_locations` each
+  location's `contact_details`, and `project_summary` the project's `contact_details` (`client`, `company`). The switch
+  opens those fields, never typed text (round 4): text people type (notes, names, action, dialogue, descriptions, a
+  location's notes included) always goes through the free-text rule above, in both states, and only the opened
+  fields' own values go as stored. The last check below backs the rule up. The switch is read from the project record
+  the server opened (the file's first root project record), and only while it is live; only that record's client and
+  company are opened.
+  Still left out with it on, since decision 14 names only phone numbers, emails and street addresses (one list in
+  code, `LEFT_OUT_WITH_CONTACTS_ON`, each entry here): a person's notes (`person.notes`); a person's own fields
+  (`person.custom`); whether a person's contact prints on call sheets (`person.contact_on_sheet`); a location's own
+  fields (`location.custom`); a frame's own fields (`shot.custom`); the map's name of a place (`location.map_name`); a
+  scout photo's date and time (`media.taken_at`), its time offset (`media.taken_offset`) and its GPS place
+  (`media.gps_latitude`, `media.gps_longitude`), and the sun worked out from them; a sun path's own coordinates
+  (`plan_item.own_latitude`, `plan_item.own_longitude`). Always
+  scrubbed, whatever the switch: a suggestion (its data and words came from a change file anyone could write), the
+  check tool's words, a refusal, the kept script's text (`read_script` checks its own text as before), and what the
+  propose tools write. `get_call_sheet` still returns no phone, email or address, and says where they are.
 
-As a last check, the server looks in every answer's typed text for the contact-shaped values the project holds, and
+As a last check, the server looks in every answer's typed text for the contact-shaped values the project holds (with
+the project's contact switch on, only those held in props the switch leaves out, less any value an opened prop holds
+exactly (the same full digit string, number, email or address; never by a phone's last 7 digits or a coordinate's 4
+places), with the emails and coordinates typed in that left-out text too, behind the free-text rule; every field of a
+listed suggestion but its `id`, `status` and times is always checked for every stored value), and
 replaces each it finds with `[contact left out]`, as the rule above does; it never refuses an answer. It never reads a
 key or a number (a plan's positions are numbers). By the key a string sits under (mcp/src/guard.ts):
 
@@ -371,7 +534,9 @@ key or a number (a plan's positions are numbers). By the key a string sits under
   stored phones and emails; only addresses and coordinates are skipped there (a place may be named as its address
   begins);
 - ids (`id`, `*_id`, `*_ids`) are skipped only when the value is a canonical UUID;
-- nothing is skipped inside a suggestion's `data`, its `target.label` or its `author.name`: a change file wrote them;
+- nothing is skipped inside a listed suggestion but its `id`, `status` and times, and a suggestion-level `number`
+  (the app's own field; list_suggestions never writes one): its note, author, target, kind, source, data and flags'
+  words get the full guard, since a change file wrote them or they name what it wrote;
 - past its depth limit (32), a value is replaced whole, never returned unchecked.
 
 What it looks for, both sides normalised (NFKC, case-folded, whitespace collapsed, format characters dropped):
@@ -405,19 +570,25 @@ Lengths are metres, angles degrees, times `HH:mm` on a 24-hour clock in the plac
 `{ project }` →
 
 ```
-{ project: { id, file_name, title, state, stage, logline, format, runtime, notes, company, aspect_ratio, currency,
-             minutes_per_setup, deliverables: [{ text, done }], schema_version },
+{ project: { id, file_name, title, state, stage, logline, format, runtime, notes, company, aspect_ratio, look,
+             currency, minutes_per_setup, deliverables: [{ text, done }], schema_version,
+             contact_details?: { client, company } },
   counts: { scenes, frames, frames_need_to_shoot, setups, shoot_days, people, characters, locations, gear_items,
             suggestions_pending },
   shoot_days: [{ id, number, date }],
   left_out: "<what these tools never return>" }
 ```
 
+`look` (7.9) is the project's look line for image prompts (film stock, references, what to avoid), as typed, with
+contacts taken out as from any text; `""` for none.
+
 ### list_scenes
 
 `{ project, include_trashed? }` → `{ scenes: [{ id, number, label, name, int_ext, day_night, location: { id, name } |
 null, pages, page_eighths, numbers_locked, characters: [{ id, name }], frames, setups: [{ id, number, name }],
-trashed? }] }`, in board order. `number` is the slate's ("12", "4A"); `label` is the board's ("SC 12").
+breakdown: { props, wardrobe, vehicles, stunts, vfx }, trashed? }] }`, in board order. `number` is the slate's ("12",
+"4A"); `label` is the board's ("SC 12"). Each breakdown list (7.7) is its lines in order, as typed, with contacts taken
+out as from any text; an empty list is `[]`.
 
 ### list_shots
 
@@ -425,8 +596,8 @@ trashed? }] }`, in board order. `number` is the slate's ("12", "4A"); `label` is
 number. → `{ shoot_day?, shots: [{ id, number, scene: { id, number, label }, title, size, lens_mm, lens: { id, name,
 squeeze } | null, t_stop, support, height, move, status, action, dialogue, location, shoot_day: { id, number, date } |
 null, setup: { id, number, name } | null, gear: [{ id, name }], departments: [{ department, states }], has_picture,
-trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`; `states` are `priority`, `seen`, `working`,
-`done`. A scene number finds a live scene first, then one in the Trash. With `include_trashed`, a live frame in a
+picture_ai, trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`; `states` are `priority`, `seen`,
+`working`, `done`. `picture_ai` (7.9) is true when the frame's picture is marked AI-generated (only with a picture). A scene number finds a live scene first, then one in the Trash. With `include_trashed`, a live frame in a
 trashed scene is marked `scene_trashed: true`.
 
 ### get_schedule
@@ -463,8 +634,12 @@ location with no zone typed has `{ zone: null, missing: "noZone" }` and `sun: nu
 
 ### list_people
 
-`{ project, include_trashed? }` → `{ people: [{ id, name, role, departments, title, full_view, plays, trashed? }],
-characters: [{ id, name, cast: { id, name } | null, trashed? }], left_out }`.
+`{ project, include_trashed? }` → `{ people: [{ id, name, role, departments, title, full_view, plays, phone?, email?,
+trashed? }], characters: [{ id, name, cast: { id, name } | null, trashed? }], left_out }`. `phone` and `email` (each
+text or null) only with the project's contact switch on.
+
+`project_summary`'s `contact_details` too, only with it on: `client` and `company`, each `{ name, company, address,
+phone, email, website }` (text or null) or null.
 
 ### list_gear
 
@@ -476,7 +651,9 @@ lens?: { focal_min_mm, focal_max_mm, squeeze }, trashed? }] }`. `kind` is `gear`
 
 `{ project, include_trashed? }` → `{ locations: [{ id, name, status, power, notes, time_zone, country_code, has_place,
 pin_placed_by_hand, hospital: { name, emergency_department } | null, scenes, frames_shot_here, photos,
-light_reference, trashed? }], left_out }`.
+light_reference, contact_details?, trashed? }], left_out }`. `contact_details`, only with the project's contact switch
+on: `{ address, contact: { name, phone, email }, parking, latitude, longitude, hospital: { address, phone, latitude,
+longitude } }`, each text, a number or null.
 
 ### get_plan
 
@@ -539,6 +716,56 @@ what a hidden value is, and Apply stays open either way. Round 5: such a suggest
 work done (and so the time taken) never depends on whether a value it sent is the one stored; `can_apply` is whether
 it is pending with every flag one a person may apply over, as the full review gives it.
 
+### read_script
+
+`{ project, offset?, limit?, include_trashed? }` (7.7, Phase 7 decisions 8 and 16): the script the project keeps
+(docs/SBD_FORMAT.md "The kept script"), a part at a time. `offset` and `limit` are in characters (UTF-16 code units,
+as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left out and at most 200,000. →
+
+```
+{ kept: true, source_name, format, imported_at, byte_size, total_chars, offset, limit, next_offset, text,
+  scenes: [{ number, heading, at }], trashed?, trashed_at? }
+```
+
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML (`format: "fdx"`), or
+  a PDF's text laid out as the page sets it (`format: "pdf"`: each line at its column, a form feed alone on a line
+  between pages), from its first scene heading on (round 2, decision 14: no street address in any read tool). The
+  title page is never given: a Fountain file's key/value title block, a Final Draft file's `<TitlePage>` and a PDF's
+  text before the first heading; the text starts at the start of the heading's line (a Final Draft heading at its
+  `<Paragraph>` tag). Round 3: the text never starts before the parser's own body, so a title written like a heading
+  (`INT. KITCHEN - NIGHT` or `.KITCHEN` as a title value) is never taken for the scene: a Fountain title page is found
+  as the parser finds it (notes and the boneyard above it taken out first), and a PDF's text starts after its cover
+  when the layout reader takes the first page for one (short, with no heading at the margin). A Final Draft file gives
+  its raw XML from the first heading's `<Paragraph>` tag to its script's `</Content>`, found with the import's own tag
+  scanner: no `<HeaderAndFooter>`, `<SmartType>`, revisions or anything after `</Content>`, and a `<TitlePage>` inside
+  that stretch (nested ones too, to the outer one's end; round 4) is cut out however its tag or text is written. With
+  no heading at all: the text after a Fountain title block or a PDF's cover, a Final Draft file's whole `<Content>`,
+  else the whole text. Round 4: where the text starts, and the scenes, are decided on the text as stored, exactly as the
+  import reads it (scrubbing first could make a title page's line blank and end it early); a Fountain title page ends
+  no earlier than its first blank line as written, so a line holding only a note or the boneyard doesn't end it.
+  `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8 bytes of the text
+  returned (whole, scrubbed and guarded, not only this part).
+- `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
+  keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
+  written, `at` the offset where it starts in the text returned (null when it can't be placed), so a part can start at
+  a scene. `next_offset` is where the next part starts, null after the last.
+- The whole text goes through the free-text rule and then the server's last guard (the stored contacts) once, before
+  any part is cut from it, and the server doesn't guard the part again: the redaction is decided on the whole text, so
+  a part is exactly that slice of the whole answer wherever it is cut, and its edge can never split a phone number,
+  or make a stored address match or miss. `total_chars`, the offsets and `at` all count the text returned (a heading
+  whose place can't be told once something is taken out has `at: null`); a scene's `number` and `heading` go through
+  the same two rules. Parts are cut on code points: an `offset` inside a character written as two code units (an
+  emoji) moves back to it, an end inside one moves back before it, or past it when that would give nothing, so
+  `next_offset` always moves forward. An offset past the end gives `text: ""`.
+- A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed`, when no live one is
+  there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
+  names a script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say):
+  the type and the stored length are asked of the file before any byte is read.
+- Nothing in the answer, its refusals or its timing depends on comparing what the call sent with the project: `offset`
+  and `limit` only cut the text, and every call scrubs and parses the whole text.
+- Left out: the text's hash (`file`) and anything not above; the text itself goes nowhere else (no other tool returns
+  it).
+
 ### run_checks
 
 `{ project }` → every check over the project, from the function the app's Project checks tile runs (`allChecks`,
@@ -582,7 +809,9 @@ Fields are named and valued as the app names and values them (the assistant's sc
 src/core/model/suggestionScope.ts; docs/SBD_FORMAT.md "What a suggestion may touch"): a frame's `title`, `size`
 (`EWS`, `WS`, `MS`, `MCU`, `CU`, `ECU`, `INSERT`), `lens_mm`, `t_stop`, `support`, `height`, `move`, `status`
 (`have`, `need`, `source`), `action`, `dialogue`, `location_id`, `shoot_day_id`, `gear_ids`; a scene's `name`,
-`int_ext`, `day_night`, `location_id`, `page_eighths`. Plain values are taken where a person would use them:
+`int_ext`, `day_night`, `location_id`, `page_eighths` (and its breakdown lists: through `suggest_breakdown` for a
+scene the project has, and on `suggest_new_shots`' new scene too, under the same line rule, each line kept once
+ignoring case). Plain values are taken where a person would use them:
 `location` (or `location_id`) by the location's name, `shoot_day` by a date or a day number, `gear` by the items'
 names. Shot and scene numbers are never suggested: the project's own rule gives them.
 
@@ -597,6 +826,11 @@ frame, its `before` the frame's values as read. A frame by its number; its scene
 after?: "12" }, frames: [{ size, action, … }], note? }`: a `create` for each frame, in the order given, each after the
 one before it; in an existing scene after the frame named, at the start, or (left out) at the end; or a `create` for
 a new scene (after the scene named, else at the end of the board) with its frames under it.
+
+The app has its own coverage rule (7.8, Phase 7 decision 11): Suggest coverage on a scene, in the app, proposes a master
+(WS), a medium (MS), a single (MCU) per speaking character (up to four) and one insert, as suggestions made in the app
+(`source` `app`), by rule and not by AI. No tool runs that rule: an assistant proposes coverage of its own through
+`suggest_new_shots`, one frame per shot it has in mind, and a person reviews it as any other.
 
 ### suggest_reorder
 
@@ -622,15 +856,51 @@ wrap. Times `HH:MM`; `null` clears one.
 `{ project, items: [{ frame: "12A" } | { scene: "12" } | { scene: "12", note: 1 }], note? }`: a `trash` for each, never
 a deletion; applied, it is the board's own move to the Trash.
 
+### suggest_breakdown
+
+7.7 (Phase 7 decisions 9 and 16). `{ project, scenes: [{ scene: "12" | "<scene id>", props?: ["Ticket stub"],
+wardrobe?: [...], vehicles?: [...], stunts?: [...], vfx?: [...] }], note? }`: lines for the scenes' breakdown lists
+(docs/SBD_FORMAT.md, Scene breakdown), at most 200 scenes a call. A scene by its number as on the slate, or its id; one
+in the Trash, or not there, is refused as the other tools refuse it ("There's no scene numbered …"), and a scene named
+twice is refused. An `update` for each scene and each list that gains a line, so a person can apply or reject a list
+at a time: its `before` the list as stored, its `props` that list followed by the new lines. A line the list already
+holds as `list_scenes` shows it (contacts taken out, as there), or given twice in the call, ignoring case, the
+spaces around it and the joiners, isn't added again; a list that gains nothing makes no suggestion, and a call where none does is
+refused ("Nothing to suggest."). Applied, it is the details' own edit, adding the lines at the end.
+
+Answers as the other propose tools do; each suggestion `says` "Add 2 lines to SC 12’s props.".
+
+Refused in words, nothing written, by what was sent alone, before any scene is looked up: a list that isn't a list of
+text, more than 200 lines in one list, an empty line, a line longer than 200 characters (after trimming), a line with
+a line break, another control character or a format character ("a line can't hold a control or format character (the
+zero-width joiners aside)": U+200C and U+200D are text, which Persian, Devanagari and emoji sequences need; a bidi
+control is refused), a line that reads as a contact detail, or no lines at all. Then, by what the tools show: a list
+that would hold more than 200 lines with the new ones ("SC 12’s props would hold more than 200 lines (it holds 195):
+suggest fewer."), a count `list_scenes` shows. A stored list that isn't a list of text (a newer version's: not a list,
+or an entry that isn't text) is refused in fixed words, whatever was sent ("Nothing was written. SC 12:
+breakdown_props was made by a newer version of Storiiboard and can't be changed here."), as the app never writes over
+it. A stored list past its own bound (a hand-edited file: more than 200 lines, a line past 200 characters or holding a
+control or format character) is refused in the fixed words of round 5, whatever was sent. Every size is decided from
+what was sent and the reserves (The one write, above): a list's `before`, and the stored lines its `props` starts
+with, count as many lines as the list holds, each at 200 characters of 3 bytes, so a stored line's text never decides
+a size. The free-text rule reads only the new lines, so a contact a person typed into a list never stops the
+assistant adding to it.
+
+Round 4, the joiners: a sent line is trimmed of spaces and of joiners at its ends, as the app keeps it, so a line of
+joiners alone is an empty line; and lines are the same (on the list or twice in the call) ignoring the joiners too.
+
 ## Later
 
-- 7.7: `read_script` and `suggest_breakdown` (it needs the scene's breakdown lists, decision 9).
 - With the room review: `suggest_room` (plan items join the assistant's scope row then).
-- Settings → AI assistant's switch "Let the assistant read contact details" (decision 14) waits for a project prop
-  Kevin hasn't approved; until it is built, these tools never send contact details.
 - With departments by file: `get_room_reference`, `list_files`, `read_file` and `suggest_file_organization`, each
-  obeying a file's flag (Read, Details only, Never).
-- 7.10: local HTTP. Phase 8: the Claude Desktop bundle.
+  obeying a file's flag (Read, Details only, Never), and a department's own flag (`assistant_may_read`, stored since
+  Dec 6, and already passed to every tool, exempt empty since the server can't tell who is asking): their record types
+  join `departmentFileOf`, and from then a department marked no hides them. Until then nothing is a department's file,
+  so nothing is hidden (see "Department flags" above).
+- The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
+  and the director's exemption; the MCP server never can.
+- Phase 8: the Claude Desktop bundle; with it, the command Settings shows for local HTTP can name the bundled server
+  instead of the repo's `mcp/dist/server.js`.
 
 ## The probe
 

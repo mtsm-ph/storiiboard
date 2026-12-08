@@ -38,7 +38,10 @@ export function startLaunchCheck(root: HTMLElement, watch: LaunchCheckWatch): vo
       const { data, width, height } = await samplePixels(picture);
       return { width, height, accents: accentCandidates(data, width, height).length };
     },
-    // The page's own files only: the worker scripts the app's own code just started.
+    // The accent reader's own start of its worker, which the check refuses after reading its address (worker-policy,
+    // before anything is drawn on a canvas).
+    startAccentWorker: askWorkerAlone,
+    // The page's own files only: the worker scripts the app's own code just started, or was about to.
     getFile: (url) => fetch(url),
     document,
     window: page,

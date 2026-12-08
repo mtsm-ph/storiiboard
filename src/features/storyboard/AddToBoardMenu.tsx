@@ -13,13 +13,16 @@ import { rovingIndex } from '../../ui/roving';
 import { boardsOf, boardTitle } from '../moodboards/boards';
 import { addToBoard } from '../moodboards/liveActions';
 import type { CardTarget } from '../moodboards/liveAdd';
+import { suggestCoverage } from '../suggestions/suggestCoverage';
+import { copyImagePrompt } from './copyImagePrompt';
 
 // The context menu on a frame or a scene's heading (5.4): "Add to board…" asks which board, then puts a live card for it
 // there and opens the board with the card selected. It opens at the pointer, or at the frame from the keyboard (the menu
 // key, Shift+F10); Escape or a click outside closes it and focus returns to where it came from. On a frame it has the
 // setup commands too (6.0): New setup from selection, Add to setup (the scene's setups) and Take out of setup. The
 // board selects one frame at a time, so the selection is the frame the menu is on. Up and Down move between its
-// commands and Tab leaves it, as in any menu.
+// commands and Tab leaves it, as in any menu. On a scene's heading it has Suggest coverage too (7.8); on a frame, Copy
+// image prompt (7.9).
 
 type View = 'root' | 'boards' | 'setups';
 
@@ -69,8 +72,10 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
   useEffect(() => {
     const back = backFromSetups.current ? panel.current?.querySelector<HTMLElement>('[data-add-to-setup]') : null;
     backFromSetups.current = false;
-    // With no boards there is no button: focus stays in the panel, on its message.
-    (back ?? panel.current?.querySelector<HTMLElement>('button') ?? panel.current?.querySelector<HTMLElement>('[data-menu-message]'))?.focus();
+    // With no boards there is no button: focus stays in the panel, on its message. The root opens on Add to board…, its
+    // first command.
+    const first = view === 'root' ? panel.current?.querySelector<HTMLElement>('[data-add-to-board]') : null;
+    (back ?? first ?? panel.current?.querySelector<HTMLElement>('button') ?? panel.current?.querySelector<HTMLElement>('[data-menu-message]'))?.focus();
   }, [view]);
 
   // Up, Down, Home and End move between the commands; each is out of the Tab order, so Tab leaves the menu and closes it.
@@ -131,18 +136,25 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
   }, [ask.from, onClose, pressing]);
 
   const item = 'sb-label flex h-8 w-full items-center px-2.5 text-left text-text hover:bg-surface-raised focus-visible:-outline-offset-4';
+  // A scene heading's menu (7.8): Add to board… and Suggest coverage, named by its scene.
+  const headingScene = ask.target.kind === 'scene_card' ? records[ask.target.sceneId] : undefined;
+  const headingName = headingScene?.type === 'scene' ? sceneLabel(sceneFields(headingScene.props).number) : null;
+  // The rows the root's height makes room for (40 px more for its first and its edges): a frame's three setup commands,
+  // a heading's two commands. Without them a heading's menu opened near the window's foot ran past it.
+  // A frame's Copy image prompt (7.9) is one row more.
+  const commands = frame ? 4 : ask.target.kind === 'scene_card' ? 2 : 0;
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the arrow keys move between the menu's own buttons, each of which is a button
     <div
       ref={panel}
       role="group"
-      aria-label={frame ? t('board.frameMenu', { frame: shotFields(frame.props).number }) : t('board.addToBoard')}
+      aria-label={frame ? t('board.frameMenu', { frame: shotFields(frame.props).number }) : headingName !== null ? t('board.sceneMenu', { scene: headingName }) : t('board.addToBoard')}
       data-add-to-board-menu=""
       onKeyDown={onMenuKeyDown}
       // The menu key's own contextmenu, sent on key up in Windows' Chromium, lands on the command its keydown focused.
       onContextMenu={keepBrowserMenuOut}
       className="fixed z-40 flex max-h-[min(320px,calc(100vh-16px))] min-w-48 flex-col overflow-y-auto border border-text bg-surface"
-      style={{ left: Math.max(8, Math.min(ask.at.x, window.innerWidth - 220)), top: Math.max(8, Math.min(ask.at.y, window.innerHeight - 8 - Math.min(320, 40 + Math.max(frame ? 3 : 0, boards.length, setups.length) * 32))) }}
+      style={{ left: Math.max(8, Math.min(ask.at.x, window.innerWidth - 220)), top: Math.max(8, Math.min(ask.at.y, window.innerHeight - 8 - Math.min(320, 40 + Math.max(commands, boards.length, setups.length) * 32))) }}
     >
       {view === 'root' ? (
         <>
@@ -157,6 +169,23 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
           >
             {t('board.addToBoard')}
           </button>
+          {ask.target.kind === 'scene_card' && (
+            // 7.8: the scene's coverage as suggestions to review; the Suggestions tile opens on them.
+            <button
+              type="button"
+              tabIndex={-1}
+              data-suggest-coverage=""
+              className={item}
+              onClick={() => {
+                onClose();
+                // Back where it came from; once the group is made, the Suggestions tile takes the focus.
+                ask.from.focus();
+                if (ask.target.kind === 'scene_card') void suggestCoverage(ask.target.sceneId);
+              }}
+            >
+              {t('coverage.suggest')}
+            </button>
+          )}
           {frame && (
             <>
               <button
@@ -201,6 +230,21 @@ export function AddToBoardMenu({ ask, onClose }: { ask: BoardMenuAsk; onClose: (
                   {t('board.takeOutOfSetup')}
                 </button>
               )}
+              {/* 7.9: the frame's image prompt onto the clipboard, last (Kevin, Dec 7), so the menu still opens on its
+                  first item, Add to board…, and the arrow keys follow the order seen. */}
+              <button
+                type="button"
+                tabIndex={-1}
+                data-copy-image-prompt=""
+                className={item}
+                onClick={() => {
+                  onClose();
+                  ask.from.focus();
+                  void copyImagePrompt(frame.id);
+                }}
+              >
+                {t('inspector.copyImagePrompt')}
+              </button>
             </>
           )}
         </>

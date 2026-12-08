@@ -199,8 +199,8 @@ describe('which side of a window is outside (6.5.6)', () => {
   });
 });
 
-/** Fort Tryon Park, New York, as Google Maps copies it. */
-const INWOOD = { latitude: 40.8677, longitude: -73.9212, zone: 'America/New_York' };
+/** Millennium Park, Chicago, as Google Maps copies it. */
+const CHICAGO = { latitude: 41.8826, longitude: -87.6226, zone: 'America/Chicago' };
 /** Tromsø, Norway: the midnight sun in June. */
 const TROMSO = { latitude: 69.6492, longitude: 18.9553, zone: 'Europe/Oslo' };
 const MINUTE = 60_000;
@@ -235,40 +235,40 @@ const dayOf = (date: string, offset: string) => {
 };
 
 describe('the hours direct sun comes through (6.5.6)', () => {
-  it('a south-facing window at Inwood, on June 21: one stretch, mid-morning to late afternoon', () => {
-    const hours = directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180) ?? [];
+  it('a south-facing window at Chicago, on June 21: one stretch, mid-morning to late afternoon', () => {
+    const hours = directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180) ?? [];
     expect(hours).toHaveLength(1);
     const [h] = hours;
-    // The sun crosses due east a little before 09:00 there then (EDT), and due west at about 16:58.
+    // The sun crosses due east a little before 09:00 there then (CDT), and due west at about 16:57.
     expect(h?.from).toMatch(/^(08|09):[0-5]\d$/);
     expect(h?.to).toMatch(/^(16|17):[0-5]\d$/);
-    checkEnds(hours, INWOOD, 180, ...dayOf('2026-06-21', '-04:00'));
+    checkEnds(hours, CHICAGO, 180, ...dayOf('2026-06-21', '-05:00'));
   });
 
   it('a south-facing window on December 21: sunrise to sunset', () => {
-    const hours = directSun('2026-12-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180) ?? [];
+    const hours = directSun('2026-12-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180) ?? [];
     expect(hours).toHaveLength(1);
     expect(hours[0]?.from).toMatch(/^07:[0-5]\d$/);
     expect(hours[0]?.to).toMatch(/^16:[0-5]\d$/);
-    checkEnds(hours, INWOOD, 180, ...dayOf('2026-12-21', '-05:00'));
+    checkEnds(hours, CHICAGO, 180, ...dayOf('2026-12-21', '-06:00'));
   });
 
   it('a north-facing window on June 21: early morning and evening, two stretches', () => {
-    const hours = directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 0) ?? [];
+    const hours = directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 0) ?? [];
     expect(hours).toHaveLength(2);
     expect(hours[0]?.from).toMatch(/^05:[0-5]\d$/);
     expect(hours[0]?.to).toMatch(/^(08|09):[0-5]\d$/);
     expect(hours[1]?.from).toMatch(/^(16|17):[0-5]\d$/);
     // The two meet the south window's one end to end: the sun leaves one side of due east as it comes to the other.
-    const south = directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180) ?? [];
+    const south = directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180) ?? [];
     expect(hours[0]?.to).toBe(south[0]?.from);
     expect(hours[1]?.from).toBe(south[0]?.to);
     expect(hours[1]?.to).toMatch(/^20:[0-5]\d$/);
-    checkEnds(hours, INWOOD, 0, ...dayOf('2026-06-21', '-04:00'));
+    checkEnds(hours, CHICAGO, 0, ...dayOf('2026-06-21', '-05:00'));
   });
 
   it('a north-facing window on December 21: no direct sun', () => {
-    expect(directSun('2026-12-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 0)).toEqual([]);
+    expect(directSun('2026-12-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 0)).toEqual([]);
   });
 
   it('at Tromsø in the midnight sun: an east window has one long stretch, solar midnight to solar noon; a north one two', () => {
@@ -293,17 +293,17 @@ describe('the hours direct sun comes through (6.5.6)', () => {
   });
 
   it('on the days the clocks change (23 and 25 hours), each end is right on the wall clock', () => {
-    const clock = (at: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: INWOOD.zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
+    const clock = (at: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: CHICAGO.zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
     for (const [date, start, end] of [
-      // 8 March 2026: 02:00 EST becomes 03:00 EDT, a 23-hour day.
-      ['2026-03-08', '2026-03-08T00:00:00-05:00', '2026-03-09T00:00:00-04:00'],
-      // 1 November 2026: 02:00 EDT becomes 01:00 EST, a 25-hour day.
-      ['2026-11-01', '2026-11-01T00:00:00-04:00', '2026-11-02T00:00:00-05:00'],
+      // 8 March 2026: 02:00 CST becomes 03:00 CDT, a 23-hour day.
+      ['2026-03-08', '2026-03-08T00:00:00-06:00', '2026-03-09T00:00:00-05:00'],
+      // 1 November 2026: 02:00 CDT becomes 01:00 CST, a 25-hour day.
+      ['2026-11-01', '2026-11-01T00:00:00-05:00', '2026-11-02T00:00:00-06:00'],
     ] as const) {
       const dayStart = Date.parse(start);
       const dayEnd = Date.parse(end);
       for (const facing of [90, 180, 270]) {
-        const hours = directSun(date, INWOOD.latitude, INWOOD.longitude, INWOOD.zone, facing) ?? [];
+        const hours = directSun(date, CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, facing) ?? [];
         expect(hours.length, `${date} facing ${String(facing)}`).toBeGreaterThan(0);
         for (const h of hours) {
           expect(h.from).toBe(clock(h.start));
@@ -311,12 +311,12 @@ describe('the hours direct sun comes through (6.5.6)', () => {
           expect(h.start.getTime()).toBeGreaterThanOrEqual(dayStart);
           expect(h.end.getTime()).toBeLessThanOrEqual(dayEnd);
         }
-        checkEnds(hours, INWOOD, facing, dayStart, dayEnd);
+        checkEnds(hours, CHICAGO, facing, dayStart, dayEnd);
       }
       // Glass facing south sees the sun from sunrise to sunset these days (it rises a little south of east in March and
       // November): the stretch is the call sheet's sunrise and sunset, within the rounding, on the day's own clock.
-      const [south] = directSun(date, INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180) ?? [];
-      const day = sunTimes(date, INWOOD.latitude, INWOOD.longitude, INWOOD.zone);
+      const [south] = directSun(date, CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180) ?? [];
+      const day = sunTimes(date, CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone);
       const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
       expect(Math.abs(minutes(south?.from ?? '') - minutes(day?.sunrise ?? ''))).toBeLessThanOrEqual(3);
       expect(Math.abs(minutes(south?.to ?? '') - minutes(day?.sunset ?? ''))).toBeLessThanOrEqual(3);
@@ -324,24 +324,24 @@ describe('the hours direct sun comes through (6.5.6)', () => {
   });
 
   it('reads nothing for a date or zone it can’t read; the sun’s height only when asked', () => {
-    expect(directSun('2026-13-40', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180)).toBeNull();
-    expect(directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, 'Not/AZone', 180)).toBeNull();
-    expect(directSun('2026-06-21', 91, INWOOD.longitude, INWOOD.zone, 180)).toBeNull();
+    expect(directSun('2026-13-40', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180)).toBeNull();
+    expect(directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, 'Not/AZone', 180)).toBeNull();
+    expect(directSun('2026-06-21', 91, CHICAGO.longitude, CHICAGO.zone, 180)).toBeNull();
     // Why, truthfully: the date, the zone or the place, as the sun path says them.
-    expect(unreadable('2026-13-40', INWOOD.latitude, INWOOD.longitude, INWOOD.zone)).toBe('noDate');
-    expect(unreadable('2026-06-21', INWOOD.latitude, INWOOD.longitude, 'Not/AZone')).toBe('noZone');
-    expect(unreadable('2026-06-21', 91, INWOOD.longitude, INWOOD.zone)).toBe('noPlace');
-    expect(directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180)?.[0]?.altitude).toBeUndefined();
-    const high = directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180, true)?.[0]?.altitude;
+    expect(unreadable('2026-13-40', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone)).toBe('noDate');
+    expect(unreadable('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, 'Not/AZone')).toBe('noZone');
+    expect(unreadable('2026-06-21', 91, CHICAGO.longitude, CHICAGO.zone)).toBe('noPlace');
+    expect(directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180)?.[0]?.altitude).toBeUndefined();
+    const high = directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180, true)?.[0]?.altitude;
     expect(high?.min).toBeGreaterThan(30);
-    // The sun's noon height there on the solstice: 90 − 40.87 + 23.44.
-    expect(high?.max).toBeCloseTo(72.6, 0);
+    // The sun's noon height there on the solstice: 90 − 41.88 + 23.44.
+    expect(high?.max).toBeCloseTo(71.6, 0);
   });
 });
 
 const box = { x: 0, y: 0, width: 0.8, height: 0.8, rotation: 0 };
-const OWN = { own_latitude: INWOOD.latitude, own_longitude: INWOOD.longitude, own_date: '2026-06-21' };
-const zones = new Map<string, string | null>([['sun', INWOOD.zone]]);
+const OWN = { own_latitude: CHICAGO.latitude, own_longitude: CHICAGO.longitude, own_date: '2026-06-21' };
+const zones = new Map<string, string | null>([['sun', CHICAGO.zone]]);
 const view = { sceneId: 's1', setupId: 'u1' };
 
 /** Scene 1 in a closed room with north up the plan; Setup 1's sun path with its own place and date; a window in the bottom wall. */
@@ -368,8 +368,8 @@ const without = (records: Records, id: string): Records => Object.fromEntries(Ob
 describe('a window’s sun in a view (6.5.6)', () => {
   it('a window in the south wall: facing S, its hours from the sun path’s own place and date', () => {
     const sun = windowSunOf(project(), view, 'win', zones);
-    expect(sun).toMatchObject({ wall: 'outside', facing: { bearing: 180, point: 'S' }, missing: null, zone: INWOOD.zone, date: { source: 'own', date: '2026-06-21' } });
-    expect(sun?.hours).toEqual(directSun('2026-06-21', INWOOD.latitude, INWOOD.longitude, INWOOD.zone, 180));
+    expect(sun).toMatchObject({ wall: 'outside', facing: { bearing: 180, point: 'S' }, missing: null, zone: CHICAGO.zone, date: { source: 'own', date: '2026-06-21' } });
+    expect(sun?.hours).toEqual(directSun('2026-06-21', CHICAGO.latitude, CHICAGO.longitude, CHICAGO.zone, 180));
     expect(sun?.heights).toEqual({ kind: 'window', heightM: null, heightFromGlass: false, sillM: null, topM: null });
   });
 

@@ -302,6 +302,110 @@ mod project_file {
     }
 
     #[test]
+    fn says_whether_two_paths_are_one_file_and_opens_one_file_once() {
+        let h = Harness::new("same-file");
+        let path = h.path("Bey County.sbd");
+        let handle = h.call("sbd_create", json!({ "path": path })).unwrap();
+        // The same file by another spelling: a `.` on the way, and on Windows another case.
+        let dotted = h.dir().join(".").join(if cfg!(windows) {
+            "BEY COUNTY.sbd"
+        } else {
+            "Bey County.sbd"
+        });
+        let dotted = dotted.to_str().unwrap();
+        let same = |a: &str, b: &str| {
+            h.call("same_file", json!({ "path": a, "other": b }))
+                .unwrap()
+        };
+        assert_eq!(same(&path, dotted), json!(true));
+        let other = h.call("sbd_create", json!({ "path": h.path("Harbor Lights.sbd") }));
+        assert_eq!(same(&path, &h.path("Harbor Lights.sbd")), json!(false));
+        // A share and a drive letter the system can't resolve are "not the same", never a guess that they are.
+        assert_eq!(
+            same(
+                "//nas-unreachable.invalid/shoots/Bey County.sbd",
+                "Q:/Shoots/Bey County.sbd"
+            ),
+            json!(false)
+        );
+        // Opening it again by the other spelling is refused while it's open, in words the page translates.
+        assert_eq!(
+            refused(h.call("sbd_open", json!({ "path": dotted }))),
+            crate::sbd::ALREADY_OPEN
+        );
+        h.call("sbd_close", json!({ "handle": handle })).unwrap();
+        let again = h.call("sbd_open", json!({ "path": dotted })).unwrap();
+        h.call("sbd_close", json!({ "handle": again })).unwrap();
+        h.call("sbd_close", json!({ "handle": other.unwrap() }))
+            .unwrap();
+    }
+
+    /// How long a held project waits at its gate before going on by itself: only so a broken test can't hang the run.
+    const GATE: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How long a test waits for what must happen while a project is held: well under GATE.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    #[test]
+    fn a_query_on_one_project_answers_while_twice_as_many_calls_as_cores_wait_on_another() {
+        // Every command that waits on a file's lock runs on a blocking thread of its own (sbd.rs, `on_files`), never
+        // on one of the async runtime's few workers: with A held, as a stalled share holds it, calls on A park as many
+        // threads as they like, and B's query still answers.
+        let h = Harness::new("parked-workers");
+        let a = h.project("Bey County.sbd", SHOTS);
+        let b = h.project("Harbor Lights.sbd", SHOTS);
+        let held = a.as_u64().unwrap() as u32;
+        let files = h.app.state::<crate::sbd::OpenFiles>();
+        let files = files.inner();
+        let (at_gate, entered) = std::sync::mpsc::channel();
+        let (open, opened) = std::sync::mpsc::channel::<()>();
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                files.with(held, |_| {
+                    let _ = at_gate.send(());
+                    let _ = opened.recv_timeout(GATE);
+                    Ok(())
+                })
+            });
+            entered.recv_timeout(WAIT).expect("A is held");
+            let query = |handle: &Json| json!({ "handle": handle, "sql": "SELECT id FROM shots", "params": [] });
+            let waiting: Vec<_> = (0..2 * cores)
+                .map(|_| {
+                    let (window, args) = (h.window.clone(), query(&a));
+                    scope.spawn(move || {
+                        Harness::request_from(
+                            &window,
+                            page_url(),
+                            "sbd_query",
+                            InvokeBody::Json(args),
+                        )
+                        .is_ok()
+                    })
+                })
+                .collect();
+            // Setup, not what's tested: time for the calls on A to reach the commands and wait on A's lock.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let (said, answer) = std::sync::mpsc::channel();
+            let (window, args) = (h.window.clone(), query(&b));
+            scope.spawn(move || {
+                let _ = said.send(
+                    Harness::request_from(&window, page_url(), "sbd_query", InvokeBody::Json(args))
+                        .map(as_json),
+                );
+            });
+            let answered = answer.recv_timeout(WAIT);
+            drop(open);
+            assert_eq!(
+                answered.expect("B's query waited for the calls parked on A"),
+                Ok(json!([]))
+            );
+            for call in waiting {
+                assert!(call.join().unwrap(), "A's queries answer once it is let go");
+            }
+        });
+    }
+
+    #[test]
     fn refuses_a_project_already_there_one_missing_and_a_name_not_sbd() {
         let h = Harness::new("project-refusals");
         let path = h.path("Bey County.sbd");
@@ -535,6 +639,64 @@ mod project_file {
         );
         h.call("sbd_close", json!({ "handle": opened })).unwrap();
     }
+
+    /// Import project data and a department's copy (Kevin, Dec 8): written under a staged name, then finished under the
+    /// target's name or abandoned.
+    #[test]
+    fn writes_a_new_project_whole_or_not_at_all() {
+        let h = Harness::new("staged");
+        let target = h.path("Bey County.sbd");
+        let made = h
+            .call("sbd_create_staged", json!({ "path": target }))
+            .unwrap();
+        let handle = made["handle"].clone();
+        let staged = made["path"].as_str().unwrap().to_owned();
+        assert!(std::path::Path::new(&staged).is_file());
+        assert!(!std::path::Path::new(&target).exists());
+        h.call(
+            "sbd_tx",
+            json!({ "handle": handle, "statements": [
+                { "sql": SHOTS, "params": [] },
+                { "sql": "INSERT INTO shots VALUES ('1A', 50)", "params": [] }
+            ] }),
+        )
+        .unwrap();
+        assert_eq!(
+            h.call("sbd_finish_staged", json!({ "handle": handle })),
+            Ok(json!({ "stagedLeft": false }))
+        );
+        assert!(!std::path::Path::new(&staged).exists());
+        // Taken now: another staged create of it is refused, and the file opens with what was written.
+        assert_eq!(
+            refused(h.call("sbd_create_staged", json!({ "path": target }))),
+            "A file already exists at that path."
+        );
+        let opened = h.call("sbd_open", json!({ "path": target })).unwrap();
+        assert_eq!(
+            h.call(
+                "sbd_query",
+                json!({ "handle": opened, "sql": "SELECT id, lens FROM shots", "params": [] })
+            ),
+            Ok(json!([{ "id": "1A", "lens": 50 }]))
+        );
+        h.call("sbd_close", json!({ "handle": opened })).unwrap();
+        // Abandoned: nothing at its target, the staged file gone, and its handle no longer staged.
+        let other = h.path("Harbor Lights.sbd");
+        let made = h
+            .call("sbd_create_staged", json!({ "path": other }))
+            .unwrap();
+        let handle = made["handle"].clone();
+        assert_eq!(
+            h.call("sbd_abandon_staged", json!({ "handle": handle })),
+            Ok(Json::Null)
+        );
+        assert!(!std::path::Path::new(made["path"].as_str().unwrap()).exists());
+        assert!(!std::path::Path::new(&other).exists());
+        assert_eq!(
+            refused(h.call("sbd_finish_staged", json!({ "handle": handle }))),
+            "That isn't a file Storiiboard is making."
+        );
+    }
 }
 
 /// Backups and the lock file (sbd.rs, lock.rs), the recent list (app_data.rs) and synced folders (synced.rs).
@@ -617,6 +779,53 @@ mod backups_and_app_data {
     }
 
     #[test]
+    fn keeps_a_replaced_version_in_the_backups_folder_and_never_lists_it_as_a_backup() {
+        let h = Harness::new("keep-replaced");
+        let handle = h.project("Bey County.sbd", "CREATE TABLE shots (id TEXT)");
+        let name = "Bey County (replaced 2026-12-06 14-05).sbd";
+        // Round 2: with the project's own file still at its path there's no other version to keep, and nothing is
+        // written (a rewrite in place would have the copy be the newer file).
+        assert_eq!(
+            refused(h.call(
+                "sbd_keep_replaced",
+                json!({ "handle": handle, "fileName": name })
+            )),
+            crate::sbd::NOT_REPLACED
+        );
+        assert!(!h.dir().join("Backups").exists());
+        // Another file renamed over the project, as a sync on macOS and Linux delivers it (Windows refuses a rename
+        // over a file SQLite has open): the version being edited is kept, and never listed as a backup.
+        #[cfg(unix)]
+        {
+            let made = h
+                .call("sbd_create", json!({ "path": h.path("incoming.sbd") }))
+                .unwrap();
+            h.call("sbd_close", json!({ "handle": made })).unwrap();
+            std::fs::rename(h.dir().join("incoming.sbd"), h.dir().join("Bey County.sbd")).unwrap();
+            assert_eq!(
+                h.call(
+                    "sbd_keep_replaced",
+                    json!({ "handle": handle, "fileName": name })
+                ),
+                Ok(Json::Null)
+            );
+            assert!(h.dir().join("Backups").join(name).is_file());
+        }
+        assert_eq!(
+            h.call("sbd_backups", json!({ "handle": handle })),
+            Ok(json!([]))
+        );
+        assert_eq!(
+            refused(h.call(
+                "sbd_keep_replaced",
+                json!({ "handle": handle, "fileName": "Bey County 2026-12-06 14-05.sbd" })
+            )),
+            "\"Bey County 2026-12-06 14-05.sbd\" isn't a name for a replaced version of this project."
+        );
+        h.call("sbd_close", json!({ "handle": handle })).unwrap();
+    }
+
+    #[test]
     fn says_who_else_has_a_project_open_and_ignores_this_computer() {
         let h = Harness::new("lock");
         let path = h.path("Bey County.sbd");
@@ -679,6 +888,50 @@ mod backups_and_app_data {
         assert_eq!(
             refused(h.call("app_data_read", json!({ "name": "tile-provider.json" }))),
             "\"tile-provider.json\" isn't an app data file."
+        );
+    }
+
+    #[test]
+    fn mcp_http_switch_writes_the_hash_beside_recent_and_reads_back_without_it() {
+        let h = Harness::new("mcp-http");
+        assert_eq!(
+            h.call("mcp_http_read", json!({})),
+            Ok(json!({ "on": false, "port": null }))
+        );
+        let hash = "ab".repeat(32);
+        assert_eq!(
+            h.call(
+                "mcp_http_write",
+                json!({ "on": true, "port": 47821, "tokenSha256": hash })
+            ),
+            Ok(json!({ "on": true, "port": 47821 }))
+        );
+        // In the app's data folder, where the server finds it; the page is never given the hash back.
+        let file: Json =
+            serde_json::from_str(&fs::read_to_string(h.data_dir().join("mcp-http.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            file,
+            json!({ "on": true, "port": 47821, "token_sha256": hash })
+        );
+        assert_eq!(
+            h.call("mcp_http_read", json!({})),
+            Ok(json!({ "on": true, "port": 47821 }))
+        );
+        assert_eq!(
+            refused(h.call(
+                "mcp_http_write",
+                json!({ "on": true, "port": 47821, "tokenSha256": "a token" })
+            )),
+            "Local HTTP needs a port and the token's SHA-256 in hex."
+        );
+        assert_eq!(
+            h.call("mcp_http_write", json!({ "on": false })),
+            Ok(json!({ "on": false, "port": null }))
+        );
+        assert_eq!(
+            fs::read_to_string(h.data_dir().join("mcp-http.json")).unwrap(),
+            r#"{"on":false}"#
         );
     }
 
@@ -1310,13 +1563,14 @@ mod launch_check_step {
         )
     }
 
-    const PAGE_STEPS: [&str; 6] = [
+    const PAGE_STEPS: [&str; 7] = [
         "page",
         "policy-watch",
         "pdf-text",
-        "accents",
         "worker-policy",
         "no-violation",
+        "accents",
+        "no-violation-after",
     ];
 
     #[test]
@@ -1337,7 +1591,7 @@ mod launch_check_step {
     }
 
     #[test]
-    fn records_the_pages_six_steps_and_hands_the_pass_to_the_finisher() {
+    fn records_the_pages_seven_steps_and_hands_the_pass_to_the_finisher() {
         let h = Harness::new("launch-pass");
         let (lines, verdicts) = running(&h);
         let check = h.app.state::<LaunchCheck<MockRuntime>>();
@@ -1410,9 +1664,10 @@ mod launch_check_step {
                 "launch check: page ok (at 4.5 s)".to_owned(),
                 "launch check: policy-watch ok (at 6.0 s)".to_owned(),
                 "launch check: pdf-text ok (at 7.5 s)".to_owned(),
-                format!("launch check: accents ok ({note}) (at 9.0 s)"),
-                "launch check: worker-policy ok (at 10.5 s)".to_owned(),
-                "launch check: no-violation ok (at 12.0 s)".to_owned(),
+                "launch check: worker-policy ok (at 9.0 s)".to_owned(),
+                "launch check: no-violation ok (at 10.5 s)".to_owned(),
+                format!("launch check: accents ok ({note}) (at 12.0 s)"),
+                "launch check: no-violation-after ok (at 13.5 s)".to_owned(),
                 "launch check: passed".to_owned(),
             ]
         );
@@ -1441,7 +1696,7 @@ mod launch_check_step {
         );
         let failed = Verdict::Failed {
             step: "accents",
-            code: 16,
+            code: 18,
             why: "the worker gave no answer".to_owned(),
         };
         assert_eq!(*verdicts.lock().unwrap(), vec![failed]);

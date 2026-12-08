@@ -118,6 +118,8 @@ const PROPOSE_CALLS: { name: string; arguments: Record<string, unknown>; count: 
     count: 2,
   },
   { name: 'suggest_trash', arguments: { items: [{ frame: '12B' }, { scene: '12', note: 1 }] }, count: 2 },
+  // 7.7: one update a list that gains a line.
+  { name: 'suggest_breakdown', arguments: { scenes: [{ scene: '12', props: ['Brass lantern', 'Ticket stub'], vfx: ['Sky replacement'] }] }, count: 2 },
 ];
 
 beforeAll(async () => {
@@ -383,10 +385,10 @@ describe('the propose tools, round 2', () => {
     const { dir, path } = freshProject();
     const c = await connect(path);
     try {
-      // The review's probe: 40.8677 is the pier's stored latitude to 4 places; 40.8679 and 40.8675 are no one's.
-      const stored = await call(c, 'suggest_shot_changes', { changes: [{ frame: '12B', fields: { k1: '40.8676', k2: '40.8677' } }] });
-      const unstored = await call(c, 'suggest_shot_changes', { changes: [{ frame: '12B', fields: { k1: '40.8676', k2: '40.8679' } }] });
-      const neither = await call(c, 'suggest_shot_changes', { changes: [{ frame: '12B', fields: { k1: '40.8675', k2: '40.8679' } }] });
+      // The review's probe: 41.8826 is the pier's stored latitude to 4 places; 41.8828 and 41.8824 are no one's.
+      const stored = await call(c, 'suggest_shot_changes', { changes: [{ frame: '12B', fields: { k1: '41.8825', k2: '41.8826' } }] });
+      const unstored = await call(c, 'suggest_shot_changes', { changes: [{ frame: '12B', fields: { k1: '41.8825', k2: '41.8828' } }] });
+      const neither = await call(c, 'suggest_shot_changes', { changes: [{ frame: '12B', fields: { k1: '41.8824', k2: '41.8828' } }] });
       expect(stored.isError).toBe(true);
       expect(stored).toEqual(unstored);
       expect(stored).toEqual(neither);
@@ -407,7 +409,7 @@ describe('the propose tools, round 2', () => {
       expect((await call(c, 'suggest_trash', { items: [{ frame: '12B' }] })).isError).toBe(false);
       const pairs: [string, string][] = [
         [CONTACTS.address, '1300 Ocean Avenue, Bayport'],
-        ['40.8677', '40.8679'],
+        ['41.8826', '41.8828'],
         ['5550123', '5550124'],
       ];
       const pad = (filler: string, value: string, length: number) => filler.repeat(length - value.length) + value;
@@ -675,8 +677,8 @@ describe('the propose tools, round 3', () => {
   it('lists an assistant’s suggestion without its values or its note, alike whether a value it sent is stored', async () => {
     const listed: string[] = [];
     const written: string[] = [];
-    // 40.8677 is the pier's stored latitude to 4 places; 40.8679 is no one's.
-    for (const value of ['40.8677', '40.8679']) {
+    // 41.8826 is the pier's stored latitude to 4 places; 41.8828 is no one's.
+    for (const value of ['41.8826', '41.8828']) {
       const { dir, path } = freshProject();
       const c = await connect(path);
       try {
@@ -704,7 +706,7 @@ describe('the propose tools, round 3', () => {
       }
     }
     // The file holds what was sent; the list never says it back.
-    expect(written[0]).toContain('"action": "Mark at 40.8677."');
+    expect(written[0]).toContain('"action": "Mark at 41.8826."');
     const times = (text: string) => alike(text).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, 'TIME');
     expect(times(listed[0] ?? '')).toBe(times(listed[1] ?? ''));
     for (const text of listed) expect(text).not.toContain('Mark at');
@@ -1003,7 +1005,7 @@ function fixtureProposals(context: Context): [string, Proposal][] {
     ['trash', suggestTrash(context, { items: [{ frame: '12B' }, { scene: '12', note: 1 }] })],
     ['a size already held', suggestShotChanges(context, { changes: [{ frame: '12B', fields: { size: 'CU' } }] })],
     ['a lens outside the one picked', suggestShotChanges(context, { changes: [{ frame: '12A', fields: { lens_mm: 50 } }] })],
-    ['a value stored or not (rounds 2 and 3)', suggestShotChanges(context, { changes: [{ frame: '12B', fields: { action: 'Mark at 40.8677.' } }], note: 'Mark at 40.8677.' })],
+    ['a value stored or not (rounds 2 and 3)', suggestShotChanges(context, { changes: [{ frame: '12B', fields: { action: 'Mark at 41.8826.' } }], note: 'Mark at 41.8826.' })],
   ];
 }
 
@@ -1552,7 +1554,8 @@ describe('the propose tools, round 9', () => {
       for (const field of Object.values(entry.fields)) bounds.push(field.stored);
     }
     const kinds = new Set(bounds.map((bound) => bound.kind));
-    expect([...kinds].sort()).toEqual(['by_key', 'ids', 'short', 'text']);
+    // 7.7 added `lines`, a scene's breakdown list.
+    expect([...kinds].sort()).toEqual(['by_key', 'ids', 'lines', 'short', 'text']);
     const values = ['', 'x', 'x'.repeat(999), 0, null, true, ['a'], { a: '07:00', b: { c: '08:00' } }, { d: { e: '06:30', f: '07:15' } }];
     for (const bound of bounds) {
       for (const value of values) {

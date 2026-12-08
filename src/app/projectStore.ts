@@ -4,14 +4,15 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, history, lastOpTime, loadRecords, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
-import { clearStepNotice, showNotice } from './notice';
+import { clearStepNotice, showNotice, showOpenNote } from './notice';
+import { broughtOutLine } from '../features/trash/broughtOutLine';
 import { editAuthor, profileStore } from './settings/profileStore';
 import { dropProjectDraftsOnSwitch } from './settings/drafts';
 import { settledThrough, settleUndone } from './undoSettle';
@@ -25,6 +26,14 @@ const noop = (): void => undefined;
 export interface BuiltEdit {
   changes: readonly Change[];
   alsoWrite?: OpOptions['alsoWrite'];
+}
+
+/** What Empty Trash did, as the store gives it (ProjectState's `emptyTrash`). */
+export interface EmptiedTrash {
+  removed: number;
+  freed: number;
+  broughtOut: number;
+  broughtOutBy?: PicturePointer[];
 }
 
 export interface ProjectState {
@@ -42,8 +51,9 @@ export interface ProjectState {
   /** The last edit that failed, in words a person can read. */
   error: string | null;
   /**
-   * True once a write was refused because a sync replaced the file (CHANGED_ON_DISK). Nothing was written; the app
-   * reopens the newer version and this goes back to false.
+   * True once a write was refused because a sync replaced the file (CHANGED_ON_DISK). The app reopens the newer
+   * version and this goes back to false. Usually the refused write never landed, but a check after a commit can refuse
+   * one that did, so the reopen looks for each refused step in the newer file (takeLost).
    */
   changedOnDisk: boolean;
   /**
@@ -86,8 +96,10 @@ export interface ProjectState {
   /**
    * Shows `project` in place of the one open, which then closes. `flush: false` when the new one is the reopen after a
    * sync replaced the file (reopenChangedProject says so): the old connection's queued hand backup isn't made.
+   * `mend: false` when the person chose Open anyway on a file another computer holds: the open writes nothing of its
+   * own (mendShownPictures).
    */
-  open: (project: Project, options?: { flush?: boolean }) => Promise<void>;
+  open: (project: Project, options?: { flush?: boolean; mend?: boolean }) => Promise<void>;
   /** `flush: false` when the file was replaced on disk (the reopen path): its queued hand backup isn't made. */
   close: (options?: { flush?: boolean }) => Promise<void>;
   /** `alsoWrite` saves a picture's bytes in the same transaction as the edit that uses them. */
@@ -106,10 +118,12 @@ export interface ProjectState {
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   /**
-   * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, or null
-   * when nothing did (an empty Trash, or a refusal, which has set `error`).
+   * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, and how
+   * many pictures frames still show it brought out of the Trash first (`broughtOut`), or null when nothing did either
+   * (an empty Trash, or a refusal, which has set `error`). `broughtOutBy` lists each one's pointer, there only when one
+   * is the key image or the company logo (broughtOutLine); without it, all are frames' pictures.
    */
-  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<{ removed: number; freed: number } | null>;
+  emptyTrash: (only?: ReadonlySet<string>, alsoPurge?: AlsoPurge) => Promise<EmptiedTrash | null>;
   /**
    * Restores the project to how it was right after a step in History (1.22), or as created with null, as one new op
    * group that undo takes back. Resolves to whether it changed anything.
@@ -135,6 +149,23 @@ export interface ProjectState {
    * in a project switched to since. Never undone and never a step. Resolves to whether they were written.
    */
   writeAside: (statements: readonly Statement[]) => Promise<boolean>;
+  /**
+   * The edits made in `project` that a sync replacing its file kept from being saved (file-swapped-words): counted from
+   * the first refusal until this is called, after the reopened project is on screen. In the queue behind every edit
+   * made before then, so none is missed; the count starts again after.
+   */
+  takeLost: (project: Project) => Promise<LostEdits>;
+}
+
+/** What takeLost hands over. */
+export interface LostEdits {
+  /**
+   * Each refused edit's op group id, or null for one refused before its group was made. A refused group may still be
+   * in the file (a check after the commit failed), so the reopen looks for it there.
+   */
+  groups: readonly (string | null)[];
+  /** Edits made in the old project that ran only after the reopened one took its place, so were never written. */
+  dropped: number;
 }
 
 /**
@@ -155,6 +186,26 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
   let stopHearingBackups: () => void = noop;
   // The last slate number row the store has read, for the open project.
   let slateRead = 0;
+  // Edits a sync replacing the file kept from being saved (takeLost), per project they were made in: a refusal in the
+  // reopened project before the old one's are taken neither takes nor clears them.
+  const lost = new Map<Project, { groups: (string | null)[]; dropped: number }>();
+  const lostIn = (project: Project) => {
+    let entry = lost.get(project);
+    if (!entry) {
+      entry = { groups: [], dropped: 0 };
+      lost.set(project, entry);
+    }
+    return entry;
+  };
+  // An edit made in `madeIn` that won't be written because another project took its place: counted only when a write
+  // in `madeIn` was refused as changed on disk, so what replaced it is the reopen that follows (the newer version, or a
+  // copy of it the person chose to open at the lock question). A switch the person made with nothing refused drops edits
+  // they made in the project they left, and counts none.
+  const droppedFrom = (madeIn: Project | null, now: Project | null) => {
+    if (madeIn === null || now === madeIn) return;
+    const entry = lost.get(madeIn);
+    if (entry) entry.dropped += 1;
+  };
 
   return createStore<ProjectState>()((set, get) => {
     const merge = async (project: Project, touched: Touched | null) => {
@@ -194,13 +245,17 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       }
     };
 
-    const edit = (run: (project: Project) => Promise<Touched | null>) => {
+    /** `counted: false` for work that isn't a person's edit (Compact, Clean up pictures): never counted as lost. */
+    const edit = (run: (project: Project) => Promise<Touched | null>, counted = true) => {
       // The project the edit was made in. If a switch replaced it before the edit's turn, the edit is dropped: it
       // never lands in the other project.
       const madeIn = get().project;
       return enqueue(async () => {
         const { project } = get();
-        if (!project || project !== madeIn) return false;
+        if (!project || project !== madeIn) {
+          if (counted) droppedFrom(madeIn, project);
+          return false;
+        }
         try {
           const touched = await run(project);
           // A group was committed (null or empty: nothing was written). Recorded before the merge's reads, since the
@@ -210,8 +265,10 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           return true;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (message === CHANGED_ON_DISK) set({ changedOnDisk: true });
-          else {
+          if (message === CHANGED_ON_DISK) {
+            if (counted) lostIn(project).groups.push(failedGroupId(error));
+            set({ changedOnDisk: true });
+          } else {
             set({ error: message });
             // Said wherever the edit was made: the board has no field of its own to show it in, and an edit that
             // didn't save must never look as if it had (found with a 300-frame project, quality pass).
@@ -220,6 +277,55 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           return false;
         }
       });
+    };
+
+    /**
+     * A project that opens with a frame on the board showing a picture in the Trash (left so by a Bring back before
+     * Dec 7), or with its key image or company logo in the Trash (picturesShownInTrashBy), has those pictures brought out
+     * of it, as Restore would: one step, in History, that ⌘Z undoes, and said once.
+     * Run inside the open's turn, once the project is on screen and its lock held; nothing is written when there is none.
+     * Its sentence is kept for a notice the same open shows next (showOpenNote), so that one doesn't hide it.
+     *
+     * Known and left as they are (Kevin, Dec 7, round 2): it is an edit like any other, so it clears ⌘⇧Z; it can make a
+     * scene approved while the picture was in the Trash show "Changed since approval" (the picture is something every
+     * department sees); and an Open version copy restored to a point in that state gets this one more step after the
+     * version's point. Never run on a file opened anyway while another computer holds it (`mend: false`): the next
+     * ordinary open mends it.
+     */
+    const mendShownPictures = async (project: Project) => {
+      const shownBy = picturesShownInTrashBy(Object.values(get().records));
+      const shown = shownBy.map((named) => named.id);
+      if (shown.length === 0) return;
+      let touched: Touched;
+      try {
+        // `apply` itself, never `commit` (round 5): a write that fails here leaves `saveFailed` as the open set it, so a
+        // read-only file doesn't open saying "Not saved" before any edit.
+        touched = await apply(project.file, shown.map((id) => ({ kind: 'restore', id }) as const), { author: author() });
+      } catch (error) {
+        // Quiet (round 4): the project opens as it would have, and the next open tries again. A file that can't be
+        // written (read-only, say) would otherwise show an error at every open for a step the person never asked for.
+        // A file replaced on disk is still said, as for any write.
+        const message = error instanceof Error ? error.message : String(error);
+        if (message === CHANGED_ON_DISK) set({ changedOnDisk: true });
+        return;
+      }
+      if (touched.size > 0) set({ savedAt: new Date().toISOString(), saveFailed: null });
+      try {
+        await merge(project, touched);
+      } catch {
+        // The step is in the file; a merge that fails after it re-reads the records rather than leave the store behind
+        // the file. If that read fails too, the next edit's merge or the next open catches up.
+        try {
+          const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+          const stacks = await history(project.file);
+          const slateNumbers = await newSlateNumbers(project).catch(() => get().slateNumbers);
+          if (get().project === project) set({ records, slateNumbers, ...stacks });
+        } catch {
+          // Left as it is: see above.
+        }
+      }
+      // Frames' pictures counted; the key image and the company logo named as such (as Empty Trash says them).
+      showOpenNote(broughtOutLine(shownBy.length, shownBy.map((named) => named.pointer)));
     };
 
     return {
@@ -298,6 +404,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             forgetDecoded();
             await releaseImageUrls(before.file);
           }
+          // An earlier open's sentence is let go where every open starts (openFiles.ts), not here.
+          if (options?.mend !== false) await mendShownPictures(project);
         }),
       close: (options) =>
         enqueue(async () => {
@@ -312,6 +420,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           } finally {
             // Closed or not, it's no longer the open project.
             slateRead = 0;
+            lost.clear();
             stopHearingBackups();
             stopHearingBackups = noop;
             set({
@@ -348,6 +457,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           // and the caller is told it wasn't written.
           if (get().project !== project) {
             dropped.value = true;
+            droppedFrom(project, get().project);
             return null;
           }
           if (changes.length === 0) return null;
@@ -389,6 +499,12 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           }
         });
       },
+      takeLost: (project) =>
+        enqueue(() => {
+          const taken = lost.get(project);
+          lost.delete(project);
+          return Promise.resolve({ groups: taken?.groups ?? [], dropped: taken?.dropped ?? 0 });
+        }),
       writeAside: (statements) => {
         const madeIn = get().project;
         return enqueue(async () => {
@@ -405,11 +521,15 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         });
       },
       emptyTrash: async (only, alsoPurge) => {
-        let result: { removed: number; freed: number } | null = null;
+        let result: EmptiedTrash | null = null;
         await edit(async (project) => {
           const done = await emptyTrash(project.file, { author: author(), ...(only ? { only } : {}), ...(alsoPurge ? { alsoPurge } : {}) });
           if (!done) return null;
-          result = { removed: done.removed, freed: done.freed };
+          // Each picture's pointer only when one isn't a frame's: a frames-only result reads as it always has.
+          const named = done.broughtOutBy.some((pointer) => pointer !== 'frame');
+          result = { removed: done.removed, freed: done.freed, broughtOut: done.broughtOut, ...(named ? { broughtOutBy: done.broughtOutBy } : {}) };
+          // Only pictures frames still show were in it: they came out of the Trash, and nothing was deleted.
+          if (done.removed === 0) return done.touched;
           await forgetImageUrls(project.file, done.pictures);
           // After the URLs, so a picture read again finds the file without it.
           forgetDecoded(done.pictures);
@@ -462,7 +582,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           forgetDecoded(done.pictures);
           if (done.removed > 0) set((s) => ({ deletedForGood: s.deletedForGood + 1 }));
           return null;
-        });
+        }, false);
         return result;
       },
       redo: async () => {
@@ -488,7 +608,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             slateRead = slate.last;
             set({ slateNumbers: slate.rows, error: null });
             return null;
-          });
+          }, false);
         } finally {
           set({ compacting: false });
         }

@@ -1,5 +1,5 @@
 import type { StoreApi } from 'zustand';
-import { trashedRoots } from '../core/ops/ops';
+import { picturesShownInTrash, trashedRoots, type PicturePointer } from '../core/ops/ops';
 import { connectorsAttachedToAny } from '../features/moodboards/connectorFields';
 import { emptyTrashMessage, oldCompanyLogos, rowsGone, trashItems } from '../features/trash/trash';
 import { forGood, type ForGood } from './forGood';
@@ -19,11 +19,14 @@ export function emptyTrashConfirmed(
   running: { current: boolean },
   ask: Ask,
   hidden = 0,
-): Promise<ForGood<{ items: number; freed: number } | null>> {
+): Promise<ForGood<{ items: number; freed: number; broughtOut?: number; broughtOutBy?: PicturePointer[] } | null>> {
   const { project, records, slateUnknown } = store.getState();
   if (!project) return Promise.resolve({ ran: false, why: 'cancelled' });
   const rows = trashItems(records, project.projectId);
-  const confirmed = new Set(trashedRoots(Object.values(records)));
+  // A picture a frame still shows isn't listed or counted (it comes out of the Trash instead), so it isn't confirmed
+  // either: should its frame go to the Trash while the confirm is up, the picture stays with it (round 4).
+  const shown = new Set(picturesShownInTrash(Object.values(records)));
+  const confirmed = new Set(trashedRoots(Object.values(records)).filter((id) => !shown.has(id)));
   return forGood(
     running,
     () => ask(emptyTrashMessage(records, rows.length, hidden, slateUnknown, oldCompanyLogos(records, project.projectId))),
@@ -35,7 +38,16 @@ export function emptyTrashConfirmed(
         connectorsAttachedToAny(all, purged).map((r) => r.id),
       );
       // Rows as the Trash listed them (a frame's sketch and picture go with it, unlisted).
-      return done ? { items: rowsGone(store.getState().records, rows), freed: done.freed } : null;
+      // `broughtOut`: pictures a frame still shows, brought out of the Trash first (never listed in it, never deleted);
+      // there only when there are some; `broughtOutBy`, each one's pointer, only when one is the key image or the logo.
+      return done
+        ? {
+            items: rowsGone(store.getState().records, rows),
+            freed: done.freed,
+            ...(done.broughtOut > 0 ? { broughtOut: done.broughtOut } : {}),
+            ...(done.broughtOutBy ? { broughtOutBy: done.broughtOutBy } : {}),
+          }
+        : null;
     },
   );
 }

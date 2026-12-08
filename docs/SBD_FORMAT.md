@@ -37,7 +37,8 @@ and states aren't checked by SQLite: changing a CHECK means rebuilding the table
 
 Keys: `schema_version` (2); `app_version`, the app that last opened the file; and `file_id` (from 1.4), a UUID written
 the first time a file opens, which keys a synced project's local backup folder. v1 files written by 0.5 also had
-`undo_cursor`; schema 2 removes it, since the undo position now lives in op_groups.
+`undo_cursor`; schema 2 removes it, since the undo position now lives in op_groups. A department's copy (D.1) has
+`copy` too (see A department's copy).
 
 ### records
 
@@ -80,7 +81,7 @@ One row per op group: one user action, or one undo, redo, restore or bring_back.
 | Column | Type | Notes |
 |---|---|---|
 | seq | integer, unique | Order of the groups |
-| kind | text | `edit`, `undo`, `redo`, `restore`, `empty_trash` (1.21) or `bring_back` (item 7, Nov 20). The column has no CHECK, so a later kind needs no migration (below: a kind a version doesn't know) |
+| kind | text | `edit`, `undo`, `redo`, `restore`, `empty_trash` (1.21), `bring_back` (item 7, Nov 20), and `copy_made` (D.1: a department's copy's first step, with no ops, on neither stack). The column has no CHECK, so a later kind needs no migration (below: a kind a version doesn't know) |
 | target_group_id | text, null | For `undo` and `redo`: the group undone or redone. For `bring_back`: the newest `undo` of the run it takes back, or the `restore` |
 | restore_to | text, null | For `restore`: the group whose end state the project went back to; null for the project as created |
 | stack_below | text, null | On `edit`, `restore` and `bring_back`: the group ⌘Z takes once this one is undone. On `undo`: the group ⌘⇧Z takes once the undone group is redone. Null on `redo` |
@@ -184,8 +185,9 @@ and after each edit, never copies a picture.
   record pointing at nothing. Only the person deleting them on purpose can (below).
 - Bytes stay when the record using them is undone, trashed or given another picture, so undo, a History restore or a
   named version can bring an old picture back. They're deleted only by Empty Trash (bytes nothing left in the file
-  refers to) and Clean up old pictures (bytes only History refers to, and no named version shows), both after a
-  confirm (1.21). A frame or step that then names a deleted picture shows "Picture missing".
+  refers to) and Clean up old pictures (bytes only History refers to, and no named version shows; never a kept
+  script's text, 7.7), both after a confirm (1.21). A frame or step that then names a deleted picture shows
+  "Picture missing".
 - The original file isn't copied in. The media record keeps its path as a pointer, so a later full-resolution export
   can use it if it's still there.
 
@@ -408,7 +410,7 @@ refuses a file that may hold them rather than open it and drop them. No approval
   - `taken_offset`: text, `+02:00` or `-05:30` (up to 14 hours either way), the camera's offset from UTC at that time,
     only when the file said (`OffsetTimeOriginal`, or `OffsetTime` beside `DateTime`). Read only beside a `taken_at`.
   - `gps_latitude`, `gps_longitude`: numbers, degrees (−90 to 90, −180 to 180, WGS 84), where it was taken, every
-    decimal the file gave kept (shown to 5: "40.86771, -73.92123"). Both or neither: one alone, or one out of range,
+    decimal the file gave kept (shown to 5: "41.88261, -87.62263"). Both or neither: one alone, or one out of range,
     reads as no place. 0, 0 (what a camera with no fix writes) is no place either: it is never written, and reads as
     none if a file holds it. A `taken_at` before 1970 reads as none too (a clock never set).
   - The EXIF is read on this computer (in the desktop app by Rust, src-tauri/src/exif.rs, from the bytes being
@@ -463,7 +465,7 @@ or issued call sheet reads any of them.
 - `plan_item` of `kind` `sun` (6.5.5, quick sun), each optional, typed or pasted in the sun path's settings, each set or
   taken off in one op:
   - `own_latitude`, `own_longitude`: numbers, degrees (−90 to 90, −180 to 180), the sun path's own place, every decimal
-    pasted kept (shown "40.8677, -73.9212"). Both or neither: one alone, or one out of range, reads as no own place.
+    pasted kept (shown "41.8826, -87.6226"). Both or neither: one alone, or one out of range, reads as no own place.
   - `own_date`: text, YYYY-MM-DD, its own date; anything else reads as none.
   - The reading (src/core/model/sunSources.ts, the one reader for the plan, the Selection tile, the compass and the
     exports, and what the MCP's `get_plan` will return): the place is the frames' location's when one has a place on the
@@ -479,7 +481,7 @@ or issued call sheet reads any of them.
   export as any record. Its fields are described below, under Settings presets (6.5.8).
 - Not a new prop: a location's place set by pasted coordinates (6.5.5, the Locations tile's Coordinates field) writes the
   props a moved pin writes (Location props: `latitude`, `longitude`, `map_moved`), plus `map_name` as the coordinates
-  ("40.8677, -73.9212") for a location with no place yet (a place on the map always has a name; one already placed keeps
+  ("41.8826, -87.6226") for a location with no place yet (a place on the map always has a name; one already placed keeps
   its own). The address stays as typed; nothing is looked up.
 
 Added to this version by later 6.5 milestones:
@@ -1218,6 +1220,66 @@ picture is. Additive (approved Nov 7 and 9): no schema number.
 - `kind: "link"`: `url` (http or https), `title` ('' for none).
 - A location's photos are its other `media` records; attachments aren't among them.
 
+## The kept script (7.7)
+
+The script a person imports (Fountain, Final Draft or PDF) is kept in the project as a `media` record of kind `script`
+under the project record (Phase 7 decision 8), so an assistant can read it (`read_script`, docs/MCP.md) and a revision
+can be compared with the last. Additive (no table change, no schema number): `media` was already a record type, and an
+older version keeps the record as it is (its Assets tile lists only PDFs and links).
+
+- Props: `kind: "script"`; `file` (the SHA-256, hex, of the text's UTF-8 bytes, which are in `media_files` with `mime`
+  `text/plain`, `width` and `height` 0, `color_space` ''); `source_name` (the imported file's name, as picked);
+  `format` (`fountain`, `fdx` or `pdf`); `byte_size` (the text's UTF-8 bytes); `imported_at` (ISO time of the import).
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML, each decoded as
+  UTF-8; for a PDF, the text the import extracted, laid out as the page sets it (each line at its column in Courier
+  12's 7.2-point characters, a blank line for each empty line, a line holding only a form feed between pages), so the
+  import's own layout reader finds the same scenes in it. At most 5 MB of UTF-8; a script with more imports its scenes
+  and isn't kept (an earlier kept script stays), and the import says so.
+- A revision under the same headings (other words, no new scene) is still kept as the latest revision: the import
+  writes only the script's update, in an op group of its own, and the dialog says so before Import.
+- At most one live: an import writes it in the same op group as the scenes it makes, creating the record when the
+  project has no live one, else updating that one in place (`file`, `source_name`, `format`, `byte_size`,
+  `imported_at`), so one undo takes both, and History keeps the earlier text's hash in the update's `before`. An import
+  of the same text as the one kept (the same hash) leaves the record as it is. If two are live (one restored from the
+  Trash, a merged file), the project's script is the one imported last (`imported_at`, then sort key, then id); the
+  Assets tile lists both.
+- Trash and restore as an attachment's; exports leave it out, as they leave out attachments; the JSON export carries
+  it, its bytes in `media_files`.
+- Its bytes stay as long as History names them. Clean up old pictures (`historyOnlyPictures` and `cleanUpPictures`,
+  src/core/ops/ops.ts) never takes a hash that a `media` record of kind `script` names, live, in the Trash, or in any
+  op's `before` or `after`, so an undone revision, an import undone and then overtaken by a new edit, and the text a
+  revision replaced all keep their bytes, whatever Empty Trash did to the undo stack; and Settings → Storage never
+  counts or lists a script's text as an old picture. Empty Trash deletes the text when the script record itself is
+  deleted for good (its ops' `before` and `after` are emptied with it) and nothing else names it. A PDF attachment is
+  cleaned up as before.
+
+## Scene breakdown (7.7)
+
+A scene keeps five breakdown lists as plain lines of text (Phase 7 decision 9: a record per item would be a new record
+type, not now), shown and edited in the scene's details and suggested by an assistant (`suggest_breakdown`,
+docs/MCP.md). Additive (no table change, no schema number): an older version keeps the props as they are, and changing
+a record's type never drops them.
+
+- Props on the `scene` record, each an array of strings, absent for an empty list: `breakdown_props`,
+  `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts` and `breakdown_vfx`. Absent reads as empty.
+- A line is trimmed text of at most 200 characters (UTF-16 units), on one line: no line break (CR, LF, U+2028, U+2029),
+  no other control character, no format character but the zero-width non-joiner and joiner (U+200C, U+200D, which
+  Persian, Devanagari and emoji sequences need; a bidi control is refused), no lone surrogate. Round 4: no joiner at
+  either end (trimmed as spaces are), and not empty once the joiners are taken out. A line typed in the app is cleaned
+  to that rule, the joiners kept between other characters. A list holds at most 200 lines, in the order the person
+  keeps them. A line that reads the same as one already on the list, ignoring case and the joiners, isn't added twice.
+- Edited in the scene's details: Enter adds a line at the end, a line changes in place (emptied, it goes), and each has
+  its own Remove. Each is one update of the scene (src/core/ops/breakdownEdits.ts), so one undo, and History shows the
+  list before and after. A list stored as anything but an array of strings (a newer version's: not an array, or an
+  array with any entry that isn't text, such as `{ "text": "Oar", "done": true }`) is never written over: it shows its
+  text lines (or none), says it was made by a newer version and can't be edited here, a suggestion on it is flagged
+  unreadable, and `suggest_breakdown` refuses to add to it ("… was made by a newer version of Storiiboard"). A change
+  or a removal names the line it was made on, and writes nothing when that place holds another line by the time it
+  lands. Round 4: Remove pressed while another line is being edited saves that edit first; pressed on a line whose own
+  change is still landing, it names the line as that change writes it.
+- JSON export and import carry the props as they are.
+- A suggestion may `update` the five lists (What a suggestion may touch, below).
+
 ## Gear props (3.9a)
 
 A `gear_item` record (under the project) is one item in the project's gear catalogue: a package, a lens set, a
@@ -1296,6 +1358,13 @@ Missing or odd means never set: then it's on for a director or a DP (a role that
 Off, the app shows that person's own departments first, the rest under Rest of crew, once they've picked themselves
 with This is me. A focus view, not access: the file holds everything for whoever opens it.
 
+`assistant_all_departments` (Kevin, Dec 6, beside `full_view`; additive: no schema number, since an older version keeps
+the prop as it is): stored only as `true`, set from the person's "May let the assistant read every department" switch,
+and taken off when it is turned off; missing means off. It says this person may let an AI assistant read every
+department's files and folders, including those a department marked as not for the assistant (`assistant_may_read` on
+a `department` record, below). It is kept for a reader that knows who is at the assistant (the in-app chat, later):
+the MCP server opens the file read-only and can't tell which person is asking, so it never reads this prop.
+
 `contact_on_sheet` (4.2, additive: no schema number, since an older version keeps the prop as it is and prints no
 contact on a call sheet it doesn't have): true or false, set from the person's "Phone and email on call sheets" switch.
 Missing or odd means never set: then it's off for someone who is only cast (departments exactly `cast`, or none and
@@ -1305,6 +1374,22 @@ for people on the day (`people_ids`). Never logged, never named in History.
 `cast_id` on a `character` (3.5b): the person who plays them, by id; missing means no one yet. A person in the Trash
 reads as none; their characters keep the id, so a restore gives them back. After Empty Trash the id names nothing and
 reads as no one, as a scene's `location_id` does. No table change.
+
+## Department records (Kevin, Dec 6)
+
+A `department` record (under the project) holds a department's own settings. Departments themselves are the app's fixed
+list (src/core/model/department.ts); a record is made only the first time one of its settings is changed, never
+ahead, so a new project has none, and at most one live record per department is read (the first by sort key). Props:
+
+- `department`: the department's id (`camera`, `sound`…). A record with an id this version doesn't know is kept as it
+  is and read as none.
+- `assistant_may_read`: stored only as `false`, "the assistant may not read this department's files and folders", set
+  from the department's own view (its workspace's Department tile), "The assistant may read this department's files";
+  turned back on, the prop is taken off and the record stays. Missing (or anything but `false`) means it may. It covers
+  files and folders only, which arrive with departments by file (a later plan): no record is a department's file today.
+
+`name` (listed since 7.5) is kept as it is if a file has it; nothing writes it. Additive: no table change, no schema
+number, no migration; an older version keeps the records as they are.
 
 ## Unavailable dates (7.3)
 
@@ -1374,7 +1459,8 @@ The Trash holds deleted items until they're restored or the Trash is emptied. It
   sat under a deleted parent at that point stays where it is.
 - Clean up old pictures (1.21, Settings → Storage, after a confirm) deletes stored pictures no record uses, live or
   in the Trash, though older ops may (a picture added and undone), and no named version's step shows (1.23). The log
-  is unchanged; a step that brings such a record back shows its picture as removed.
+  is unchanged; a step that brings such a record back shows its picture as removed. A kept script's text is never one
+  of them (7.7, "The kept script").
 
 ## Boards (5.0)
 
@@ -1582,6 +1668,8 @@ and MCP read them.
 | watermark | `text`, `position` (`top-left`, `top-right`, `center`, `bottom-left`, `bottom-right`), `opacity` (0.05 to 1), `applies_to` (any of `pdf`, `png`, `review`) | 1.24, Watermark Settings. Missing, or empty text, means no watermark |
 | aspect_ratio | `2.39:1`, `2:1`, `1.85:1`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` | 1.6. The storyboard's frame shape; missing reads as `16:9` |
 | shot_letters_allow_io | true or false | 1.6. Shot letters skip I and O unless this is true |
+| look | text, at most 1,000 characters | 7.9. The project's "look" line for image prompts (film stock, references, what to avoid), typed once in Project details and added at the end of every frame's Copy image prompt. Missing or empty means none; a longer value is cut to 1,000 characters when read |
+| assistant_contact_details | `true`, or missing | Kevin, Dec 6 (Phase 7 decision 14). `true`: an AI assistant reading the project through the MCP server may read its stored contact details (a person's phone and email; a location's address, contact name, phone and email, parking and coordinates; the nearest hospital's address, phone and coordinates; the client and the company's contact), set from Settings → AI assistant, "Let the assistant read contact details". Missing (or anything but `true`) means never: the server leaves them out of every answer, as before. Turned off, the prop is taken off. Additive: no schema number, no migration; an older version keeps it as it is and gives no contact details |
 
 Changing any of them is an op, so it undoes and shows in History.
 
@@ -1599,6 +1687,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | scene | location_id | record id | A `location` record (1.12, script import). Set from the board's "/" menu, by name |
 | scene | page_eighths | integer | Script length in eighths of a page (1.17); shown as "1 3/8 pg" |
 | scene | character_ids | array of text | Speaking characters, as the ids of the project's `character` records, in the script's order (schema 12; `characters`, an array of names, before it) |
+| scene | breakdown_props, breakdown_wardrobe, breakdown_vehicles, breakdown_stunts, breakdown_vfx | array of text | 7.7: the scene's five breakdown lists, plain lines (see Scene breakdown). Missing for an empty list |
 | scene | palette | `{ size, colors: [{ hex, locked? }] }` | Polish PP (approved Nov 5; a prop, no table change). The scene's colours from its frames' pictures: `hex` is sRGB `#RRGGBB` as shown on screen (a Display P3 picture is converted colour-managed), `locked` keeps a colour in place when the rest are generated again, `size` (1 to 16, default 8) is how many Generate makes. Missing for a scene without one, as in every older file. With no colours it keeps only its `size`. Fields this version doesn't know are kept |
 | location | name | text | 1.12. As typed in the "/" menu, or as the script writes the place (`DINER - BACK ROOM`) |
 | character | name | text | 1.17. A speaking character from script import, without extensions such as (V.O.). One per name, whatever its case |
@@ -1617,6 +1706,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | shot | departments | array of department ids | Before schema 6 only: read as Priority, taken off by the migration |
 | shot | media_id | record id | 1.11. The `media` record the frame shows, a child of the shot. Missing for an empty frame |
 | shot | crop | `{ x, y, zoom }` | 1.11. How the picture sits in the frame (below). Missing means centred at zoom 1 |
+| shot | picture_ai | true | 7.9. The frame's picture is marked as an AI-generated image, set by hand in the Inspector. Missing means not marked (only `true` counts). It belongs to the picture: any edit that replaces or removes the frame's picture (`media_id` changed or taken off) takes `picture_ai` off in the same op. Shown as an "AI" tag on the board, in the storyboard PDF and as a column in the shot list CSV, headed in the export's language ("AI image", "Imagen IA") and filled "yes" / "sí" or left empty, on every export at a fixed place after the built-in columns and before the custom fields, so no column shifts when a frame is marked; never drawn into exported PNG frames. The mark is the frame's, not the picture record's: it stays while the frame still shows that picture, so restoring from the Trash the picture the frame still names keeps it, and a picture restored after the frame moved on to another comes back unmarked (undo brings the mark back with its picture) |
 | shot | shoot_day_id | record id | 3.7. The `shoot_day` it's shot on. Missing, in the Trash or gone reads as unscheduled |
 | shot | custom | object of text by field name | 1.19. The frame's own fields (`{ "Drone": "Mavic 3" }`), in the order added. Missing when it has none. The project's list of field names isn't stored: it's every name its live shots use |
 
@@ -1808,7 +1898,7 @@ field's values. The assistant's row (Phase 7) allows:
 | Record | Kinds | Fields |
 |---|---|---|
 | `shot` (a frame) | `trash`, `update`, `create`, `reorder` | `title`, `size`, `lens_mm`, `t_stop`, `support`, `height`, `move`, `status`, `action`, `dialogue`, `location_id`, `shoot_day_id`, `gear_ids` |
-| `scene` | `trash`, `update`, `create` | `name`, `int_ext`, `day_night`, `location_id`, `page_eighths` |
+| `scene` | `trash`, `update`, `create` | `name`, `int_ext`, `day_night`, `location_id`, `page_eighths`; `breakdown_props`, `breakdown_wardrobe`, `breakdown_vehicles`, `breakdown_stunts`, `breakdown_vfx` (7.7) |
 | `note` | `trash`, `update`, `create`, `reorder` | `text` |
 | `shoot_day` | `update` | `gear_ids` (the day's gear list), `call_time` and `wrap_time` (its crew call and wrap, the call sheet's calls) |
 | `callsheet` | `update` | `notes`, `safety_notes`, `department_calls`, `person_times` |
@@ -1865,6 +1955,17 @@ calls and times), one after another, folded into that one op.
   read is the one it has after Apply (so a suggestion that sets Need to shoot too may). Any other is flagged *can't be
   applied*. A frame already on a live day moves to another whatever its status, as the Days tile's Move to does, and
   taking a frame off a day always can be.
+- A scene's breakdown list (7.7, Scene breakdown above) is a list of lines: at most 200, each trimmed text of at most
+  200 characters on one line with no control or format character (the joiners aside, never at an end, and never a
+  line of joiners alone); `null` or `[]` takes it off. A `create` of a scene may carry its lists under the same rule,
+  each kept once ignoring case as the details add them. A suggestion that adds lines has the list as it was
+  when suggested in `before` and that list plus the new lines in `props` (a line already there not repeated). Applied,
+  it is the details' own edit: the lines in `before` and not in `props` come off, then the lines in `props` and not in
+  `before` go on at the end, each only if the list doesn't hold it already (ignoring case) and has room; a line a person
+  added since stays. It is *changed since* when the list isn't what `before` holds, and then, like every flagged
+  suggestion, never taken by "Apply the rest", which otherwise takes an update that only adds lines to the lists. A line
+  repeated in `props` isn't refused: Apply adds it once. The review screen shows it as the lines it adds (and any it
+  takes off), list by list, with the list as it is now.
 - A field whose stored value isn't even the right shape (a list, an object) is never written over.
 
 ```json
@@ -1937,8 +2038,9 @@ decision 3: it never writes the .sbd). Its props:
 | target_label | The target as the suggester saw it, shown as text |
 | target_updated_at | The target's `updated_at` when it was suggested |
 | status | `pending`, then `approved` (applied) or `rejected` |
-| source | `change_file`, or `mcp` for the assistant's |
-| change_file_id | The change file's id |
+| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage; 7.11, a revised script) |
+| scope | The scope row it is read under (7.11): absent for the assistant's; `script_revision` for a revised script's, read only when `source` is `app`; any other value is flagged outside the scope |
+| change_file_id | The change file's id; for one made in the app, the id of the group it was made in |
 | author | `{ "name", "role", "person_id"? }`, copied from the file's `people`; never contact details |
 | note | The suggester's words, shown as text |
 | data | Kind-specific (above) |
@@ -2003,6 +2105,136 @@ decided again.
 Additive: `suggestion` is a record type every version keeps (it was in the first schema), so no table, column, op
 group kind or schema number; an older version keeps the records as they are.
 
+### Suggest coverage (7.8)
+
+Suggest coverage on a scene makes one op group of pending `create` suggestions of frames, under the project, by a rule
+in the code (src/core/model/coverage.ts): a master (`WS`), a medium (`MS`), a single (`MCU`) per speaking character, at
+most four, and one insert (`INSERT`), each with an action line in the app's language at that moment (a stored value,
+which never changes after). Their `source` is `app`, `author` the person picked with This is me, signed as an approval
+is (their name, or their initials when the profile asks for initials), else an empty `name`, shown as this app (the
+first builds of 7.8 stored `local` there, read the same way). They share one `change_file_id` of their own, so the
+review screen shows them as one group. Each goes after the one before it (`after_id` naming that suggestion), the first
+after the scene's last live frame or note. The scene's part of the kept script is found by the import's own numbering
+(src/core/script/importNumbers.ts), and the script is read only when its stored blob is `text/plain` within 5 MB, asked
+before any bytes are read, by the reader the MCP server's `read_script` uses. Nothing new in the format: the props are
+the suggestion's own, and a frame keeps no characters, so its characters are named in its action. A scene whose earlier
+coverage still waits (a pending `create` of a frame in it with `source` `app`) gets no new group. Applied, rejected and
+undone as any `create`. When the frame the first was placed after is trashed or moved to another scene before it is
+applied, the first is flagged (what it went after is gone) and Apply the rest, which never takes anything flagged
+(decision 5), takes none of the group, since each of the rest waits for the one before it; the first is applied by hand
+(it goes at the scene's end), and Apply the rest then takes the rest.
+
+### Suggestions from a revised script (7.11)
+
+Importing a script into a project that already keeps one (The kept script, 7.7) is a revision (Phase 7 decision 17):
+the new script is compared with the kept one and with the board, and its changed, new and dropped scenes become pending
+suggestions, written by the app in one op group with the kept script's update, as Suggest coverage's are: `source`
+`app`, one `change_file_id` of their own for the group, the author as coverage's. A dropped scene is a `trash`, never a
+deletion. Only what the script itself changed is suggested (rounds 2 to 4). The kept script's scenes are numbered
+against the board as it is now, by the import's own rule; a board scene is the script's where a kept scene matches it
+there (its number, INT/EXT and place), or where a kept scene has its number but another heading and a revision's
+update of that scene (a `script_revision` update by the app, pending, applied or rejected, whose record is in the file,
+not in the Trash) proposed the kept scene's heading or replaced it: the heading proposed is its `data.props`'
+`int_ext` and `name`, the one replaced its `data.before`'s, each field the update doesn't hold read from the board as it
+is now, and headings are compared as the import matches them (INT/EXT and place, whatever the case). An update of
+characters alone claims nothing, and a hand change of such a scene's INT/EXT or place ends its claim (it then reads as
+*Number taken*, so nothing is suggested for it: the safe side). Any other scene is never the script's: one the import flagged *Number taken*, one
+added by hand, one renamed by hand that no revision has touched, one a revision touched that has since taken this
+number by hand. Only the script's scenes are changed or dropped; a new script's scene under another scene's number is
+shown as *Number taken* and gets nothing. A field is suggested only where the new script differs from the kept one
+and the board doesn't hold the new value already, so a hand edit (a relinked location, an added character) stays;
+characters are the board's list plus what the script added, minus what it removed. For a scene the kept script didn't
+have, or when the kept script can't be read, the comparison is with the board alone and characters are only added,
+never taken off; when it can't be read, nothing is suggested for the Trash and the preview says so. In a script
+without printed numbers a changed heading is a new scene, so it reads as a trash of the old scene and a create of the
+new one; when both are rejected, every later revision suggests that create again.
+Nothing applies without a person: one at a time, or Apply the rest behind its one confirmation, which takes, as today,
+only the group's creates that carry no flag (never an update or a trash).
+
+A suggestion names its row in one more prop (Kevin, Dec 7: a second row, only for what the app makes from a script a
+person imported):
+
+| Prop | Value |
+|---|---|
+| scope | Absent: the assistant's row, as every suggestion before 7.11. `script_revision`: the script revision's row, read only when `source` is `app` |
+
+- Every suggestion of a revision carries `scope: script_revision`, even one the assistant's row could apply (a changed
+  name, a dropped scene's trash), so an older version applies none of the group rather than the half it knows.
+- Read: no `scope`, the assistant's row; `script_revision` with `source` `app`, the revision's row; any other value, or
+  `script_revision` with any other `source`, is flagged *outside the scope* on `scope` and never applied.
+- Why a prop of its own and not a new `source` value: an older version reads any `source` under the assistant's row
+  and would apply a changed scene's name or INT/EXT, while an unknown prop is *needs a newer Storiiboard* in every
+  version that reads suggestions (7.0 on). Why `source` must say `app` too: `source` is the one prop a change file has
+  never been able to set (below), while `scope` alone could already sit on a record a 7.1 to 7.10 app brought in, since
+  those keep a file's unknown field under its own name.
+
+What the row adds to the assistant's, exactly three things:
+
+| Record | Kinds | Fields |
+|---|---|---|
+| `scene` | `update`, `create` | the assistant's, and `character_ids`; `number` on a `create` only |
+| `character` | `create` | `name` |
+| `location` | `create` | `name` |
+
+- **A scene's characters.** `character_ids`: ids in the script's order, each once, at most 500, each a live
+  `character` or a `create` of a `character` in the same group (the same `change_file_id`, `source` `app` and `scope`
+  `script_revision`). A script's name is matched to the project's live characters as the first import matches it
+  (trimmed, any case, the first by sort key); only a name with no match gets a new character, as its own `create`
+  holding only its `name`. Its own suggestion, not something the scene's Apply makes on the side: every record a
+  revision makes is one a person sees and can refuse (a name the parser misread), History shows it as its own step, and
+  a character in five new scenes is one suggestion, not five; the engine already links creates of one group
+  (`after_suggestion`, `after_id`), and this is the same link on one more field. An entry naming such a create reads as
+  the character it made once applied, makes the scene's suggestion *waiting* while it is pending, and is left out of
+  the list once it is rejected (it made nothing). Applied, the list is written whole in the suggested order by one
+  edit made for it (no hand edit sets it; 7.7's breakdown brings it back with this one), every stored entry that isn't
+  a live character (in the Trash, gone) kept at the end, as a gear list keeps what a person can't see; *changed since*
+  compares only live characters. A scene still holding 3.13's `characters` names keeps them; `character_ids` is read
+  first. Changed characters show every department's approval as *Changed since approval* (3.18), as they should.
+- **A new character.** Applied, it is made as the import makes one: `{ name }`, after the project's characters. When a
+  live character has that name by then (trimmed, any case), Apply makes nothing and links to it (`created_id` names
+  it), as the import would, and the review says so.
+- **A new scene's printed number.** `number`, on a scene's `create` only: an `update` naming it is *outside the scope*,
+  so a scene already on the board never takes a number from a revision, and no suggestion sets or takes off a lock. The
+  value is the slate's spelling of the printed number (the import's `slateNumber`: `1-a` is 1A) and must be a scene
+  number. Applied, the scene is the board's own add, placed after its `after_id` (the board's scene the new script puts
+  just before it, or the group's `create` before it, else the board's last: never first), its number this one instead
+  of the board's; its frames number from it by the board's rule. A number any scene of the project has, live or in the
+  Trash, is flagged *can't be applied* (`taken`, with words naming the number and where it is), as the first import
+  leaves such a scene out; checked at every review, so a scene added by hand after the import is caught too. A
+  revision proposes a `create` only for a scene the import's rule reads as new (src/core/script/importNumbers.ts); one
+  whose number is in the Trash gets none, and the preview says "in the Trash: restore it yourself".
+- **A new place.** A `create` of a `location` holding `name` only (at most 200 characters, one line, not empty): no
+  address, contact, coordinates or notes. Made as the import makes one: `{ name }`, after the project's locations, those
+  in the Trash too. A scene's `location_id` (the assistant's field) may name such a `create` of the same group, read as
+  a character's entry is; once it is rejected, `location_id` is left out of what Apply writes (the scene keeps its
+  place; a new scene has none). A place the project has live by name (as the import matches it) gets no `create`; nor
+  does one only in the Trash, which the first import restores but a suggestion can't: the scene's `location_id` names
+  the trashed one, flagged *can't be applied* until a person restores it, and the preview says so. A live location of
+  that name by the time it is applied is linked to, as a character is.
+
+A change file can never carry the row:
+
+- The row is chosen by `source`, which only the app writes: the change file reader (src/core/storage/changeFile.ts)
+  refuses a suggestion with a field named `source`, as it has since 7.1's first build, and writes `mcp` or
+  `change_file` itself. The assistant and the web reach the project only through change files.
+- `scope` joins the props the app reads, and with them the props only the app sets: from 7.11 a file whose suggestion
+  has a `scope` field is refused whole, rather than kept under its own name.
+- A `scope` an earlier version brought in from a file sits on a record whose `source` is `change_file` or `mcp`: flagged
+  *outside the scope*, never applied.
+- An entry in `character_ids` or `location_id` is followed only to a `create` with `source` `app` and `scope`
+  `script_revision` in the same group, so no file's `create` can stand in for a revision's character or place.
+- Tests prove each: a file naming `scope` refused, one naming `source` refused, and a brought-in record with `scope`
+  `script_revision` and either other `source` never applied under the revision's row.
+
+An older version (7.0 to 7.10) keeps such a suggestion as it is, shows it, and never applies it: `scope` is a prop it
+doesn't know, so the suggestion is *needs a newer Storiiboard*, which blocks Apply and Apply the rest; it can still be
+rejected. Without that flag nothing new would apply either: `character_ids` and `number` are fields outside its row, a
+`character` or `location` `create` is a type outside it, and a `location_id` naming a suggestion isn't a live location.
+A version before 7.0 has no review screen and keeps the record as any other.
+
+Additive: `suggestion`, `character` and `location` are record types every version keeps, so no table, column, op
+group kind, schema number or change-file version (no change file carries the row).
+
 ### Importing (7.1)
 
 A change file is untrusted input: anyone can write one by hand. Whatever is in it, importing it only ever adds
@@ -2030,9 +2262,12 @@ A file is refused whole, nothing stored, with words that say why (never a stack 
 - holding a suggestion that isn't an object, has no lowercase UUID `id`, or shares its `id` with another in the file; a
   person with no `id` or one shared; or a suggestion field named as one of the record's own props (`status`, `source`,
   `change_file_id`, `target_id`, `target_type`, `target_label`, `target_updated_at`, `suggested_at`, `decided_by`,
-  `decided_at`, `created_id`, `after_suggestion`), which only the app sets;
+  `decided_at`, `created_id`, `after_suggestion`, and from 7.11 `scope`), which only the app sets;
 - holding a target field `target.<x>` this version doesn't map whose record prop, `target_<x>`, is already a field of
-  the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused.
+  the same suggestion, one of the record's own props or a prop 7.0 reads: it can't be both, so the file is refused;
+- named by its `id` as a group of suggestions the app made in this project (`source` `app`: a revised script's or
+  Suggest coverage's; 7.11), one undone included, as the op log has it (`own_group`): "its id belongs to suggestions
+  Storiiboard made itself".
 
 The words name a field only by its position, "suggestion 12, a field" or "person 3, a field", or by the format's own
 name for a field of the file (`version`, `id`, `project_id`, …), never by a key the file itself wrote.
@@ -2137,6 +2372,112 @@ Rejecting a suggestion changes nothing in the project; the suggestion stays, `re
   keeps a plain rename after the check). A Mac volume that can't do an exclusive rename (exFAT, FAT, some SMB shares
   answer `ENOTSUP`) gets the plain rename after the check instead, which a folder made in the moment between could be
   replaced by only if it is empty. Until it is renamed its files aren't brought in.
+
+## A department's copy (D.1)
+
+Department copy… in the project menu (src/features/export/DepartmentCopyDialog.tsx) writes a new .sbd for the
+departments picked: a partial copy. It is a new database, built from the records chosen, never the project copied and
+rows deleted from it (SQLite's free pages keep deleted text). The schema is built, then only the chosen records go in,
+then only the bytes of the stored files those records name, in one transaction through Import project data's writer
+(src/core/storage/departmentCopy.ts, `importProjectJson`), so every stored file is checked against its name at the
+import's door. What goes in is one table, src/core/model/departmentCopy.ts (`COPY_TYPES`): every record type is shared,
+a department's, or never, and every prop is listed; a prop the table doesn't name is left out.
+
+### The `copy` meta entry
+
+A row in `meta` with key `copy`, its value a JSON object:
+
+| Field | Type | Notes |
+|---|---|---|
+| format | number | `1`. A reader that finds a higher one, or can't read the entry, treats the file as an ordinary project |
+| kind | text | `partial` (D.1 writes only these) or `complete` (reserved: Collect Project already makes a whole copy) |
+| departments | array of text | The copy's own departments, by id (src/core/model/department.ts), in the call sheet's order; at least one |
+| made_by | text or null | The person record (in the project and the copy) of whoever made it, from This is me on that computer; null when nobody was picked |
+| made_at | text | When it was made (ISO) |
+| copy_id | text | A UUID v4 for this copy: a later update for it (D.6) and a change file from it (D.4) name it |
+| project_id | text | The complete project's project record id (the copy keeps the same id) |
+| made_from_step | text or null | The complete project's newest op group when the copy was made; null for a project with no History |
+
+Every id in the entry is 1 to 64 letters, digits, `-` or `_`. A project whose own id isn't (only a hand-made Import
+project data file can give it one) can't make a department's copy: the export says so and writes nothing.
+
+The other meta rows: `schema_version` (the project's), `app_version`, a new `file_id` (a copy's backups on this computer
+are its own, never the project's), and `slate_numbers_unknown` when the project has it.
+
+### What else the file holds
+
+- `records`: the chosen records (below), none in the Trash, each with only its props that go.
+- `op_groups`: one row, kind `copy_made`, "Copy made" in History: no ops, `stack_below`, `undo_top` and `redo_top` all
+  null, so ⌘Z never reaches past it and Restore to here never takes the copy's records away (they have no ops). Its
+  `author` is the person exporting, as every step names its author.
+- `media_files` and `thumbnails`: only those whose SHA-256 a chosen record's props name, after the props that don't go
+  are taken off. `luts`: only those a chosen video names by id. `slate_numbers`: only the chosen scenes'.
+- Empty, always: `ops`, `versions`, `lookups` (searched addresses), `notification_cursors` and `notification_reads` (read
+  marks), `shot_seen` (Seen).
+- The project's theme (`theme` on the project record) and its settings presets travel; the lock file doesn't (it is next
+  to the project, never in it).
+
+### Which records
+
+- Shared, for every department: the project, scenes, frames, note cards, sketch strokes, characters, setups, plans and
+  plan items, locations, people, shoot days and their call sheets, settings presets.
+- A department's, by the prop that says which: a `department` record and a `gear_item` by their `department`, a `board`
+  by its `department` and a `board_item` by its board's. The copy's departments' go as its own. Another department's
+  gear goes as view only (plans read bodies and lenses, and frames and day lists name gear, so a body or lens never
+  falls back to another one); another department's `department` record, boards and board items don't go. A gear item
+  with no department goes as another department's does, view only (Kevin, Dec 8); a board with none (a free board or a
+  deck) isn't in a partial copy.
+- Media by allow-list: a picture (`image`) or a video (`video`) under a record that goes, and an issued call sheet's PDF
+  (a `pdf` under a `callsheet`) as issued, only for a day with someone from one of the copy's departments on it and
+  never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
+  kept script (7.7: the script file itself is never in a department's copy), Assets' PDFs and links, or a kind a later
+  version adds.
+- Never: suggestions, availability, comments, designs.
+- A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
+  copy's departments' entries.
+
+### Props
+
+- A person's `phone`, `email`, `notes` and `custom` go only by the call sheet's print rule: the person is on a shoot day
+  (its `people_ids`, or everyone while it has none) that has someone from one of the copy's departments, and their record
+  prints on call sheets (`contact_on_sheet`, else on for crew and off for cast).
+- A location's `contact_name` and `contact_phone` go only for the locations of those days' frames (as the call sheet
+  reads them: Need-to-shoot frames on the day, a frame's own location, else its scene's). Its `contact_email` never goes
+  (no sheet prints it).
+- A location's and a frame's `custom`, and a scout photo's `taken_at`, `gps_latitude` and `gps_longitude`, go unless
+  "Leave out contact details" is on. With it on, no person's or location's phone, email or custom fields go either, nor
+  a scout photo's place and time (a setup lit from a scout photo then can't draw its sun). Notes typed on a location,
+  the project or the copy's own gear go as typed either way. Before the copy is written, the window names every text
+  that goes as stored holding a phone number or an email the shared filter recognises (src/core/model/assistantView.ts),
+  by its record's name and never the value, and the nearest hospital's numbers and issued call sheets that go; it says
+  "No phone numbers or emails" only when there are none (Kevin, Dec 8).
+- A location's `address` and `parking`, and the nearest hospital's details (`hospital_address` and `hospital_phone`
+  among them: public, for safety), always go: every call sheet prints them.
+- The project's `company` is rebuilt from an allow-list, never copied raw: `name`, `profile_id`, `logo_id` and
+  `logo_source` only as text, `brand_colors` and `brand_fonts` as company.ts cleans them. Its address, phone, email and
+  website never go, nor a key not on the list. Its `client` never goes.
+- A call sheet's `notes` and `safety_notes`, and a shoot day's `notes`, go only for the copy's days; calls and times
+  always.
+- Gear in as view only (another department's, or with no department) goes without its `day_rate`, `owner` and
+  `notes`; only the copy's own departments' gear keeps them.
+- The project's `assistant_contact_details` never goes (Kevin, Dec 8): a copy starts with "Let the assistant read
+  contact details" off, whatever the project has, and whoever opens the copy turns it on themselves, with its question.
+- A board item's `name`, `format` and `background` (a section's or a page's name, a deck page's format and colour) go
+  with the item.
+- A media record's `source_path` goes only when it is relative to the project: no leading slash or backslash, no `~`,
+  no space at either end, no control or bidi character, and no segment that is `..` or holds a colon (a drive, a scheme,
+  a stream). An absolute one names the computer's folders and never goes, and a video without it is relinked in the
+  copy. Its `url` (a video's cloud link) never goes; its `source_name` does. A board item's `source_path` (a board
+  picture's original) never goes either; the item keeps its stored picture and its `source_name`.
+- "Leave out dialogue and action" takes a frame's `action` and `dialogue` out; frames keep their pictures, shot data and
+  headings. A scene approved before the copy was made then reads "Changed since approval" in the copy, since an approval
+  covers its frames' action and dialogue.
+
+### In an older version
+
+The entry is additive: no schema change. A version before D.1 opens a copy as an ordinary project with the records it
+holds. Its History shows one step worded "a step" (a group kind it doesn't know), with nothing to undo; the `copy` entry
+is kept as it is and never read.
 
 ## Project data as JSON (2.9)
 
@@ -2313,3 +2654,8 @@ additive, no table change, no migration and no schema_version change; an older v
 7.1 brings change files in (Importing, and the `<Project> Suggestions/` folder and its marker; `project_name` and an
 optional `review_copy` in the file): it writes only `suggestion` records with 7.0's props, so no table change, no
 migration and no schema_version change.
+7.7 adds the scene's five breakdown lists (Scene breakdown) and lets a suggestion update them: additive, no table
+change, no migration and no schema_version change.
+7.9 adds the project's `look` (Project record props) and the frame's `picture_ai` (Storyboard props), which goes with
+its picture: additive, no table change, no migration and no schema_version change; an older version keeps both and
+shows neither.

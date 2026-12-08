@@ -4,8 +4,9 @@
 //! opened would have passed every other check.
 //!
 //! The app makes its main window as always, then the page runs its part (src/app/launchCheck) and reports each step
-//! here. Eight steps in a fixed order; the first failure ends the process at once with that step's code, and all eight
-//! passed quits the app its own way with 0. A time limit, kept on a thread of its own and never by the page, ends a
+//! here. Nine steps in a fixed order; the first failure ends the process at once with that step's code, and all nine
+//! passed quits the app its own way with 0. Everything that needs no canvas comes before `accents`, the one step that
+//! draws on one (Kevin, Dec 6), and a last reading of the violations after it. A time limit, kept on a thread of its own and never by the page, ends a
 //! check that stalls. The mode does nothing else: no project, no clean-up, no files from outside, and net.rs refuses
 //! every request while it runs.
 //!
@@ -25,15 +26,16 @@ pub(crate) const VARIABLE: &str = "STORIIBOARD_LAUNCH_CHECK";
 
 /// The steps, in order. A step's number is its place here, from 1. scripts/launchCheck.sh holds the same list, to
 /// name an exit code (tested below).
-pub(crate) const STEPS: [&str; 8] = [
+pub(crate) const STEPS: [&str; 9] = [
     "window",
     "loaded",
     "page",
     "policy-watch",
     "pdf-text",
-    "accents",
     "worker-policy",
     "no-violation",
+    "accents",
+    "no-violation-after",
 ];
 
 /// The steps only Rust reports; the page's report of one is refused.
@@ -44,8 +46,9 @@ pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(90);
 
 /// The app was asked to quit (its window closed) before the check ended.
 pub(crate) const EXIT_QUIT_EARLY: i32 = 3;
-/// Every step passed, but the app had not quit when the time limit ended.
-pub(crate) const EXIT_NOT_QUIT: i32 = 39;
+/// Every step passed, but the app had not quit when the time limit ended: the code after the last time-limit code
+/// (39 until Dec 6, when a ninth step took 39 for its own time limit).
+pub(crate) const EXIT_NOT_QUIT: i32 = 31 + STEPS.len() as i32;
 
 /// The most a page's reason may be, in characters.
 const MAX_DETAIL: usize = 300;
@@ -146,8 +149,8 @@ pub(crate) enum Outcome {
 /// The steps reported so far and the verdict, with no environment and no exit: the rules alone.
 #[derive(Debug, Default)]
 pub(crate) struct Record {
-    reported: [bool; 8],
-    ok: [bool; 8],
+    reported: [bool; STEPS.len()],
+    ok: [bool; STEPS.len()],
     verdict: Option<Verdict>,
 }
 
@@ -341,7 +344,7 @@ impl<R: Runtime> LaunchCheck<R> {
     }
 
     /// The time limit, on a thread of its own: at `deadline` it says what it was waiting for and ends the process. It
-    /// stays armed until the process is gone, a pass included (39).
+    /// stays armed until the process is gone, a pass included (40).
     pub(crate) fn arm_time_limit(&self, deadline: Instant) {
         let shared = Arc::clone(&self.shared);
         thread::spawn(move || {
@@ -478,18 +481,26 @@ mod tests {
                 "page",
                 "policy-watch",
                 "pdf-text",
-                "accents",
                 "worker-policy",
-                "no-violation"
+                "no-violation",
+                "accents",
+                "no-violation-after"
             ]
         );
         assert_eq!(failure_code(0), 11);
         assert_eq!(failure_code(4), 15);
+        assert_eq!(failure_code(5), 16);
+        assert_eq!(failure_code(6), 17);
         assert_eq!(failure_code(7), 18);
+        assert_eq!(failure_code(8), 19);
         assert_eq!(time_limit_code(0), 31);
         assert_eq!(time_limit_code(7), 38);
+        assert_eq!(time_limit_code(8), 39);
         assert_eq!(EXIT_QUIT_EARLY, 3);
-        assert_eq!(EXIT_NOT_QUIT, 39);
+        // After the last time-limit code, never one of them (Dec 6: 39 is the ninth step's).
+        assert_eq!(EXIT_NOT_QUIT, 40);
+        assert!((0..STEPS.len())
+            .all(|i| time_limit_code(i) != EXIT_NOT_QUIT && failure_code(i) != EXIT_NOT_QUIT));
         assert_eq!(TIME_LIMIT, Duration::from_secs(90));
     }
 
@@ -527,11 +538,12 @@ mod tests {
     }
 
     #[test]
-    fn all_eight_ok_is_a_pass() {
+    fn all_nine_ok_is_a_pass() {
         let mut record = Record::default();
         let outcomes = all_ok(&mut record);
-        assert_eq!(outcomes[..7], vec![Outcome::StepOk; 7][..]);
-        assert_eq!(outcomes[7], Outcome::Decided(Verdict::Passed));
+        assert_eq!(outcomes.len(), 9);
+        assert_eq!(outcomes[..8], vec![Outcome::StepOk; 8][..]);
+        assert_eq!(outcomes[8], Outcome::Decided(Verdict::Passed));
         assert_eq!(record.verdict(), Some(&Verdict::Passed));
         assert_eq!(Verdict::Passed.code(), 0);
         assert_eq!(Verdict::Passed.line(), "launch check: passed");
@@ -641,7 +653,14 @@ mod tests {
     fn reports_may_come_in_any_order() {
         // The table's order is the codes' order only: loaded usually comes after the page's first steps.
         let mut record = Record::default();
-        for step in ["page", "window", "policy-watch", "pdf-text", "accents"] {
+        for step in [
+            "page",
+            "window",
+            "policy-watch",
+            "pdf-text",
+            "accents",
+            "no-violation-after",
+        ] {
             let from = if RUST_STEPS.contains(&step) {
                 Reporter::Rust
             } else {
@@ -775,6 +794,24 @@ mod tests {
         record.report(Reporter::Rust, "loaded", true, "").unwrap();
         record.report(Reporter::Page, "pdf-text", true, "").unwrap();
         assert_eq!(record.at_time_limit().1, 36);
+        // Every step but the last reading: the ninth step's own time-limit code.
+        let mut last = Record::default();
+        for step in &STEPS[..8] {
+            let from = if RUST_STEPS.contains(step) {
+                Reporter::Rust
+            } else {
+                Reporter::Page
+            };
+            last.report(from, step, true, "").unwrap();
+        }
+        assert_eq!(
+            last.at_time_limit(),
+            (
+                "launch check: FAILED: time limit (90 s) while waiting for no-violation-after"
+                    .to_owned(),
+                39
+            )
+        );
         let mut passed = Record::default();
         all_ok(&mut passed);
         assert_eq!(passed.waiting_for(), None);
@@ -783,7 +820,7 @@ mod tests {
             (
                 "launch check: FAILED: every step passed but the app had not quit when the time limit ended"
                     .to_owned(),
-                39
+                40
             )
         );
     }

@@ -1,24 +1,27 @@
-import { basename, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { withoutContacts } from '../../src/core/model/assistantView';
+import { departmentFlagsOf, withoutContacts } from '../../src/core/model/assistantView';
 import { ASSISTANT_TOOLS, type AssistantToolName } from '../../src/core/model/assistantTools';
 import { clientName } from './changeFile';
 import { FolderRefused } from './changeFolder';
 import { runChecks } from './checks';
 import { guardedAnswer } from './guard';
-import { readProject } from './project';
-import { suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
+import { appDataFolder, HttpRefused, parseArgs, readSettingsStrict, SETTINGS_FILE, startHttp } from './http';
+import { readProject, type ProjectData } from './project';
+import { suggestBreakdown, suggestCallSheetNotes, suggestGearForDay, suggestNewShots, suggestReorder, suggestShotChanges, suggestTrash } from './propose';
 import { ProjectRefused } from './readOnlyFile';
+import { MAX_SCRIPT_CHARS, readScript, SCRIPT_GUARDED_WHOLE } from './script';
 import { getCallSheet, getPlan, getSchedule, listGear, listLocations, listPeople, listScenes, listShots, listSuggestions, projectSummary, ToolError, type ToolContext } from './tools';
 import { writeProposal } from './write';
 
 // Storiiboard's MCP server (7.5 reading, 7.6 checking and proposing; docs/MCP.md). Started by the assistant's app (Claude Desktop, Claude Code)
 // over stdio with the project files it may read: `node mcp/dist/server.js "/Users/robin/Shoots/Harbor Lights.sbd"`.
-// It reads only those files, each read-only and fresh on every call, and never makes a request: there is no network
-// code here. Whatever it returns goes to the assistant's maker, so every tool reads through the assistant view and
+// It reads only those files, each read-only and fresh on every call, and never makes a request. With `--http` (7.10) it
+// listens instead, on 127.0.0.1 only, behind the checks in http.ts, the one module with network code. Whatever it returns goes to the assistant's maker, so every tool reads through the assistant view and
 // every answer is checked for contact details before it leaves (guard.ts). Its one write (7.6): a propose tool's one new
 // change file into the project's own Suggestions folder beside it (write.ts, changeFolder.ts), never the project itself.
 
@@ -93,10 +96,19 @@ type Answer = { content: { type: 'text'; text: string }[]; isError?: boolean };
 // A refusal's words go through the free-text rule (round 3): they can repeat what the assistant asked for.
 const refused = (text: string): Answer => ({ content: [{ type: 'text', text: withoutContacts(text) }], isError: true });
 
-async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown): Promise<Answer> {
+/**
+ * What every tool is given: the project as read, who called, and the department flags (Kevin, Dec 6) from the file. The
+ * server opens the file read-only and can't tell which person is at the assistant (This is me is this computer's
+ * setting, not the file's), so no one is exempt: a department's flagged files and folders stay unread.
+ */
+export function toolContext(data: ProjectData, client: string): ToolContext {
+  return { data, client, departments: departmentFlagsOf(data.records, data.projectId) };
+}
+
+async function answer(projects: readonly string[], asked: string | undefined, client: string, run: (context: ToolContext) => unknown, reads?: Tool['reads']): Promise<Answer> {
   try {
-    const data = await readProject(chosen(projects, asked));
-    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run({ data, client }))) }] };
+    const data = await readProject(chosen(projects, asked), { scripts: reads?.scripts === true });
+    return { content: [{ type: 'text', text: JSON.stringify(guardedAnswer(data.records, run(toolContext(data, client)), reads?.guardedWhole, data.projectId)) }] };
   } catch (error) {
     if (error instanceof ToolError || error instanceof ProjectRefused || error instanceof FolderRefused) return refused(error.message);
     // Anything else is said plainly, never with its own message (it could name a path or a value).
@@ -122,6 +134,11 @@ const frameNumber = z.string().min(1).max(20);
 const gearNames = z.array(z.string().min(1).max(200)).max(500);
 const timeArg = z.string().max(5).nullable().optional();
 const dayArg = dayName.describe('The day: its date (YYYY-MM-DD) or its number ("3").');
+/**
+ * A breakdown list's lines (7.7), loosely bounded here so the tool itself says what's wrong with a line (its length, a
+ * line break, how many) in its own words; the call's 256 KB bounds the rest.
+ */
+const breakdownLines = z.array(z.string().max(10_000)).max(10_000).describe('Lines to add, each at most 200 characters on one line; at most 200 a list.');
 
 /** Each argument's rule in words: what a wrong one is told, in place of zod's own list (round 2). */
 const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
@@ -148,6 +165,10 @@ const ARGUMENT_WORDS: Readonly<Record<string, string>> = {
   department_calls: 'department_calls maps a department id (camera, sound…) to a time as HH:MM, or null',
   person_times: 'person_times maps a person (name or id) to { call, hmu_ready, on_set }, each HH:MM or null, or null for all three',
   items: 'items is a list of { frame: "12A" }, { scene: "12" } or { scene: "12", note: 1 }, at most 200',
+  scenes:
+    'scenes is a list of { scene: "12" (or its id), props?, wardrobe?, vehicles?, stunts?, vfx? }, each list a list of lines as text, at most 200 scenes',
+  offset: 'offset is a whole number of characters from the start of the text, 0 or more',
+  limit: 'limit is a whole number of characters, from 1 to 200,000',
 };
 
 /** What each tool says it does, for the assistant (docs/MCP.md has each one's answer). */
@@ -157,7 +178,7 @@ const DESCRIPTIONS = {
     'and its shoot days. Says what these tools never return.',
   list_scenes:
     'Every scene in board order: its number as on the slate, heading, INT/EXT, DAY/NIGHT, location, pages, ' +
-    'characters, frames and setups.',
+    'characters, frames, setups and its breakdown lists (props, wardrobe, vehicles, stunts, vfx).',
   list_shots:
     'The frames (shots) in board order with their slate numbers, size, lens, T-stop, support, height, move, status, ' +
     'action, dialogue, location, shoot day, setup, gear and department status. Narrow by scene number or shoot day.',
@@ -170,13 +191,15 @@ const DESCRIPTIONS = {
     'name, notes and issued versions. No phone numbers, emails or addresses.',
   list_people:
     'Cast and crew: name, role, departments, call-sheet title and the characters each plays; and the characters with ' +
-    'who plays them. No contact details.',
+    "who plays them. Phone and email only when the project lets the assistant read contact details (its Settings → AI " +
+    'assistant switch); otherwise no contact details.',
   list_gear:
     "The project's gear catalogue: name, kind (gear, camera body, lens), department, quantity, owned or rented and " +
     "from whom, day rate, watts; a body's sensor mode and size, a lens's focal range and squeeze.",
   list_locations:
     'The locations: name, status, power, notes, time zone, country, whether it has a place on the map, the nearest ' +
-    'hospital by name, the scenes and frames set there. No address, contacts, parking or coordinates.',
+    'hospital by name, the scenes and frames set there. Address, contacts, parking and coordinates only when the ' +
+    "project lets the assistant read contact details (its Settings → AI assistant switch).",
   get_plan:
     "A setup's bird's-eye plan in real units, as the app draws it: walls, doors and windows in metres with their " +
     "heights, each camera's lens, sensor mode and field of view, each light's watts and the total, north, the sun's " +
@@ -185,6 +208,11 @@ const DESCRIPTIONS = {
   list_suggestions:
     'The suggestions waiting in the project (from change files and assistants), each with what it would change, its ' +
     'flags in words and whether it can still be applied. A person applies each one in the app.',
+  read_script:
+    'The script the project keeps (the one last imported: Fountain, Final Draft XML, or a PDF\'s text laid out as on the page), ' +
+    'a part at a time: offset and limit in characters (100,000 when left out, at most 200,000), the total, where the next ' +
+    "part starts, and every scene heading the app's own parser finds with the offset where it starts. Contact details are " +
+    'taken out of the text as from any text.',
   run_checks:
     "Every check over the project, as the app's Project checks tile runs them: called while unavailable, gear not on the " +
     "day's list, golden hour missed, rain on an exterior, location details missing, a department missing, HMU too short, " +
@@ -208,6 +236,10 @@ const DESCRIPTIONS = {
     "Suggests a day's call sheet notes and safety notes, crew call and wrap, department calls and people's call, HMU " +
     'ready and on-set times. Writes one change file for a person to review.',
   suggest_trash: 'Suggests moving frames, scenes or notes to the Trash (never a deletion). Writes one change file for a person to review.',
+  suggest_breakdown:
+    "Suggests lines for scenes' breakdown lists (props, wardrobe, vehicles, stunts, vfx), a scene by its number or id: " +
+    'each line at most 200 characters on one line, at most 200 lines a list. A line already on the list (as list_scenes ' +
+    'shows it) is left out. Writes one change file for a person to review.',
 } as const satisfies Record<AssistantToolName, string>;
 
 type ToolName = keyof typeof DESCRIPTIONS;
@@ -220,12 +252,18 @@ interface Tool {
   shape: z.ZodRawShape;
   /** Runs on arguments its own shape has parsed (callTool). */
   run: (context: ToolContext, args: Record<string, unknown>) => unknown;
+  /**
+   * What it reads beyond the records: the kept script's text (7.7), read only for the tool that returns it; and the
+   * answer's keys it has guarded on the whole text already (guard.ts's guardedAnswer).
+   */
+  reads?: { scripts?: boolean; guardedWhole?: readonly string[] };
 }
 
 /** A tool's shape and what it does, its arguments typed by the shape. */
-const tool = <S extends z.ZodRawShape>(shape: S, run: (context: ToolContext, args: z.infer<z.ZodObject<S>>) => unknown): Tool => ({
+const tool = <S extends z.ZodRawShape>(shape: S, run: (context: ToolContext, args: z.infer<z.ZodObject<S>>) => unknown, reads?: Tool['reads']): Tool => ({
   shape,
   run: (context, args) => run(context, args as z.infer<z.ZodObject<S>>),
+  ...(reads ? { reads } : {}),
 });
 
 const TOOLS = {
@@ -260,6 +298,19 @@ const TOOLS = {
       include_trashed: includeTrashed,
     },
     (c, a) => listSuggestions(c, given({ status: a.status, include_trashed: a.include_trashed })),
+  ),
+  read_script: tool(
+    {
+      project,
+      offset: z.number().int().min(0).max(100_000_000).optional().describe('Where to start, in characters from the start of the text; 0 when left out.'),
+      limit: z.number().int().min(1).max(MAX_SCRIPT_CHARS).optional().describe('How many characters to return: 100,000 when left out, at most 200,000.'),
+      include_trashed: z.boolean().optional().describe('Also read the kept script when it is in the Trash, marked trashed.'),
+    },
+    (c, a) => readScript(c, given({ offset: a.offset, limit: a.limit, include_trashed: a.include_trashed })),
+    // `text` isn't guarded again here: readScript put the whole text through the same guard before cutting the part, so
+    // the redaction is decided on the whole text, independent of offset and limit; guarding the part again is what
+    // could make it depend on where the cut falls (a stored address matched or missed at a part's edge).
+    { scripts: true, guardedWhole: SCRIPT_GUARDED_WHOLE },
   ),
   run_checks: tool({ project }, (c) => runChecks(c)),
   suggest_shot_changes: tool(
@@ -330,6 +381,26 @@ const TOOLS = {
     },
     (c, a) => writeProposal(c, suggestTrash(c, a)),
   ),
+  suggest_breakdown: tool(
+    {
+      project,
+      scenes: z
+        .array(
+          z.object({
+            scene: z.string().min(1).max(100).describe('The scene: its number as on the slate ("12", "4A") or its id.'),
+            props: breakdownLines.optional(),
+            wardrobe: breakdownLines.optional(),
+            vehicles: breakdownLines.optional(),
+            stunts: breakdownLines.optional(),
+            vfx: breakdownLines.optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+      note: noteArg,
+    },
+    (c, a) => writeProposal(c, suggestBreakdown(c, a)),
+  ),
 } satisfies Record<ToolName, Tool>;
 
 /** The tools that write: each one new change file beside the project (write.ts), never the project. */
@@ -367,7 +438,7 @@ async function callTool(projects: readonly string[], client: string, name: strin
   const parsed = z.object(entry.shape).safeParse(raw ?? {});
   if (!parsed.success) return refused(argumentWords(name, args, parsed.error.issues));
   const values = parsed.data as { project?: string };
-  return answer(projects, values.project, client, (context) => entry.run(context, parsed.data));
+  return answer(projects, values.project, client, (context) => entry.run(context, parsed.data), entry.reads);
 }
 
 export function makeServer(projects: readonly string[]): McpServer {
@@ -386,8 +457,70 @@ export function makeServer(projects: readonly string[]): McpServer {
   return server;
 }
 
-/** Runs the server on stdio with the project files given on its command line. */
+/** A new server with the tools for these projects, on a transport (one per HTTP session, 7.10). */
+export async function serveOn(projects: readonly string[], transport: WebStandardStreamableHTTPServerTransport): Promise<McpServer> {
+  const server = makeServer(projects);
+  await server.connect(transport);
+  return server;
+}
+
+const say = (line: string) => {
+  process.stderr.write(`${line}\n`);
+};
+
+/** The codes listen gives for a port it can't have: taken (EADDRINUSE), or in a block Windows reserves (EACCES). */
+const PORT_UNAVAILABLE = new Set(['EADDRINUSE', 'EACCES']);
+
+/**
+ * Why local HTTP didn't start, said plainly: the switch off, or a port it can't have; never the error's own words, which
+ * could name a path. Taken or reserved, the way out is a new token, which picks a new port (and something may be
+ * waiting at a taken one for the token).
+ */
+export function startFailure(error: unknown): string {
+  if (error instanceof HttpRefused) return error.message;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && PORT_UNAVAILABLE.has(code)) return 'Something else is using this port. Make a new token in Settings (it picks a new port), then start the server again.';
+  return "Local HTTP couldn't start: see Settings → AI assistant.";
+}
+
+/**
+ * Runs the server with the project files given on its command line: on stdio, or with `--http` on 127.0.0.1 at the
+ * port Settings → AI assistant switched on (7.10), its file found in the app's data folder or named by `--settings`.
+ */
 export async function main(argv: readonly string[]): Promise<void> {
-  const server = makeServer(startedWith(argv));
-  await server.connect(new StdioServerTransport());
+  const started = parseArgs(argv);
+  const projects = startedWith(started.projects);
+  if (!started.http) {
+    if (started.settings !== null) {
+      say('--settings is read only with --http.');
+      process.exitCode = 2;
+      return;
+    }
+    const server = makeServer(projects);
+    await server.connect(new StdioServerTransport());
+    return;
+  }
+  const folder = appDataFolder();
+  const settings = started.settings !== null && started.settings.trim() !== '' ? resolve(started.settings) : folder === null ? null : join(folder, SETTINGS_FILE);
+  if (settings === null) {
+    say("Storiiboard's settings folder can't be worked out here: name its mcp-http.json with --settings.");
+    process.exitCode = 2;
+    return;
+  }
+  // A test-only override (docs/MCP.md): on macOS and Linux it must exist and be the person's own file, writable by no
+  // one else and not a link, and it is read that way again on every request (round 3). Windows: http.ts says why not.
+  const strictSettings = started.settings !== null && process.platform !== 'win32';
+  const read = strictSettings ? readSettingsStrict(settings) : null;
+  const untrusted = read !== null && 'refused' in read ? read.refused : null;
+  if (untrusted !== null) {
+    say(untrusted);
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    await startHttp({ serve: (transport) => serveOn(projects, transport), settings, strictSettings, log: say });
+  } catch (error) {
+    say(startFailure(error));
+    process.exitCode = 1;
+  }
 }

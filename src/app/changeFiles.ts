@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { t, tn } from '../core/i18n';
 import { cleanText } from '../core/model/suggestion';
-import { bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
+import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
 import type { Project } from '../core/storage/project';
 import { ask } from './ask';
@@ -79,7 +79,9 @@ export type BringInOutcome =
 
 /** One file's outcome from what bringing it in found. */
 const outcomeOf = (file: ChangeFile, broughtIn: BroughtIn): BringInOutcome =>
-  file.suggestions.length === 0
+  broughtIn.refusal
+    ? { kind: 'refused', refusal: broughtIn.refusal }
+    : file.suggestions.length === 0
     ? { kind: 'empty' }
     : broughtIn.added > 0
       ? { kind: 'added', broughtIn }
@@ -92,12 +94,12 @@ const outcomeOf = (file: ChangeFile, broughtIn: BroughtIn): BringInOutcome =>
  * turn comes; null when nothing was written (the project switched, or the write refused). Only into the project it was
  * asked for.
  */
-async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?: ReadonlySet<string>): Promise<BroughtIn[] | null> {
+async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?: ReadonlySet<string>, appMade?: ReadonlySet<string>): Promise<BroughtIn[] | null> {
   const found: { value: BroughtIn[] | null } = { value: null };
   const written = await projectStore.getState().applyWith((records) => {
     // A project switched to while the file was read: nothing goes into it.
     if (projectStore.getState().project !== opened) return { changes: [] };
-    const many = bringInManyChanges(records, opened.projectId, files, skip);
+    const many = bringInManyChanges(records, opened.projectId, files, skip, appMade);
     found.value = many.each;
     return { changes: many.changes };
   });
@@ -110,10 +112,12 @@ async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?:
  * Brings a file's bytes into the open project: read and checked first, then one op group in the store's queue. By hand
  * (Import changes…, a drop), so a file whose bring-in was undone comes in again: the person chose it.
  */
-export async function bringInBytes(opened: Project, bytes: Uint8Array): Promise<BringInOutcome> {
+export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?: ReadonlySet<string>): Promise<BringInOutcome> {
   const read = readChangeFile(bytes, opened.projectId);
   if (!read.ok) return { kind: 'refused', refusal: read.refusal };
-  const broughtIn = (await bringInRead(opened, [read.file]))?.[0];
+  // The groups this app made, from the log (7.11 round 3): one undone and redone is still refused. A drop of several
+  // files reads them once and hands them in.
+  const broughtIn = (await bringInRead(opened, [read.file], undefined, appMade ?? (await appGroupsEver(opened.file))))?.[0];
   return broughtIn === undefined ? { kind: 'not_written' } : outcomeOf(read.file, broughtIn);
 }
 
@@ -149,11 +153,11 @@ function reviewAction(opened: Project, changeFileId: string): NoticeAction {
 }
 
 /** Brings one file in by hand (Import changes…, a drop) and says what happened on the status line. */
-export async function bringInSource(source: ChangeFileSource): Promise<void> {
+export async function bringInSource(source: ChangeFileSource, appMade?: ReadonlySet<string>): Promise<void> {
   const opened = projectStore.getState().project;
   if (!opened) return;
   try {
-    const outcome = await bringInBytes(opened, await source.bytes());
+    const outcome = await bringInBytes(opened, await source.bytes(), appMade);
     const words = outcomeWords(outcome);
     if (words === null) return;
     if (outcome.kind === 'refused') showNotice(words);
@@ -181,7 +185,20 @@ export async function importChanges(): Promise<void> {
 
 /** Change files dropped together: each brought in, one after another. */
 export async function bringInDropped(sources: readonly ChangeFileSource[]): Promise<void> {
-  for (const source of sources) await bringInSource(source);
+  const opened = projectStore.getState().project;
+  if (!opened) return;
+  // The groups this app made, read from the log once per drop (7.11 round 4); a file of another project is never read.
+  let appMade: ReadonlySet<string>;
+  try {
+    appMade = await appGroupsEver(opened.file);
+  } catch (error) {
+    showNotice(error);
+    return;
+  }
+  for (const source of sources) {
+    // A project switched to meanwhile: each file reads its own project's groups again.
+    await bringInSource(source, projectStore.getState().project === opened ? appMade : undefined);
+  }
 }
 
 // The folder (desktop app only). A pass brings the folder's new files in as one op group, so one undo takes the whole
@@ -516,7 +533,9 @@ async function pass(opened: Project, state: FolderState, handle: number, folder:
   }
   for (const key of settled) state.read.add(key);
   if (projectStore.getState().project !== opened) return;
-  const results = taken.length === 0 ? [] : await bringInRead(opened, taken.map((entry) => entry.file), ever.suggestions);
+  // The groups this app made, from the log (7.11 round 4): `ever` is read once per open, so a revision written since
+  // (and perhaps undone) is only in the log.
+  const results = taken.length === 0 ? [] : await bringInRead(opened, taken.map((entry) => entry.file), ever.suggestions, await appGroupsEver(opened.file));
   // Not written (the project switched, or the write refused and the store said why): they wait for the next pass.
   if (results === null) return;
   let added = 0;
@@ -531,9 +550,9 @@ async function pass(opened: Project, state: FolderState, handle: number, folder:
       added += broughtIn.added;
       files += 1;
       last = outcome;
-    } else if (outcome.kind === 'taken' || outcome.kind === 'empty') {
+    } else if (outcome.kind === 'taken' || outcome.kind === 'empty' || outcome.kind === 'refused') {
       const words = outcomeWords(outcome, entry.name);
-      if (words !== null) sayOnce(state, words, false);
+      if (words !== null) sayOnce(state, words, outcome.kind === 'refused');
     }
     // A file already brought in says nothing: the folder is read at every open.
   }

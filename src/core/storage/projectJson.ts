@@ -80,8 +80,8 @@ interface Column {
   blob: boolean;
 }
 
-/** The file's tables, in TABLE_ORDER, with their columns as the schema declares them. */
-async function schemaOf(file: ProjectFile): Promise<Map<string, Column[]>> {
+/** The file's tables, in TABLE_ORDER, with their columns as the schema declares them (a department's copy reads it too). */
+export async function schemaOf(file: ProjectFile): Promise<Map<string, Column[]>> {
   const rows = await file.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
   const names = rows.map((row) => String(row.name));
   const rank = (name: string) => {
@@ -281,6 +281,59 @@ async function readChunks(
   }
   chunks.push('\n}}\n');
   return chunks;
+}
+
+/** What a department's copy keeps of the stored files and slate numbers (D.1), each by the value one column holds. */
+export interface CopyFileRows {
+  /** SHA-256s a chosen record names: those `media_files` and `thumbnails` rows. */
+  named: ReadonlySet<string>;
+  /** Ids a chosen record names: those `luts` rows. */
+  lutIds: ReadonlySet<string>;
+  /** The chosen scenes: their `slate_numbers` rows. */
+  sceneIds: ReadonlySet<string>;
+}
+
+/**
+ * The rows of the stored files' tables and of slate numbers that a department's copy keeps (src/core/storage/
+ * departmentCopy.ts), as JSON tables in this file's form, read as readChunks reads every table: blobs a value at a time.
+ * Here, with every other read of the tables by their schema's names, so the pictures' tables are named in one reviewed
+ * place (pictureStatements.test.ts).
+ */
+export async function copyFileRows(file: ProjectFile, keep: CopyFileRows, signal?: AbortSignal): Promise<Record<string, JsonTable>> {
+  const by: Readonly<Record<string, readonly [string, ReadonlySet<string>]>> = {
+    media_files: ['sha256', keep.named],
+    thumbnails: ['sha256', keep.named],
+    luts: ['id', keep.lutIds],
+    slate_numbers: ['scene_id', keep.sceneIds],
+  };
+  const tables: Record<string, JsonTable> = {};
+  for (const [table, columns] of await schemaOf(file)) {
+    const rule = Object.hasOwn(by, table) ? by[table] : undefined;
+    if (!rule) continue;
+    const [column, values] = rule;
+    const plain = columns.filter((c) => !c.blob);
+    const selected = ['rowid AS "__rowid"', ...plain.map((c) => quote(c.name))].join(', ');
+    const rows = await file.query(`SELECT ${selected} FROM ${quote(table)} WHERE ${quote(column)} IN (SELECT value FROM json_each(?)) ORDER BY rowid`, [
+      JSON.stringify([...values]),
+    ]);
+    const out: JsonValue[][] = [];
+    for (const row of rows) {
+      signal?.throwIfAborted();
+      const cells: JsonValue[] = [];
+      for (const c of columns) {
+        if (c.blob) {
+          const bytes = await file.readBlob(`SELECT ${quote(c.name)} FROM ${quote(table)} WHERE rowid = ?`, [row.__rowid ?? null]);
+          cells.push(bytes === null ? null : { base64: toBase64(bytes) });
+        } else {
+          const value = row[c.name] ?? null;
+          cells.push(value instanceof Uint8Array ? { base64: toBase64(value) } : value);
+        }
+      }
+      out.push(cells);
+    }
+    tables[table] = { columns: columns.map((c) => c.name), rows: out };
+  }
+  return tables;
 }
 
 /** The project as one JSON file's bytes. */
@@ -568,15 +621,18 @@ function refusesData(error: unknown): boolean {
 /**
  * Makes a new .sbd at `path` holding exactly the JSON's project, at the JSON's schema; opening it then upgrades it as
  * any older file is (project.ts). Refuses a path that's taken. The rows go in in one transaction, so none or all of
- * them land. Its tables and columns can only be checked against the schema once the new file has it; a JSON whose
- * don't match (hand-edited, or not one Storiiboard wrote) leaves the new file empty, which opens as an empty project.
+ * them land, and the file takes its name only once they have (driver.ts, createWhole): a failure leaves nothing at
+ * `path`. Its tables and columns can only be checked against the schema once the new file has it; a JSON whose don't
+ * match (hand-edited, or not one Storiiboard wrote) is refused, and nothing is left at `path` either.
  * A stored file whose bytes don't match its name is left out (leaveOutDamagedFiles); the report says which.
  */
 export async function importProjectJson(driver: SqlDriver, path: string, json: ProjectJson, now = new Date()): Promise<ImportReport> {
   if (json.schema_version > MIGRATIONS.length) throw new NewerProjectError(json.schema_version, MIGRATIONS.length);
   const { data, report } = await leaveOutDamagedFiles(json);
-  const file = await driver.create(path);
-  try {
+  // Whole or not there (Kevin, Dec 8): written under a staged name beside the path and given its name only once every
+  // row is in, so a failure partway (rows refused, a full disk, a sync, a quit) never leaves a file that looks like a
+  // project at the person's chosen path.
+  await driver.createWhole(path, async (file) => {
     await migrate(file, { isNew: true, migrations: MIGRATIONS.slice(0, data.schema_version), now: () => now });
     const statements = fillStatements(data, await schemaOf(file));
     try {
@@ -589,8 +645,6 @@ export async function importProjectJson(driver: SqlDriver, path: string, json: P
       if (refusesData(error)) throw new ProjectJsonError('tables');
       throw error;
     }
-  } finally {
-    await file.close();
-  }
+  });
   return report;
 }

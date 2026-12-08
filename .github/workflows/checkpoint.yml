@@ -204,10 +204,10 @@ jobs:
       # For cargo tree alone: it reads the crates' manifests and builds nothing, so no system library or sidecar.
       - uses: dtolnay/rust-toolchain@stable
       # From its GitHub release, never through npx or a package manager, and checked before it runs.
-      - name: Fetch OSV-Scanner v2.7.0 and check it
+      - name: Fetch OSV-Scanner v2.7.1 and check it
         env:
-          OSV_URL: https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_amd64
-          OSV_SHA256: 160c6253e2922e9e0a6a9771c5c4c40a4b3c6090b34a3cdd5e80c96cc2e4218b
+          OSV_URL: https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
         run: |
           mkdir -p "$RUNNER_TEMP/osv"
           curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/osv/osv-scanner" "$OSV_URL"
@@ -296,8 +296,8 @@ jobs:
             app: src-tauri/target/release/bundle/macos/Storiiboard.app/Contents/MacOS/storiiboard
             # GitHub's Mac has a virtual GPU, so a canvas may get no backing there: two passes are allowed on it alone,
             # each with a warning in the log and the job's summary (scripts/launchCheck.sh): the accents read by the
-            # page when the worker's canvas failed, and "this machine can't read a canvas back" when the worker's and
-            # the page's both failed. Windows stays strict.
+            # page when the worker's canvas failed, and "can't be checked on this machine" when the page itself could
+            # read no canvas back (Kevin, Dec 6: the verdict is the page's own read). Windows stays strict.
             launch_flags: --accents-by-page-ok
           - name: Windows
             os: windows-latest

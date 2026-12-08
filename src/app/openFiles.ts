@@ -1,12 +1,12 @@
 import type { StoreApi } from 'zustand/vanilla';
 import type { AppDataStore } from '../core/storage/appData';
 import type { BackupOptions } from '../core/storage/backups';
-import type { LockHolder, SqlDriver } from '../core/storage/driver';
+import { ALREADY_OPEN, type LockHolder, type SqlDriver } from '../core/storage/driver';
 import { copyBeside } from '../core/storage/openBackup';
-import { fileName, fileStem } from '../core/storage/paths';
-import { createProject, openProject, type Project } from '../core/storage/project';
+import { fileName, fileStem, isSameFile } from '../core/storage/paths';
+import { anyStillClosing, createProject, openProject, type Project } from '../core/storage/project';
 import { rememberCloseBackupFailure, takeCloseBackupFailure } from '../core/storage/settings';
-import { showInfo, showNotice } from './notice';
+import { forgetOpenNote, showInfo, showNotice, withOpenNote } from './notice';
 import { whileOpeningProject } from './openingProject';
 import type { ProjectState } from './projectStore';
 import { localizeError, t } from '../core/i18n';
@@ -34,12 +34,17 @@ export type LockedChoice = 'copy' | 'anyway' | 'cancel';
 
 /** A failure to open, worded for the person: which file, and why. */
 export class OpenFileError extends Error {
+  /** Refused by the desktop app as a file open or still closing here by another path (ALREADY_OPEN). */
+  readonly alreadyOpen: boolean;
+
   constructor(
     readonly path: string,
     cause: unknown,
   ) {
-    super(t('open.failed', { name: fileName(path), reason: localizeError(cause instanceof Error ? cause.message : String(cause)) }));
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(t('open.failed', { name: fileName(path), reason: localizeError(reason) }));
     this.name = 'OpenFileError';
+    this.alreadyOpen = reason === ALREADY_OPEN;
   }
 }
 
@@ -48,9 +53,31 @@ export class OpenFileError extends Error {
  * it can't be opened (missing, not a project, from a newer Storiiboard) the current project stays as it was. Resolves
  * to whether it's open: Cancel at "open on another computer" opens nothing.
  */
-export async function openProjectFile(path: string, options: OpenFileOptions): Promise<boolean> {
-  if (options.store.getState().project?.file.path === path) return true;
-  return openChecked(path, options);
+export function openProjectFile(path: string, options: OpenFileOptions): Promise<boolean> {
+  // Shown as opening before the ask below, which may wait up to SAME_FILE_WAIT_MS.
+  return whileOpeningProject(async () => {
+    // The same file by another spelling of its path (`z:/shoots/a.sbd` for `Z:\Shoots\A.sbd`) is the one open: the
+    // system says so (`isSameFile`; the desktop app answers for the open project's path from its stored key, never
+    // asking its share again), never the paths' text alone.
+    const open = options.store.getState().project;
+    if (open && (await isSameFile(options.driver, open.file.path, path))) return true;
+    try {
+      return await openUnlocked(path, options, {});
+    } catch (error) {
+      // The ask ran out, or couldn't see they're one file (a link of another name), and the desktop app refused it as
+      // open here: with no other file closing, that's the project open now, which is where the person already is.
+      if (
+        error instanceof OpenFileError &&
+        error.alreadyOpen &&
+        open &&
+        options.store.getState().project === open &&
+        !anyStillClosing()
+      ) {
+        return true;
+      }
+      throw error;
+    }
+  });
 }
 
 /** How the project open now closes once the new one is in: `flush: false` makes no queued backup of it. */
@@ -75,9 +102,14 @@ function openChecked(path: string, options: OpenFileOptions, closeOld: CloseOld 
 }
 
 async function openUnlocked(path: string, options: OpenFileOptions, closeOld: CloseOld): Promise<boolean> {
+  // A sentence an earlier open said is never joined to a notice of this one (notice.ts, withOpenNote).
+  forgetOpenNote();
   const holder = options.askWhenLocked ? await options.driver.lockHolder(path) : null;
   const choice = holder && options.askWhenLocked ? await options.askWhenLocked(holder, path) : 'anyway';
   if (choice === 'cancel') return false;
+  // Opened anyway while another computer holds it: the open itself writes nothing (projectStore's mend), so it adds
+  // nothing to what may already be two diverging copies. The next ordinary open does it.
+  const heldElsewhere = holder !== null && choice === 'anyway';
   let target = path;
   if (choice === 'copy') {
     try {
@@ -86,12 +118,13 @@ async function openUnlocked(path: string, options: OpenFileOptions, closeOld: Cl
       throw new OpenFileError(path, error);
     }
   }
-  await replaceWith(target, options, openProject, closeOld);
+  await replaceWith(target, options, openProject, closeOld, !heldElsewhere);
   return true;
 }
 
 /** Makes a new project at `path` and opens it in place of the open one. It never overwrites an existing file. */
 export async function createProjectFile(path: string, options: OpenFileOptions): Promise<void> {
+  forgetOpenNote();
   await whileOpeningProject(() => replaceWith(path, options, createProject));
 }
 
@@ -100,6 +133,7 @@ async function replaceWith(
   { store, driver, recent, backups, backupsNextToProject }: OpenFileOptions,
   start: typeof openProject,
   closeOld: CloseOld = {},
+  mend = true,
 ): Promise<void> {
   let project: Project;
   try {
@@ -123,11 +157,12 @@ async function replaceWith(
   // Open replaces the project in place: the one open now closes once the new one's records are in, so the window
   // never shows "no project" (the Projects screen and the kit's colours) in between.
   try {
-    await store.getState().open(project, closeOld);
+    await store.getState().open(project, { ...closeOld, ...(mend ? {} : { mend: false }) });
   } catch (error) {
     throw new OpenFileError(path, error);
   }
-  // A backup this file's last close was to make, and couldn't: said once, now that this project is the one open.
+  // A backup this file's last close was to make, and couldn't: said once, now that this project is the one open, with
+  // anything the open itself said after it.
   const failed = store.getState().project === project ? takeCloseBackupFailure(path) : null;
-  if (failed !== null) showNotice(t('backups.closeFailed', { project: fileStem(path), reason: localizeError(failed) }));
+  if (failed !== null) showNotice(withOpenNote(t('backups.closeFailed', { project: fileStem(path), reason: localizeError(failed) })));
 }

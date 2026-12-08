@@ -71,6 +71,7 @@ export const pdfStoryboard: ExportFormat = {
       // Each scene's palette in its heading, when chosen (polish PP); a scene without one prints none.
       ...(scenePalettes ? { palettes: scenes.map((scene) => paletteOf(scene.record.props)?.colors.map((c) => c.hex) ?? []) } : {}),
       fonts: { sans, sansSemiBold, sansBold, mono, monoBold },
+      records,
       signal,
       frame: async (sceneIndex, shotIndex) => {
         const shot = scenes[sceneIndex]?.shots[shotIndex];

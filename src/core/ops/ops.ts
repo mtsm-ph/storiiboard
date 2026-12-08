@@ -1,3 +1,4 @@
+import { COMPANY_LOGO_ROLE } from '../model/company';
 import { isRecordType, type Props, type RecordType, type SbdRecord } from '../model/record';
 import { forgetSeenStatement } from '../storage/seen';
 import type { ProjectFile, Row, SqlValue, Statement } from '../storage/driver';
@@ -22,9 +23,10 @@ export type AlsoPurge = (records: readonly SbdRecord[], purgedIds: readonly stri
  * What one op group was: an edit, or one of the ways of going back and forth through the log. `bring_back` (item 7,
  * Kevin, Nov 20) takes back one undo run or one restore from History, as an edit would (bringBack). A file can hold a
  * kind this version doesn't know (a later one's): undo and redo read only ops and the stack pointers, so they work on
- * any kind, and History words it "a step".
+ * any kind, and History words it "a step". `copy_made` (D.1) is a department's copy's first step: it has no ops and is on
+ * neither stack, so ⌘Z never reaches past it; its records were written with the file (src/core/storage/departmentCopy.ts).
  */
-export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back';
+export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made';
 
 export interface OpGroup {
   id: string;
@@ -277,6 +279,28 @@ export function startStepClock(file: ProjectFile): void {
   void readStepClock(file).catch(() => undefined);
 }
 
+/**
+ * The op group a failed write was for, by the error it threw (file-swapped-words). A refusal because a sync replaced
+ * the file (CHANGED_ON_DISK) can come after the commit landed (a stat after it that failed), so the reopen looks each
+ * refused group up in the file it opens before calling it lost.
+ */
+const failedGroups = new WeakMap<object, string>();
+
+/** The id of the op group whose write threw `error`, or null when it wasn't a group's write. */
+export function failedGroupId(error: unknown): string | null {
+  return typeof error === 'object' && error !== null ? (failedGroups.get(error) ?? null) : null;
+}
+
+/** A group's transaction: a failure is thrown as it came, tagged with the group's id (failedGroupId). */
+async function groupTx(file: ProjectFile, groupId: string, statements: readonly Statement[]): Promise<void> {
+  try {
+    await file.tx(statements);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null) failedGroups.set(error, groupId);
+    throw error;
+  }
+}
+
 /** Writes the records, the op rows and the group row in one transaction. Nothing already in the log is touched. */
 async function commit(
   file: ProjectFile,
@@ -286,11 +310,30 @@ async function commit(
   at: string,
   alsoWrite: readonly Statement[] = [],
 ): Promise<string> {
-  const groupId = crypto.randomUUID();
+  const { groupId, statements } = groupStatements(await logTop(file), group, ops, author, at, alsoWrite);
+  await groupTx(file, groupId, statements);
+  return groupId;
+}
+
+/** The newest op's and op group's seq in the file: a new group's rows follow them. */
+async function logTop(file: ProjectFile): Promise<{ op: number; grp: number }> {
   const [top] = await file.query(
     'SELECT (SELECT coalesce(max(seq), 0) FROM ops) AS op, (SELECT coalesce(max(seq), 0) FROM op_groups) AS grp',
   );
-  const firstSeq = Number(top?.op ?? 0) + 1;
+  return { op: Number(top?.op ?? 0), grp: Number(top?.grp ?? 0) };
+}
+
+/** A group's statements (commit's), with its rows after `top`, so a caller can write two groups in one transaction. */
+function groupStatements(
+  top: { op: number; grp: number },
+  group: GroupRow,
+  ops: readonly PendingOp[],
+  author: string,
+  at: string,
+  alsoWrite: readonly Statement[] = [],
+): { groupId: string; statements: Statement[] } {
+  const groupId = crypto.randomUUID();
+  const firstSeq = top.op + 1;
   const records = new Map<string, SbdRecord | null>();
   for (const op of ops) records.set(op.recordId, op.after);
   // Any number this group gives a shot in a locked scene, or a scene as it's locked, joins its slate numbers (1.26).
@@ -299,7 +342,7 @@ async function commit(
     [...new Set(ops.filter((op) => isNumbered(op.after ?? op.before)).map((op) => op.recordId))],
     at,
   );
-  await file.tx([
+  const statements: Statement[] = [
     ...alsoWrite,
     ...[...records].map(([id, record]) => write(id, record)),
     ...(numbered ? [numbered] : []),
@@ -308,7 +351,7 @@ async function commit(
         timestamp, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [
         groupId,
-        Number(top?.grp ?? 0) + 1,
+        top.grp + 1,
         group.kind,
         group.targetGroupId ?? null,
         group.restoreTo ?? null,
@@ -327,8 +370,8 @@ async function commit(
         updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [crypto.randomUUID(), firstSeq + i, groupId, op.recordId, op.kind, snapshot(op.before), snapshot(op.after), author, at, at, at],
     })),
-  ]);
-  return groupId;
+  ];
+  return { groupId, statements };
 }
 
 /**
@@ -382,8 +425,16 @@ export async function undo(file: ProjectFile, options: OpOptions = {}): Promise<
   const { undoTop, redoTop } = await tops(file);
   if (undoTop === null) return null;
   const [target] = await file.query('SELECT stack_below FROM op_groups WHERE id = ?', [undoTop]);
+  // What the group last wrote: its newest redo's ops when it was redone, since a redo can leave a write out (a frame's
+  // old picture kept out of the Trash: keepShownOnRedo). They are the group's own otherwise, so undo reads as before,
+  // and the log stays true: each op's `before` is the record as it was.
+  const [lastRedo] = await file.query(
+    "SELECT id FROM op_groups WHERE kind = 'redo' AND target_group_id = ? ORDER BY seq DESC LIMIT 1",
+    [undoTop],
+  );
+  const applied = text(lastRedo?.id) ?? undoTop;
   // Backwards through the group, each op swapped: the last write per record is its state before the group began.
-  const ops = (await groupOps(file, undoTop)).reverse().map((op) => ({ ...op, before: op.after, after: op.before }));
+  const ops = (await groupOps(file, applied)).reverse().map((op) => ({ ...op, before: op.after, after: op.before }));
   await commit(
     file,
     {
@@ -410,7 +461,7 @@ export async function redo(file: ProjectFile, options: OpOptions = {}): Promise<
     "SELECT stack_below FROM op_groups WHERE kind = 'undo' AND target_group_id = ? ORDER BY seq DESC LIMIT 1",
     [redoTop],
   );
-  const ops = await groupOps(file, redoTop);
+  const ops = await keepShownOnRedo(file, await groupOps(file, redoTop));
   await commit(
     file,
     {
@@ -425,6 +476,68 @@ export async function redo(file: ProjectFile, options: OpOptions = {}): Promise<
     await stepTime(file, now),
   );
   return touchedBy(ops);
+}
+
+const isTrashed = (record: SbdRecord | null): boolean => record !== null && record.trashedAt !== null;
+
+/**
+ * Redo after Clean up old pictures (Kevin, Dec 7): Clean up may take the bytes of a picture only the redo stack shows,
+ * and redo still brings that step back, its picture shown as removed. When that step replaced a frame's picture, it
+ * also moved the old one into the Trash, and with no frame naming it there Empty Trash would delete it for good. So a
+ * redo whose frame gets a picture with no bytes leaves out the trash of the picture that frame names now: it stays live
+ * under its frame, ⌘Z brings it back on the frame, and Empty Trash never takes it. Nothing else changes; a picture
+ * whose bytes are there is replaced and trashed as always. Undo reads the redo's own ops, so it puts back exactly this.
+ * The project's key image and company logo are replaced the same way, and kept the same way (picturesNamed).
+ *
+ * Decided by the picture's last write in the group, whatever its kind (round 4): a History restore writes `revert`s, a
+ * plain edit can write the picture twice. That write keeps the picture's Trash fields as they are now, so no write of it
+ * in the group leaves it trashed; a write that then changes nothing is left out. A last write that deletes it (round 5)
+ * writes it as it is now instead, or nothing when that changes nothing.
+ */
+async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Promise<PendingOp[]> {
+  // The last write per record in the group: what the redo leaves each as.
+  const last = new Map<string, SbdRecord | null>();
+  for (const op of ops) last.set(op.recordId, op.after);
+  // Every pointer a picture is shown by (picturesNamed): a frame's, the key image, the company logo.
+  const framed = [...last].flatMap(([id, after]) => picturesNamed(after).map(({ pointer, id: media }) => ({ id, pointer, media })));
+  if (framed.length === 0) return [...ops];
+  const fileOf = async (mediaId: string): Promise<string | null> => {
+    const record = last.has(mediaId) ? (last.get(mediaId) ?? null) : await getRecord(file, mediaId);
+    const sha = record?.type === 'media' ? record.props.file : undefined;
+    return typeof sha === 'string' ? sha : null;
+  };
+  const files = await Promise.all(framed.map(({ media }) => fileOf(media)));
+  const stored = await storedPictures(file, files.filter((sha): sha is string => sha !== null));
+  // Each picture a frame names now, live now, that the frame's new picture (with no bytes) would replace.
+  const keep = new Map<string, SbdRecord>();
+  for (const [i, { id, pointer, media }] of framed.entries()) {
+    const sha = files[i];
+    if (sha === null || sha === undefined || stored.has(sha)) continue;
+    const named = pointerOf(await getRecord(file, id), pointer);
+    if (named === null || named === media || keep.has(named)) continue;
+    const picture = await getRecord(file, named);
+    if (picture !== null && !isTrashed(picture)) keep.set(named, picture);
+  }
+  if (keep.size === 0) return [...ops];
+  const lastAt = new Map<string, number>();
+  for (const [i, op] of ops.entries()) if (keep.has(op.recordId)) lastAt.set(op.recordId, i);
+  return ops.flatMap((op, i) => {
+    const is = keep.get(op.recordId);
+    if (is === undefined || lastAt.get(op.recordId) !== i) return [op];
+    if (op.after === null) {
+      // A write that deletes it (round 5: a History restore to a point before the picture was made) keeps it as it is
+      // now, like a trash does; left out when the picture already reads so before this write.
+      if (sameAs(is, op.before)) return [];
+      const kind: OpKind = op.kind === 'revert' ? 'revert' : op.before === null ? 'create' : 'update';
+      return [{ ...op, kind, after: is }];
+    }
+    if (!isTrashed(op.after)) return [op];
+    const after: SbdRecord = { ...op.after, trashedAt: is.trashedAt, trashedBy: is.trashedBy };
+    // Nothing left to write: the picture reads as it did before this write.
+    if (sameAs(after, op.before)) return [];
+    const kind: OpKind = op.kind === 'trash' ? (isTrashed(op.before) ? 'restore' : 'update') : op.kind;
+    return [{ ...op, kind, after }];
+  });
 }
 
 /**
@@ -613,9 +726,11 @@ export function stepBefore<G extends Pick<OpGroup, 'seq'>>(groups: readonly G[],
  * - `slated`: a scene's lock, which would lock `other`'s number while a slate holds it for another shot;
  * - `named`: a record that stays, `other`, names it (a frame's location, its picture);
  * - `holds`: something under it, `other`, stays;
- * - `picture`: its picture's bytes were cleaned up (Clean up old pictures) since.
+ * - `picture`: its picture's bytes were cleaned up (Clean up old pictures) since;
+ * - `shown`: a picture a frame on the board, `other`, still shows, or the project, `other`, as its key image or company
+ *   logo: it stays out of the Trash, or comes out of it (as it is now, in the Trash) (Kevin, Dec 7).
  */
-export type KeptWhy = 'later' | 'removed' | 'gone' | 'trashed' | 'number' | 'slated' | 'named' | 'holds' | 'picture';
+export type KeptWhy = 'later' | 'removed' | 'gone' | 'trashed' | 'number' | 'slated' | 'named' | 'holds' | 'picture' | 'shown';
 
 /** Something a bring_back left as it is now, by the record and the prop; null prop: the record as a whole. */
 export interface KeptEdit {
@@ -648,6 +763,17 @@ const liveNumber = (record: SbdRecord | null): string | null => {
 };
 
 /**
+ * Whether a frame is on the board as `read` gives records: the frame itself out of the Trash, and its scene too (a
+ * frame with no parent counts as on the board).
+ */
+const frameOnBoard = (record: SbdRecord | null | undefined, read: (id: string) => SbdRecord | null | undefined): record is SbdRecord => {
+  if (record?.type !== 'shot' || record.trashedAt !== null) return false;
+  if (record.parentId === null) return true;
+  const parent = read(record.parentId);
+  return parent !== null && parent !== undefined && parent.trashedAt === null;
+};
+
+/**
  * Bring back what was undone (item 7, Kevin, Nov 18 and 20): takes back one undo run (undoRun) or one restore, as one
  * new `bring_back` group pointing at the run's newest undo, or at the restore. Its ops are ordinary ones writing what the
  * undone steps had made, field by field, except where a later step changed a field since: that keeps the later edit,
@@ -659,7 +785,9 @@ const liveNumber = (record: SbdRecord | null): string | null => {
  * - a record the run brought in, if a record that stays is under it or names it (namedBy, as restoreTo keeps them);
  * - a shot's or scene's number that another live one holds, or that a slate holds for another shot in a locked scene,
  *   and a scene's lock while one of its frames holds a number slated with another shot (1.26, as locking does);
- * - a picture whose bytes Clean up old pictures deleted since, and a frame's pointer to it.
+ * - a picture whose bytes Clean up old pictures deleted since, and a pointer to it (a frame's, the key image, the logo).
+ * And a frame on the board never shows a picture in the Trash, nor the project its key image or company logo
+ * (picturesShown): the picture stays out of the Trash, or comes out of it, and is listed in `kept` (`shown`).
  *
  * On the stacks it is an edit: ⌘Z undoes it, and it empties ⌘⇧Z's stack. Null when the group isn't the newest of a run,
  * is settled, or was brought back already; nothing is written when every field already reads as it would (`written` 0).
@@ -762,7 +890,8 @@ export async function bringBack(
     if (!sameAs(next, is)) final.set(id, next);
   }
 
-  // The checks: each only takes a write out (or one field of it, back to how it is now), so this ends.
+  // The checks: each only takes a write out (or one field of it, back to how it is now), so this ends. The one exception
+  // takes a picture a frame shows out of the Trash, at most once per picture.
   const after = (id: string): SbdRecord | null => (final.has(id) ? (final.get(id) ?? null) : nowOf(id));
   const drop = (id: string, why: KeptWhy, other?: SbdRecord | null) => {
     note(nowOf(id) ?? wanted.get(id) ?? null, null, why, other);
@@ -778,6 +907,38 @@ export async function bringBack(
     note(is ?? record, prop, why, other);
     if (is !== null && sameAs({ ...record, props }, is)) final.delete(id);
     else final.set(id, { ...record, props });
+  };
+  /**
+   * Sets a company's logo (`logo_id`, `logo_source`) back to how it is now, each taken off where it has none now, and
+   * leaves the rest of the write's company as it is; named as the logo kept (`picture`). When the write's company is
+   * another company profile than the one now (`profile_id` differs, or only one has one), the whole company stays as
+   * it is now: another company's name never prints under this one's logo.
+   */
+  const keepLogo = (id: string, prop: string) => {
+    const record = final.get(id);
+    if (!record) return;
+    const is = nowOf(id);
+    // Props are JSON, so an object prop's values are too.
+    const nowStored = objectProp(is?.props[prop]) as Props | null;
+    const written = (objectProp(record.props[prop]) ?? {}) as Props;
+    if (nowStored !== null && nowStored.profile_id !== written.profile_id) {
+      keepField(id, prop, 'picture');
+      return;
+    }
+    const nowCompany = nowStored ?? {};
+    const logo = ['logo_id', 'logo_source'];
+    // In the write's own key order (a record is compared by its JSON), each logo field as it is now; one the write lacks
+    // but the company has now goes at the end.
+    const company: Props = Object.fromEntries(
+      [...Object.keys(written), ...logo.filter((key) => !(key in written))].flatMap((key) => {
+        const value = logo.includes(key) ? nowCompany[key] : written[key];
+        return value === undefined ? [] : [[key, value] as const];
+      }),
+    );
+    const next: SbdRecord = { ...record, props: { ...record.props, [prop]: company } };
+    note(is ?? record, prop, 'picture');
+    if (is !== null && sameAs(next, is)) final.delete(id);
+    else final.set(id, next);
   };
   // Whether a write puts a number on the board that isn't there as the record is now (one made, moved, renumbered or
   // out of the Trash).
@@ -801,9 +962,26 @@ export async function bringBack(
           String(row.sha256),
         ),
   );
+  // Pictures the guard below has taken out of the Trash for a frame that shows them, each with the write it had before
+  // (`had`: whether there was one), its own write (`own`: undefined where it left none) and the whole-record line its
+  // `shown` line replaced, so it can be taken back.
+  const shownOut = new Map<string, { had: boolean; prior: SbdRecord | null; own: SbdRecord | null | undefined; replaced: KeptEdit | null }>();
+  /** Notes a `shown` line, in place of an earlier whole-record line for that picture; resolves to the one replaced. */
+  const noteShown = (record: SbdRecord, frame: SbdRecord): KeptEdit | null => {
+    const line: KeptEdit = { record, prop: null, why: 'shown', other: frame };
+    const at = kept.findIndex((k) => k.record.id === record.id && k.prop === null);
+    if (at < 0) {
+      noted.add(`${record.id}\u0000`);
+      kept.push(line);
+      return null;
+    }
+    const replaced = kept[at] ?? null;
+    kept[at] = line;
+    return replaced;
+  };
+  const ids = () => new Set([...everything.keys(), ...final.keys()]);
   for (let changed = true; changed; ) {
     changed = false;
-    const ids = () => new Set([...everything.keys(), ...final.keys()]);
     // Under a parent that won't be there; made or moved under one in the Trash (a parent in the Trash is not there).
     for (const [id, record] of [...final]) {
       if (!record?.parentId) continue;
@@ -841,11 +1019,39 @@ export async function bringBack(
         changed = true;
       }
     }
+    // Every pointer to a picture (picturesNamed: a frame's or an underlay's `media_id`, the key image, the company logo)
+    // stays as it is now when the picture it would name isn't there. A frame's and the theme's whole prop stays (the
+    // theme's colours are worked out from its image); the company keeps only its logo's two fields as they are now, and
+    // the rest of the run's company (its name, phone, brand kit) comes back, unless the run's company is another company
+    // profile (its `profile_id`), when the whole company stays as it is now.
     for (const [id, record] of [...final]) {
-      const media = record?.props.media_id;
-      if (typeof media !== 'string' || media === '' || media === nowOf(id)?.props.media_id || after(media) !== null) continue;
-      keepField(id, 'media_id', 'picture');
-      changed = true;
+      for (const { pointer, prop, id: media } of picturesNamed(record, true)) {
+        if (media === pointerOf(nowOf(id), pointer) || after(media) !== null) continue;
+        if (pointer === 'company_logo') keepLogo(id, prop);
+        else keepField(id, prop, 'picture');
+        changed = true;
+      }
+    }
+    // A live record never shows a picture in the Trash (Kevin, Dec 7): a frame on the board, the project's key image and
+    // its company logo (picturesShown). A write that would trash a picture still shown keeps it out of the Trash as it is
+    // now, and one in the Trash now comes out, as Restore does. Once per picture, so this adds at most one write each and
+    // the loop still ends.
+    for (const id of ids()) {
+      const holder = after(id);
+      for (const { id: mediaId } of picturesShown(holder, after)) {
+        if (!holder || shownOut.has(mediaId)) continue;
+        const media = after(mediaId);
+        if (media === null || media.trashedAt === null) continue;
+        const had = final.has(mediaId);
+        const prior = final.get(mediaId) ?? null;
+        const is = nowOf(mediaId);
+        const next: SbdRecord = { ...(prior ?? media), trashedAt: null, trashedBy: null, updatedAt: at };
+        if (is !== null && sameAs(next, is)) final.delete(mediaId);
+        else final.set(mediaId, next);
+        // Said as `shown`, even where an earlier check named the picture as a whole (a later step changed it, say).
+        shownOut.set(mediaId, { had, prior, own: final.get(mediaId), replaced: noteShown(is ?? media, holder) });
+        changed = true;
+      }
     }
     // Numbers (1.26, as restoreTo keeps them): never two live shots or scenes on one number; in a locked scene, never a
     // number a slate holds for another shot.
@@ -880,6 +1086,52 @@ export async function bringBack(
       if (!clash) continue;
       keepField(id, 'numbers_locked', 'slated', clash);
       changed = true;
+    }
+  }
+  // A frame's AI mark belongs to its picture (7.9, decision 13), so it moves with `media_id`, never field by field: a
+  // picture that comes back brings the mark it had then (none when it had none), and a picture kept as it is now keeps
+  // the mark it has now. When the run's picture is the one the frame shows now, the mark was a change of its own (a
+  // mark or an unmark alone), so the field-by-field result stands. A frame made again comes back whole, mark and all,
+  // but never with a mark and no picture (its picture's bytes cleaned up).
+  for (const [id, record] of [...final]) {
+    const is = nowOf(id);
+    if (record?.type !== 'shot') continue;
+    let mark = record.props.picture_ai;
+    if (is !== null && wanted.get(id)?.props.media_id !== is.props.media_id) {
+      mark = (record.props.media_id === is.props.media_id ? is : wanted.get(id))?.props.picture_ai;
+    }
+    const media = record.props.media_id;
+    if (typeof media !== 'string' || media === '') mark = undefined;
+    if (JSON.stringify(mark) === JSON.stringify(record.props.picture_ai)) continue;
+    const props = Object.fromEntries([...Object.entries(record.props).filter(([key]) => key !== 'picture_ai'), ...(mark === undefined ? [] : [['picture_ai', mark] as const])]);
+    if (is !== null && sameAs({ ...record, props }, is)) final.delete(id);
+    else final.set(id, { ...record, props });
+  }
+  // A picture brought out for a frame whose own write a later check dropped (its number taken, say): with no frame on
+  // the board showing it as the result leaves it, the guard's write is taken back (the run's own write for it, if it had
+  // one, or none), and its line goes (or names a frame that does show it). Only while the guard's write is still the
+  // picture's write: when a later check changed or dropped it (its frame gone, so the picture can't sit under it), that
+  // check's result stands, since the write taken back could be one that check refused. A write taken back only puts a
+  // picture back in the Trash as the run had it, which no other check looks at, so nothing more needs checking.
+  for (const [mediaId, { had, prior, own, replaced }] of shownOut) {
+    // As the guard read it (picturesShown, `fits` and all): a hand-edited pointer naming another record's picture never
+    // counts as showing it.
+    const showing = [...ids()].map(after).find((r): r is SbdRecord => picturesShown(r, after).some((n) => n.id === mediaId));
+    const at = kept.findIndex((k) => k.why === 'shown' && k.record.id === mediaId && k.prop === null);
+    const line = kept[at];
+    if (showing) {
+      if (line && line.other?.id !== showing.id) kept[at] = { ...line, other: showing };
+      continue;
+    }
+    if (final.get(mediaId) === own && final.has(mediaId) === (own !== undefined)) {
+      if (had && prior !== null) final.set(mediaId, prior);
+      else final.delete(mediaId);
+    }
+    if (at < 0) continue;
+    if (replaced) kept[at] = replaced;
+    else {
+      kept.splice(at, 1);
+      noted.delete(`${mediaId}\u0000`);
     }
   }
   const ops: PendingOp[] = [...final].flatMap(([recordId, next]) => {
@@ -924,22 +1176,131 @@ export function trashedRoots(records: readonly SbdRecord[]): string[] {
 }
 
 /**
- * The records a record names in its props, which a restore keeps with it: a frame's picture, a scene's location and
- * its characters (3.13), a character's cast member, the theme's image. (A frame's shoot day and gear aren't among them
- * yet: kept as now, a frame can point at a day the restore leaves in the Trash, and reads as unscheduled.)
+ * The records a record names in its props, which a restore keeps with it: every picture pointer (picturesNamed: a
+ * frame's or an underlay's picture, the key image, the company logo), a scene's location and its characters (3.13), a
+ * character's cast member. (A frame's shoot day and gear aren't among them yet: kept as now, a frame can point at a day
+ * the restore leaves in the Trash, and reads as unscheduled.)
  */
 function namedBy(record: SbdRecord): string[] {
   const { props } = record;
-  const theme = props.theme && typeof props.theme === 'object' && !Array.isArray(props.theme) ? (props.theme as Record<string, unknown>) : null;
   const characters = Array.isArray(props.character_ids) ? props.character_ids : [];
-  return [props.media_id, props.location_id, props.cast_id, theme?.image_id, ...characters].filter((id): id is string => typeof id === 'string' && id !== '');
+  // The pointer list, read whatever the record's type, so a pointer added there is kept here too (the logo was missed).
+  const pictures = picturesNamed(record, true).map((named) => named.id);
+  return [...pictures, props.location_id, props.cast_id, ...characters].filter((id): id is string => typeof id === 'string' && id !== '');
+}
+
+/** Which pointer a live record names a picture by (picturesNamed). */
+export type PicturePointer = 'frame' | 'key_image' | 'company_logo';
+
+/** A picture a record names: by which pointer, the record's top-level prop that holds it, and the picture's id. */
+export interface NamedPicture {
+  pointer: PicturePointer;
+  prop: string;
+  id: string;
+}
+
+const objectProp = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/**
+ * Every pointer by which a live record shows a picture (Kevin, Dec 7): a frame's `media_id`, the project's key image
+ * (`theme.image_id`, themeEdits.ts) and its company logo (`company.logo_id`, companyEdits.ts). Each is replaced and its
+ * old picture trashed in one step, so each needs the same guards: Bring back, redo, Empty Trash and the mend at open all
+ * read this list, and a new pointer is one line here. `holder` is the record type that shows it; `prop` the top-level
+ * prop that holds it (what a Bring back keeps as it is now); `fits` whether the picture is one the app really shows for
+ * it, as themeImage and companyLogo read them, so a hand-edited id naming another record's picture is never brought out
+ * of the Trash for it. (A location's light reference isn't one: naming a trashed photo is a state it is designed for.)
+ */
+const PICTURE_POINTERS: readonly {
+  pointer: PicturePointer;
+  holder: RecordType;
+  prop: string;
+  read: (props: Props) => unknown;
+  fits: (picture: SbdRecord, holder: SbdRecord) => boolean;
+}[] = [
+  { pointer: 'frame', holder: 'shot', prop: 'media_id', read: (p) => p.media_id, fits: () => true },
+  {
+    pointer: 'key_image',
+    holder: 'project',
+    prop: 'theme',
+    read: (p) => objectProp(p.theme)?.image_id,
+    // An image under the project, as themeImage reads it: a hand-edited id naming a PDF asset there is never kept for it.
+    fits: (picture, holder) => picture.parentId === holder.id && picture.props.kind === 'image',
+  },
+  {
+    pointer: 'company_logo',
+    holder: 'project',
+    prop: 'company',
+    read: (p) => objectProp(p.company)?.logo_id,
+    fits: (picture, holder) => picture.parentId === holder.id && picture.props.role === COMPANY_LOGO_ROLE,
+  },
+];
+
+/**
+ * The pictures a record names by those pointers, live or not. `anyType`: whatever the record's type (Bring back's check
+ * for a picture whose bytes are gone reads a `media_id` on any record, as an underlay's, not only a frame's).
+ */
+export function picturesNamed(record: SbdRecord | null | undefined, anyType = false): NamedPicture[] {
+  if (!record) return [];
+  return PICTURE_POINTERS.flatMap(({ pointer, holder, prop, read }) => {
+    if (!anyType && record.type !== holder) return [];
+    const id = read(record.props);
+    return typeof id === 'string' && id !== '' ? [{ pointer, prop, id }] : [];
+  });
+}
+
+/** The picture `record` names by `pointer`, or null. */
+const pointerOf = (record: SbdRecord | null | undefined, pointer: PicturePointer): string | null =>
+  picturesNamed(record, true).find((n) => n.pointer === pointer)?.id ?? null;
+
+/** Whether a record is live as a picture's holder, as `read` gives records: a frame on the board, else out of the Trash. */
+const holderLive = (record: SbdRecord | null | undefined, read: (id: string) => SbdRecord | null | undefined): record is SbdRecord =>
+  record !== null && record !== undefined && (record.type === 'shot' ? frameOnBoard(record, read) : record.trashedAt === null);
+
+/**
+ * The pictures a live record shows, as `read` gives records: a frame on the board (its scene out of the Trash too), the
+ * project out of the Trash; each picture a `media` record that fits its pointer. In the Trash or not.
+ */
+function picturesShown(record: SbdRecord | null | undefined, read: (id: string) => SbdRecord | null | undefined): NamedPicture[] {
+  if (!holderLive(record, read)) return [];
+  return picturesNamed(record).filter((named) => {
+    const picture = read(named.id);
+    const fits = PICTURE_POINTERS.find((p) => p.pointer === named.pointer)?.fits;
+    return picture?.type === 'media' && fits !== undefined && fits(picture, record);
+  });
+}
+
+/**
+ * Pictures in the Trash that a live record still shows (picturesShown): a frame on the board's, the project's key image
+ * and its company logo (Kevin, Dec 7), each with the pointer that names it, a picture once (by the first that names it).
+ */
+export function picturesShownInTrashBy(records: readonly SbdRecord[]): NamedPicture[] {
+  const byId = new Map(records.map((r) => [r.id, r] as const));
+  const read = (id: string) => byId.get(id);
+  const found = new Map<string, NamedPicture>();
+  for (const record of records) {
+    for (const named of picturesShown(record, read)) {
+      if (!found.has(named.id) && read(named.id)?.trashedAt !== null) found.set(named.id, named);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * Pictures in the Trash that a live record still shows, by id (Kevin, Dec 7): a frame on the board's (its `media_id`),
+ * the project's key image and its company logo. None of them is ever in the Trash while shown: Empty Trash keeps these
+ * back, and opening a project brings them out of it.
+ */
+export function picturesShownInTrash(records: readonly SbdRecord[]): string[] {
+  return picturesShownInTrashBy(records).map((named) => named.id);
 }
 
 /**
  * Every record Empty Trash deletes: each trashed scene, frame, setup, note, picture, location, person, shoot day, gear item, board or board item and everything under it. With `only`,
- * just those of them the person confirmed (anything trashed while the confirm was up stays in the Trash).
+ * just those of them the person confirmed (anything trashed while the confirm was up stays in the Trash). `keep`: trashed
+ * records left in the Trash with everything under them (Empty Trash's pictures a frame still shows).
  */
-export function purgeIds(records: readonly SbdRecord[], only?: ReadonlySet<string>): string[] {
+export function purgeIds(records: readonly SbdRecord[], only?: ReadonlySet<string>, keep?: ReadonlySet<string>): string[] {
   const children = new Map<string, SbdRecord[]>();
   for (const record of records) {
     if (!record.parentId) continue;
@@ -949,7 +1310,7 @@ export function purgeIds(records: readonly SbdRecord[], only?: ReadonlySet<strin
   }
   const ids = new Set<string>();
   const add = (record: SbdRecord) => {
-    if (ids.has(record.id)) return;
+    if (ids.has(record.id) || keep?.has(record.id)) return;
     ids.add(record.id);
     for (const child of children.get(record.id) ?? []) add(child);
   };
@@ -1077,15 +1438,53 @@ export async function loggedRewrite(
  * Empty Trash (1.21, docs/SBD_FORMAT.md): deletes every trashed record and everything under it for good, in one
  * transaction. Their data goes from older ops too, so neither undo nor a History restore can bring back half of one;
  * the purge is recorded as an `empty_trash` group of `purge` ops, and the undo and redo stacks end there. Stored
- * pictures nothing left refers to are deleted with them. Null when the Trash is empty.
+ * pictures nothing left refers to are deleted with them. A picture a frame on the board still shows (or the project, as
+ * its key image or company logo) comes out of the Trash first, as one restore step of its own, the same change opening such a project makes (`broughtOut` counts them;
+ * picturesShownInTrash), and is never deleted. Null when the Trash is empty; the purge is written only when something
+ * else is in it.
  */
 export async function emptyTrash(
   file: ProjectFile,
   options: OpOptions & { only?: ReadonlySet<string>; alsoPurge?: AlsoPurge } = {},
-): Promise<{ touched: Touched; removed: number; freed: number; pictures: string[] } | null> {
+): Promise<{ touched: Touched; removed: number; freed: number; pictures: string[]; broughtOut: number; broughtOutBy: PicturePointer[] } | null> {
   const { author = 'local', now = () => new Date(), only, alsoPurge } = options;
-  const all = await loadRecords(file);
-  const purged = purgeIds(all, only);
+  const before = await loadRecords(file);
+  // A picture a frame on the board still shows is never deleted, whatever put it in the Trash (Kevin, Dec 7): it would
+  // empty the frame for good. Unless what it sits in goes anyway, so nothing is left hanging from a deleted record.
+  const parentOf = new Map(before.map((r) => [r.id, r.parentId] as const));
+  const shownBy = picturesShownInTrashBy(before);
+  const shown = new Set(shownBy.map((named) => named.id));
+  for (let purged = purgeIds(before, only, shown); ; purged = purgeIds(before, only, shown)) {
+    const gone = new Set(purged);
+    const hanging = [...shown].filter((id) => gone.has(parentOf.get(id) ?? ''));
+    if (hanging.length === 0) break;
+    for (const id of hanging) shown.delete(id);
+  }
+  // Brought out of the Trash first, in a step of its own (every picture a frame shows, `only` or not), so the frame draws
+  // its picture again and the Trash no longer lists it. The step is an edit as `apply` makes one, written in the same
+  // transaction as the purge when there is one (round 4): the two land together or not at all, so the store, which
+  // merges only what a call returns, never misses a restore already on disk.
+  const byId = new Map(before.map((r) => [r.id, r] as const));
+  const restoreAt = shown.size === 0 ? null : await stepTime(file, now);
+  const restoreOps: PendingOp[] = [];
+  for (const id of shown) {
+    const record = byId.get(id);
+    if (!record || restoreAt === null) continue;
+    restoreOps.push({ recordId: id, kind: 'restore', before: record, after: changed({ kind: 'restore', id }, record, restoreAt, author) });
+  }
+  const restored: Touched = touchedBy(restoreOps);
+  /** The restore step's statements, its rows after `top`; none when no picture comes out. */
+  const restoreStatements = async (top: { op: number; grp: number }): Promise<{ groupId: string | null; statements: Statement[] }> => {
+    if (restoreOps.length === 0 || restoreAt === null) return { groupId: null, statements: [] };
+    const group: GroupRow = { kind: 'edit', stackBelow: (await tops(file)).undoTop, undoTop: null, redoTop: null };
+    return groupStatements(top, group, restoreOps, author, restoreAt);
+  };
+  const all = restored.size === 0 ? before : before.map((r) => restored.get(r.id) ?? r);
+  const broughtOut = shown.size;
+  // Which pointer each picture brought out is for, so the words name a key image or a logo as such (broughtOutLine).
+  const broughtOutBy = shownBy.filter((named) => shown.has(named.id)).map((named) => named.pointer);
+  // `keep` as a last guard: the pictures just brought out are no longer in the Trash, so it changes nothing.
+  const purged = purgeIds(all, only, shown);
   // Records a feature names to go with what is deleted (a board's connectors joined to a deleted item), live or not, worked
   // out here from the records as they are now and the final set, so what was restored while a confirm was up stays. They go
   // only when something else does, only if they are there, and only if they have nothing under them: extras must be
@@ -1094,17 +1493,27 @@ export async function emptyTrash(
   const parents = new Set(all.flatMap((r) => (r.parentId ? [r.parentId] : [])));
   const extra = purged.length === 0 || !alsoPurge ? [] : [...alsoPurge(all, purged)].filter((id) => known.has(id) && !parents.has(id));
   const ids = [...new Set([...purged, ...extra])];
-  if (ids.length === 0) return null;
+  if (ids.length === 0) {
+    if (broughtOut === 0) return null;
+    const restore = await restoreStatements(await logTop(file));
+    // Tagged with the restore step's id, as any edit's write is (failedGroupId).
+    if (restore.groupId !== null) await groupTx(file, restore.groupId, restore.statements);
+    return { touched: restored, removed: 0, freed: 0, pictures: [], broughtOut, broughtOutBy };
+  }
+  // Read before the restore step is written: it only takes pictures that stay out of the Trash, so what goes, and what
+  // History alone still holds, reads the same either way.
   const unreachable = await onlyInHistoryUnder(file, all, ids);
   const pictures = await unusedPictures(file, [...ids, ...unreachable]);
   const at = await stepTime(file, now);
   const groupId = crypto.randomUUID();
   const gone = JSON.stringify([...ids, ...unreachable]);
-  const [top] = await file.query(
-    'SELECT (SELECT coalesce(max(seq), 0) FROM ops) AS op, (SELECT coalesce(max(seq), 0) FROM op_groups) AS grp',
-  );
-  const firstSeq = Number(top?.op ?? 0) + 1;
-  await file.tx([
+  const logged = await logTop(file);
+  // The purge's rows follow the restore step's, which come first in the transaction.
+  const top = { op: logged.op + restoreOps.length, grp: logged.grp + (restoreOps.length > 0 ? 1 : 0) };
+  const firstSeq = top.op + 1;
+  // Tagged with the purge's id: the restore step lands with it or not at all, so one lookup answers for both.
+  await groupTx(file, groupId, [
+    ...(await restoreStatements(logged)).statements,
     { sql: 'UPDATE ops SET before = NULL, after = NULL WHERE record_id IN (SELECT value FROM json_each(?))', params: [gone] },
     { sql: 'DELETE FROM records WHERE id IN (SELECT value FROM json_each(?))', params: [gone] },
     // A frame's Seen goes with it (schema 7); nothing else reads those rows.
@@ -1116,7 +1525,7 @@ export async function emptyTrash(
     {
       sql: `INSERT INTO op_groups (id, seq, kind, target_group_id, restore_to, stack_below, undo_top, redo_top, author,
         timestamp, created_at, updated_at) VALUES (?, ?, 'empty_trash', NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`,
-      params: [groupId, Number(top?.grp ?? 0) + 1, author, at, at, at],
+      params: [groupId, top.grp + 1, author, at, at, at],
     },
     ...ids.map((id, i) => ({
       sql: `INSERT INTO ops (id, seq, group_id, record_id, kind, before, after, author, timestamp, created_at,
@@ -1126,10 +1535,12 @@ export async function emptyTrash(
     ...deletePictures(pictures),
   ]);
   return {
-    touched: new Map(ids.map((id) => [id, null])),
+    touched: new Map([...restored, ...ids.map((id) => [id, null] as const)]),
     removed: ids.length,
     freed: pictures.reduce((sum, p) => sum + p.bytes, 0),
     pictures: pictures.map((p) => p.sha256),
+    broughtOut,
+    broughtOutBy,
   };
 }
 
@@ -1137,7 +1548,8 @@ export async function emptyTrash(
  * Pictures only History still uses (1.21): no record in the project, live or in the Trash, shows them, but an older
  * step does (a picture added and undone, say). Clean up old pictures deletes them for good; those steps then show
  * "picture removed". A picture a named version's point shows isn't one of them (1.23): it stays until the version is
- * deleted (CLAUDE.md: Going back in time), so Clean up never takes a picture Open version would show.
+ * deleted (CLAUDE.md: Going back in time), so Clean up never takes a picture Open version would show. Nor is a kept
+ * script's text (7.7): one any step names as a script's stays while the log names it.
  *
  * Settings → Storage reads this after every edit, and on the desktop each query holds the file, so its cost must not
  * grow with versions times the log. It narrows in steps: the pictures no record shows (usually none, and then it's
@@ -1148,7 +1560,7 @@ export async function emptyTrash(
  * deletes what this finds.
  */
 export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: boolean } = {}): Promise<StoredPicture[]> {
-  const loose = (
+  let loose = (
     await file.query(
       `SELECT f.sha256, ${PICTURE_SIZE} AS size FROM media_files f
         WHERE f.sha256 NOT IN (
@@ -1158,7 +1570,11 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
   ).map((row): StoredPicture => ({ sha256: String(row.sha256), bytes: Number(row.size) }));
   if (loose.length === 0) return [];
   // Only a media record some op's `before` shows with a loose picture can keep one, through undo or a version.
-  const naming = await mediaInLog(file, options.fresh ?? false);
+  const { naming, scripts } = await mediaInLog(file, options.fresh ?? false);
+  // A kept script's text (7.7) is never History's alone to lose: any text a script record names, in any step, stays
+  // as long as the log names it (docs/SBD_FORMAT.md "The kept script"). Only Empty Trash, purging the record, frees it.
+  if (scripts.size > 0) loose = loose.filter((p) => !scripts.has(p.sha256));
+  if (loose.length === 0) return [];
   const media = [...new Set(loose.flatMap((p) => [...(naming.get(p.sha256) ?? [])]))];
   if (media.length === 0) return loose;
   // What one ⌘Z can still bring back stays (1.21): the pictures any step on the undo stack had before it ran (a frame
@@ -1200,30 +1616,44 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
   return loose.filter((p) => !kept.has(p.sha256));
 }
 
-/** Per open file: the media records each picture appears in as some op's `before`, read up to op `through`. */
-const mediaRead = new WeakMap<ProjectFile, { through: number; naming: Map<string, Set<string>> }>();
+/**
+ * Per open file, read up to op `through`: the media records each picture appears in as some op's `before`, and the
+ * texts a kept script (7.7) has in any op's `before` or `after`.
+ */
+const mediaRead = new WeakMap<ProjectFile, { through: number; naming: Map<string, Set<string>>; scripts: Set<string> }>();
 
 /**
- * Which media records the log shows with which picture. The log has no index by record type, so finding them reads
- * every op; that's done once per open file, and each later call reads only the ops written since. Ops are only ever
- * appended, each above the last; Empty Trash empties old ones, which leaves a name here whose op now shows nothing.
+ * Which media records the log shows with which picture, and which hashes are a kept script's text. The log has no index
+ * by record type, so finding them reads every op; that's done once per open file, and each later call reads only the
+ * ops written since. Ops are only ever appended, each above the last; Empty Trash empties old ones, which leaves a name
+ * here whose op now shows nothing (a script's text so named is gone from the file with its record, so it's never
+ * among the pictures this is asked about).
  */
-async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<Map<string, Set<string>>> {
+async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<{ naming: Map<string, Set<string>>; scripts: Set<string> }> {
   const known = fresh ? undefined : mediaRead.get(file);
   // One statement, so the newest seq and the ops read up to it are the same moment of the log.
   const rows = await file.query(
     `WITH top(seq) AS (SELECT coalesce(max(seq), 0) FROM ops)
-      SELECT top.seq AS through, o.record_id, json_extract(o.before, '$.props.file') AS sha
+      SELECT top.seq AS through, o.record_id,
+          CASE WHEN json_extract(o.before, '$.type') = 'media' THEN json_extract(o.before, '$.props.file') END AS sha,
+          CASE WHEN json_extract(o.before, '$.props.kind') = 'script' AND json_extract(o.before, '$.type') = 'media'
+            THEN json_extract(o.before, '$.props.file') END AS script_before,
+          CASE WHEN json_extract(o.after, '$.props.kind') = 'script' AND json_extract(o.after, '$.type') = 'media'
+            THEN json_extract(o.after, '$.props.file') END AS script_after
         FROM top LEFT JOIN ops o ON o.seq > ? AND o.seq <= top.seq
           -- instr first: a plain text search skips the sketch and other writes that make up most of a log before the
           -- slower JSON read, which alone decides. A media record's JSON always holds the word; nothing escapes letters.
-          AND instr(o.before, 'media') > 0 AND json_extract(o.before, '$.type') = 'media'`,
+          -- A script's after is read too (7.7): the text an import made, then undone, is named there and in no before.
+          AND ((instr(o.before, 'media') > 0 AND json_extract(o.before, '$.type') = 'media')
+            OR (instr(o.after, 'script') > 0 AND json_extract(o.after, '$.type') = 'media'))`,
     [known?.through ?? 0],
   );
   const naming = known?.naming ?? new Map<string, Set<string>>();
+  const scripts = known?.scripts ?? new Set<string>();
   let through = known?.through ?? 0;
   for (const row of rows) {
     through = Math.max(through, Number(row.through));
+    for (const sha of [row.script_before, row.script_after]) if (typeof sha === 'string') scripts.add(sha);
     if (typeof row.sha !== 'string' || row.record_id === null || row.record_id === undefined) continue;
     const ids = naming.get(row.sha) ?? new Set<string>();
     ids.add(String(row.record_id));
@@ -1232,8 +1662,9 @@ async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<Map<string
   const now = mediaRead.get(file);
   // Calls can overlap; what each took in is true of the log, so it's all kept, as far as the furthest read went.
   if (now && now.naming !== naming) for (const [sha, ids] of now.naming) naming.set(sha, new Set([...(naming.get(sha) ?? []), ...ids]));
-  mediaRead.set(file, { through: Math.max(through, now?.through ?? 0), naming });
-  return naming;
+  if (now && now.scripts !== scripts) for (const sha of now.scripts) scripts.add(sha);
+  mediaRead.set(file, { through: Math.max(through, now?.through ?? 0), naming, scripts });
+  return { naming, scripts };
 }
 
 /**

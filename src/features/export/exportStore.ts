@@ -4,9 +4,9 @@ import { projectStore } from '../../app/projectStore';
 import type { PlanTarget } from './planExport';
 import type { SwatchSource } from './swatchSet';
 
-// Which export dialog is open (1.24): Export Project or Watermark Settings, both from the project menu.
+// Which export dialog is open (1.24): Export Project, Watermark Settings or Department copy (D.1), each from the project menu.
 
-export type ExportDialogKind = 'export' | 'watermark';
+export type ExportDialogKind = 'export' | 'watermark' | 'departmentCopy';
 
 interface ExportDialogState {
   open: ExportDialogKind | null;

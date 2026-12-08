@@ -4,7 +4,7 @@ import { localDateTime } from '../../app/format';
 import { showInfo } from '../../app/notice';
 import { projectStore, useProject } from '../../app/projectStore';
 import { workspaceStore } from '../../app/shell/workspaceStore';
-import { formatNumber, list, pluralKey, t, tn } from '../../core/i18n';
+import { formatNumber, list, t, tn } from '../../core/i18n';
 import type { SbdRecord } from '../../core/model/record';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { reviewFlagWords, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
@@ -13,7 +13,7 @@ import { cx } from '../../ui/cx';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { useLocale } from '../../ui/useLocale';
 import { LineText } from '../history/LineText';
-import { line, type Line, type Part } from '../history/summary';
+import type { Line, Part } from '../history/summary';
 import { markImportRead } from '../notifications/notificationsStore';
 import { openShootDay } from '../schedule/shownDay';
 import { selectionStore } from '../storyboard/selection';
@@ -23,8 +23,11 @@ import {
   createRows,
   decidedSuggestions,
   fromWords,
+  groupLine,
+  groupListName,
   groupReviews,
   headline,
+  openGroupName,
   plain,
   reorderPlaces,
   restLines,
@@ -408,22 +411,6 @@ interface GroupViewProps {
   onRest: (how: 'apply' | 'reject') => void;
 }
 
-/** "Brought in 21 Nov, 10:02 · 6 of 6 to review": the time and the numbers in mono, the words not. */
-function groupLine(group: SuggestionGroup): Line {
-  const when = localDateTime(new Date(group.broughtInAt));
-  const count = line(pluralKey('review.groupCount', group.pending.length), {
-    count: { mono: formatNumber(group.pending.length, 0) },
-    total: { mono: formatNumber(group.ids.length, 0) },
-  });
-  return when === '' ? count : [...line('review.broughtIn', { when: { mono: when } }), ' · ', ...count];
-}
-
-/** A closed import's Review, named by who it's from and when it came in: two imports from one person read apart. */
-function openGroupName(group: SuggestionGroup, from: string): string {
-  const when = localDateTime(new Date(group.broughtInAt));
-  return when === '' ? t('review.openGroup', { from }) : t('review.openGroupAt', { from, when });
-}
-
 function GroupView({ group, records, open, reviews, selected, running, shown, onShowMore, onChoose, onDecide, onRest }: GroupViewProps) {
   const headingId = useId();
   const restHintId = useId();
@@ -483,7 +470,7 @@ function GroupView({ group, records, open, reviews, selected, running, shown, on
       </div>
       {open && reviews && (
         <>
-          <ol aria-label={t('review.listOf', { from })} className="flex flex-col">
+          <ol aria-label={groupListName(group, from)} className="flex flex-col">
             {group.pending.slice(0, drawn).map((id) => {
               const review = reviews.get(id);
               if (!review) return null;
@@ -560,7 +547,8 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
   const { suggestion } = review;
   const reasonId = useId();
   const target = showTarget(records, suggestion);
-  const flags = review.flags.map((flag) => reviewFlagWords(flag, suggestion.targetType)).filter((words) => words !== '');
+  // Each line once: a scene waiting on two new characters has a flag for each, in the same words (7.11 round 2).
+  const flags = [...new Set(review.flags.map((flag) => reviewFlagWords(flag, suggestion.targetType)).filter((words) => words !== ''))];
   const blocked = !review.canApply;
   const suggestedAt = suggestion.suggestedAt ? localDateTime(new Date(suggestion.suggestedAt)) : '';
   const places = reorderPlaces(records, suggestion);
@@ -584,7 +572,15 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
         <Values
           rows={updateRows(records, review).map((row) => ({
             label: row.label,
-            parts: row.then
+            // A breakdown list (7.7) by the lines it adds (and any it takes off), then the list as it is now.
+            parts: row.lines
+              ? [
+                  { head: t('review.linesAdded'), value: row.lines.added },
+                  ...(row.lines.removed === null ? [] : [{ head: t('review.linesRemoved'), value: row.lines.removed }]),
+                  ...(row.then ? [{ head: t('review.then'), value: row.then }] : []),
+                  { head: t('review.now'), value: row.now },
+                ]
+              : row.then
               ? [
                   { head: t('review.then'), value: row.then },
                   { head: t('review.suggested'), value: row.suggested },

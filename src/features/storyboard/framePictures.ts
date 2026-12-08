@@ -101,8 +101,9 @@ export function setPicture(
         kind: 'update',
         id: shotId,
         set: { media_id: create.record.id ?? '', ...(picture.clip ? { clip: picture.clip } : {}) },
-        // The new picture starts centred; a still that isn't from a video ends the frame's clip.
-        unset: picture.clip ? ['crop'] : ['crop', 'clip'],
+        // The new picture starts centred; a still that isn't from a video ends the frame's clip. The AI mark (7.9) was
+        // the old picture's, so it goes with it.
+        unset: picture.clip ? ['crop', 'picture_ai'] : ['crop', 'clip', 'picture_ai'],
       },
       ...(old ? [{ kind: 'trash', id: old.id } as const] : []),
     ],
@@ -115,7 +116,27 @@ export function removePicture(records: Records, shotId: string): Change[] {
   const old = currentMedia(records, shotId);
   const shot = records[shotId];
   if (!shot || !shotFields(shot.props).mediaId) return [];
-  return [{ kind: 'update', id: shotId, unset: ['media_id', 'crop', 'clip'] }, ...(old ? [{ kind: 'trash', id: old.id } as const] : [])];
+  // The AI mark (7.9) belongs to the picture: it goes with it, in the same op.
+  return [{ kind: 'update', id: shotId, unset: ['media_id', 'crop', 'clip', 'picture_ai'] }, ...(old ? [{ kind: 'trash', id: old.id } as const] : [])];
+}
+
+/**
+ * Whether the frame has a live picture to carry the AI mark (7.9): the Inspector shows the switch only then, never for a
+ * picture that is missing (deleted for good and named again by a restore) or in the Trash.
+ */
+export function canMarkPicture(records: Records, shotId: string): boolean {
+  return records[shotId]?.type === 'shot' && currentMedia(records, shotId) !== null;
+}
+
+/**
+ * Marks the frame's picture as AI-generated, or takes the mark off (7.9, Phase 7 decision 13): one op, set by hand.
+ * Nothing for a frame with no picture (the mark is the picture's), or when it is already so.
+ */
+export function setPictureAi(records: Records, shotId: string, on: boolean): Change[] {
+  const shot = records[shotId];
+  if (!shot || !canMarkPicture(records, shotId)) return [];
+  if ((shot.props.picture_ai === true) === on) return [];
+  return [on ? { kind: 'update', id: shotId, set: { picture_ai: true } } : { kind: 'update', id: shotId, unset: ['picture_ai'] }];
 }
 
 /** A new framing for the picture; the centred default is stored as no prop at all. */

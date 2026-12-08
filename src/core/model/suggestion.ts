@@ -1,8 +1,10 @@
 import { t, type MessageKey } from '../i18n';
+import { breakdownChange } from '../ops/breakdownEdits';
 import { callsheetNoteChange, departmentCallChange, personTimeChange } from '../ops/callsheetEdits';
 import { dayChange, scheduleFrames } from '../ops/dayEdits';
 import { gearListChange } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
+import { liveNamed, namedRecordCreate, sceneCharactersChange } from '../ops/revisionEdits';
 import {
   addNoteChanges,
   addSceneChanges,
@@ -15,16 +17,20 @@ import {
   trashScene,
   trashShot,
 } from '../ops/storyboardEdits';
+import { breakdownListOf, sameLine, withLines } from './breakdown';
 import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
 import { isClockTime } from './shootDay';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from './shotNumbers';
-import { shotFields } from './storyboard';
+import { sceneLabel, shotFields } from './storyboard';
 import {
   ASSISTANT_SCOPE,
   isPersonTimeKey,
   isSuggestionKind,
   PERSON_TIME_KEYS,
+  SCRIPT_REVISION,
+  SCRIPT_REVISION_SCOPE,
+  sceneWithNumber,
   scopeField,
   scopeType,
   type PersonTimeKey,
@@ -56,6 +62,9 @@ type Records = Readonly<Record<string, SbdRecord>>;
 export const SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 
+/** The source of a suggestion made in this app (7.8, Suggest coverage), beside a change file's `change_file` and the assistant's `mcp`. */
+export const APP_SOURCE = 'app';
+
 /** Who made it, copied from the change file's `people`: never contact details. */
 export interface SuggestionAuthor {
   name: string;
@@ -84,6 +93,11 @@ export interface Suggestion {
   targetLabel: string;
   targetUpdatedAt: string | null;
   source: string;
+  /**
+   * The row it names (7.11): null when the record has no `scope` (the assistant's row), `script_revision` for a
+   * revised script's, any other value as text ('?' for one that isn't text), flagged outside the scope.
+   */
+  scope: string | null;
   changeFileId: string | null;
   author: SuggestionAuthor;
   note: string;
@@ -109,8 +123,11 @@ export type SuggestionFlag =
   | { kind: 'newer'; what: 'kind' | 'field'; name: string }
   /** A kind, type or field the scope row doesn't allow: kept, listed as refused, never applied. */
   | { kind: 'outside_scope'; what: 'kind' | 'type' | 'field'; name: string }
-  /** A value that fails its field's check, or data that can't be read: "can't be applied", naming the field. */
-  | { kind: 'invalid'; field: string; problem: ValueProblem }
+  /**
+   * A value that fails its field's check, or data that can't be read: "can't be applied", naming the field. A scene
+   * number already taken (7.11) names the number and whether the scene holding it is in the Trash.
+   */
+  | { kind: 'invalid'; field: string; problem: ValueProblem; number?: string; inTrash?: boolean }
   /** The target or the parent is no longer in the project; for `after` alone, it goes at the end instead. */
   | { kind: 'gone'; what: 'target' | 'parent' | 'after' }
   /** The target or the parent is in the Trash. */
@@ -119,6 +136,10 @@ export type SuggestionFlag =
   | { kind: 'waiting'; on: string }
   /** A `create` or `reorder` placed after what another suggestion of the same file adds, not applied yet (7.0 round 2). */
   | { kind: 'waiting_after'; on: string }
+  /** A revised script's scene naming a new character or place another suggestion of its group adds, not applied yet (7.11). */
+  | { kind: 'waiting_link'; on: string }
+  /** A new character or place whose name the project has live already (7.11): Apply makes nothing and links to that one. */
+  | { kind: 'existing'; type: 'character' | 'location'; id: string }
   /** Something the app can't do by hand (7.0 round 2), with its own words (flagWords). */
   | { kind: 'cant_apply'; why: CantApply }
   /** A frame can't leave a scene whose shot numbers are locked (unlocking it first frees it). */
@@ -142,7 +163,7 @@ export interface ChangedField {
   now: JsonValue;
 }
 
-const OPEN_FLAGS: ReadonlySet<SuggestionFlag['kind']> = new Set(['changed_since', 'no_change']);
+const OPEN_FLAGS: ReadonlySet<SuggestionFlag['kind']> = new Set(['changed_since', 'no_change', 'existing']);
 
 /** Whether a flag leaves Apply open: changed since (a person may still apply it), nothing to change, an `after` gone. */
 export const flagAllowsApply = (flag: SuggestionFlag): boolean => OPEN_FLAGS.has(flag.kind) || (flag.kind === 'gone' && flag.what === 'after');
@@ -198,6 +219,8 @@ export const KNOWN_PROPS: ReadonlySet<string> = new Set([
   'decided_at',
   'created_id',
   'after_suggestion',
+  // 7.11: the row a suggestion is read under; only the app sets it, so a change file naming it is refused whole.
+  'scope',
 ]);
 
 const DATA_KEYS: Readonly<Record<SuggestionKind, readonly string[]>> = {
@@ -250,6 +273,14 @@ function readData(kind: SuggestionKind, value: JsonValue | undefined, unknown: s
   }
 }
 
+/** A record's `scope` as read: null when absent, `script_revision` only when stored exactly so, else as text or '?'. */
+function scopeOf(value: JsonValue | undefined): string | null {
+  if (value === undefined) return null;
+  if (value === SCRIPT_REVISION) return SCRIPT_REVISION;
+  const text = cleanText(value, MAX_WORD);
+  return text === '' || text === SCRIPT_REVISION ? '?' : text;
+}
+
 /** A `suggestion` record as this version reads it: bounded and rebuilt clean. Nothing in the record is changed. */
 export function readSuggestion(record: SbdRecord): Suggestion {
   const { props } = record;
@@ -268,6 +299,7 @@ export function readSuggestion(record: SbdRecord): Suggestion {
     targetLabel: cleanText(props.target_label, MAX_LABEL),
     targetUpdatedAt: timeText(props.target_updated_at),
     source: cleanText(props.source, MAX_WORD),
+    scope: scopeOf(props.scope),
     changeFileId: idText(props.change_file_id),
     author: { name: cleanText(author.name, MAX_NAME), role: cleanText(author.role, MAX_WORD), personId: idText(author.person_id) },
     note: cleanText(props.note, MAX_NOTE, true),
@@ -410,16 +442,36 @@ function checkFields(
   record: SbdRecord | null,
   flags: SuggestionFlag[],
   day: SbdRecord | null = null,
+  creating = false,
 ): void {
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
-    if (!rule) {
+    // A field given on a create only (7.11: a new scene's number) is outside the scope on an update.
+    if (!rule || (rule.createOnly && !creating)) {
       flags.push({ kind: 'outside_scope', what: 'field', name: cleanText(field, MAX_WORD) || '?' });
       continue;
     }
     const problem = rule.check(value, { records, record, day });
-    if (problem) flags.push({ kind: 'invalid', field, problem });
+    if (problem === 'taken' && typeof value === 'string') {
+      flags.push({ kind: 'invalid', field, problem, number: value, inTrash: (sceneWithNumber(records, value)?.trashedAt ?? null) !== null });
+    } else if (problem) flags.push({ kind: 'invalid', field, problem });
   }
+}
+
+/**
+ * Whether an update only adds lines to a scene's breakdown lists (7.7, Phase 7 decision 5: "Apply the rest" only for
+ * kinds that add): every field one of the five lists, and every line the suggester saw still in what it suggests.
+ */
+export function onlyAddsLines(suggestion: Suggestion): boolean {
+  const { data } = suggestion;
+  if (suggestion.kind !== 'update' || data?.kind !== 'update' || suggestion.targetType !== 'scene' || data.props.size === 0) return false;
+  for (const [field, value] of data.props) {
+    if (breakdownListOf(field) === null || !Array.isArray(value)) return false;
+    const saw = data.before.get(field);
+    const sawLines = Array.isArray(saw) ? saw : [];
+    if (sawLines.some((line) => typeof line !== 'string' || !value.some((kept) => typeof kept === 'string' && sameLine(kept, line)))) return false;
+  }
+  return true;
 }
 
 /** A time as a call sheet reads it: "HH:MM", else none. */
@@ -527,7 +579,7 @@ const define = (props: Record<string, JsonValue>, field: string, value: JsonValu
  * diffed into what a person would tick on and off), a day's crew call and wrap as the Days tile sets them (dayChange),
  * and every other field as the Inspector sets it, in one update. Fields already as suggested are left out.
  */
-function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, records: Records, target: SbdRecord): Step[] {
+function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, records: Records, target: SbdRecord, before: ReadonlyMap<string, JsonValue>): Step[] {
   const steps: Step[] = [];
   const set: Record<string, JsonValue> = {};
   const unset: string[] = [];
@@ -536,7 +588,18 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
     if (!rule) continue;
     const stored = target.props[field];
     const off = rule.takesOff(value);
-    if (field === 'shoot_day_id' && target.type === 'shot') {
+    const list = target.type === 'scene' && rule.stored.kind === 'lines' ? breakdownListOf(field) : null;
+    if (list !== null) {
+      // A breakdown list (7.7) by the details' own edit: the lines the suggestion takes off (in what the suggester saw,
+      // not in what it suggests) come off, then its new lines go on at the end, each once. A line a person added since
+      // stays, so applying over "changed since" never drops their work.
+      const suggested = off || !Array.isArray(value) ? [] : value.filter((line): line is string => typeof line === 'string');
+      const sawValue = before.get(field);
+      const saw = Array.isArray(sawValue) ? sawValue.filter((line): line is string => typeof line === 'string') : [];
+      const add = suggested.filter((line) => !saw.some((was) => sameLine(was, line)));
+      const remove = saw.filter((line) => !suggested.some((kept) => sameLine(kept, line)));
+      if (add.length > 0 || remove.length > 0) steps.push((now) => breakdownChange(now, target.id, list, { kind: 'lines', add, remove }).changes);
+    } else if (field === 'shoot_day_id' && target.type === 'shot') {
       const day = off || typeof value !== 'string' ? null : value;
       steps.push((now) => scheduleFrames(now, [target.id], day));
     } else if (field === 'gear_ids') {
@@ -550,9 +613,14 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
       const prop = field;
       const time = off || typeof value !== 'string' ? '' : value;
       steps.push((now) => dayChange(now, target.id, prop, time));
+    } else if (field === 'character_ids' && target.type === 'scene') {
+      // A scene's characters (7.11, the script revision's row): written whole in the script's order by the one edit made
+      // for them, which keeps at the end what a person can't see (a character in the Trash, one gone).
+      const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
+      steps.push((now) => sceneCharactersChange(now, target.id, wanted));
     } else if (rule.listOf !== undefined) {
-      // Every list in the row is a gear list (7.0 round 3: a scene's characters left it): a new one needs the edit a
-      // person makes for it, which keeps what they can't see, never a whole list written over.
+      // Every other list in the rows is a gear list (7.0 round 3): a new one needs the edit a person makes for it, which
+      // keeps what they can't see, never a whole list written over.
       throw new Error(`No edit for the list ${field}.`);
     } else if (!same(value, stored)) {
       if (!off) define(set, field, value);
@@ -596,12 +664,20 @@ function sheetSteps(props: ReadonlyMap<string, JsonValue>, dayId: string): Step[
   return steps;
 }
 
-/** The fields a `create` gives the new record: those it names, but none taken off or empty (the record has none yet). */
+/**
+ * The fields a `create` gives the new record: those it names, but none taken off or empty (the record has none yet). A
+ * breakdown list (7.7 round 2) goes through the details' own rule (withLines): each line cleaned, once ignoring case.
+ */
 function createdProps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>): Record<string, JsonValue> {
   const set: Record<string, JsonValue> = {};
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
     if (!rule || rule.takesOff(value) || same(value, undefined)) continue;
+    if (rule.stored.kind === 'lines') {
+      const lines = withLines([], Array.isArray(value) ? value.filter((line): line is string => typeof line === 'string') : []);
+      if (lines.length > 0) define(set, field, lines);
+      continue;
+    }
     define(set, field, value);
   }
   return set;
@@ -675,11 +751,14 @@ export function proposedChange(
     if (!parent) flags.push({ kind: 'gone', what: 'parent' });
     else if (!entry.parents.includes(parent.type) || (parent.type === 'project' && parent.id !== projectId)) flags.push({ kind: 'invalid', field: 'parent_id', problem: 'type' });
     else if (parent.trashedAt !== null) flags.push({ kind: 'trashed', what: 'parent' });
-    checkFields(entry, data.props, records, null, flags);
+    checkFields(entry, data.props, records, null, flags, null, true);
     if (proposal.targetType === 'shot' && offDayStatus(records, undefined, data.props.get('shoot_day_id'), data.props.get('status'))) flags.push({ kind: 'cant_apply', why: 'not_need' });
     // A person adds a scene at the end of the board or after a scene ("/" menu), never before the first: neither does
     // Apply. On a board with no live scene, first and last are one place, where + Add Scene puts it (7.0 round 3).
     if (proposal.targetType === 'scene' && data.afterId === null && hasLiveScene(records, projectId)) flags.push({ kind: 'cant_apply', why: 'scene_first' });
+    // A new character or place (7.11) is its name: one with none is never made nameless (round 2). An empty one is
+    // flagged by its field's own check.
+    if ((proposal.targetType === 'character' || proposal.targetType === 'location') && !data.props.has('name')) flags.push({ kind: 'invalid', field: 'name', problem: 'empty' });
     if (!parent || !open(flags)) return none();
     const afterGone = data.afterId !== null && !liveSibling(records, parent.id, data.afterId, null);
     if (afterGone) flags.push({ kind: 'gone', what: 'after' });
@@ -696,9 +775,22 @@ export function proposedChange(
       const made = addNoteChanges(records, parent.id, at, typeof set.text === 'string' ? set.text : '');
       return { flags, writes: made.changes, createdId: made.id };
     }
+    if (proposal.targetType === 'character' || proposal.targetType === 'location') {
+      // A revised script's new character or place (7.11), made as the import makes one; a name the project has live by
+      // now is linked to, never made twice.
+      const name = typeof set.name === 'string' ? set.name : '';
+      const existing = liveNamed(records, projectId, proposal.targetType, name);
+      if (existing !== null) {
+        flags.push({ kind: 'existing', type: proposal.targetType, id: existing });
+        return { flags, writes: [], createdId: existing };
+      }
+      const made = namedRecordCreate(records, projectId, proposal.targetType, name);
+      return { flags, writes: [made], createdId: made.record.id };
+    }
     // After a live scene, or (its after_id gone) at the end, as + Add Scene puts one.
     const made = addSceneChanges(records, projectId, afterGone ? null : data.afterId);
-    // The scene's number is the board's (addSceneChanges's); its other fields join the create, so it's made whole.
+    // The scene's number is the board's (addSceneChanges's), or a revised script's printed one (7.11, checked free above);
+    // its other fields join the create, so it's made whole.
     const writes = made.changes.map((change): Change =>
       change.kind === 'create' && change.record.id === made.id ? { ...change, record: { ...change.record, props: { ...change.record.props, ...set } } } : change,
     );
@@ -730,7 +822,7 @@ export function proposedChange(
     }
     if (changed.length > 0) flags.push({ kind: 'changed_since', fields: changed });
     if (!open(flags) || mode === 'flags') return none();
-    const writes = foldEdits(records, isSheet ? sheetSteps(data.props, target.id) : updateSteps(entry, data.props, records, target));
+    const writes = foldEdits(records, isSheet ? sheetSteps(data.props, target.id) : updateSteps(entry, data.props, records, target, data.before));
     if (writes.length === 0) flags.push({ kind: 'no_change' });
     return { flags, writes, createdId: null };
   }
@@ -773,10 +865,18 @@ export function proposedChange(
 }
 
 /**
- * The scope row a suggestion is read under: the assistant's, for every source, until the departments add rows of
- * their own (a web reviewer's row comes with Phase 9).
+ * The scope row a suggestion is read under (7.11): with no `scope`, the assistant's, for every source, until the
+ * departments add rows of their own (a web reviewer's row comes with Phase 9); `script_revision` made by this app
+ * (`source` `app`), the script revision's; any other `scope`, or `script_revision` from anywhere else, none (null):
+ * flagged outside the scope and never applied. `source` is the one prop a change file can never set (its reader writes
+ * it), so no file can reach the revision's row. With no suggestion, the assistant's (7.6's server).
  */
-export const scopeRowFor = (): ScopeRow => ASSISTANT_SCOPE;
+export function scopeRowFor(): ScopeRow;
+export function scopeRowFor(suggestion: Pick<Suggestion, 'scope' | 'source'>): ScopeRow | null;
+export function scopeRowFor(suggestion?: Pick<Suggestion, 'scope' | 'source'>): ScopeRow | null {
+  if (!suggestion || suggestion.scope === null) return ASSISTANT_SCOPE;
+  return suggestion.scope === SCRIPT_REVISION && suggestion.source === APP_SOURCE ? SCRIPT_REVISION_SCOPE : null;
+}
 
 export interface SuggestionReview {
   suggestion: Suggestion;
@@ -793,12 +893,90 @@ export interface SuggestionReview {
  * A create's parent or after_id, or a reorder's after_id, may name another create suggestion of the same change file:
  * once that one is applied, it reads as the record it made. Undefined when it names no such suggestion.
  */
-function madeBy(records: Records, id: string, changeFileId: string | null): { suggestion: Suggestion } | undefined {
+function madeBy(records: Records, id: string, changeFileId: string | null, revision?: 'character' | 'location'): { suggestion: Suggestion } | undefined {
   const record = recordOf(records, id);
   if (record?.type !== 'suggestion') return undefined;
   const other = keptSuggestion(record);
   if (other.kind !== 'create' || other.changeFileId === null || other.changeFileId !== changeFileId) return undefined;
+  // A revised script's value link (7.11) is followed only to a create of that type the app made from a revision, so no
+  // change file's create can stand in for a revision's character or place.
+  if (revision !== undefined && (other.source !== APP_SOURCE || other.scope !== SCRIPT_REVISION || other.data?.kind !== 'create' || other.data.type !== revision)) return undefined;
   return { suggestion: other };
+}
+
+/**
+ * A revised script's scene (7.11) as its links read now: each `character_ids` entry and its `location_id` naming a
+ * create of a character or place in the same group reads as the record it made once applied, is left out once rejected
+ * (it made nothing), and makes the scene wait while pending. `own`: the fields with the pending links left out, for
+ * checking what can be checked while it waits.
+ */
+function revisionLinks(
+  records: Records,
+  suggestion: Suggestion,
+  props: ReadonlyMap<string, JsonValue>,
+): { props: Map<string, JsonValue>; own: Map<string, JsonValue>; shown: Map<string, JsonValue>; waitingOn: string[] } {
+  const out = new Map(props);
+  const own = new Map(props);
+  const shown = new Map(props);
+  // Every pending link, each once (round 2): Apply the rest takes the scene only when it takes each of them before it.
+  const waitingOn: string[] = [];
+  const follow = (id: string, type: 'character' | 'location'): { to: string | null; pending: boolean } | undefined => {
+    const by = madeBy(records, id, suggestion.changeFileId, type);
+    if (!by) return undefined;
+    if (by.suggestion.status === 'approved' && by.suggestion.createdId !== null) return { to: by.suggestion.createdId, pending: false };
+    if (by.suggestion.status === 'pending') {
+      if (!waitingOn.includes(id)) waitingOn.push(id);
+      return { to: null, pending: true };
+    }
+    return { to: null, pending: false };
+  };
+  const ids = props.get('character_ids');
+  if (Array.isArray(ids)) {
+    const now: JsonValue[] = [];
+    const checked: JsonValue[] = [];
+    const seen: JsonValue[] = [];
+    for (const id of ids) {
+      const link = typeof id === 'string' ? follow(id, 'character') : undefined;
+      if (!link) {
+        now.push(id);
+        checked.push(id);
+        seen.push(id);
+      } else if (link.to !== null) {
+        now.push(link.to);
+        checked.push(link.to);
+        seen.push(link.to);
+      } else if (link.pending) seen.push(id);
+    }
+    // Two entries can come to name one character (a new one linked to a name the project had): once each.
+    out.set('character_ids', [...new Set(now)]);
+    own.set('character_ids', [...new Set(checked)]);
+    shown.set('character_ids', [...new Set(seen)]);
+  }
+  const place = props.get('location_id');
+  const link = typeof place === 'string' ? follow(place, 'location') : undefined;
+  if (link) {
+    if (link.to !== null) {
+      out.set('location_id', link.to);
+      own.set('location_id', link.to);
+      shown.set('location_id', link.to);
+    } else {
+      out.delete('location_id');
+      own.delete('location_id');
+      if (!link.pending) shown.delete('location_id');
+    }
+  }
+  return { props: out, own, shown, waitingOn };
+}
+
+/**
+ * A revised script's scene (7.11) as the review screen shows it (round 2): its links read as Apply reads them (an
+ * applied character or place as the record it made, a rejected one left out), but a pending one kept as its create's
+ * id, which the screen names "to add". Null for any other suggestion: its own data is what is shown.
+ */
+export function revisionShownProps(records: Records, suggestion: Suggestion): Map<string, JsonValue> | null {
+  const { data } = suggestion;
+  if (scopeRowFor(suggestion) !== SCRIPT_REVISION_SCOPE || suggestion.targetType !== 'scene' || (data?.kind !== 'create' && data?.kind !== 'update')) return null;
+  return revisionLinks(records, suggestion, data.props).shown;
 }
 
 /** Most links a chain of places is followed through; a longer one is left to wait, as one that doesn't loop. */
@@ -847,7 +1025,7 @@ function ownFieldFlags(records: Records, targetType: string, data: Extract<Sugge
   if (!entry) return [{ kind: 'outside_scope', what: 'type', name: cleanText(targetType, MAX_WORD) || '?' }];
   if (!entry.kinds.includes('create')) return [{ kind: 'outside_scope', what: 'kind', name: 'create' }];
   if (data.type !== targetType) flags.push({ kind: 'invalid', field: 'type', problem: 'type' });
-  checkFields(entry, data.props, records, null, flags);
+  checkFields(entry, data.props, records, null, flags, null, true);
   if (targetType === 'shot' && offDayStatus(records, undefined, data.props.get('shoot_day_id'), data.props.get('status'))) flags.push({ kind: 'cant_apply', why: 'not_need' });
   return flags;
 }
@@ -876,7 +1054,9 @@ export function reviewSuggestion(
 
   let proposed: ProposedChange = { flags: [], writes: [], createdId: null };
   let { data } = suggestion;
-  if (suggestion.kind !== null && data !== null) {
+  const row = scopeRowFor(suggestion);
+  if (row === null) flags.push({ kind: 'outside_scope', what: 'field', name: 'scope' });
+  if (row !== null && suggestion.kind !== null && data !== null) {
     if (data.kind === 'create') {
       const parentBy = suggestion.afterSuggestion;
       // A parent chain that comes back round would wait for ever: it can't be applied (7.0 round 3).
@@ -900,20 +1080,30 @@ export function reviewSuggestion(
       } else if (after?.suggestion.status === 'approved' && after.suggestion.createdId !== null) data = { ...data, afterId: after.suggestion.createdId };
       else if (afterId !== null && after?.suggestion.status === 'pending') flags.push({ kind: 'waiting_after', on: afterId });
     }
-    const waiting = flags.some((f) => f.kind === 'waiting' || f.kind === 'waiting_after' || (f.kind === 'gone' && f.what === 'parent') || f.kind === 'invalid');
+    // A revised script's scene (7.11) names its new characters and place by the creates of its group: read as they are now.
+    let own = data;
+    if (row === SCRIPT_REVISION_SCOPE && suggestion.targetType === 'scene' && (data.kind === 'create' || data.kind === 'update')) {
+      const links = revisionLinks(records, suggestion, data.props);
+      for (const on of links.waitingOn) flags.push({ kind: 'waiting_link', on });
+      if (data.kind === 'create') own = { ...data, props: links.own };
+      data = { ...data, props: links.props };
+    }
+    const waiting = flags.some((f) => f.kind === 'waiting' || f.kind === 'waiting_after' || f.kind === 'waiting_link' || (f.kind === 'gone' && f.what === 'parent') || f.kind === 'invalid');
     if (!waiting) {
       proposed = proposedChange(
         records,
         projectId,
         { kind: suggestion.kind, targetId: suggestion.targetId, targetType: suggestion.targetType, targetUpdatedAt: suggestion.targetUpdatedAt, data },
-        scopeRowFor(),
+        row,
         slate,
         mode,
       );
-    } else if (data.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, data, scopeRowFor()));
+    } else if (own.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, own, row));
   }
   const all = [...flags, ...proposed.flags];
-  const canApply = suggestion.status === 'pending' && open(all) && (mode === 'flags' || proposed.writes.length > 0 || all.some((f) => f.kind === 'no_change'));
+  // A new character or place linked to one the project has (7.11) writes nothing but its decision, as no change does.
+  const canApply =
+    suggestion.status === 'pending' && open(all) && (mode === 'flags' || proposed.writes.length > 0 || all.some((f) => f.kind === 'no_change' || f.kind === 'existing'));
   return { suggestion, flags: all, canApply, writes: canApply ? proposed.writes : [], createdId: canApply ? proposed.createdId : null };
 }
 
@@ -934,7 +1124,7 @@ export function flagWords(flag: SuggestionFlag): string | null {
   return null;
 }
 
-const PROBLEM_WORDS: Readonly<Record<Exclude<ValueProblem, 'loop'>, MessageKey>> = {
+const PROBLEM_WORDS: Readonly<Record<Exclude<ValueProblem, 'loop' | 'taken'>, MessageKey>> = {
   type: 'suggestion.problem.type',
   too_long: 'suggestion.problem.tooLong',
   range: 'suggestion.problem.range',
@@ -954,7 +1144,8 @@ const PLACE_FIELDS: ReadonlySet<string> = new Set(['parent_id', 'after_id', 'aft
 /** A field's name in the words: its name in the scope row for the target's type, its place, or else the suggestion's data. */
 function fieldName(field: string, targetType: string): string {
   if (PLACE_FIELDS.has(field)) return t('suggestion.field.place');
-  const entry = scopeType(ASSISTANT_SCOPE, targetType);
+  // The script revision's row holds every field of the assistant's, under the same names (7.11).
+  const entry = scopeType(SCRIPT_REVISION_SCOPE, targetType);
   const rule = entry ? scopeField(entry, field) : null;
   return rule ? t(rule.label) : t('suggestion.field.data');
 }
@@ -974,13 +1165,19 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
     case 'outside_scope':
       return t(flag.what === 'kind' ? 'suggestion.flag.outsideKind' : flag.what === 'type' ? 'suggestion.flag.outsideType' : 'suggestion.flag.outsideField', { name: flag.name });
     case 'invalid':
-      return flag.problem === 'loop' ? t('suggestion.flag.loop') : t(PROBLEM_WORDS[flag.problem], { field: fieldName(flag.field, targetType) });
+      if (flag.problem === 'loop') return t('suggestion.flag.loop');
+      if (flag.problem === 'taken') return t(flag.inTrash ? 'suggestion.problem.takenTrash' : 'suggestion.problem.takenBoard', { scene: sceneLabel(flag.number ?? '') });
+      return t(PROBLEM_WORDS[flag.problem], { field: fieldName(flag.field, targetType) });
     case 'gone':
       return t(flag.what === 'target' ? 'suggestion.flag.goneTarget' : flag.what === 'parent' ? 'suggestion.flag.goneParent' : 'suggestion.flag.goneAfter');
     case 'trashed':
       return t(flag.what === 'target' ? 'suggestion.flag.trashedTarget' : 'suggestion.flag.trashedParent');
     case 'waiting':
       return t('suggestion.flag.waiting');
+    case 'waiting_link':
+      return t('suggestion.flag.waitingLink');
+    case 'existing':
+      return t(flag.type === 'character' ? 'suggestion.flag.existingCharacter' : 'suggestion.flag.existingLocation');
     case 'locked':
       return t('suggestion.flag.locked');
     case 'changed_since':

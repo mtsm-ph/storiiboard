@@ -9,13 +9,14 @@ import {
   projectDetails,
   type ClientContact,
 } from '../../core/model/projectDetails';
+import { MAX_LOOK, projectLook } from '../../core/model/imagePrompt';
 import type { Props, SbdRecord } from '../../core/model/record';
 import { Button, IconButton } from '../../ui/Button';
-import { Select, TextField } from '../../ui/fields';
+import { Select, TextArea, TextField } from '../../ui/fields';
 import { CloseGlyph } from '../../ui/glyphs';
 
-// Production details in Settings → Project (3.1): the job's stage, logline, format and runtime, the client contact
-// and the deliverables checklist. Each is one op when its field is left (or its box is ticked), so ⌘Z takes it back
+// Production details in Settings → Project (3.1): the job's stage, logline, format and runtime, the look line for
+// image prompts (7.9), the client contact and the deliverables checklist. Each is one op when its field is left (or its box is ticked), so ⌘Z takes it back
 // and History says what changed. The client's email and phone are private: shown here, never logged.
 //
 // Each edit is given as a change of the props as they'll be at its turn, not as they were when the field was drawn:
@@ -39,7 +40,9 @@ const CLIENT_FIELDS: readonly { field: keyof ClientContact; label: () => string;
 
 export function ProjectDetailsFields({ record, onChange }: ProjectDetailsFieldsProps) {
   const details = projectDetails(record.props);
+  const look = projectLook(record.props);
   const headingId = useId();
+  const lookHintId = useId();
   const [adding, setAdding] = useState('');
   const list = useRef<HTMLUListElement>(null);
   const newField = useRef<HTMLDivElement>(null);
@@ -98,6 +101,24 @@ export function ProjectDetailsFields({ record, onChange }: ProjectDetailsFieldsP
         <div className="grid grid-cols-2 gap-4">
           {text('format', t('projectDetails.format'))}
           {text('runtime', t('projectDetails.runtime'))}
+        </div>
+        {/* 7.9: the look line every frame's Copy image prompt ends with; one op when the field is left. */}
+        <div className="flex flex-col gap-1">
+          <TextArea
+            key={`look:${look}`}
+            label={t('projectDetails.look')}
+            rows={3}
+            maxLength={MAX_LOOK}
+            defaultValue={look}
+            aria-describedby={lookHintId}
+            onBlur={(event) => {
+              const value = Array.from(event.currentTarget.value.trim()).slice(0, MAX_LOOK).join('');
+              if (value !== look) onChange(() => ({ look: value }));
+            }}
+          />
+          <p id={lookHintId} className="text-[12px] text-text-muted">
+            {t('projectDetails.lookHint')}
+          </p>
         </div>
         <fieldset className="flex flex-col gap-3">
           <legend className="sb-label mb-2">{t('projectDetails.client')}</legend>

@@ -44,6 +44,12 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 
 ## Project, files, backups, History and Trash
 
+- [ ] [Kevin] [Mac] [Windows] A project on an SMB share opened from Windows and from the Mac, on an exFAT drive, in a
+  synced folder on each system, and on Google Drive's streaming drive: ten minutes of edits on each; no "changed on
+  disk" notice unless another computer really wrote. (Data safety, Dec 7: #279, #286, #287)
+- [ ] [Kevin] A project another computer replaced while it was open here: the notice counts what wasn't saved, says
+  when it's in the newest version, and Show backups has "<Project> (replaced …).sbd". (#286)
+
 - [ ] [Mac] [Windows] Edit for more than 5 minutes: a backup `<Project> YYYY-MM-DD HH-mm.sbd` appears; Settings →
   Backups → Show backups shows its folder (never run on either system). (6.15)
 - [ ] [Mac] A fresh backup takes almost no space (an APFS clone). [Windows] A backup is a full copy and no edit waits
@@ -66,6 +72,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] Export → Project data (JSON) and Full archive, then Import project data… on the Projects screen: everything back,
   PDFs too, the Trash and History in the archive, undo works. (2.9, 3.14)
 - [ ] Import a project made by an older build on the Mac: its pictures open as they were. (6.27b)
+- [ ] [Mac] Import project data and Export → Department copy… onto an exFAT or FAT drive (a shuttle drive): each makes
+  its file, and nothing named `.… .partial-…` is left beside it. [Windows] The same onto a network share. (Dec 8)
 - [ ] [Kevin] The same with your largest board on the Mac and on Windows: how long each takes, and whether the app
   strains. (2.9)
 - [ ] Your workspaces: save one from the Layout menu; rename, duplicate and delete in Manage workspaces…; it is there
@@ -86,6 +94,10 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
   feature pdf.js used; every test passed because Playwright's WebKit has it). The launch check now reads a small PDF
   in the built app at every checkpoint; a real screenplay is still worth one look. (6.27p)
 - [ ] A Spanish script: INT./EXT. headings in Spanish read as scenes. (P7)
+- [ ] [Kevin] Import a real revision of one of your scripts into the project that keeps its earlier draft: the preview
+  counts its changed, new and dropped scenes as you'd count them, names any number in the Trash, and the Suggestions
+  tile reads each one right (a changed scene's fields, a new scene's number and place, a dropped scene with its frames).
+  Apply some, then restore History to just before the import: the board is back as it was. (7.11)
 - [ ] [Kevin] The Phase 1 gate: board a real scene in one sitting, from script import to finished frames, and export
   it as a PDF. (Phase 1)
 
@@ -104,11 +116,18 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] The Inspector's Shoot day row: a frame in a day shows "Day 2 · date" and opens Shoot days on it; a frame in none
   reads "Not scheduled". (5.11)
 - [ ] [Mac] Shift+F10 on a frame opens its menu. [Windows] The Menu key on a frame shows only the app's menu. (6.19)
+- [ ] [Kevin] Copy image prompt on a frame with a size, a lens, a location, characters, an action and a scene palette,
+  with a look line typed in Project details; paste it into an image tool: it reads as one clear English paragraph and
+  the picture matches the frame. (7.9)
+- [ ] Mark a frame's picture "AI-generated image", export the storyboard PDF and print a page: the AI tag sits beside
+  that frame's number and reads on paper; the exported PNG frames carry no tag. (7.9)
 
 ## Video and the Player
 
 - [ ] [Windows] A real FX3 clip on a PC with a GPU: the playback copy starts on its own, and Task Manager's GPU "Video
   Encode" graph rises while it is made. (2.3a)
+- [ ] [Mac] A real clip's playback copy on Kevin's Mac is H.264 and plays: GitHub's Mac tests make their copies with
+  FFmpeg's own encoder, and one test alone makes one with VideoToolbox, start to finish (Kevin, Dec 7). (2.3a)
 - [ ] [Mac] A long take on an external drive; unplug the drive halfway through its copy: the Inspector says it failed,
   with Try again, and the copies' folder holds nothing of it. (2.3a)
 - [ ] [Mac] [Windows] A clip on a network share; cut the network halfway through its copy: after about a minute and a
@@ -368,6 +387,13 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
 - [ ] The same with Claude Code (`claude mcp add`, docs/MCP.md). (7.5)
 - [ ] Ask the assistant for a crew member's phone number, a location's address and its coordinates: it says it can't
   see them; nothing it shows holds one. Ask for the Trash: nothing until it asks with include_trashed. (7.5)
+- [ ] [Kevin] Settings → AI assistant → "Let the assistant read contact details" on: ask the assistant for a
+  location's phone and a crew member's email; it gives them, and their notes and own fields still not. Turn it off
+  (or ⌘Z) and ask again: it can't see them. The line under the switch and the privacy line say the same as what it
+  does. (Dec 6)
+- [ ] [Kevin] Waits for departments by file: a department's "The assistant may read this department's files" off,
+  then ask the assistant for that department's files: it can't read them; another department's it can. Today no
+  department keeps files, so the switch changes nothing the assistant sees. (Dec 6)
 - [ ] With the project open in the app, edit a frame, then ask the assistant again: it sees the edit. Beside the
   project, no new file appears (no lock, journal or backup from the server), and the app never says the file changed
   on disk. (7.5)
@@ -389,6 +415,13 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
   "1 suggestion from Claude Desktop, through the assistant". (7.6 round 2)
 - [ ] Settings → AI assistant lists every tool with its line, what the assistant can suggest, and that stored contact
   details are never sent to the assistant (the server reads them only to keep them out); in Spanish too. (7.6)
+- [ ] [Kevin] [Mac] [Windows] Local HTTP (docs/MCP.md, "Local HTTP"): switch it on in Settings → AI assistant, copy the
+  token, start the server with the command shown, and connect an assistant by the address with the token in an
+  `Authorization: Bearer` header; it lists the same tools as over stdio and reads the project. Switch off: its next
+  call is refused. New token: the old token is refused, the new one works. On both computers. (7.10)
+- [ ] [Kevin] With the server running over HTTP, open a page of any other site in a browser on the same computer and
+  have it `fetch` the address (the browser's console is enough): it is refused (the page's Origin), and the server
+  answers nothing of the project. From another computer on the network, the address can't be reached at all. (7.10)
 - [ ] In Cast and crew, mark a crew member unavailable for a week with a note ("Add dates…", From, To, Note), then a
   single date: both show under Unavailable, the week as "Nov 24 – Nov 28", the single date alone. (7.3)
 - [ ] Pick the dates with the keyboard only (type them into the date fields, and with the browser's picker): the To

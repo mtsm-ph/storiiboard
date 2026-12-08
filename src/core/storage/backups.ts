@@ -42,6 +42,25 @@ export function backupFileName(projectStem: string, at: Date, copy = 1): string 
   return `${projectStem} ${stamp(at)}${copy > 1 ? ` (${String(copy)})` : ''}.sbd`;
 }
 
+/**
+ * `Bey County (replaced 2026-12-06 14-05).sbd`, and `Bey County (replaced 2026-12-06 14-05) (2).sbd` to ` (99)` for a
+ * minute's later ones: the version a sync replaced, kept in the backups folder (driver.ts `keepReplaced`). A backup's
+ * name ends in its stamp or its copy number, never in `)` after a stamp, so no project's backup, whatever that project
+ * is called, has this name (isBackupName): pruning never counts or deletes it. It doesn't change with the language.
+ */
+export function replacedFileName(projectStem: string, at: Date, copy = 1): string {
+  return `${projectStem} (replaced ${stamp(at)})${copy > 1 ? ` (${String(copy)})` : ''}.sbd`;
+}
+
+/** A replaced version's stamp and its closing parenthesis, with the copy number a later one in the same minute takes. */
+const REPLACED_STAMP = /^\d{4}-\d{2}-\d{2} \d{2}-\d{2}\)(?: \(([2-9]|[1-9]\d)\))?$/;
+
+/** sbd.rs's `is_replaced_name`: one of this project's replaced-version names. */
+export function isReplacedName(projectStem: string, name: string): boolean {
+  const prefix = `${projectStem} (replaced `;
+  return name.startsWith(prefix) && name.endsWith('.sbd') && REPLACED_STAMP.test(name.slice(prefix.length, -'.sbd'.length));
+}
+
 /** `Bey County.sbd.bak-v1-2026-11-02 14-05`, the copy made before upgrading a file from schema `from`. */
 export function migrationBackupName(projectFileName: string, from: number, at: Date): string {
   return `${projectFileName}.bak-v${String(from)}-${stamp(at)}`;

@@ -424,7 +424,9 @@ pub(crate) fn run_stoppable(
     stop: Option<&std::sync::atomic::AtomicBool>,
     leftover: Option<&Path>,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
-    run_watched(command, timeout, errors, stop, leftover, None).map_err(|ended| match ended {
+    let real = crate::playback::Clock::default();
+    let ran = run_watched(command, timeout, errors, stop, leftover, None, &real);
+    ran.map_err(|ended| match ended {
         Unended::Said(said) => said,
         // Only a watched run stalls.
         Unended::Stalled(_) => TOO_SLOW.into(),
@@ -455,7 +457,7 @@ struct Stall {
 /// hang. Once its error output says the index rewrite is starting (`SECOND_PASS`, heard as `Errors` hears it), or the
 /// last frame has been reported, the watch ends and the time limit alone holds: a clip's `+faststart` rewrites the
 /// whole file then without a word, which on a slow share can outlast the stall time. A run lasts at most `timeout`
-/// plus the stall time.
+/// plus the stall time. The time limit, the stall and a sleep are counted by `clock` (playback.rs `Clock`).
 fn run_watched(
     mut command: Command,
     timeout: Duration,
@@ -463,6 +465,7 @@ fn run_watched(
     stop: Option<&std::sync::atomic::AtomicBool>,
     leftover: Option<&Path>,
     stall: Option<Stall>,
+    clock: &crate::playback::Clock,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), Unended> {
     use std::sync::atomic::{AtomicU64, Ordering};
     let mut child = command
@@ -481,7 +484,7 @@ fn run_watched(
         })?;
     // On Windows it ends with the app, crash or not (os.rs). These runs end on their own within their timeout.
     crate::os::keep_with_app(&child);
-    let started = Instant::now();
+    let started = clock.now();
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -501,9 +504,10 @@ fn run_watched(
         .map(|p| Box::new(p) as Box<dyn Read + Send>);
     let stdout = match (stall, pipe) {
         (Some(_), Some(pipe)) => {
-            let (heard, reached) = (
+            let (heard, reached, clock) = (
                 std::sync::Arc::clone(&heard),
                 std::sync::Arc::clone(&reached),
+                clock.clone(),
             );
             std::thread::spawn(move || {
                 let mut last: [String; 3] = Default::default();
@@ -513,7 +517,10 @@ fn run_watched(
                         if let Some(value) = line.strip_prefix(key) {
                             if value != last[i] {
                                 last[i] = value.to_owned();
-                                heard.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
+                                heard.store(
+                                    clock.since(started).as_millis() as u64,
+                                    Ordering::SeqCst,
+                                );
                             }
                         }
                     }
@@ -599,15 +606,15 @@ fn run_watched(
         WATCH_END.with(|end| end.set(None));
         REWRITE_HEARD.with(|heard| heard.set(false));
     }
-    let mut last_tick = Instant::now();
+    let mut last_tick = clock.now();
     let status = loop {
         let stopped = stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
         // Watched: a look that comes this late means the computer slept, which is no stall (as in the copies' watch).
-        if stall.is_some() && last_tick.elapsed() > crate::playback::SLEPT {
-            heard.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
+        if stall.is_some() && clock.since(last_tick) > crate::playback::SLEPT {
+            heard.store(clock.since(started).as_millis() as u64, Ordering::SeqCst);
         }
-        last_tick = Instant::now();
-        let now = started.elapsed();
+        last_tick = clock.now();
+        let now = clock.since(started);
         let moved = Duration::from_millis(heard.load(Ordering::SeqCst));
         // The index rewrite begun, or every frame reported: what's left is writing the file out, watched by the time
         // limit alone. The rewrite is what's heard in practice; the last frame rarely comes before it (`SECOND_PASS`).
@@ -1307,14 +1314,19 @@ enum Aside<T> {
 /// Runs `step` on a thread of its own and waits for it at most `limit`, or until `stop` is set: a folder on a drive
 /// that stopped answering can hold a call up for good, and the person's Cancel must still end the clip at once. A
 /// step given up on is left to end by itself, and what it made then is handed to `undo` (a partial made late is
-/// removed). A look that comes later than `SLEPT` means the computer slept, which is no hang: the wait starts over.
+/// removed). A look that comes later than `SLEPT` means the computer slept, which is no hang: the wait starts over. The
+/// limit and a sleep are counted by `clock` (the check's, playback.rs `Clock`).
 fn aside<T: Send + 'static>(
     limit: Duration,
+    clock: &crate::playback::Clock,
     stop: &std::sync::atomic::AtomicBool,
     step: impl FnOnce() -> T + Send + 'static,
     undo: impl Fn(T) + Send + Sync + 'static,
 ) -> Aside<T> {
     use std::sync::atomic::Ordering;
+    // Counted from before the step starts, so a test that moves its clock once the step has begun moves it for the
+    // whole wait.
+    let mut started = clock.now();
     let (sent, heard) = std::sync::mpsc::channel();
     let undo = std::sync::Arc::new(undo);
     // Set once the wait is over: a step that ends after it undoes what it made, as nobody will take it. Its answer is
@@ -1334,7 +1346,6 @@ fn aside<T: Send + 'static>(
             }
         });
     }
-    let mut started = Instant::now();
     let mut looked = started;
     let tick = Duration::from_millis(20);
     loop {
@@ -1343,14 +1354,14 @@ fn aside<T: Send + 'static>(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Aside::Late,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let now = Instant::now();
+        let now = clock.now();
         if now.saturating_duration_since(looked) > crate::playback::SLEPT {
             started = now;
         }
         looked = now;
         let outcome = if stop.load(Ordering::SeqCst) {
             Aside::Stopped
-        } else if started.elapsed() >= limit {
+        } else if clock.since(started) >= limit {
             Aside::Late
         } else {
             continue;
@@ -1452,12 +1463,14 @@ type MakePartial = std::sync::Arc<dyn Fn(&Path) -> Result<PathBuf, String> + Sen
 
 /// How a clip's encoders are watched: the Cancel that stops it, the stall time and the check after a stall, the
 /// copies' own (playback.rs `STALL`, `ReadCheck`), and the clip's folder after a stall: `folder` asks it something
-/// small, `partial` makes the next encoder's file there. Tests shorten them, give a stop of their own (so a test's
-/// Cancel never reaches another test's clip), a folder that stops answering and a shim's environment for ffmpeg, and
-/// count the encodes started.
+/// small, `partial` makes the next encoder's file there. The encode's watch counts by `clock`; the check and the
+/// folder's questions by the check's own (playback.rs `Clock`). Tests shorten them, give a stop of their own (so a
+/// test's Cancel never reaches another test's clip), a clock of their own, a folder that stops answering and a shim's
+/// environment for ffmpeg, and count the encodes started.
 struct ClipWatch {
     stop: &'static std::sync::atomic::AtomicBool,
     stall: Duration,
+    clock: crate::playback::Clock,
     check: crate::playback::ReadCheck,
     folder: AskFolder,
     partial: MakePartial,
@@ -1472,6 +1485,7 @@ impl Default for ClipWatch {
         Self {
             stop: &CLIP_STOP,
             stall: crate::playback::STALL,
+            clock: crate::playback::Clock::default(),
             check: crate::playback::ReadCheck::default(),
             // The folder's own metadata: the smallest question, and nothing left on the drive if it hangs.
             folder: std::sync::Arc::new(|folder: &Path| std::fs::metadata(folder).map(|_| ())),
@@ -1487,7 +1501,7 @@ impl Default for ClipWatch {
 /// `save_clip` with these encoders, tried in turn: the computer's in the app; in tests, FFmpeg's own MPEG-4, as the
 /// copies' tests do (playback.rs `LIGHT_ENCODER`), since VideoToolbox on the Mac runner's virtual GPU wedges once a
 /// run opens many sessions. What's tested here, the frames, the window, the sound and the files, doesn't depend on
-/// the encoder, whose own tests are the copies'.
+/// the encoder, whose own test is the copies' one VideoToolbox test (playback.rs, Kevin, Dec 8).
 fn save_clip_with(
     path: &Path,
     frames: (u64, u64),
@@ -1573,6 +1587,7 @@ fn walk_encoders(
             let (make, there) = (std::sync::Arc::clone(&watch.partial), dest.to_path_buf());
             match aside(
                 watch.check.quiet,
+                &watch.check.clock,
                 watch.stop,
                 move || make(&there),
                 |made: Result<PathBuf, String>| {
@@ -1645,6 +1660,7 @@ fn walk_encoders(
                 time: watch.stall,
                 frames,
             }),
+            &watch.clock,
         );
         match outcome {
             Ok((status, _, _)) if status.success() => {
@@ -1683,7 +1699,13 @@ fn walk_encoders(
                     }
                 }
                 let (ask, there) = (std::sync::Arc::clone(&watch.folder), folder.clone());
-                match aside(watch.check.quiet, watch.stop, move || ask(&there), |_| {}) {
+                match aside(
+                    watch.check.quiet,
+                    &watch.check.clock,
+                    watch.stop,
+                    move || ask(&there),
+                    |_| {},
+                ) {
                     Aside::Done(Ok(())) => {}
                     Aside::Done(Err(_)) | Aside::Late => return Err(DEST_TOO_SLOW.into()),
                     Aside::Stopped => return Err(CLIP_CANCELLED.into()),
@@ -3510,6 +3532,30 @@ mod tests {
         )
     }
 
+    /// `watched_clip` with two encoders on a thread of its own, its answer (and `watch`, handed back) taken within
+    /// `GUARD` (playback.rs's tests). The tests' check clocks are held, so nothing would move a broken check on: a clip that never ends sets
+    /// its stop (so its thread can end) and fails the test with `what`, rather than spinning until CI's own limit.
+    fn watched_clip_within_the_guard(
+        take: &Path,
+        dest: &Path,
+        watch: ClipWatch,
+        what: &str,
+    ) -> (Result<(), String>, ClipWatch) {
+        let stop = watch.stop;
+        let (sent, outcome) = std::sync::mpsc::channel();
+        let (take, dest) = (take.to_path_buf(), dest.to_path_buf());
+        std::thread::spawn(move || {
+            let saved = watched_clip(&take, (0, 249), &dest, 2, &watch);
+            let _ = sent.send((saved, watch));
+        });
+        outcome
+            .recv_timeout(crate::playback::tests::GUARD)
+            .unwrap_or_else(|_| {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                panic!("{what}");
+            })
+    }
+
     /// No unfinished clip file left in `dir`, once the ffmpegs given up on have ended (each removes its own).
     fn no_partials_in(dir: &Path) -> bool {
         let started = Instant::now();
@@ -3535,7 +3581,9 @@ mod tests {
         let take = crate::playback::tests::long_clip(&dir);
         let dest = dir.join("SC012_12A.mp4");
         // Shorter than ffmpeg takes to say anything at all: every encoder stalls, and the file reads on.
-        let watch = watch_with(&STOP, Duration::from_millis(1));
+        let mut watch = watch_with(&STOP, Duration::from_millis(1));
+        // The check and the folder's questions on a held clock: they answer however slow the drive (see `Clock`).
+        watch.check.clock = crate::playback::Clock::held();
         assert_eq!(
             watched_clip(&take, (0, 249), &dest, 2, &watch).unwrap_err(),
             crate::playback::ENCODER_STALLED
@@ -3559,6 +3607,8 @@ mod tests {
         let take = crate::playback::tests::long_clip(&dir);
         let opened = std::sync::Arc::new(AtomicU64::new(0));
         let mut watch = watch_with(&STOP, Duration::from_millis(1));
+        // The check and the folder's questions on a held clock: they answer however slow the drive (see `Clock`).
+        watch.check.clock = crate::playback::Clock::held();
         {
             let opened = std::sync::Arc::clone(&opened);
             watch.check.open = std::sync::Arc::new(move |path: &Path, from: u64| {
@@ -3627,6 +3677,11 @@ mod tests {
         let dest = dir.join("SC012_12E.mp4");
         let opened = std::sync::Arc::new(AtomicBool::new(false));
         let mut watch = watch_with(&STOP, Duration::from_millis(1));
+        // Time stands still for the check until the Cancel: a slow open (a fresh file, a virus scanner) can't run out
+        // its quiet time first, as it once did on the Windows runner (Dec 6).
+        let clock = crate::playback::Clock::held();
+        watch.check.clock = clock.clone();
+        let checked = clock.now();
         {
             let opened = std::sync::Arc::clone(&opened);
             watch.check.open = std::sync::Arc::new(move |_: &Path, _: u64| {
@@ -3634,12 +3689,12 @@ mod tests {
                 Ok(Box::new(crate::playback::tests::Stuck) as Box<dyn Read + Send>)
             });
         }
-        std::thread::scope(|scope| {
+        let watch = std::thread::scope(|scope| {
             let cancelling = scope.spawn(|| {
                 let waited = Instant::now();
                 while !opened.load(Ordering::SeqCst) {
                     assert!(
-                        waited.elapsed() < Duration::from_secs(60),
+                        waited.elapsed() < crate::playback::tests::GUARD,
                         "the check never started"
                     );
                     std::thread::sleep(Duration::from_millis(10));
@@ -3648,14 +3703,27 @@ mod tests {
                 STOP.store(true, Ordering::SeqCst);
                 at
             });
-            let saved = watched_clip(&take, (0, 249), &dest, 2, &watch);
+            let (saved, watch) = watched_clip_within_the_guard(
+                &take,
+                &dest,
+                watch,
+                "a cancel during a clip's check never ended it",
+            );
             let ended = Instant::now();
             let cancelled_at = cancelling.join().unwrap();
             assert_eq!(saved.unwrap_err(), CLIP_CANCELLED);
+            // The clock never moved, so the Cancel, not time, ended it.
+            assert_eq!(
+                clock.since(checked),
+                Duration::ZERO,
+                "ended by the Cancel, on the check's clock"
+            );
+            // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the check's quiet time"
             );
+            watch
         });
         assert_eq!(
             watch.attempts.load(Ordering::SeqCst),
@@ -3683,13 +3751,35 @@ mod tests {
         let dest = dir.join("SC012_12H.mp4");
         // ffmpeg blocked on its write to a NAS stalls; the source reads on, and the clip's folder doesn't answer.
         let mut watch = watch_with(&STOP, Duration::from_millis(1));
-        watch.folder = std::sync::Arc::new(|_: &Path| never_answers());
+        let asked = std::sync::Arc::new(AtomicBool::new(false));
+        {
+            let asked = std::sync::Arc::clone(&asked);
+            watch.folder = std::sync::Arc::new(move |_: &Path| {
+                asked.store(true, Ordering::SeqCst);
+                never_answers()
+            });
+        }
         watch.check.quiet = Duration::from_millis(300);
+        // The check's clock held, so the source's read answers however slow the drive; moved past the quiet time only
+        // once the folder has been asked.
+        let clock = crate::playback::Clock::held();
+        watch.check.clock = clock.clone();
         let started = Instant::now();
-        assert_eq!(
-            watched_clip(&take, (0, 249), &dest, 2, &watch).unwrap_err(),
-            DEST_TOO_SLOW
-        );
+        let saved = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let waited = Instant::now();
+                while !asked.load(Ordering::SeqCst) {
+                    assert!(
+                        waited.elapsed() < crate::playback::tests::GUARD,
+                        "the folder was never asked"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                clock.advance(watch.check.quiet);
+            });
+            watched_clip(&take, (0, 249), &dest, 2, &watch)
+        });
+        assert_eq!(saved.unwrap_err(), DEST_TOO_SLOW);
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
@@ -3713,8 +3803,12 @@ mod tests {
         let take = crate::playback::tests::long_clip(&dir);
         let dest = dir.join("SC012_12J.mp4");
         let asked = std::sync::Arc::new(AtomicBool::new(false));
-        // The folder's question under the app's own quiet time: a Cancel ends it well inside.
+        // The folder's question under the app's own quiet time: a Cancel ends it well inside. The check's clock is held,
+        // so neither the source's read nor the folder's question can run it out before the Cancel.
         let mut watch = watch_with(&STOP, Duration::from_millis(1));
+        let clock = crate::playback::Clock::held();
+        watch.check.clock = clock.clone();
+        let checked = clock.now();
         {
             let asked = std::sync::Arc::clone(&asked);
             watch.folder = std::sync::Arc::new(move |_: &Path| {
@@ -3722,12 +3816,12 @@ mod tests {
                 never_answers()
             });
         }
-        std::thread::scope(|scope| {
+        let watch = std::thread::scope(|scope| {
             let cancelling = scope.spawn(|| {
                 let waited = Instant::now();
                 while !asked.load(Ordering::SeqCst) {
                     assert!(
-                        waited.elapsed() < Duration::from_secs(60),
+                        waited.elapsed() < crate::playback::tests::GUARD,
                         "the folder was never asked"
                     );
                     std::thread::sleep(Duration::from_millis(10));
@@ -3736,14 +3830,27 @@ mod tests {
                 STOP.store(true, Ordering::SeqCst);
                 at
             });
-            let saved = watched_clip(&take, (0, 249), &dest, 2, &watch);
+            let (saved, watch) = watched_clip_within_the_guard(
+                &take,
+                &dest,
+                watch,
+                "a cancel while a clip's folder was asked never ended it",
+            );
             let ended = Instant::now();
             let cancelled_at = cancelling.join().unwrap();
             assert_eq!(saved.unwrap_err(), CLIP_CANCELLED);
+            // The clock never moved, so the Cancel, not time, ended it.
+            assert_eq!(
+                clock.since(checked),
+                Duration::ZERO,
+                "ended by the Cancel, on the folder's clock"
+            );
+            // And at once on the wall too, checked once it has ended (the guard's wait above is what stops a hang).
             assert!(
                 ended.duration_since(cancelled_at) < Duration::from_secs(2),
                 "well inside the folder's quiet time"
             );
+            watch
         });
         assert_eq!(
             watch.attempts.load(Ordering::SeqCst),
@@ -3764,26 +3871,58 @@ mod tests {
         let dest = dir.join("SC012_12K.mp4");
         let made = std::sync::Arc::new(AtomicU64::new(0));
         let late = std::sync::Arc::new(AtomicBool::new(false));
-        // The folder answers its question, then making the next encoder's file there takes longer than the limit.
+        // The folder answers its question, then making the next encoder's file there takes longer than the limit: it
+        // waits until the clip has given up on it. The check's clock is held, so the source's read and the folder's
+        // question answer however slow the drive; it's moved past the limit once the next file has been asked for.
         let mut watch = watch_with(&STOP, Duration::from_millis(1));
         watch.check.quiet = Duration::from_millis(300);
+        let clock = crate::playback::Clock::held();
+        watch.check.clock = clock.clone();
+        let (asked, given_up) = (
+            std::sync::Arc::new(AtomicBool::new(false)),
+            std::sync::Arc::new(AtomicBool::new(false)),
+        );
         {
             let (made, late) = (std::sync::Arc::clone(&made), std::sync::Arc::clone(&late));
+            let (asked, given_up) = (
+                std::sync::Arc::clone(&asked),
+                std::sync::Arc::clone(&given_up),
+            );
             watch.partial = std::sync::Arc::new(move |dest: &Path| {
                 if made.fetch_add(1, Ordering::SeqCst) == 0 {
                     return clip_partial(dest);
                 }
-                std::thread::sleep(Duration::from_millis(900));
+                asked.store(true, Ordering::SeqCst);
+                // At most `GUARD`, so a test that failed first never leaves this waiting for good.
+                let waited = Instant::now();
+                while !given_up.load(Ordering::SeqCst) {
+                    if waited.elapsed() > crate::playback::tests::GUARD {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 let partial = clip_partial(dest);
                 late.store(true, Ordering::SeqCst);
                 partial
             });
         }
         let started = Instant::now();
-        assert_eq!(
-            watched_clip(&take, (0, 249), &dest, 2, &watch).unwrap_err(),
-            DEST_TOO_SLOW
-        );
+        let saved = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let waited = Instant::now();
+                while !asked.load(Ordering::SeqCst) {
+                    assert!(
+                        waited.elapsed() < crate::playback::tests::GUARD,
+                        "the next file was never asked for"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                clock.advance(watch.check.quiet);
+            });
+            watched_clip(&take, (0, 249), &dest, 2, &watch)
+        });
+        given_up.store(true, Ordering::SeqCst);
+        assert_eq!(saved.unwrap_err(), DEST_TOO_SLOW);
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
@@ -3836,6 +3975,8 @@ mod tests {
         let dest = dir.join("SC012_12F.mp4");
         // The first encode hangs halfway, as an encoder hung in its driver; the next reads on.
         let mut watch = watch_with(&STOP, Duration::from_secs(2));
+        // The check and the folder's questions on a held clock: they answer however slow the drive (see `Clock`).
+        watch.check.clock = crate::playback::Clock::held();
         through_shim(&mut watch, &shim, "once", &take);
         watched_clip(&take, (0, 199), &dest, 2, &watch).unwrap();
         assert_eq!(

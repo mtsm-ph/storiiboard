@@ -3,7 +3,7 @@ import { choosePictures } from '../../app/pictures';
 import { projectStore, useProject } from '../../app/projectStore';
 import { mediaFields } from '../../core/media/store';
 import { customFieldNames, customFieldsOf, hiddenFieldNames } from '../../core/model/customFields';
-import { aspectRatioValue, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
+import { aspectRatioValue, pictureIsAi, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
 import { approvalNow, signatureOf, useMyPart } from '../../app/settings/projectRole';
 import { approverRoles } from '../../core/model/departmentStatus';
 import { DEPARTMENTS } from '../../core/model/department';
@@ -28,7 +28,8 @@ import { LinkedBoards } from '../moodboards/LinkedBoards';
 import { addColour, startEyedropper, stopEyedropper, useEyedropperScene } from './palette/Eyedropper';
 import { framesWithPictures } from './palette/read';
 import { locations, setCustomField, setFrameLocation, setSceneNumber } from './board';
-import { pictureView, removePicture, setCrop } from './framePictures';
+import { canMarkPicture, pictureView, removePicture, setCrop, setPictureAi } from './framePictures';
+import { copyImagePrompt } from './copyImagePrompt';
 import { InspectorView, type FieldChange, type InspectorCopy, type InspectorFieldOfView, type InspectorPicture, type InspectorVideo, type SetupPick } from './InspectorView';
 import { frameTimecode } from '../../core/media/timecode';
 import { displayAspect, readClip, readFromVideo, videoFields } from '../../core/media/video';
@@ -50,6 +51,12 @@ import { fieldOfView, oneDecimal } from '../../core/model/fieldOfView';
 import { openShootDay } from '../schedule/shownDay';
 import { useWorkspaceId } from '../../app/shell/workspaceContext';
 import { t, tn } from '../../core/i18n';
+import { sceneBreakdown } from '../../core/model/breakdown';
+import { breakdownChange, type BreakdownProblem } from '../../core/ops/breakdownEdits';
+import { BreakdownSection } from './BreakdownSection';
+import { editOutcome } from './breakdownOutcome';
+import { Button } from '../../ui/Button';
+import { suggestCoverage } from '../suggestions/suggestCoverage';
 
 /** Escape from the inspector: focus goes back to the frame (or the scene) it was showing. */
 function focusBoard(shotId: string | null, sceneId: string | null) {
@@ -290,6 +297,43 @@ export function InspectorTile() {
           if (shot) editDepartmentStatus(shot.id, edit);
         }}
         onOpenDepartment={openDepartment}
+        breakdown={
+          scene ? (
+            <BreakdownSection
+              key={scene.id}
+              lists={sceneBreakdown(scene.props)}
+              onEdit={async (list, edit) => {
+                // Worked out from the records as the edit lands, so it says why it wrote nothing then. A holder, since
+                // the edit sets it inside a callback.
+                const outcome: { problem: BreakdownProblem | null; writes: boolean } = { problem: null, writes: false };
+                const written = await applyWith((now) => {
+                  const result = breakdownChange(now, scene.id, list, edit);
+                  outcome.problem = result.problem;
+                  outcome.writes = result.changes.length > 0;
+                  return { changes: result.changes };
+                });
+                // Something to write that wasn't written (a refusal, which has said why, or the project switched):
+                // failed, so the details put back what was typed.
+                return editOutcome(outcome.problem, outcome.writes, written);
+              }}
+            />
+          ) : undefined
+        }
+        coverage={
+          scene ? (
+            <div data-coverage="" className="flex flex-col items-start gap-2">
+              <p className="text-[12px] text-text-muted">{t('coverage.note')}</p>
+              <Button
+                aria-label={t('coverage.suggestFor', { scene: sceneLabel(sceneFields(scene.props).number) })}
+                onClick={() => {
+                  void suggestCoverage(scene.id);
+                }}
+              >
+                {t('coverage.suggest')}
+              </Button>
+            </div>
+          ) : undefined
+        }
         palette={
           scene ? (
             <PaletteEditor
@@ -399,6 +443,22 @@ export function InspectorTile() {
         onRemovePicture={() => {
           if (shot) void apply(removePicture(records, shot.id));
         }}
+        // 7.9: the picture's AI mark, one op worked out as it lands; and the frame's image prompt, onto the clipboard.
+        pictureAi={shot ? pictureIsAi(records, shot.props) : false}
+        {...(shot && canMarkPicture(records, shot.id)
+          ? {
+              onPictureAi: (on: boolean) => {
+                void applyWith((now) => ({ changes: setPictureAi(now, shot.id, on) }));
+              },
+            }
+          : {})}
+        {...(shot
+          ? {
+              onCopyImagePrompt: () => {
+                void copyImagePrompt(shot.id);
+              },
+            }
+          : {})}
         video={video}
         onLinkVideo={() => {
           if (!shot) return;

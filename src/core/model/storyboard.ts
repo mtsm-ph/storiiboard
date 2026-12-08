@@ -1,6 +1,6 @@
 import { readCrop, type Crop } from '../media/crop';
 import { departmentStatuses, type DepartmentStatuses } from './departmentStatus';
-import type { Props } from './record';
+import type { Props, SbdRecord } from './record';
 import { SHOT_STATUSES, type ShotStatus } from './shotStatus';
 import { labels, t } from '../i18n';
 
@@ -205,6 +205,19 @@ export function shotFields(props: Props): ShotFields {
     mediaId: typeof props.media_id === 'string' && props.media_id !== '' ? props.media_id : null,
     crop: readCrop(props),
   };
+}
+
+/**
+ * Whether the frame's picture is marked AI-generated (7.9, Phase 7 decision 13): `picture_ai` true, and a live picture
+ * to carry it (as framePictures.ts's currentMedia reads one: there, and not in the Trash). The mark belongs to the
+ * picture, so the edits that replace or remove one take it off (framePictures.ts); a frame with no picture, or one
+ * whose picture is missing (a restore to a point whose picture Empty Trash deleted), never reads as marked, whatever an
+ * older file or a hand edit left on it.
+ */
+export function pictureIsAi(records: Readonly<Record<string, SbdRecord>>, props: Props): boolean {
+  if (props.picture_ai !== true || typeof props.media_id !== 'string' || props.media_id === '') return false;
+  const media = records[props.media_id];
+  return media !== undefined && media.trashedAt === null;
 }
 
 /** "6/8 pg", "1 pg", "1 3/8 pg": how page counts read on a breakdown sheet. */

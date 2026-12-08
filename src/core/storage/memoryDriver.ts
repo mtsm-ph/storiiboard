@@ -1,6 +1,6 @@
 import type { Database, SqlJsStatic, SqlJsValue } from 'sql.js';
 import { isBackupName, isMigrationBackupName } from './backups';
-import { blobOf, doorVerdict, refuseBytes, refuseMisnamedLuts, refuseMisnamedPictures, refuseUncleanPictures, type BackupKind, type ProjectFile, type Row, type SqlDriver, type Statement } from './driver';
+import { blobOf, doorVerdict, fillWhole, refuseBytes, refuseMisnamedLuts, refuseMisnamedPictures, refuseUncleanPictures, STAGED_NAME_TAKEN, stagedName, type BackupKind, type ProjectFile, type Row, type SqlDriver, type Statement } from './driver';
 import { fileName, fileStem } from './paths';
 import { isListedShape, statementShape } from './pictureStatements';
 
@@ -123,8 +123,9 @@ export async function createMemoryDriver({ wasm, storage }: MemoryDriverOptions)
     db.exec('PRAGMA secure_delete = ON');
   };
 
-  const openFile = (path: string, isNew: boolean): ProjectFile => {
-    checkExtension(path);
+  // `staged`: createWhole's file, under a name that isn't .sbd on purpose.
+  const openFile = (path: string, isNew: boolean, staged = false): ProjectFile => {
+    if (!staged) checkExtension(path);
     if (isNew && files.has(path)) throw new Error('A file already exists at that path.');
     flush(path);
     const saved = files.get(path);
@@ -289,6 +290,46 @@ export async function createMemoryDriver({ wasm, storage }: MemoryDriverOptions)
 
   return {
     create: (path) => settle(() => openFile(path, true)),
+    // As sbd.rs: a staged file beside the path, given its name once whole (never over another file), or removed.
+    createWhole: async (path, fill) => {
+      const staged = `${folderOf(path)}/${stagedName(fileName(path))}`;
+      const file = await settle(() => {
+        checkExtension(path);
+        if (files.has(path)) throw new Error('A file already exists at that path.');
+        if (files.has(staged)) throw new Error(STAGED_NAME_TAKEN);
+        return openFile(staged, true, true);
+      });
+      const drop = () => {
+        files.delete(staged);
+        persist();
+      };
+      return fillWhole(
+        file,
+        fill,
+        async () => {
+          let saved: Uint8Array | undefined;
+          try {
+            // Inside the try: a close that throws still drops the staged file.
+            await file.close();
+            saved = files.get(staged);
+            if (saved === undefined) throw new Error("There's no project file at that path.");
+            if (files.has(path)) throw new Error('A file already exists at that path.');
+          } catch (error) {
+            drop();
+            throw error;
+          }
+          files.set(path, saved);
+          drop();
+        },
+        async () => {
+          try {
+            await file.close();
+          } finally {
+            drop();
+          }
+        },
+      );
+    },
     open: (path) => settle(() => openFile(path, false)),
     copy: (source, dest) =>
       settle(() => {

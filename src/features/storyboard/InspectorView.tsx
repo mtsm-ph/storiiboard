@@ -32,7 +32,7 @@ import { SHOT_STATUSES, type ShotStatus } from '../../core/model/shotStatus';
 import { isMac } from '../../app/shell/undoShortcuts';
 import { fieldKey, fieldName, MAX_FIELD_NAME, type FieldsOf } from '../../core/model/customFields';
 import { Button, IconButton } from '../../ui/Button';
-import { BarGauge, Select, TextField } from '../../ui/fields';
+import { BarGauge, Select, TextField, Toggle } from '../../ui/fields';
 import { CloseGlyph } from '../../ui/glyphs';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { CropEditor } from './CropEditor';
@@ -117,6 +117,11 @@ export interface InspectorViewProps {
   frameAspect?: number;
   onChoosePicture?: () => void;
   onRemovePicture?: () => void;
+  /** Whether the frame's picture is marked AI-generated (7.9); the switch shows only with a picture and this handler. */
+  pictureAi?: boolean;
+  onPictureAi?: (on: boolean) => void;
+  /** Copies the frame's image prompt (7.9) to the clipboard; left out, the button isn't drawn. */
+  onCopyImagePrompt?: () => void;
   /** The video the frame plays (2.2b); null for none. */
   video?: InspectorVideo | null;
   onLinkVideo?: () => void;
@@ -165,6 +170,10 @@ export interface InspectorViewProps {
   onDepartmentStatus?: (edit: (now: DepartmentStatuses) => DepartmentStatuses | null) => void;
   /** The scene's department approvals (3.6b), in a section of their own after the scene's. */
   approvals?: ReactNode;
+  /** The scene's breakdown lists (7.7), in a section of their own right after the scene's; left out, nothing shows. */
+  breakdown?: ReactNode;
+  /** Suggest coverage on the scene (7.8), in a section of its own after the breakdown; left out, nothing shows. */
+  coverage?: ReactNode;
   /** The gear the frame needs (3.9b), after its departments. */
   gear?: ReactNode;
   /** Your departments first, the rest under Rest of crew (3.6c); null or left out for the full view. */
@@ -544,6 +553,9 @@ export function InspectorView({
   frameAspect = 16 / 9,
   onChoosePicture,
   onRemovePicture,
+  pictureAi = false,
+  onPictureAi,
+  onCopyImagePrompt,
   video = null,
   onLinkVideo,
   onRelinkVideo,
@@ -565,6 +577,8 @@ export function InspectorView({
   customHidden = [],
   onCustomChange,
   approvals,
+  breakdown,
+  coverage,
   gear,
   focus = null,
   onOpenDepartment,
@@ -700,6 +714,8 @@ export function InspectorView({
                     )}
                   </p>
                 )}
+                {/* The AI mark (7.9) belongs to the picture: set by hand, it goes when the picture is replaced. */}
+                {onPictureAi && <Toggle label={t('inspector.pictureAi')} checked={pictureAi} onChange={onPictureAi} />}
               </>
             ) : (
               <div
@@ -731,6 +747,11 @@ export function InspectorView({
                   }}
                 >
                   {t('inspectorView.remove')}
+                </Button>
+              )}
+              {onCopyImagePrompt && (
+                <Button data-copy-image-prompt="" onClick={onCopyImagePrompt}>
+                  {t('inspector.copyImagePrompt')}
                 </Button>
               )}
             </div>
@@ -1051,6 +1072,10 @@ export function InspectorView({
           />
         </div>
       </Section>
+
+      {breakdown && <Section title={t('breakdown.title')}>{breakdown}</Section>}
+
+      {coverage && <Section title={t('coverage.title')}>{coverage}</Section>}
 
       {approvals && <Section title={t('sceneApproval.title', { scene: sceneLabel(s.number) })}>{approvals}</Section>}
 

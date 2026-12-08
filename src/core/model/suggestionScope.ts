@@ -1,11 +1,12 @@
 import { list, t, type MessageKey } from '../i18n';
+import { lineWithinRule, MAX_LINE, MAX_LINES, unreadableLines } from './breakdown';
 import { frameLens } from './cameraGear';
 import { isDepartment } from './department';
 import type { JsonValue, RecordType, SbdRecord } from './record';
 import { dayPeopleIds } from './schedule';
 import { isClockTime } from './shootDay';
 import { SHOT_STATUSES } from './shotStatus';
-import { DAY_NIGHT, HEIGHTS, INT_EXT, MOVES, SHOT_SIZES, SUPPORTS, T_STOPS } from './storyboard';
+import { DAY_NIGHT, HEIGHTS, INT_EXT, isSceneNumber, MOVES, SHOT_SIZES, SUPPORTS, T_STOPS, sceneFields } from './storyboard';
 
 // What a suggestion may touch (7.0, Kevin, Nov 16: Phase 7 decision 4, departments decision 5): ONE table, rows of
 // record type → kinds → fields, each field with the check its values pass. Phase 7 fills the assistant's row; the
@@ -13,11 +14,15 @@ import { DAY_NIGHT, HEIGHTS, INT_EXT, MOVES, SHOT_SIZES, SUPPORTS, T_STOPS } fro
 // words a person reads about a row ("What the assistant can suggest", Settings in 7.6) are made from the table itself
 // (scopeWords), so they can't drift from the rule.
 //
-// Left out of every row on purpose: shot and scene numbers and their locks (the project's own rule gives them, and
+// Left out of the assistant's row on purpose: shot and scene numbers and their locks (the project's own rule gives them, and
 // slates hold them), approvals, department status and Seen, pictures, sketches and other media, `trashed_*`, custom
 // fields, a frame's setup and lens pick (Phase 6's plans, with `suggest_room` in 7.6), a scene's characters (no hand
 // edit sets them: 7.7's breakdown brings them back with one, 7.0 round 3), project settings, and anything that holds a
 // person's contact details. A field not in a row is refused, never applied "for review".
+//
+// The script revision's row (7.11) adds exactly three things, only for what the app makes from a script a person
+// imported: a scene's characters, a new scene's printed number (on a create only), and a new character or place by its
+// name (SCRIPT_REVISION_SCOPE).
 
 /** The kinds format version 1 knows (docs/SBD_FORMAT.md, Change files). */
 export const SUGGESTION_KINDS = ['trash', 'update', 'create', 'reorder'] as const;
@@ -51,7 +56,9 @@ export type ValueProblem =
   /** A call sheet's times for someone who isn't on its day: the sheet shows only the day's people (4.2). */
   | 'not_on_day'
   /** A create placed after, or under, a chain of creates that comes back to it: it would wait on itself (7.0 round 4). */
-  | 'loop';
+  | 'loop'
+  /** A new scene's number that a scene of the project already has, live or in the Trash (7.11): never two of one number. */
+  | 'taken';
 
 /**
  * What a check reads besides the value: the project's records, the record the value would go on (null for one being
@@ -70,8 +77,10 @@ export interface FieldContext {
  * UUID); or a map a call sheet edits key by key, whose `before` holds only the keys named, as the sheet reads them.
  * Round 6: what a person can store, which can be more than what a suggestion sends (a title typed past 200 characters
  * in the Inspector, a gear list that keeps every deleted item's id).
+ * 7.7: a scene's breakdown list (`lines`), at most `most` lines of at most `max` characters, each one line with no
+ * control character or lone surrogate, as the scene's details keep them (src/core/model/breakdown.ts).
  */
-export type StoredBound = { kind: 'text'; max: number } | { kind: 'short' } | { kind: 'ids'; most: number } | { kind: 'by_key' };
+export type StoredBound = { kind: 'text'; max: number } | { kind: 'short' } | { kind: 'ids'; most: number } | { kind: 'by_key' } | { kind: 'lines'; most: number; max: number };
 
 /** Longest text a short stored value is (a choice, a time, a number this version writes). */
 export const SHORT_VALUE = 20;
@@ -100,6 +109,8 @@ export interface ScopeField {
   listOf?: RecordType;
   /** For a map a call sheet edits key by key (its calls and times): only the keys named are set or taken off. */
   byKey?: true;
+  /** Given on a `create` only (7.11: a new scene's printed number): an `update` naming it is outside the scope. */
+  createOnly?: true;
 }
 
 export interface ScopeType {
@@ -197,6 +208,37 @@ function idsOf(label: MessageKey, type: RecordType, prop: string, emptyOff: bool
     stored: { kind: 'ids', most: STORED_IDS },
     takesOff: (value) => value === null || (emptyOff && Array.isArray(value) && value.length === 0),
     listOf: type,
+  };
+}
+
+/**
+ * A scene's breakdown list (7.7, Phase 7 decision 9): lines of text, each within the rule (breakdown.ts: at most
+ * MAX_LINE characters, trimmed, one line, no control or format character), at most MAX_LINES of them; null or [] takes
+ * it off. Something other than a list of text where the scene keeps it (a newer version's) is never written over. A line repeated isn't refused:
+ * Apply adds a line only once (the details' own edit), so no check here compares one line with another.
+ */
+function lines(label: MessageKey, prop: string): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => {
+    if (value === null) return null;
+    if (!Array.isArray(value)) return 'type';
+    if (value.length > MAX_LINES) return 'too_many';
+    for (const line of value) {
+      if (typeof line !== 'string') return 'type';
+      if (line.length > MAX_LINE) return 'too_long';
+      if (!lineWithinRule(line)) return 'type';
+    }
+    return null;
+  };
+  return {
+    label,
+    check: (value, { record }) => {
+      // Something other than a list of text (a newer version's entries beside the lines) is never written over.
+      if (unreadableLines(record?.props[prop])) return 'unreadable';
+      return shape(value);
+    },
+    shape,
+    stored: { kind: 'lines', most: MAX_LINES, max: MAX_LINE },
+    takesOff: (value) => value === null || (Array.isArray(value) && value.length === 0),
   };
 }
 
@@ -313,6 +355,28 @@ function dayTime(label: MessageKey): ScopeField {
   return { label, check: shape, shape, stored: { kind: 'short' }, takesOff: (value) => value === null || value === '' };
 }
 
+/** The assistant's scenes: the script revision's row (7.11) adds to these. */
+const ASSISTANT_SCENE: ScopeType = {
+  label: 'suggestionScope.type.scene',
+  // No reorder: a person can't move a scene on the board today, so neither can a suggestion (7.0 round 2).
+  kinds: ['trash', 'update', 'create'],
+  parents: ['project'],
+  fields: {
+    name: text('history.field.name', SHORT_TEXT, false, STORED_TEXT),
+    int_ext: choice('history.field.intExt', INT_EXT, false),
+    // The Inspector's Time can be set back to none; INT/EXT can't.
+    day_night: choice('history.field.dayNight', DAY_NIGHT, true),
+    location_id: idOf('history.field.locationId', 'location', false),
+    page_eighths: wholeNumber('history.field.pageEighths', 1, 8 * 999),
+    // 7.7: the five breakdown lists (decision 9), each written by the details' own edit (breakdownEdits.ts).
+    breakdown_props: lines('history.field.breakdownProps', 'breakdown_props'),
+    breakdown_wardrobe: lines('history.field.breakdownWardrobe', 'breakdown_wardrobe'),
+    breakdown_vehicles: lines('history.field.breakdownVehicles', 'breakdown_vehicles'),
+    breakdown_stunts: lines('history.field.breakdownStunts', 'breakdown_stunts'),
+    breakdown_vfx: lines('history.field.breakdownVfx', 'breakdown_vfx'),
+  },
+};
+
 /**
  * The assistant's row (Phase 7 decision 4): frames, scenes and notes; a day's frames (a frame's `shoot_day_id`), the
  * board's order of frames and notes and a day's gear list; a call sheet's notes and calls, the day's crew call and wrap
@@ -343,20 +407,7 @@ export const ASSISTANT_SCOPE: ScopeRow = {
         gear_ids: idsOf('history.field.gearIds', 'gear_item', 'gear_ids', true),
       },
     },
-    scene: {
-      label: 'suggestionScope.type.scene',
-      // No reorder: a person can't move a scene on the board today, so neither can a suggestion (7.0 round 2).
-      kinds: ['trash', 'update', 'create'],
-      parents: ['project'],
-      fields: {
-        name: text('history.field.name', SHORT_TEXT, false, STORED_TEXT),
-        int_ext: choice('history.field.intExt', INT_EXT, false),
-        // The Inspector's Time can be set back to none; INT/EXT can't.
-        day_night: choice('history.field.dayNight', DAY_NIGHT, true),
-        location_id: idOf('history.field.locationId', 'location', false),
-        page_eighths: wholeNumber('history.field.pageEighths', 1, 8 * 999),
-      },
-    },
+    scene: ASSISTANT_SCENE,
     note: {
       label: 'suggestionScope.type.note',
       kinds: ['trash', 'update', 'create', 'reorder'],
@@ -388,7 +439,67 @@ export const ASSISTANT_SCOPE: ScopeRow = {
   },
 };
 
-/** Every row by id. One table: the departments' rows join it here. */
+/** The `scope` value of a suggestion the app made from a revised script a person imported (7.11). */
+export const SCRIPT_REVISION = 'script_revision';
+
+/** The scene of the project holding this number, live or in the Trash, whatever its case; null when none does. */
+export function sceneWithNumber(records: Records, number: string): SbdRecord | null {
+  const wanted = number.toUpperCase();
+  for (const record of Object.values(records)) if (record.type === 'scene' && sceneFields(record.props).number.toUpperCase() === wanted) return record;
+  return null;
+}
+
+/**
+ * A new scene's printed number (7.11), the slate's spelling (importNumbers.ts's slateNumber), on a `create` only: a
+ * number any scene of the project has, live or in the Trash, is `taken`, as the first import leaves such a scene out.
+ */
+const sceneNumberShape = (value: JsonValue): ValueProblem | null =>
+  value === null ? 'empty' : typeof value !== 'string' ? 'type' : value.length > SHORT_VALUE || !isSceneNumber(value) ? 'choice' : null;
+const sceneNumber: ScopeField = {
+  label: 'history.field.number',
+  check: (value, { records }) => sceneNumberShape(value) ?? (typeof value === 'string' && sceneWithNumber(records, value) ? 'taken' : null),
+  shape: sceneNumberShape,
+  stored: { kind: 'short' },
+  takesOff: () => false,
+  createOnly: true,
+};
+
+/** A new character's or place's name (7.11), and nothing else: one line, not empty once trimmed, at most SHORT_TEXT. */
+function nameOnly(label: MessageKey): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => {
+    if (value === null) return 'empty';
+    if (typeof value !== 'string') return 'type';
+    if (value.trim() === '') return 'empty';
+    if (value.length > SHORT_TEXT) return 'too_long';
+    return /[\p{Cc}\u2028\u2029]/u.test(value) ? 'type' : null;
+  };
+  return { label, check: shape, shape, stored: { kind: 'text', max: STORED_TEXT }, takesOff: () => false };
+}
+
+/**
+ * The script revision's row (7.11, Kevin, Dec 7): the assistant's row and exactly three things more, only for
+ * suggestions the app itself makes from a script a person imported (`source` `app`, `scope` `script_revision`;
+ * src/core/model/suggestion.ts's scopeRowFor): a scene's characters (and a new character by its name), a new scene's
+ * printed number, and a new place by its name. A change file never gets it (docs/SBD_FORMAT.md).
+ */
+export const SCRIPT_REVISION_SCOPE: ScopeRow = {
+  id: SCRIPT_REVISION,
+  label: 'suggestionScope.scriptRevision',
+  types: {
+    ...ASSISTANT_SCOPE.types,
+    scene: {
+      ...ASSISTANT_SCENE,
+      fields: { ...ASSISTANT_SCENE.fields, character_ids: idsOf('history.field.characters', 'character', 'character_ids', true), number: sceneNumber },
+    },
+    character: { label: 'suggestionScope.type.character', kinds: ['create'], parents: ['project'], fields: { name: nameOnly('history.field.name') } },
+    location: { label: 'suggestionScope.type.location', kinds: ['create'], parents: ['project'], fields: { name: nameOnly('history.field.name') } },
+  },
+};
+
+/**
+ * Every row by id. One table: the departments' rows join it here. The script revision's row (7.11) is chosen by where
+ * a suggestion was made, never by a name a record carries, so it isn't listed here.
+ */
 export const SCOPE_ROWS: Readonly<Record<string, ScopeRow>> = { assistant: ASSISTANT_SCOPE };
 
 /** The row's entry for a type, or null: never one of Object's own keys. */

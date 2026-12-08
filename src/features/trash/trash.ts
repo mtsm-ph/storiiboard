@@ -4,7 +4,7 @@ import { videoFields } from '../../core/media/video';
 import type { SbdRecord } from '../../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
-import type { Change } from '../../core/ops/ops';
+import { picturesShownInTrash, type Change } from '../../core/ops/ops';
 import { restoredScene } from '../storyboard/board';
 import { boardTitle, restoreBoardChanges } from '../moodboards/boards';
 import { connectorsToRestore, trashedWithItem } from '../moodboards/connectors';
@@ -317,8 +317,11 @@ function doublesNorth(records: Records, changes: readonly Change[]): boolean {
  */
 export function trashItems(records: Records, projectId: string, unit: PlanUnit = planUnitNow()): TrashItem[] {
   const items: TrashItem[] = [];
+  // A picture a frame on the board still shows isn't listed (Kevin, Dec 7): it's never deleted, and Empty Trash or the
+  // next open brings it out of the Trash.
+  const shownPictures = new Set(picturesShownInTrash(Object.values(records)));
   for (const record of Object.values(records)) {
-    if (record.trashedAt === null) continue;
+    if (record.trashedAt === null || shownPictures.has(record.id)) continue;
     const kind = kindOf(record);
     if (!kind || (record.type !== 'scene' && record.type !== 'media' && trashedWithParent(records, record))) continue;
     // A company's replaced logo (3.2) belongs to the company's copy, which undo puts back: restored alone, it would be
@@ -395,7 +398,8 @@ function restoreUnchecked(records: Records, projectId: string, id: string, slate
       return [
         ...(parent.trashedAt !== null ? withScene(parent.parentId ? records[parent.parentId] : undefined, parent.id) : []),
         { kind: 'restore', id },
-        { kind: 'update', id: parent.id, set: { media_id: id }, unset: ['crop'] },
+        // Another picture back in the frame: the AI mark (7.9) was the one it shows now, so it goes with it.
+        { kind: 'update', id: parent.id, set: { media_id: id }, unset: current === id ? ['crop'] : ['crop', 'picture_ai'] },
         ...(showing && showing.id !== id && showing.trashedAt === null ? [{ kind: 'trash' as const, id: showing.id }] : []),
       ];
     }
@@ -452,7 +456,9 @@ const isCompanyLogo = (record: SbdRecord) => record.type === 'media' && record.p
  * it counts them, to be offered while they're all there is, and to say so.
  */
 export function oldCompanyLogos(records: Records, projectId: string): number {
-  return Object.values(records).filter((r) => r.trashedAt !== null && r.parentId === projectId && isCompanyLogo(r)).length;
+  // The logo the project still uses is never deleted (Kevin, Dec 7): Empty Trash brings it out, so it isn't counted.
+  const shown = new Set(picturesShownInTrash(Object.values(records)));
+  return Object.values(records).filter((r) => r.trashedAt !== null && r.parentId === projectId && isCompanyLogo(r) && !shown.has(r.id)).length;
 }
 
 /** How many of these Trash rows are gone from the project: what an Empty Trash deleted, counted as the Trash lists it. */

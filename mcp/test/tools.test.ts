@@ -219,42 +219,240 @@ describe('suggestions as the assistant reads them', () => {
   });
 });
 
-describe('a department marked no (Kevin, Nov 21)', () => {
+// Changed Dec 6 (Kevin: "files and folders only"): a department marked no hides only its files and folders. None exist
+// yet (departments by file), so each test first shows that nothing is hidden today, then stands a record in for a
+// department's file or folder (`fileOf`) to show what will be.
+describe('a department marked no (Kevin, Nov 21; files and folders only, Dec 6)', () => {
   const none = new Set<never>();
+  /** The boom kit standing in for a sound file. */
+  const boomIsSoundFile = (record: SbdRecord) => (record.id === IDS.boom ? 'sound' : null);
 
-  it('hides its material from every tool, unless the reader is exempt from that department', () => {
+  it('hides only its files from every tool, unless the reader is exempt from that department', () => {
     expect(everyAnswer({ data })).toContain('Boom kit Sennheiser');
-    const hidden = everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: none } });
+    // Today: the boom kit carries the department but is no file of it, so it is given.
+    const today = everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: none } });
+    expect(today).toContain('Boom kit Sennheiser');
+    expect(today).toContain(IDS.boom);
+    const hidden = everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: none, fileOf: boomIsSoundFile } });
     expect(hidden).not.toContain('Boom kit Sennheiser');
     expect(hidden).not.toContain(IDS.boom);
     // Another department's material is still there.
     expect(hidden).toContain('SkyPanel S60');
     // Exempt from another department only: still hidden.
-    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['camera']) } })).not.toContain('Boom kit Sennheiser');
+    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['camera']), fileOf: boomIsSoundFile } })).not.toContain('Boom kit Sennheiser');
     // Given permission by sound, or the director (exempt from every department), still reads it.
-    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['sound']) } })).toContain('Boom kit Sennheiser');
-    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(DEPARTMENTS) } })).toContain('Boom kit Sennheiser');
+    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(['sound']), fileOf: boomIsSoundFile } })).toContain('Boom kit Sennheiser');
+    expect(everyAnswer({ data, departments: { hidden: new Set(['sound']), exempt: new Set(DEPARTMENTS), fileOf: boomIsSoundFile } })).toContain('Boom kit Sennheiser');
   });
 
-  it('hides what sits under its material too, wherever a tool would show it', () => {
-    const hidden = everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: none } });
-    // The panel is grip and electric's: gone from the gear list, the day's gear and the plan's light.
-    expect(hidden).not.toContain('SkyPanel S60');
-    expect(hidden).not.toContain(IDS.panel);
+  it('hides what sits under its files and folders too, wherever a tool would show it', () => {
+    // Today: grip and electric's panel is given in the gear list, the day's gear and the plan's light.
+    const today = everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: none } });
+    expect(today).toContain('SkyPanel S60');
+    expect(today).toContain(IDS.panel);
+    expect(today).toContain(IDS.light);
+    // The setup's plan standing in for grip and electric's folder: the light and the camera under it are gone from the
+    // plan; the room's window, in no folder, stays.
+    const fileOf = (record: SbdRecord) => (record.id === IDS.setupPlan ? 'grip-electric' : null);
+    const hidden = everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: none, fileOf } });
+    expect(hidden).not.toContain(IDS.light);
+    expect(hidden).not.toContain(IDS.camera);
+    expect(hidden).toContain(IDS.window);
+    expect(everyAnswer({ data, departments: { hidden: new Set(['grip-electric']), exempt: new Set(['grip-electric']), fileOf } })).toContain(IDS.light);
   });
 
-  it('hides a suggestion whose target is hidden, or whose data names the department', () => {
+  it('hides a suggestion whose target is its file, never one that only names the department', () => {
     const onBoom = suggestion('30000000-0000-4000-8000-000000000003', { target_id: IDS.boom, target_type: 'gear_item', data: { props: { quantity: 2 } } });
     const toSound = suggestion('30000000-0000-4000-8000-000000000004', { target_id: IDS.panel, target_type: 'gear_item', data: { props: { department: 'sound' } } });
     const odd = changed(onBoom, toSound);
     const ids = (departments: ToolContext['departments']) =>
       (listSuggestions({ data: odd, ...(departments ? { departments } : {}) }, { status: 'all' }) as { suggestions: { id: string }[] }).suggestions.map((s) => s.id);
     expect(ids(undefined)).toEqual(expect.arrayContaining([onBoom.id, toSound.id]));
-    const hidden = ids({ hidden: new Set(['sound']), exempt: none });
+    // Today: both given.
+    expect(ids({ hidden: new Set(['sound']), exempt: none })).toEqual(expect.arrayContaining([onBoom.id, toSound.id, IDS.lensSuggestion]));
+    const hidden = ids({ hidden: new Set(['sound']), exempt: none, fileOf: boomIsSoundFile });
     expect(hidden).not.toContain(onBoom.id);
-    expect(hidden).not.toContain(toSound.id);
+    expect(hidden).toContain(toSound.id);
     expect(hidden).toContain(IDS.lensSuggestion);
-    expect(ids({ hidden: new Set(['sound']), exempt: new Set(['sound']) })).toEqual(expect.arrayContaining([onBoom.id, toSound.id]));
+    expect(ids({ hidden: new Set(['sound']), exempt: new Set(['sound']), fileOf: boomIsSoundFile })).toEqual(expect.arrayContaining([onBoom.id, toSound.id]));
+  });
+});
+
+describe('the project’s "Let the assistant read contact details" (Kevin, Dec 6; decision 14)', () => {
+  const on = () => changed(withProps(data.projectId, { assistant_contact_details: true }));
+  /** Every tool's answer as the server sends it: through the last check. */
+  const sent = (project: ProjectData) => JSON.stringify(guardedAnswer(project.records, Object.values(answers({ data: project }))));
+
+  it('gives each person’s phone and email only when it is on', () => {
+    const people = (project: ProjectData) => (listPeople({ data: project }, {}) as { people: Record<string, unknown>[] }).people;
+    const robinOff = people(data).find((p) => p.id === IDS.robin);
+    expect(robinOff).not.toHaveProperty('phone');
+    expect(robinOff).not.toHaveProperty('email');
+    const robinOn = people(on()).find((p) => p.id === IDS.robin);
+    expect(robinOn).toMatchObject({ phone: CONTACTS.robinPhone, email: CONTACTS.robinEmail });
+    // Still left out with it on: notes, own fields, whether their contact prints.
+    expect(JSON.stringify(people(on()))).not.toContain('Prefers texts.');
+    expect(JSON.stringify(people(on()))).not.toContain(CONTACTS.personCustom);
+    expect(robinOn).not.toHaveProperty('contact_on_sheet');
+  });
+
+  it('gives each location’s address, contact, parking and coordinates, and the hospital’s, only when it is on', () => {
+    const pier = (project: ProjectData) => (listLocations({ data: project }, {}) as { locations: Record<string, unknown>[] }).locations.find((l) => l.id === IDS.pier);
+    expect(pier(data)).not.toHaveProperty('contact_details');
+    expect(pier(on())).toMatchObject({
+      // round 4: typed text is always scrubbed
+      notes: `Gate opens at 5. Night guard: ${TAKEN_OUT}.`,
+      contact_details: {
+        address: CONTACTS.address,
+        contact: { name: CONTACTS.contactName, phone: CONTACTS.contactPhone, email: CONTACTS.contactEmail },
+        parking: CONTACTS.parking,
+        latitude: CONTACTS.latitude,
+        longitude: CONTACTS.longitude,
+        hospital: { address: CONTACTS.hospitalAddress, phone: CONTACTS.hospitalPhone, latitude: CONTACTS.hospitalLatitude, longitude: CONTACTS.hospitalLongitude },
+      },
+    });
+    // Its own fields, the map's name of its place and its photo's place and time stay out.
+    const all = JSON.stringify(pier(on()));
+    for (const value of ['+1 555 0177', CONTACTS.mapName, CONTACTS.photoTakenAt, String(CONTACTS.photoLatitude)]) expect(all).not.toContain(value);
+  });
+
+  it('gives the client’s and the company’s contact in the summary only when it is on, and says what it gives', () => {
+    const summary = (project: ProjectData) => projectSummary({ data: project }) as { project: Record<string, unknown>; left_out: string };
+    expect(summary(data).project).not.toHaveProperty('contact_details');
+    expect(summary(data).left_out).toContain('Contact details are never returned');
+    expect(summary(on()).project).toMatchObject({
+      contact_details: {
+        client: { name: 'Bayport Tourism', email: CONTACTS.clientEmail, phone: CONTACTS.clientPhone },
+        company: { name: 'Harbor Pictures', address: CONTACTS.companyAddress, phone: CONTACTS.companyPhone },
+      },
+    });
+    expect(summary(on()).left_out).toContain('This project lets the assistant read its contact details');
+  });
+
+  it('lets the stored values through the last check only when it is on; a suggestion’s contacts stay out either way', () => {
+    const off = sent(data);
+    for (const value of [CONTACTS.robinPhone, CONTACTS.robinEmail, CONTACTS.address, CONTACTS.contactPhone]) expect(off).not.toContain(value);
+    const opened = sent(on());
+    for (const value of [CONTACTS.robinPhone, CONTACTS.robinEmail, CONTACTS.samPhone, CONTACTS.address, CONTACTS.contactPhone, CONTACTS.parking, CONTACTS.hospitalPhone, CONTACTS.clientEmail])
+      expect(opened).toContain(value);
+    // The phone a change file suggested is never given: suggestions are read as without the switch.
+    expect(opened).not.toContain('+1 555 0999');
+    const suggestions = (listSuggestions({ data: on() }, { status: 'all' }) as { suggestions: { id: string; fields_left_out: string[] }[] }).suggestions;
+    expect(suggestions.find((s) => s.id === IDS.phoneSuggestion)?.fields_left_out).toEqual(['phone']);
+  });
+
+  // Round 3: with it on, the last check stands down only for what the switch opens.
+  describe('what stays left out, typed again elsewhere (round 3)', () => {
+    /** A frame's action as list_shots gives it and the server sends it, the project changed as given. */
+    const actionSent = (project: ProjectData, action: string): string => {
+      const records = { ...project.records, [IDS.shotB]: { ...withProps(IDS.shotB, { action }) } };
+      const shots = listShots({ data: { ...project, records } }, { scene: '12' });
+      const sent = guardedAnswer(records, shots, [], project.projectId) as { shots: { id: string; action: string }[] };
+      const shot = sent.shots.find((s) => s.id === IDS.shotB);
+      if (!shot) throw new Error('12B is listed.');
+      return shot.action;
+    };
+    const robinWith = (props: Props) => withProps(IDS.robin, props);
+    const onWith = (...records: SbdRecord[]) => changed(withProps(data.projectId, { assistant_contact_details: true }), ...records);
+
+    it('never sends a person’s own-field number typed into a frame’s action', () => {
+      const project = onWith(robinWith({ custom: { 'Home line': '555 0161' } }));
+      expect(actionSent(project, 'Ring 555 0161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+      // Written as the scrub could never tell a phone: the check still finds it.
+      expect(actionSent(project, 'Ring 5550161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+    });
+
+    it('never sends a person’s notes’ email, or a location’s own field, typed into a frame’s action', () => {
+      const project = onWith(robinWith({ notes: 'Home email robin.home@example.org' }));
+      expect(actionSent(project, 'Mail robin.home@example.org the frames.')).toBe(`Mail ${TAKEN_OUT} the frames.`);
+      // The pier's "Owner cell" (+1 555 0177), its own field.
+      expect(actionSent(project, 'Owner: 555 0177.')).toBe(`Owner: ${TAKEN_OUT}.`);
+    });
+
+    it('gives a location’s phone, opened by the switch, in its own field, and takes it out typed as stored in an action, even when a left-out field holds it too', () => {
+      const project = onWith(robinWith({ notes: `Pier office ${CONTACTS.contactPhone}` }));
+      // round 4: typed text is always scrubbed
+      expect(actionSent(project, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${TAKEN_OUT}.`);
+      expect(actionSent(project, 'Pier office 5550107.')).toBe('Pier office 5550107.');
+      const pier = (listLocations({ data: project }, {}) as { locations: { id: string; contact_details?: { contact: { phone: string } } }[] }).locations.find((l) => l.id === IDS.pier);
+      const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { contact_details: { contact: { phone: string } } };
+      expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+    });
+
+    // Round 5: an opened value, exactly as stored, under the key a tool puts it, is never redacted by the last check.
+    it('gives the pier’s phone as stored when a left-out field holds the same number written another way; typed in an action, it is taken out', () => {
+      const project = onWith(robinWith({ notes: 'pier 555 0107' }));
+      const pier = (listLocations({ data: project }, {}) as { locations: { id: string }[] }).locations.find((l) => l.id === IDS.pier);
+      const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { contact_details: { contact: { phone: string } } };
+      expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+      expect(actionSent(project, 'Pier office 5550107.')).toBe(`Pier office ${TAKEN_OUT}.`);
+    });
+
+    it('changes nothing with it off', () => {
+      const off = changed(robinWith({ custom: { 'Home line': '555 0161' } }));
+      expect(actionSent(off, 'Ring 555 0161 at wrap.')).toBe(`Ring ${TAKEN_OUT} at wrap.`);
+      expect(actionSent(off, `Pier office ${CONTACTS.contactPhone}.`)).toBe(`Pier office ${TAKEN_OUT}.`);
+      expect(actionSent(off, 'Pier office 5550107.')).toBe(`Pier office ${TAKEN_OUT}.`);
+    });
+
+    it('keeps checking what a change file wrote for every stored value, the opened ones too', () => {
+      // A change file's suggestion (from the web review copy): its data and its author's name as it wrote them.
+      const typed = suggestion('30000000-0000-4000-8000-000000000001', {
+        source: 'web',
+        target_id: IDS.shotB,
+        target_type: 'shot',
+        author: { name: 'Gate 5550107', role: 'cast' },
+        data: { props: { action: 'Ring 5550107 at the gate.' } },
+      });
+      const project = onWith(typed);
+      const sent = JSON.stringify(guardedAnswer(project.records, listSuggestions({ data: project }, { status: 'all' }), [], project.projectId));
+      expect(sent).toContain(`Ring ${TAKEN_OUT} at the gate.`);
+      expect(sent).toContain(`Gate ${TAKEN_OUT}`);
+      expect(sent).not.toContain('5550107');
+    });
+
+    // Round 4: the switch opens the contact fields, never typed text; the scrub runs on given text in both states.
+    describe('typed text is always scrubbed (round 4)', () => {
+      it('takes out a person’s own-field number retyped in an action', () => {
+        const project = onWith(robinWith({ custom: { 'Home line': '5550161' } }));
+        expect(actionSent(project, 'Ring 555 0161')).toBe(`Ring ${TAKEN_OUT}`);
+      });
+
+      it('takes out a person’s notes’ email spelt out in an action', () => {
+        const project = onWith(robinWith({ notes: 'robin.home@example.org' }));
+        expect(actionSent(project, 'robin.home at example dot org')).toBe(TAKEN_OUT);
+      });
+
+      it('takes out a map link from a person’s notes pasted in an action', () => {
+        const link = 'https://www.google.com/maps/@40.8655,-73.9244,17z';
+        const project = onWith(robinWith({ notes: `Home: ${link}` }));
+        expect(actionSent(project, `Meet at ${link} then left`)).toBe(`Meet at ${TAKEN_OUT} then left`);
+      });
+
+      it('takes out a scout photo’s GPS typed as DMS in an action', () => {
+        // The fixture's photo: 40.8655512, -73.9244412.
+        const sent = actionSent(onWith(), 'Shot from 40°51\'55.98"N 73°55\'27.99"W at dawn.');
+        expect(sent).not.toContain('40°51');
+        expect(sent).not.toContain('73°55');
+        expect(sent).toContain(TAKEN_OUT);
+      });
+
+      it('still gives the pier’s phone, opened, in list_locations’ contact details, through the last check', () => {
+        const project = onWith();
+        const pier = (listLocations({ data: project }, {}) as { locations: { id: string }[] }).locations.find((l) => l.id === IDS.pier);
+        const sentPier = guardedAnswer(project.records, pier, [], project.projectId) as { notes: string; contact_details: { contact: { phone: string } } };
+        expect(sentPier.contact_details.contact.phone).toBe(CONTACTS.contactPhone);
+        // Its notes, typed text, are scrubbed even though they repeat the opened phone.
+        expect(sentPier.notes).not.toContain(CONTACTS.contactPhone);
+      });
+
+      it('checks a web suggestion’s note with the full guard, the opened values too', () => {
+        const web = suggestion('30000000-0000-4000-8000-000000000002', { source: 'web', target_id: IDS.shotB, target_type: 'shot', note: 'Gate 5550107', data: { props: { action: 'x' } } });
+        const project = onWith(web);
+        const answer = guardedAnswer(project.records, listSuggestions({ data: project }, { status: 'all' }), [], project.projectId) as { suggestions: { id: string; note: string }[] };
+        expect(answer.suggestions.find((s) => s.id === web.id)?.note).toBe(`Gate ${TAKEN_OUT}`);
+      });
+    });
   });
 });
 
@@ -278,7 +476,7 @@ describe('the server’s last check', () => {
       expect(guarded({ note: `see ${value}.` }), value).toEqual({ note: `see ${TAKEN_OUT}.` });
     }
     // Coordinates in text, 4 or more places, as stored or cut; in a list's items too.
-    for (const value of [String(CONTACTS.latitude), '40.8677', '-73.9212', '40.86555', String(CONTACTS.photoLatitude)]) {
+    for (const value of [String(CONTACTS.latitude), '41.8826', '-87.6226', '41.88045', String(CONTACTS.photoLatitude)]) {
       expect(guarded({ notes: [`at ${value}`] }), value).toEqual({ notes: [`at ${TAKEN_OUT}`] });
     }
   });
@@ -287,7 +485,7 @@ describe('the server’s last check', () => {
     const kept = {
       // Numbers are never text: a coordinate as a number, as a plan position would be.
       x_m: CONTACTS.latitude,
-      y_m: 40.8677,
+      y_m: 41.8826,
       // Names the view gives, even one written as a stored address (round 4: a stored email under a name is caught,
       // below).
       name: CONTACTS.address,
@@ -297,7 +495,7 @@ describe('the server’s last check', () => {
       gear_ids: ['10000000-0000-4000-8000-000005550123'],
       // In text: an address's first part, a photo's time, coordinates to 3 places, an id and an ISO date whose digits
       // hold a stored phone's.
-      notes: '1200 Ocean Avenue; 88 Wharf Street; 2026-10-02T07:41:09; 40.868, -73.921',
+      notes: '1200 Ocean Avenue; 88 Wharf Street; 2026-10-02T07:41:09; 41.883, -87.623',
       action: 'See 10000000-0000-4000-8000-000005550123 and 5550-12-30.',
     };
     expect(guarded(kept)).toEqual(kept);
@@ -366,7 +564,7 @@ describe('the server’s last check', () => {
     for (const key of ['name', 'label', 'company', 'cast', 'characters', 'plays', 'file_name']) {
       expect(guarded({ [key]: 'Dana Pierce 6123 456 78' }, odd.records), key).toEqual({ [key]: `Dana Pierce ${TAKEN_OUT}` });
       expect(guarded({ [key]: `Mail ${CONTACTS.robinEmail}` }, odd.records), key).toEqual({ [key]: `Mail ${TAKEN_OUT}` });
-      expect(guarded({ [key]: [CONTACTS.address, '40.8677'] }, odd.records), key).toEqual({ [key]: [CONTACTS.address, '40.8677'] });
+      expect(guarded({ [key]: [CONTACTS.address, '41.8826'] }, odd.records), key).toEqual({ [key]: [CONTACTS.address, '41.8826'] });
     }
     // Slate and scene numbers are skipped; ids only when they are UUIDs.
     expect(guarded({ number: '555 0123', scene: '555 0123' })).toEqual({ number: '555 0123', scene: '555 0123' });

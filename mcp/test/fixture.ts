@@ -26,14 +26,14 @@ export const CONTACTS = {
   mapName: 'Pier 9 Ferry Terminal, Bayport',
   hospitalAddress: '45 Hill Road, Bayport',
   hospitalPhone: '+1 555 0111',
-  latitude: 40.867712,
-  longitude: -73.921234,
-  hospitalLatitude: 40.871234,
-  hospitalLongitude: -73.911234,
-  ownLatitude: 40.8601234,
-  ownLongitude: -73.9301234,
-  photoLatitude: 40.8655512,
-  photoLongitude: -73.9244412,
+  latitude: 41.882612,
+  longitude: -87.622634,
+  hospitalLatitude: 41.886134,
+  hospitalLongitude: -87.612634,
+  ownLatitude: 41.8750234,
+  ownLongitude: -87.6315234,
+  photoLatitude: 41.8804512,
+  photoLongitude: -87.6258412,
   photoTakenAt: '2026-10-02T07:41:09',
   personCustom: 'Agent: Lee Moss',
 } as const;
@@ -69,6 +69,8 @@ export const IDS = {
   phoneSuggestion: '10000000-0000-4000-8000-00000000001b',
   photo: '10000000-0000-4000-8000-00000000001c',
   wallS: '10000000-0000-4000-8000-00000000001d',
+  /** Sound's department record, written only when a test asks for its flag. */
+  soundDepartment: '10000000-0000-4000-8000-00000000001e',
 } as const;
 
 let key = 0;
@@ -80,7 +82,7 @@ const nextKey = () => {
 const make = (id: string, type: RecordType, parentId: string, props: Props): Change => ({ kind: 'create', record: { id, type, parentId, sortKey: nextKey(), props } });
 
 /** Writes "Harbor Lights" at `path` as the app would (createProject, then ops), and closes it. */
-export async function writeHarborLights(path: string): Promise<void> {
+export async function writeHarborLights(path: string, options: { contacts?: boolean; soundMarkedNo?: boolean } = {}): Promise<void> {
   const project = await createProject(path, { driver: nodeDriver, backups: false });
   const p = project.projectId;
   const c = CONTACTS;
@@ -102,6 +104,8 @@ export async function writeHarborLights(path: string): Promise<void> {
         currency: 'USD',
         client: { name: 'Bayport Tourism', company: 'Bayport Tourism', email: c.clientEmail, phone: c.clientPhone },
         company: { profile_id: 'p1', name: 'Harbor Pictures', address: c.companyAddress, phone: c.companyPhone, email: 'office@harbor.example', website: 'harbor.example' },
+        // The project's "Let the assistant read contact details" (Kevin, Dec 6), only when a test asks for it.
+        ...(options.contacts === true ? { assistant_contact_details: true } : {}),
       },
     },
     make(IDS.pier, 'location', p, {
@@ -141,7 +145,7 @@ export async function writeHarborLights(path: string): Promise<void> {
       gps_latitude: c.photoLatitude,
       gps_longitude: c.photoLongitude,
     }),
-    make(IDS.flat, 'location', p, { name: 'Robin’s flat', status: 'tbd', address: '3B Linden Court', latitude: 40.8512345, longitude: -73.9412345, map_name: 'Linden Court' }),
+    make(IDS.flat, 'location', p, { name: 'Robin’s flat', status: 'tbd', address: '3B Linden Court', latitude: 41.8661345, longitude: -87.6426345, map_name: 'Linden Court' }),
     make(IDS.robin, 'person', p, {
       name: 'Robin Vale',
       role: 'dp',
@@ -159,6 +163,8 @@ export async function writeHarborLights(path: string): Promise<void> {
     make(IDS.panel, 'gear_item', p, { name: 'SkyPanel S60', department: 'grip-electric', watts: 450, source: 'rental', owner: 'Bayport Lighting', day_rate: 85 }),
     make(IDS.oldDolly, 'gear_item', p, { name: 'Doorway dolly', department: 'grip-electric' }),
     make(IDS.boom, 'gear_item', p, { name: 'Boom kit Sennheiser', department: 'sound' }),
+    // Sound's "the assistant may not read this department's files" (Kevin, Dec 6), only when a test asks for it.
+    ...(options.soundMarkedNo === true ? [make(IDS.soundDepartment, 'department', p, { department: 'sound', assistant_may_read: false })] : []),
     make(IDS.room, 'plan', p, { kind: 'room', name: 'Ticket office', location_id: IDS.pier, ceiling_height_m: 2.7 }),
     make(IDS.scene12, 'scene', p, { number: '12', name: 'Ticket office at dawn', int_ext: 'INT', day_night: 'DAWN', location_id: IDS.pier, character_ids: [IDS.mara], page_eighths: 11, room_id: IDS.room }),
     make(IDS.scene13, 'scene', p, { number: '13', name: 'Deck at night', int_ext: 'EXT', day_night: 'NIGHT', location_id: IDS.pier }),

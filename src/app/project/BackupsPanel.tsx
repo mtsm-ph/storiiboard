@@ -3,14 +3,13 @@ import { byNewest, parseBackup, type BackupKeep } from '../../core/storage/backu
 import { useDraft } from '../settings/drafts';
 import { joinPath } from '../../core/storage/openBackup';
 import { loadSettings, saveSettings } from '../../core/storage/settings';
-import { localDateTime } from '../format';
 import { showNotice } from '../notice';
 import { isTauriApp } from '../fileAccess';
 import { openBackup } from '../projects/actions';
 import { syncServiceOf } from '../projects/synced';
 import { projectStore, useProject } from '../projectStore';
+import { backUpNow } from './backUpNow';
 import { BackupsView, type BackupEntry } from './BackupsView';
-import { t } from '../../core/i18n';
 
 export function BackupsPanel() {
   const project = useProject((s) => s.project);
@@ -78,28 +77,11 @@ export function BackupsPanel() {
       project={project && found ? { folder: found.folder, backups: entries, synced: found.synced } : null}
       status={status}
       onBackUpNow={() => {
-        const schedule = project?.backups;
-        if (!project || !schedule) return;
-        // The answer is this project's: one switched to meanwhile never shows it, as with Ctrl+S (pressSave).
-        const stillOpen = () => projectStore.getState().project === project;
-        // The hand-backup rule (Kevin, Nov 18), one with Ctrl+S: a press under a minute after the newest backup waits
-        // until that minute is up.
-        schedule
-          .backUpByHand()
-          .then((run) => {
-            if (!stillOpen()) return;
-            setStatus(
-              run.kind === 'nothing'
-                ? t('backups.nothingChanged')
-                : run.kind === 'queued'
-                  ? t('backups.queued', { time: localDateTime(run.at) })
-                  : t('backups.backedUpAt', { time: localDateTime(new Date()) }),
-            );
-            setGeneration((n) => n + 1);
-          })
-          .catch((error: unknown) => {
-            if (stillOpen()) showNotice(error);
-          });
+        if (!project) return;
+        void backUpNow(project, (answer) => {
+          setStatus(answer);
+          setGeneration((n) => n + 1);
+        });
       }}
       onShowBackups={() => {
         project?.file.showBackups().catch(showNotice);

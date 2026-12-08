@@ -1,10 +1,17 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setLocale, tn } from '../i18n';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { emptyTrashConfirmed } from '../../app/deleteForGood';
 import { openVersionCopy } from '../../app/openVersion';
 import { createProjectStore } from '../../app/projectStore';
 import { addScene, addShot, moveItem, setSceneLocation, setSceneNumber, trashShot } from '../../features/storyboard/board';
-import { setPicture, type FramePicture } from '../../features/storyboard/framePictures';
+import { pictureView, setPicture, type FramePicture } from '../../features/storyboard/framePictures';
+import { emptyTrashMessage, oldCompanyLogos, trashItems } from '../../features/trash/trash';
+import { attachCompany } from '../../app/company/companyEdits';
+import { currentTheme, resetTheme, setTheme, type ThemeImage } from '../../app/theme/themeEdits';
+import { broughtOutLine } from '../../features/trash/broughtOutLine';
+import type { CompanyProfile } from '../model/company';
 import { addStroke, eraseStrokes } from '../../features/storyboard/sketch/strokes';
 import { imageStatements, mediaProps, readOriginal, readThumbnail, type PreparedImage } from '../media/store';
 import { videoProps } from '../media/video';
@@ -13,6 +20,10 @@ import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, openProject, type Project } from '../storage/project';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { deleteVersion, listVersions, nameVersion } from '../storage/versions';
+import { newPdf, pdfFileStatement } from '../../features/assets/attachmentEdits';
+import { writeImport } from '../../features/script/keepScript';
+import { projectScript } from '../model/keptScript';
+import { parseFountain } from '../script/fountain';
 import { cleanUpPictures, historyOnlyPictures, log, opsOfRecords, restoreTo, trashedRoots } from './ops';
 
 function picture(seed: number): FramePicture {
@@ -555,6 +566,93 @@ describe('Clean up old pictures', () => {
   });
 });
 
+describe('Clean up old pictures and the kept script (7.7)', () => {
+  const DRAFT = 'INT. TICKET OFFICE - DAWN\n\nMara counts the till.\n';
+  const REVISED = `${DRAFT}\nEXT. DECK - NIGHT\n\nWind.\n`;
+  const sha = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const importScript = (text: string) => writeImport(store, project.projectId, { fileName: 'Harbor Lights.fountain', script: parseFountain(text), text, format: 'fountain' });
+  const keptFile = () => projectScript(records(), project.projectId)?.props.file;
+  const loose = async () => (await historyOnlyPictures(project.file, { fresh: true })).map((p) => p.sha256);
+  /** A PDF attached to the project, its bytes stored with it, as the Assets tile adds one. */
+  const attachPdf = async (seed: number) => {
+    const bytes = new TextEncoder().encode(`%PDF-1.4\n% Harbor Lights call sheet ${String(seed)}\n`);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await store.getState().applyWith((now) => ({ changes: newPdf(now, project.projectId, `Sheet ${String(seed)}.pdf`, hash, bytes.length), alsoWrite: [pdfFileStatement(hash, bytes, new Date().toISOString())] }));
+    return hash;
+  };
+  /** Empty Trash of a frame, which ends the undo and redo stacks. */
+  const emptyTheTrash = async () => {
+    const gone = await frame();
+    await trash(gone);
+    expect(await store.getState().emptyTrash()).not.toBeNull();
+  };
+
+  it('keeps an undone revision’s text through Clean up, so redo finds it', async () => {
+    await importScript(DRAFT);
+    await importScript(REVISED);
+    await store.getState().undo();
+    expect(keptFile()).toBe(sha(DRAFT));
+    // Settings → Storage never counts it, and Clean up never takes it.
+    expect(await loose()).toEqual([]);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, sha(REVISED))).not.toBeNull();
+    await store.getState().redo();
+    expect(keptFile()).toBe(sha(REVISED));
+    expect(new TextDecoder().decode((await readOriginal(project.file, sha(REVISED)))?.bytes)).toBe(REVISED);
+  });
+
+  it('keeps the text a revision replaced through Clean up after Empty Trash ended the stacks', async () => {
+    await importScript(DRAFT);
+    await importScript(REVISED);
+    await emptyTheTrash();
+    expect(store.getState().canUndo).toBe(false);
+    expect(await loose()).not.toContain(sha(DRAFT));
+    await store.getState().cleanUpPictures();
+    expect(new TextDecoder().decode((await readOriginal(project.file, sha(DRAFT)))?.bytes)).toBe(DRAFT);
+  });
+
+  it('keeps an undone import’s text through Clean up once a new edit has cleared redo', async () => {
+    await importScript(DRAFT);
+    await store.getState().undo();
+    expect(keptFile()).toBeUndefined();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    expect(store.getState().canRedo).toBe(false);
+    expect(await loose()).toEqual([]);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, sha(DRAFT))).not.toBeNull();
+  });
+
+  it('still cleans up a PDF in the same cases, as before', async () => {
+    // Undone, then a new edit clears redo.
+    const undone = await attachPdf(1);
+    await store.getState().undo();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    expect(await loose()).toEqual([undone]);
+    // Undone, on the redo stack.
+    const redoable = await attachPdf(2);
+    await store.getState().undo();
+    expect((await loose()).sort()).toEqual([undone, redoable].sort());
+    // Undone, then Empty Trash ends the stacks.
+    await emptyTheTrash();
+    expect((await loose()).sort()).toEqual([undone, redoable].sort());
+    expect((await store.getState().cleanUpPictures())?.removed).toBe(2);
+    expect(await readOriginal(project.file, undone)).toBeNull();
+    expect(await readOriginal(project.file, redoable)).toBeNull();
+  });
+
+  it('lets Empty Trash delete the text once the script record itself is deleted for good', async () => {
+    await importScript(DRAFT);
+    await importScript(REVISED);
+    const id = projectScript(records(), project.projectId)?.id ?? '';
+    await store.getState().apply([{ kind: 'trash', id }]);
+    const done = await store.getState().emptyTrash();
+    expect(done).not.toBeNull();
+    expect(records()[id]).toBeUndefined();
+    expect(await readOriginal(project.file, sha(DRAFT))).toBeNull();
+    expect(await readOriginal(project.file, sha(REVISED))).toBeNull();
+  });
+});
+
 describe('Clean up old pictures on a long project', () => {
   /**
    * `groups` steps of `perGroup` sketch edits each, appended to the log as commit writes them: built in SQL, since
@@ -614,5 +712,270 @@ describe('Clean up old pictures on a long project', () => {
     // Reading only the new writes and then through the indexes takes a few ms; joining every op after every point
     // took over a second, and reading the whole log each time about a tenth. Generous for a slow machine.
     expect(ms).toBeLessThan(40);
+  });
+});
+
+describe('Empty Trash and a picture a frame still shows (Kevin, Dec 7)', () => {
+  const mediaOf = (shotId: string) => {
+    const media = records()[shotId]?.props.media_id;
+    if (typeof media !== 'string') throw new Error(`no picture on ${shotId}`);
+    return media;
+  };
+  // A picture in the Trash while its frame, on the board, still names it (as a Bring back before Dec 7 could leave it).
+  const shownInTrash = async (seed: number) => {
+    const shot = await frame();
+    const sha = await withPicture(shot, seed);
+    const media = mediaOf(shot);
+    await store.getState().apply([{ kind: 'trash', id: media }]);
+    return { shot, sha, media };
+  };
+
+  it('brings the picture out of the Trash first, with its bytes, so the frame draws it; and deletes the rest', async () => {
+    const shown = await shownInTrash(21);
+    const gone = await frame();
+    const goneSha = await withPicture(gone, 22);
+    await trash(gone);
+    const steps = (await log(project.file)).length;
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(1);
+    expect(records()[gone]).toBeUndefined();
+    expect(await readOriginal(project.file, goneSha)).toBeNull();
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(mediaOf(shown.shot)).toBe(shown.media);
+    expect(pictureView(records(), shotFields(records()[shown.shot]?.props ?? {}))?.sha256).toBe(shown.sha);
+    expect(await readOriginal(project.file, shown.sha)).not.toBeNull();
+    expect(await readThumbnail(project.file, shown.sha)).not.toBeNull();
+    // Two steps: the restore, then Empty Trash's own.
+    expect((await log(project.file)).slice(steps).map((g) => g.kind)).toEqual(['edit', 'empty_trash']);
+    // Still there after a reopen, and Clean up old pictures doesn't take it either.
+    await reopen();
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(await readOriginal(project.file, shown.sha)).not.toBeNull();
+    expect((await cleanUpPictures(project.file)).pictures).not.toContain(shown.sha);
+  });
+
+  it('follows the same rule for the items the person confirmed (`only`)', async () => {
+    const shown = await shownInTrash(23);
+    const gone = await frame();
+    await trash(gone);
+    const done = await store.getState().emptyTrash(new Set(trashedRoots(Object.values(records()))));
+    expect(done?.broughtOut).toBe(1);
+    expect(records()[gone]).toBeUndefined();
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(await readOriginal(project.file, shown.sha)).not.toBeNull();
+  });
+
+  it('shows the Trash as empty when that picture is all it holds; Empty Trash then only brings it out, and says so', async () => {
+    const shown = await shownInTrash(24);
+    expect(trashItems(records(), project.projectId)).toEqual([]);
+    const steps = (await log(project.file)).length;
+    const done = await store.getState().emptyTrash();
+    expect(done).toEqual({ removed: 0, freed: 0, broughtOut: 1 });
+    // One step, the restore; nothing deleted.
+    expect((await log(project.file)).slice(steps).map((g) => g.kind)).toEqual(['edit']);
+    expect(records()[shown.media]?.trashedAt).toBeNull();
+    expect(pictureView(records(), shotFields(records()[shown.shot]?.props ?? {}))?.sha256).toBe(shown.sha);
+    expect(store.getState().canUndo).toBe(true);
+    // Nothing left: a second press finds an empty Trash.
+    expect(await store.getState().emptyTrash()).toBeNull();
+    // The words the Trash and Settings → Storage add after emptying, the same an open says.
+    expect(tn('trash.mendedShown', 1)).toBe('Brought 1 picture out of the Trash: a frame still shows it.');
+    expect(tn('trash.mendedShown', 2)).toBe('Brought 2 pictures out of the Trash: frames still show them.');
+    setLocale('es');
+    expect(tn('trash.mendedShown', 1)).toBe('Se sacó 1 imagen de la Papelera: un cuadro todavía la muestra.');
+    expect(tn('trash.mendedShown', 2)).toBe('Se sacaron 2 imágenes de la Papelera: los cuadros todavía las muestran.');
+    setLocale('en');
+  });
+
+  it('leaves the picture out of the confirm’s count, and tells the Trash tile how many came out', async () => {
+    await shownInTrash(28);
+    const gone = await frame();
+    await trash(gone);
+    expect(trashItems(records(), project.projectId).map((i) => i.id)).toEqual([gone]);
+    const asked: string[] = [];
+    const done = await emptyTrashConfirmed(store, { current: false }, (text) => {
+      asked.push(text);
+      return Promise.resolve(true);
+    });
+    expect(asked).toEqual([emptyTrashMessage(records(), 1)]);
+    expect(asked[0]).toContain('1 item will be deleted for good');
+    expect(done).toEqual({ ran: true, result: { items: 1, freed: 0, broughtOut: 1 } });
+  });
+
+  it('still deletes a trashed frame’s picture, and one only a trashed frame names', async () => {
+    // A frame in the Trash with its picture under it.
+    const gone = await frame();
+    const goneSha = await withPicture(gone, 25);
+    await trash(gone);
+    // A picture in the Trash named only by a frame that's in the Trash too.
+    const named = await shownInTrash(26);
+    await trash(named.shot);
+    // A frame on the board in a scene in the Trash: not on the board, so its picture in the Trash goes too.
+    const inScene = await frame('sc5');
+    const inSceneSha = await withPicture(inScene, 27);
+    await store.getState().apply([{ kind: 'trash', id: mediaOf(inScene) }]);
+    await store.getState().apply([{ kind: 'trash', id: 'sc5' }]);
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(0);
+    expect(Object.values(records()).filter((r) => r.trashedAt !== null)).toEqual([]);
+    for (const sha of [goneSha, named.sha, inSceneSha]) expect(await readOriginal(project.file, sha)).toBeNull();
+  });
+});
+
+describe('Empty Trash and the key image or company logo the project still uses (Kevin, Dec 7)', () => {
+  const inner = (value: unknown, key: string): unknown =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined;
+  const setKeyImage = (seed: number) => {
+    const image: ThemeImage = { image: picture(seed).image, source: { name: `key-${String(seed)}.png` }, candidates: ['#1E6BD6'], previewUrl: '' };
+    return store.getState().applyWith((now) => setTheme(now, project.projectId, { image }, { projectPath: project.file.path, osDark: false }));
+  };
+  const setLogo = (seed: number) => {
+    const profile: CompanyProfile = {
+      id: 'co1',
+      name: 'Zima Blue Pictures',
+      address: '',
+      phone: '',
+      email: '',
+      website: '',
+      logo: `data:image/png;base64,${String(seed)}`,
+      brandColors: [],
+      brandFonts: [],
+    };
+    return store.getState().applyWith((now) => attachCompany(now, project.projectId, profile, picture(seed).image, project.file.path));
+  };
+  const pointers = [
+    { name: 'the key image', pointer: 'key_image' as const, set: setKeyImage, read: () => inner(records()[project.projectId]?.props.theme, 'image_id') },
+    { name: 'the company logo', pointer: 'company_logo' as const, set: setLogo, read: () => inner(records()[project.projectId]?.props.company, 'logo_id') },
+  ];
+  const idOf = (read: () => unknown) => {
+    const id = read();
+    if (typeof id !== 'string') throw new Error('no picture');
+    return id;
+  };
+
+  for (const p of pointers) {
+    it(`brings ${p.name} out of the Trash first and never deletes it`, async () => {
+      await p.set(31);
+      const id = idOf(p.read);
+      const sha = picture(31).image.original.sha256;
+      // In the Trash while the project still names it, as a Bring back before Dec 7 could leave it.
+      await store.getState().apply([{ kind: 'trash', id }]);
+      expect(trashItems(records(), project.projectId)).toEqual([]);
+      // The confirm counts no old logo for it: it isn't deleted.
+      expect(oldCompanyLogos(records(), project.projectId)).toBe(0);
+      const steps = (await log(project.file)).length;
+
+      const done = await store.getState().emptyTrash();
+      // Round 2: with the pointer it was brought out for, so the words name it.
+      expect(done).toEqual({ removed: 0, freed: 0, broughtOut: 1, broughtOutBy: [p.pointer] });
+      expect((await log(project.file)).slice(steps).map((g) => g.kind)).toEqual(['edit']);
+      expect(records()[id]?.trashedAt).toBeNull();
+      expect(idOf(p.read)).toBe(id);
+      expect(await readOriginal(project.file, sha)).not.toBeNull();
+      await reopen();
+      expect(records()[id]?.trashedAt).toBeNull();
+      expect(await readOriginal(project.file, sha)).not.toBeNull();
+    });
+  }
+
+  it('still deletes a replaced key image and logo the project no longer uses, and brings nothing out', async () => {
+    await setKeyImage(32);
+    const oldKey = idOf(pointers[0]?.read ?? (() => null));
+    await setKeyImage(33);
+    await setLogo(34);
+    const oldLogo = idOf(pointers[1]?.read ?? (() => null));
+    await setLogo(35);
+    expect(records()[oldKey]?.trashedAt).not.toBeNull();
+    expect(records()[oldLogo]?.trashedAt).not.toBeNull();
+    expect(oldCompanyLogos(records(), project.projectId)).toBe(1);
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(0);
+    expect(records()[oldKey]).toBeUndefined();
+    expect(records()[oldLogo]).toBeUndefined();
+    for (const seed of [32, 34]) expect(await readOriginal(project.file, picture(seed).image.original.sha256)).toBeNull();
+    for (const seed of [33, 35]) expect(await readOriginal(project.file, picture(seed).image.original.sha256)).not.toBeNull();
+  });
+
+  it('round 2: tells the Trash tile and Settings → Storage which picture each was, and words it as an open does', async () => {
+    // A frame's picture, the key image and the company logo, each in the Trash while still shown.
+    const shot = await frame();
+    await withPicture(shot, 36);
+    const framePicture = records()[shot]?.props.media_id;
+    if (typeof framePicture !== 'string') throw new Error('no picture');
+    await setKeyImage(37);
+    await setLogo(38);
+    const key = idOf(pointers[0]?.read ?? (() => null));
+    const logo = idOf(pointers[1]?.read ?? (() => null));
+    await store.getState().apply([{ kind: 'trash', id: framePicture }, { kind: 'trash', id: key }, { kind: 'trash', id: logo }]);
+    const gone = await frame();
+    await trash(gone);
+
+    const done = await emptyTrashConfirmed(store, { current: false }, () => Promise.resolve(true));
+    expect(done.ran).toBe(true);
+    const result = done.ran ? done.result : null;
+    expect(result?.broughtOut).toBe(3);
+    expect([...(result?.broughtOutBy ?? [])].sort()).toEqual(['company_logo', 'frame', 'key_image']);
+    for (const id of [framePicture, key, logo]) expect(records()[id]?.trashedAt).toBeNull();
+    expect(records()[gone]).toBeUndefined();
+    expect(broughtOutLine(result?.broughtOut ?? 0, result?.broughtOutBy)).toBe(
+      'Brought 1 picture out of the Trash: a frame still shows it. Brought the key image out of the Trash: the project still uses it. ' +
+        'Brought the company logo out of the Trash: the project still uses it.',
+    );
+    setLocale('es');
+    expect(broughtOutLine(result?.broughtOut ?? 0, result?.broughtOutBy)).toBe(
+      'Se sacó 1 imagen de la Papelera: un cuadro todavía la muestra. Se sacó la imagen clave de la Papelera: el proyecto todavía la usa. ' +
+        'Se sacó el logo de la empresa de la Papelera: el proyecto todavía lo usa.',
+    );
+    setLocale('en');
+    // Frames alone read as they always have: counted, no list of pointers.
+    expect(broughtOutLine(2)).toBe('Brought 2 pictures out of the Trash: frames still show them.');
+    expect(broughtOutLine(0)).toBe('');
+  });
+
+  it('round 2: a key image alone is named, never counted as a frame’s picture', async () => {
+    await setKeyImage(39);
+    const key = idOf(pointers[0]?.read ?? (() => null));
+    await store.getState().apply([{ kind: 'trash', id: key }]);
+    const gone = await frame();
+    await trash(gone);
+    const done = await emptyTrashConfirmed(store, { current: false }, () => Promise.resolve(true));
+    expect(done).toEqual({ ran: true, result: { items: 1, freed: 0, broughtOut: 1, broughtOutBy: ['key_image'] } });
+    const result = done.ran ? done.result : null;
+    expect(broughtOutLine(result?.broughtOut ?? 0, result?.broughtOutBy)).toBe('Brought the key image out of the Trash: the project still uses it.');
+  });
+
+  it('round 2: a hand-edited key image naming a PDF asset is no key image: Empty Trash deletes the PDF', async () => {
+    const bytes = new TextEncoder().encode('%PDF-1.4 call sheet');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await store.getState().applyWith((now) => ({
+      changes: newPdf(now, project.projectId, 'Sheet.pdf', hash, bytes.length, 'pdf1'),
+      alsoWrite: [pdfFileStatement(hash, bytes, new Date().toISOString())],
+    }));
+    // The theme's image_id typed by hand to name the PDF, and the PDF deleted to the Trash.
+    await store.getState().apply([{ kind: 'update', id: project.projectId, set: { theme: { image_id: 'pdf1' } } }, { kind: 'trash', id: 'pdf1' }]);
+    expect(trashItems(records(), project.projectId).map((i) => i.id)).toContain('pdf1');
+
+    const done = await store.getState().emptyTrash();
+    expect(done?.broughtOut).toBe(0);
+    expect(records()['pdf1']).toBeUndefined();
+    // And the theme never reads it as its image, in or out of the Trash.
+    expect(currentTheme(records(), project.projectId, false).imageId).toBeNull();
+  });
+
+  it('round 2: the theme never reads a PDF asset under the project as its image', async () => {
+    const bytes = new TextEncoder().encode('%PDF-1.4 sides');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    await store.getState().applyWith((now) => ({
+      changes: newPdf(now, project.projectId, 'Sides.pdf', hash, bytes.length, 'pdf2'),
+      alsoWrite: [pdfFileStatement(hash, bytes, new Date().toISOString())],
+    }));
+    await store.getState().apply([{ kind: 'update', id: project.projectId, set: { theme: { image_id: 'pdf2' } } }]);
+    expect(currentTheme(records(), project.projectId, false).imageId).toBeNull();
+    // Reset to default never trashes it as the theme's image.
+    const changes = resetTheme(records(), project.projectId);
+    expect(changes).toEqual([{ kind: 'update', id: project.projectId, unset: ['theme'] }]);
   });
 });

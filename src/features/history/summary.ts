@@ -7,6 +7,8 @@ import { GEAR_SOURCE_LABEL, gearIdsOf } from '../../core/model/gear';
 import { focalLabel, GEAR_KIND_LABEL, gearKind, lensFields } from '../../core/model/cameraGear';
 import { modeLabel } from '../../core/model/sensorModes';
 import { attachmentFields } from '../../core/model/attachment';
+import { isKeptScript } from '../../core/model/keptScript';
+import { localDateTime } from '../../app/format';
 import { stretchLabel, stretchOf } from '../../core/model/availability';
 import { countryName } from '../../core/model/countries';
 import { LOCATION_STATUS_LABEL } from '../../core/model/location';
@@ -23,11 +25,11 @@ import { CAMERA_ICON, DIFFUSION_ICON, FLAG_ICON, gripFields, iconIdOf, LIGHT_ICO
 import { aFrame, anIcon } from '../birdseye/plan/iconWords';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { SHOT_STATUS_LABELS } from '../../core/model/shotStatus';
-import { readSuggestion, sharedAuthor } from '../../core/model/suggestion';
-import type { SuggestionKind } from '../../core/model/suggestionScope';
+import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/suggestion';
+import { SCRIPT_REVISION, type SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
-import type { GroupKind, KeptEdit, LoggedOp, OpGroup } from '../../core/ops/ops';
+import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
 import { formatNumber, getLocale, labels, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
 
@@ -89,6 +91,15 @@ const FIELD: Readonly<Record<string, string>> = labels({
   location_id: 'history.field.locationId',
   cast_id: 'history.field.castId',
   page_eighths: 'history.field.pageEighths',
+  // A scene's breakdown lists (7.7): each line as typed, the list joined.
+  breakdown_props: 'history.field.breakdownProps',
+  breakdown_wardrobe: 'history.field.breakdownWardrobe',
+  breakdown_vehicles: 'history.field.breakdownVehicles',
+  breakdown_stunts: 'history.field.breakdownStunts',
+  breakdown_vfx: 'history.field.breakdownVfx',
+  // A kept script's (7.7): the file it was imported from, and when. Its hash and size are never shown (fieldChanges).
+  source_name: 'history.field.sourceName',
+  imported_at: 'history.field.importedAt',
   numbers_locked: 'history.field.numbersLocked',
   shoot_day_id: 'history.field.shootDay',
   setup_id: 'history.field.setup',
@@ -117,6 +128,10 @@ const FIELD: Readonly<Record<string, string>> = labels({
   currency: 'history.field.currency',
   gear_ids: 'history.field.gearIds',
   full_view: 'history.field.fullView',
+  // What the AI assistant may read (Kevin, Dec 6).
+  assistant_contact_details: 'history.field.assistantContactDetails',
+  assistant_may_read: 'history.field.assistantMayRead',
+  assistant_all_departments: 'history.field.assistantAllDepartments',
   contact_on_sheet: 'history.field.contactOnSheet',
   people_ids: 'history.field.peopleIds',
   department_calls: 'history.field.departmentCalls',
@@ -175,7 +190,13 @@ const FIELD: Readonly<Record<string, string>> = labels({
   room_id: 'history.field.room',
   // A gear item's power (6.5).
   watts: 'history.field.watts',
+  // 7.9: the project's look line for image prompts, and a frame's picture marked AI-generated.
+  look: 'history.field.look',
+  picture_ai: 'history.field.pictureAi',
 });
+
+/** A kept script's props History never shows (7.7): its text's hash and its size in bytes. */
+const SCRIPT_HIDDEN = new Set(['file', 'byte_size']);
 
 /** Values that are slate and camera data, set in mono wherever a line shows them. */
 const MONO = new Set(['number', 'lens_mm', 't_stop', 'sensor_width_mm', 'sensor_height_mm', 'camera_letter', 'focal_min_mm', 'focal_max_mm', 'squeeze']);
@@ -279,11 +300,17 @@ export function valueLabel(prop: string, value: JsonValue | undefined): string {
   return line.length > 40 ? `${line.slice(0, 39)}…` : line;
 }
 
+/** The assistant's switches (docs/SBD_FORMAT.md), each by what its absence means. */
+const ASSISTANT_DEFAULTS: Readonly<Record<string, boolean>> = { assistant_contact_details: false, assistant_may_read: true, assistant_all_departments: false };
+
 /**
  * A value in full, line breaks and all: what an item's own history shows, since that's where a person reads an old
  * action or dialogue before putting it back over the one there now.
  */
 export function valueText(prop: string, value: JsonValue | undefined): string {
+  // What the AI assistant may read (Kevin, Dec 6): each switch is stored only when it differs from its default, so a
+  // value taken off reads as that default ("on → off"), never as nothing.
+  if (value === undefined && Object.hasOwn(ASSISTANT_DEFAULTS, prop)) return t(ASSISTANT_DEFAULTS[prop] === true ? 'history.on' : 'history.off');
   if (value === undefined || value === null || value === '') return '—';
   // Its text, where and how strong, so an old watermark can be told apart before it's put back.
   if (prop === 'watermark' && isObject(value)) {
@@ -342,6 +369,8 @@ export function valueText(prop: string, value: JsonValue | undefined): string {
     return typeof value.item === 'string' ? t('history.anItem') : t('moodboard.connector.point');
   }
   if (prop === 'media_id') return t('history.aPicture');
+  // When a kept script was imported (7.7): its local date and time, as Recent reads times.
+  if (prop === 'imported_at' && typeof value === 'string') return localDateTime(new Date(value)) || value;
   // A location's light reference (6.27), kept by its photo's id; a sun path shown at its time, in words.
   if (prop === 'light_photo_id') return t('history.aPhoto');
   if (prop === 'at_photo' && typeof value === 'boolean') return t(value ? 'history.atPhotoOn' : 'history.atPhotoOff');
@@ -462,6 +491,8 @@ export function fieldChanges(before: SbdRecord, after: SbdRecord): FieldChange[]
   if (after.type === 'board_item') {
     return changes.map((change) => ({ ...change, item: true as const, ...(isConnector(after) ? { connector: true as const } : {}) }));
   }
+  // A kept script's text (7.7) is named by its hash and counted in bytes: neither means anything to a person.
+  if (isKeptScript(after)) return changes.filter((change) => !SCRIPT_HIDDEN.has(change.prop));
   return after.type === 'person' ? changes.map((change) => (PERSON_PRIVATE.has(change.prop) ? { ...change, private: true } : change)) : changes;
 }
 
@@ -1389,6 +1420,9 @@ function nameOf(record: SbdRecord | null, around: ReadonlyMap<string, SbdRecord>
     }
     case 'availability':
       return t('history.someUnavailableDates');
+    case 'department':
+      // A department's own settings (Kevin, Dec 6), by the department's name.
+      return isDepartment(record.props.department) ? DEPARTMENT_LABELS[record.props.department] : t('history.aDepartment');
     case 'project':
       return t('history.theProject');
     case 'settings_preset':
@@ -1954,6 +1988,32 @@ function suggestionWhat(record: SbdRecord, around: ReadonlyMap<string, SbdRecord
 }
 
 /**
+ * A revised script imported (7.11): only pending suggestions this app made from it (`scope` `script_revision`), and the
+ * kept script's own op beside them. Counted as the preview counted them: a scene changed, added or dropped. Null for
+ * any other step.
+ */
+function revisionLine(ops: readonly LoggedOp[]): Line | null {
+  let changed = 0;
+  let added = 0;
+  let dropped = 0;
+  let suggestions = 0;
+  for (const op of ops) {
+    const record = op.after ?? op.before;
+    if (record && op.kind === 'create' && record.type === 'suggestion' && record.props.source === APP_SOURCE && record.props.scope === SCRIPT_REVISION && record.props.status === 'pending') {
+      suggestions += 1;
+      const data = record.props.data;
+      if (record.props.kind === 'trash') dropped += 1;
+      else if (record.props.kind === 'update' && record.props.target_type === 'scene') changed += 1;
+      else if (record.props.kind === 'create' && typeof data === 'object' && data !== null && !Array.isArray(data) && data.type === 'scene') added += 1;
+      continue;
+    }
+    if (record && isKeptScript(record) && (op.kind === 'create' || op.kind === 'update')) continue;
+    return null;
+  }
+  return suggestions === 0 ? null : line('history.scriptRevised', {}, { changed, new: added, dropped });
+}
+
+/**
  * One line for an edit group, from its ops. `stored` holds the pictures still in the file; `around`, records the step
  * names without writing them (a sketch's frame, a scene's location), as they were then. `unsure`: a record of the
  * project then has since been deleted for good (steps.ts), so a place read from `around` says only what it can prove.
@@ -1968,10 +2028,21 @@ export function describeEdit(
   trashed: ReadonlySet<string> = new Set(),
 ): Line {
   if (opsIn.length === 0) return [t('history.noChange')];
+  // A revised script imported (7.11): its suggestions, made by this app, beside the kept script's own op.
+  const revised = revisionLine(opsIn);
+  if (revised) return revised;
   // A change file brought in (7.1): only suggestions made, each pending. Named by its authors' name when they share one,
   // as text, from the records it made.
   if (opsIn.every((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.status === 'pending')) {
     const made = opsIn.flatMap((op) => (op.after ? [op.after] : []));
+    // Made in this app by Suggest coverage (7.8), not brought in from anyone: named by its scene (steps.ts asks for it).
+    if (made.every((record) => record.props.source === APP_SOURCE)) {
+      const data = made[0]?.props.data;
+      const sceneId = typeof data === 'object' && data !== null && !Array.isArray(data) ? data.parent_id : undefined;
+      const scene = typeof sceneId === 'string' ? around.get(sceneId) : undefined;
+      if (scene?.type !== 'scene') return line(pluralKey('history.suggestedCoverage', made.length), {}, { count: made.length });
+      return line(pluralKey('history.suggestedCoverageFor', made.length), { scene: nameOf(scene) }, { count: made.length });
+    }
     const name = sharedAuthor(made);
     return name === null ? line(pluralKey('history.broughtIn', made.length), {}, { count: made.length }) : line(pluralKey('history.broughtInFrom', made.length), {}, { count: made.length, name });
   }
@@ -1987,8 +2058,14 @@ export function describeEdit(
   }
   // A call sheet made with its first note reads as that note being set, not as a call sheet added (4.1): its create
   // is read as an update from a record with no props.
+  // A department's record, made the first time one of its settings changes (Kevin, Dec 6), likewise reads as that setting
+  // changed on the department, named by it: "Sound: assistant may read its files on → off".
   const ops = opsIn.map((op): LoggedOp =>
-    op.kind === 'create' && op.after?.type === 'callsheet' ? { ...op, kind: 'update', before: { ...op.after, props: {} } } : op,
+    op.kind === 'create' && op.after?.type === 'callsheet'
+      ? { ...op, kind: 'update', before: { ...op.after, props: {} } }
+      : op.kind === 'create' && op.after?.type === 'department'
+        ? { ...op, kind: 'update', before: { ...op.after, props: op.after.props.department === undefined ? {} : { department: op.after.props.department } } }
+        : op,
   );
   const record = (op: LoggedOp) => op.after ?? op.before;
   // A settings preset's step (6.5.8).
@@ -2375,6 +2452,9 @@ export function describeGroup(
     case 'empty_trash':
       // The log's own count of the group's ops (the same rows), so a reader that names it needn't read them all.
       return [t('history.emptiedTrash', { items: tn('count.items', group.opCount) })];
+    case 'copy_made':
+      // A department's copy's first step (D.1): what the copy holds was written with the file.
+      return [t('history.copyMade')];
     default:
       // A kind a later version adds, read from its file: this version can't word it, but undo and redo still work on it.
       return [t('history.aStep')];
@@ -2423,7 +2503,20 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
     case 'holds':
       return t('history.notBack.holds', { item, other: other ? name(other) : t('history.anItem') });
     case 'picture':
+      // The project's theme (kept whole: its colours come from its key image) and company logo are named as such, never
+      // by the project's title.
+      if (record.type === 'project' && prop === 'theme') return t('history.notBack.themeField');
+      if (record.type === 'project' && prop === 'company') return t('history.notBack.companyLogoField');
       return t(prop === null ? 'history.notBack.picture' : 'history.notBack.pictureField', { item });
+    case 'shown': {
+      // Named by the frame that shows it, or as the project's key image or company logo; the picture as it is now says
+      // whether it was in the Trash before this step.
+      const out = record.trashedAt !== null;
+      const pointer = other?.type === 'project' ? picturesNamed(other).find((n) => n.id === record.id)?.pointer : undefined;
+      if (pointer === 'key_image') return t(out ? 'history.notBack.keyImageOut' : 'history.notBack.keyImage');
+      if (pointer === 'company_logo') return t(out ? 'history.notBack.companyLogoOut' : 'history.notBack.companyLogo');
+      return t(out ? 'history.notBack.shownOut' : 'history.notBack.shown', { item: other ? name(other) : t('history.anItem') });
+    }
   }
 }
 
@@ -2434,8 +2527,12 @@ function keptLine({ record, prop, why, other }: KeptEdit, name: (record: SbdReco
 export function keptText(kept: readonly KeptEdit[], unit: PlanUnit = planUnitNow(), deleted = 0): string {
   const SHOWN = 3;
   const name = (record: SbdRecord) => lineText([nameOf(record, new Map(), unit)]);
-  const said = kept.slice(0, SHOWN).map((k) => keptLine(k, name));
-  const rest = kept.slice(SHOWN);
+  // A picture brought out of the Trash (or kept out of it) for a frame always has its line, in its place: it's a change
+  // the step made, never something that "stayed as it is" (Kevin, Dec 7). The rest are said up to SHOWN, then counted.
+  const others = kept.filter((k) => k.why !== 'shown');
+  const first = new Set(others.slice(0, SHOWN));
+  const said = kept.filter((k) => k.why === 'shown' || first.has(k)).map((k) => keptLine(k, name));
+  const rest = others.slice(SHOWN);
   if (rest.length > 0) said.push(tn(rest.every((k) => k.why === 'later') ? 'history.keptMore' : 'history.stayedMore', rest.length));
   if (deleted > 0) said.push(tn('history.notBack.deleted', deleted));
   return said.join(' ');
@@ -2474,6 +2571,7 @@ const FIELD_HOW: Readonly<Record<GroupKind, MessageKey>> = {
   restore: 'history.how.restore',
   empty_trash: 'history.how.edit',
   bring_back: 'history.how.broughtBack',
+  copy_made: 'history.how.edit',
 };
 
 /** A step's own wording of a whole-record change, by the way it went through History; a kind a later version adds reads as an edit's. */
