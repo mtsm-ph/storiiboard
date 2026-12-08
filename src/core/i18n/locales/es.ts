@@ -4291,6 +4291,7 @@ export const es: Messages = {
   'error.mcpHttpShape': 'HTTP local necesita un puerto y el SHA-256 del token en hexadecimal.',
   'error.mcpHttpOff': 'Desactivado no lleva puerto ni token.',
   'error.copyProjectId': 'El id de este proyecto no se puede escribir en una copia.',
+  'error.copyEntryCheck': 'La descripción de la copia no pasó su propia revisión, así que no se escribió nada.',
   // src/features/suggestions: la pantalla de revisión (7.2)
   'changes.review': 'Revisar',
   'notifications.suggestions.one': '{count} sugerencia de {from}',
@@ -4587,4 +4588,7 @@ export const es: Messages = {
   'copySheet.changeTitle': 'Cambiar quién soy',
   'copySheet.changeAsk': 'Eres {current} en {project} en esta computadora. ¿Cambiar a {person}? Cambia quién eres en el propio {project} también, dondequiera que se abra en esta computadora.',
   'copySheet.changeConfirm': 'Cambiar',
+  'copySheet.changeAskSomeoneElse': 'En esta computadora eres otra persona en {project}. ¿Cambiar a {person}? También cambia quién eres en el propio {project}, dondequiera que se abra en esta computadora.',
+  'copySheet.youAre': 'Aquí eres {current}.',
+  'copySheet.youAreSomeoneElse': 'Aquí eres otra persona.',
 };

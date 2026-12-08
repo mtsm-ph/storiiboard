@@ -4303,6 +4303,7 @@ export const en = {
   'error.mcpHttpShape': 'Local HTTP needs a port and the token\'s SHA-256 in hex.',
   'error.mcpHttpOff': 'Off takes no port and no token.',
   'error.copyProjectId': 'This project’s id can’t be written into a copy.',
+  'error.copyEntryCheck': 'The copy’s description didn’t pass its own check, so nothing was written.',
   // src/features/suggestions: the review screen (7.2; the words are Kevin's, departments answer 7: Apply, Reject, Apply the rest)
   'changes.review': 'Review',
   'notifications.suggestions.one': '{count} suggestion from {from}',
@@ -4602,4 +4603,7 @@ export const en = {
   'copySheet.changeTitle': 'Change who I am',
   'copySheet.changeAsk': 'You are {current} in {project} on this computer. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
   'copySheet.changeConfirm': 'Change',
+  'copySheet.changeAskSomeoneElse': 'Someone else is you in {project} on this computer. Change to {person}? It changes who you are in {project} itself too, wherever it opens on this computer.',
+  'copySheet.youAre': 'You are {current} here.',
+  'copySheet.youAreSomeoneElse': 'Someone else is you here.',
 };

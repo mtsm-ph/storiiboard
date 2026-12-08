@@ -2398,6 +2398,9 @@ A row in `meta` with key `copy`, its value a JSON object:
 | project_id | text | The complete project's project record id (the copy keeps the same id) |
 | made_from_step | text or null | The complete project's newest op group when the copy was made; null for a project with no History |
 
+Every id in the entry is 1 to 64 letters, digits, `-` or `_`. A project whose own id isn't (only a hand-made Import
+project data file can give it one) can't make a department's copy: the export says so and writes nothing.
+
 The other meta rows: `schema_version` (the project's), `app_version`, a new `file_id` (a copy's backups on this computer
 are its own, never the project's), and `slate_numbers_unknown` when the project has it.
 

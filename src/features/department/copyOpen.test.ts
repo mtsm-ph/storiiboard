@@ -3,7 +3,7 @@ import { projectSelfStore, setProjectSelf } from '../../app/settings/projectRole
 import type { Department } from '../../core/model/department';
 import type { SbdRecord } from '../../core/model/record';
 import { COPIES_SEEN_KEY, copySeen, MAX_COPIES_SEEN, rememberCopySeen } from '../../core/storage/settings';
-import { copyStateOf, fileKeyOf, firstOpen, pickCopyPerson } from './copyOpen';
+import { copyStateOf, fileKeyOf, firstOpen, pickCopyPerson, pickPlan } from './copyOpen';
 
 // D.2: what an opened file is, the sheet once per copy on this computer, and picking yourself in "Who are you?".
 
@@ -149,5 +149,40 @@ describe('picking yourself in “Who are you?”', () => {
     expect(projectSelfStore.getState()[PROJECT]).toBe('mara');
     expect(opened).toEqual(['wardrobe']);
     setProjectSelf(PROJECT, null);
+  });
+
+  it('does nothing when the project closed or switched while the question was up (round 3, L-e)', async () => {
+    setProjectSelf(PROJECT, 'teo');
+    const opened: Department[] = [];
+    const closed: string[] = [];
+    const done = await pickCopyPerson(PROJECT, mara, {
+      confirm: () => Promise.resolve(true),
+      stillOpen: () => false,
+      close: () => closed.push('close'),
+      open: (d) => opened.push(d),
+    });
+    expect(done).toBe(false);
+    expect(projectSelfStore.getState()[PROJECT]).toBe('teo');
+    expect(opened).toEqual([]);
+    expect(closed).toEqual([]);
+    setProjectSelf(PROJECT, null);
+  });
+});
+
+describe('how a pick goes (round 3, M1 and L-c)', () => {
+  it('sets with no question when no one is named', () => {
+    expect(pickPlan(null, null, 'mara')).toEqual({ kind: 'set' });
+  });
+
+  it('asks, naming them, when someone in the copy is named', () => {
+    expect(pickPlan('teo', 'Teo Lind', 'mara')).toEqual({ kind: 'ask', current: 'Teo Lind' });
+  });
+
+  it('asks as “someone else” when the one named isn’t in the copy (added after it was made, or trashed before)', () => {
+    expect(pickPlan('ida-added-later', null, 'mara')).toEqual({ kind: 'ask', current: null });
+  });
+
+  it('asks nothing when the person picked is already you: the sheet closes and their department opens', () => {
+    expect(pickPlan('mara', 'Mara Vale', 'mara')).toEqual({ kind: 'same' });
   });
 });

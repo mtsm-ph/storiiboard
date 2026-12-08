@@ -92,7 +92,10 @@ export function AskHost() {
             <Button
               key={choice.id}
               {...(choice.variant ? { variant: choice.variant } : {})}
-              onClick={() => {
+              onClick={(event) => {
+                // The second press of a double click (detail 2 or more) never answers: a double click on what opened the
+                // question can land on a choice that appeared under the pointer. A click from the keyboard has detail 0.
+                if (event.detail > 1) return;
                 asked.answer(choice.id);
               }}
             >

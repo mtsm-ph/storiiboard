@@ -29,6 +29,9 @@ export const COPY_META_KEY = 'copy';
 /** Said when the project's own id can't be read back from a copy's entry (`error.copyProjectId`). */
 export const COPY_PROJECT_ID_REFUSED = 'This project’s id can’t be written into a copy.';
 
+/** Said when the entry, every field put in shape, still doesn't read back through copyEntry (`error.copyEntryCheck`). */
+export const COPY_ENTRY_CHECK_FAILED = 'The copy’s description didn’t pass its own check, so nothing was written.';
+
 /** The op group a copy's History starts with. */
 export const COPY_MADE = 'copy_made';
 
@@ -134,7 +137,8 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
     project_id: projectId,
     made_from_step: step !== null && isCopyId(step) ? step : null,
   };
-  if (!copyEntry(meta)) throw new Error(COPY_PROJECT_ID_REFUSED);
+  // Every field is in shape by now, so this only fails on a bug (a department this version doesn't know, say): its own line.
+  if (!copyEntry(meta)) throw new Error(COPY_ENTRY_CHECK_FAILED);
 
   const tables: Record<string, JsonTable> = {};
   const metaRows: [string, string][] = [

@@ -34,7 +34,17 @@ async function addPerson(page: Page, name: string, department: string, role?: st
   if (role) await editor.getByRole('combobox', { name: 'Role' }).selectOption({ label: role });
 }
 
-/** Harbor Lights with Mara and Teo, its Wardrobe copy saved, and the projects screen showing. */
+/** Sets This is me on the open project to this id, as Cast and crew's switch would (an id not in the copy included). */
+const setSelf = (page: Page, personId: string) =>
+  page.evaluate(async (id) => {
+    const storeUrl = '/src/app/projectStore.ts';
+    const roleUrl = '/src/app/settings/projectRole.ts';
+    const { projectStore } = (await import(/* @vite-ignore */ storeUrl)) as typeof import('../src/app/projectStore');
+    const { setProjectSelf } = (await import(/* @vite-ignore */ roleUrl)) as typeof import('../src/app/settings/projectRole');
+    setProjectSelf(projectStore.getState().project?.projectId ?? '', id);
+  }, personId);
+
+/** Harbor Lights with Mara and Rosa (wardrobe) and Teo (camera), its Wardrobe copy saved, and the projects screen showing. */
 async function wardrobeCopy(page: Page, colorScheme: 'light' | 'dark' = 'light') {
   await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
   await page.goto('/?files=memory');
@@ -47,6 +57,7 @@ async function wardrobeCopy(page: Page, colorScheme: 'light' | 'dark' = 'light')
   await skipOnboarding(page);
   await sidebar(page).getByRole('button', { name: /^Production/ }).click();
   await addPerson(page, 'Mara Vale', 'Wardrobe', 'Wardrobe');
+  await addPerson(page, 'Rosa Paz', 'Wardrobe');
   await addPerson(page, 'Teo Lind', 'Camera');
 
   await page.getByRole('button', { name: 'Project', exact: true }).click();
@@ -99,19 +110,22 @@ test('a Wardrobe copy says what it is the first time it opens, Mara picks hersel
   await anotherComputer(page);
   await openCopy(page);
 
-  // The sheet: Harbor Lights, Wardrobe, the day; Wardrobe's people only (Mara), and Someone else, which has focus.
+  // The sheet: Harbor Lights, Wardrobe, the day; Wardrobe's people only (Mara, Rosa), and Someone else, which has focus.
   const first = sheet(page);
   await expect(first).toBeVisible();
   await expect(first.getByRole('button', { name: 'Someone else' })).toBeFocused();
   await expect(first.locator('[data-copy-what]')).toHaveText(`A copy of Harbor Lights for Wardrobe, made ${await today(page)}.`);
   await expect(first).toContainText('It holds what these departments work from. Changes you send back are checked against what these departments may change.');
   const who = first.getByRole('list', { name: 'Who are you?' });
-  await expect(who.getByRole('button')).toHaveCount(2);
+  await expect(who.getByRole('button')).toHaveCount(3);
   await expect(who.getByRole('button').nth(0)).toHaveAccessibleName('Mara Vale, Wardrobe');
-  await expect(who.getByRole('button').nth(1)).toHaveAccessibleName('Someone else');
+  await expect(who.getByRole('button').nth(1)).toHaveAccessibleName('Rosa Paz');
+  await expect(who.getByRole('button').nth(2)).toHaveAccessibleName('Someone else');
   await expect(first).not.toContainText('Teo Lind');
   const mara = await who.getByRole('button', { name: 'Mara Vale, Wardrobe' }).getAttribute('data-copy-person');
+  const rosa = await who.getByRole('button', { name: 'Rosa Paz' }).getAttribute('data-copy-person');
   expect(mara).toBeTruthy();
+  expect(rosa).toBeTruthy();
 
   // Picking Mara: This is me is Mara on this project, and the Wardrobe workspace is open and in the sidebar.
   await who.getByRole('button', { name: 'Mara Vale, Wardrobe' }).click();
@@ -140,26 +154,87 @@ test('a Wardrobe copy says what it is the first time it opens, Mara picks hersel
   // Mara is still This is me: the description changes nothing.
   expect(await me(page)).toBe(mara);
 
-  // Described again on a computer where This is me already names Mara: no "Who are you?", but Change who I am…, which
-  // lists the people and asks before changing anyone (Cancel first, with focus), since it changes the project too.
+  // Described again on a computer where This is me already names Mara: who you are, OK (with focus) and Change who I
+  // am…, no "Who are you?". Changing lists the people and asks before changing anyone (Cancel first, with focus), since
+  // it changes the project too.
   await anotherComputer(page);
   await page.reload();
   await openCopy(page);
   const again = sheet(page);
   await expect(again).toBeVisible();
+  await expect(again.locator('[data-copy-you]')).toHaveText('You are Mara Vale here.');
+  await expect(again.getByRole('button', { name: 'OK', exact: true })).toBeFocused();
   await expect(again.getByRole('list', { name: 'Who are you?' })).toHaveCount(0);
   await again.getByRole('button', { name: 'Change who I am…' }).click();
   await expect(again.getByRole('button', { name: 'Someone else' })).toBeFocused();
-  await again.getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Mara Vale, Wardrobe' }).click();
+  const list = again.getByRole('list', { name: 'Who are you?' });
+  await list.getByRole('button', { name: 'Rosa Paz' }).click();
   const change = page.getByRole('alertdialog', { name: 'Change who I am' });
   await expect(change).toContainText(
-    'You are Mara Vale in Harbor Lights on this computer. Change to Mara Vale? It changes who you are in Harbor Lights itself too, wherever it opens on this computer.',
+    'You are Mara Vale in Harbor Lights on this computer. Change to Rosa Paz? It changes who you are in Harbor Lights itself too, wherever it opens on this computer.',
   );
   await expect(change.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await change.getByRole('button', { name: 'Cancel' }).click();
   await expect(change).toHaveCount(0);
   await expect(again).toBeVisible();
+  // Still Mara: Cancel changed nothing, though Rosa was picked.
   expect(await me(page)).toBe(mara);
+
+  // The second press of a double click never answers (M2): a click with detail 2 on Change leaves the question up.
+  await list.getByRole('button', { name: 'Rosa Paz' }).click();
+  await expect(change).toBeVisible();
+  await change.getByRole('button', { name: 'Change', exact: true }).dispatchEvent('click', { detail: 2 });
+  await expect(change).toBeVisible();
+  expect(await me(page)).toBe(mara);
+  // From the keyboard (a click with detail 0): Tab to Change, Enter.
+  await page.keyboard.press('Tab');
+  await expect(change.getByRole('button', { name: 'Change', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(change).toHaveCount(0);
+  await expect(again).toHaveCount(0);
+  await expect.poll(() => me(page)).toBe(rosa);
+  await expect(page.getByRole('region', { name: 'Wardrobe workspace' })).toBeVisible();
+
+  // Picking the person you already are asks nothing: the sheet closes and their department opens (L-c).
+  await anotherComputer(page);
+  await page.reload();
+  await openCopy(page);
+  await expect(sheet(page).locator('[data-copy-you]')).toHaveText('You are Rosa Paz here.');
+  await sheet(page).getByRole('button', { name: 'Change who I am…' }).click();
+  await sheet(page).getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Rosa Paz' }).click();
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(change).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Wardrobe workspace' })).toBeVisible();
+  expect(await me(page)).toBe(rosa);
+});
+
+test('This is me naming someone not in the copy: the sheet says someone else is you, and a pick is asked first (M1)', async ({ page }) => {
+  await wardrobeCopy(page);
+  // On this computer This is me names someone the copy doesn't hold (added to the project after the copy was made).
+  await openCopy(page);
+  await expect(page.getByRole('contentinfo').getByRole('button', { name: 'Copy for Wardrobe' })).toBeVisible();
+  await setSelf(page, 'ida-added-later');
+  await anotherComputer(page);
+  await page.reload();
+  await openCopy(page);
+  const first = sheet(page);
+  await expect(first.locator('[data-copy-you]')).toHaveText('Someone else is you here.');
+  await expect(first.getByRole('button', { name: 'OK', exact: true })).toBeFocused();
+  await expect(first.getByRole('list', { name: 'Who are you?' })).toHaveCount(0);
+  await first.getByRole('button', { name: 'Change who I am…' }).click();
+  const maraButton = first.getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Mara Vale, Wardrobe' });
+  const mara = await maraButton.getAttribute('data-copy-person');
+  await maraButton.click();
+  const change = page.getByRole('alertdialog', { name: 'Change who I am' });
+  await expect(change).toContainText(
+    'Someone else is you in Harbor Lights on this computer. Change to Mara Vale? It changes who you are in Harbor Lights itself too, wherever it opens on this computer.',
+  );
+  expect(await me(page)).toBe('ida-added-later');
+  // A single click on Change still answers.
+  await change.getByRole('button', { name: 'Change', exact: true }).click();
+  await expect(change).toHaveCount(0);
+  await expect.poll(() => me(page)).toBe(mara);
+  await expect(page.getByRole('region', { name: 'Wardrobe workspace' })).toBeVisible();
 });
 
 test('Escape on the sheet is Someone else: no one is picked, and the sheet doesn’t show again', async ({ page }) => {
@@ -183,7 +258,22 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
     await anotherComputer(page);
     await openCopy(page);
-    await expect(sheet(page).getByRole('list', { name: 'Who are you?' }).getByRole('button')).toHaveCount(2);
+    await expect(sheet(page).getByRole('list', { name: 'Who are you?' }).getByRole('button')).toHaveCount(3);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const { violations } = await new AxeBuilder({ page }).include('dialog[open]').withTags(TAGS).analyze();
+    expect(violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);
+  });
+
+  test(`the copy’s sheet with someone already set passes axe (${colorScheme})`, async ({ page }) => {
+    await wardrobeCopy(page, colorScheme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    await openCopy(page);
+    await expect(page.getByRole('contentinfo').getByRole('button', { name: 'Copy for Wardrobe' })).toBeVisible();
+    await setSelf(page, 'ida-added-later');
+    await anotherComputer(page);
+    await page.reload();
+    await openCopy(page);
+    await expect(sheet(page).locator('[data-copy-you]')).toHaveText('Someone else is you here.');
     await page.evaluate(() => document.fonts.ready.then(() => true));
     const { violations } = await new AxeBuilder({ page }).include('dialog[open]').withTags(TAGS).analyze();
     expect(violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);
@@ -215,9 +305,10 @@ test('the copy’s sheet and tag in Spanish', async ({ page }) => {
   await expect(first.locator('[data-copy-what]')).toHaveText(`Una copia de Harbor Lights para Vestuario, hecha el ${await today(page)}.`);
   await expect(first).toContainText('Contiene aquello con lo que trabajan estos departamentos.');
   const who = first.getByRole('list', { name: '¿Quién eres?' }).getByRole('button');
-  await expect(who).toHaveCount(2);
+  await expect(who).toHaveCount(3);
   await expect(who.nth(0)).toHaveAccessibleName('Mara Vale, Vestuario');
-  await expect(who.nth(1)).toHaveAccessibleName('Otra persona');
+  await expect(who.nth(1)).toHaveAccessibleName('Rosa Paz');
+  await expect(who.nth(2)).toHaveAccessibleName('Otra persona');
   await first.getByRole('button', { name: 'Otra persona' }).click();
   await expect(page.getByRole('contentinfo').getByRole('button', { name: 'Copia para Vestuario' })).toBeVisible();
 });

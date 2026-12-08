@@ -6,8 +6,10 @@ import type { CopyChoice } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { apply, loadRecords, log, restoreTo } from '../ops/ops';
 import { describeGroup } from '../../features/history/summary';
+import { readCopyState } from '../../features/department/copyOpen';
+import { MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
 import { COPY_MADE, COPY_PROJECT_ID_REFUSED, readCopyMeta, writeDepartmentCopy } from './departmentCopy';
-import type { ProjectFile, SqlDriver } from './driver';
+import type { ProjectFile, SqlDriver, SqlValue } from './driver';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { createMemoryDriver } from './memoryDriver';
 import { nodeDriver } from './nodeDriver';
@@ -445,7 +447,25 @@ describe('the copy entry, checked by its reader before it is written (D.2 round 
       const [row] = await copy.file.query("SELECT value FROM meta WHERE key = 'copy'");
       const padded = JSON.stringify({ ...(JSON.parse(String(row?.value)) as object), pad: 'x'.repeat(5000) });
       await copy.file.tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copy'", params: [padded] }]);
-      expect(await readCopyMeta(copy.file)).toBeNull();
+      // Both readers, D.1's and the one the app opens a copy with (D.2), through a file that records what each query
+      // hands back: no value longer than the bound and one character.
+      const returned: unknown[] = [];
+      const recording = new Proxy(copy.file, {
+        get(target, key, receiver) {
+          if (key !== 'query') return Reflect.get(target, key, receiver) as unknown;
+          return async (sql: string, params?: readonly SqlValue[]) => {
+            const rows = await target.query(sql, params);
+            for (const r of rows) returned.push(r.value);
+            return rows;
+          };
+        },
+      });
+      expect(await readCopyMeta(recording)).toBeNull();
+      expect(await readCopyState(recording)).toMatchObject({ state: { kind: 'unreadable' } });
+      const lengths = returned.filter((v): v is string => typeof v === 'string').map((v) => v.length);
+      expect(lengths).toContain(MAX_COPY_ENTRY_LENGTH + 1);
+      expect(Math.max(...lengths)).toBe(MAX_COPY_ENTRY_LENGTH + 1);
+      expect(padded.length).toBeGreaterThan(MAX_COPY_ENTRY_LENGTH + 1);
     } finally {
       await copy.close();
     }

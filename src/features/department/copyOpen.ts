@@ -12,7 +12,8 @@ import { openDepartment } from './openDepartment';
 // Opening a department's copy (D.2, decision 3): what the open project is, read once from its `copy` meta entry as it
 // opens, and the sheet that says so the first time each copy opens on this computer. The entry is untrusted (copyEntry
 // reads it); one this version can't read opens the project as an ordinary one, with a line that says so, once. The
-// computer that made a copy never shows its sheet: the export remembers it as described (DepartmentCopyDialog).
+// computer that made a copy never shows its sheet: the export's run remembers it as described once the file is written
+// (src/features/export/departmentCopyFormat.ts).
 
 /** What the open project is: a project (or a complete copy, which shows nothing new), a department's copy, or neither. */
 export type CopyState =
@@ -84,18 +85,41 @@ export interface PickOptions {
    * change is the complete project's too on this computer. Resolves to whether to go on.
    */
   confirm?: () => Promise<boolean>;
+  /**
+   * Read after the question is answered: whether the project the sheet was drawn for is still the open one. A switch or
+   * a close while the question was up means nothing is done (This is me would be set on a project no longer on screen).
+   */
+  stillOpen?: () => boolean;
   /** Called once it's going ahead, before This is me changes (the sheet closes, so focus lands in the workspace). */
   close?: () => void;
   open?: (department: Department) => void;
 }
 
 /**
+ * How a pick in "Who are you?" goes, from who This is me names now (`selfId`, by the project's id, which the copy shares
+ * with its complete project) and whether that person is live in this copy (`current`, their name):
+ * - `set`: no one is named; This is me is set with no question.
+ * - `same`: the person picked is already you; the sheet closes and their department opens, with no question.
+ * - `ask`: someone else is named, in the copy or not (added after the copy was made, or trashed before): asked first,
+ *   naming them when they're in the copy (`current`), else as "someone else".
+ */
+export type PickPlan = { kind: 'set' } | { kind: 'same' } | { kind: 'ask'; current: string | null };
+
+export function pickPlan(selfId: string | null, current: string | null, personId: string): PickPlan {
+  if (selfId === null) return { kind: 'set' };
+  if (selfId === personId) return { kind: 'same' };
+  return { kind: 'ask', current };
+}
+
+/**
  * Picking yourself in "Who are you?": This is me for this project on this computer, exactly as Cast and crew's switch
  * sets it, then that person's department's workspace, as a department's name in the Inspector opens it (3.6a).
- * Resolves to whether it did (false when the change was asked and declined: nothing changed).
+ * Resolves to whether it did (false when the change was asked and declined, or the project closed meanwhile: nothing
+ * changed).
  */
 export async function pickCopyPerson(projectId: string, person: Pick<CopyPerson, 'record' | 'department'>, options: PickOptions = {}): Promise<boolean> {
   if (options.confirm && !(await options.confirm())) return false;
+  if (options.stillOpen && !options.stillOpen()) return false;
   options.close?.();
   setProjectSelf(projectId, person.record.id);
   (options.open ?? openDepartment)(person.department);

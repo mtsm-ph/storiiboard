@@ -9,7 +9,7 @@ import { DEPARTMENT_LABELS, type Department } from '../../core/model/department'
 import { ROLE_LABELS } from '../../core/model/role';
 import { Button } from '../../ui/Button';
 import { InAppWindow } from '../../ui/InAppWindow';
-import { closeCopySheet, copyStore, firstOpen, pickCopyPerson, readCopyState, showCopyAbout, useCopyView } from './copyOpen';
+import { closeCopySheet, copyStore, firstOpen, pickCopyPerson, pickPlan, readCopyState, showCopyAbout, useCopyView } from './copyOpen';
 
 // Opening a department's copy (D.2, decision 3), at the shell's root: the sheet that says what the copy is the first
 // time it opens on this computer, with "Who are you?" from its departments' people, and the same description, read-only,
@@ -70,10 +70,15 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
   const maker = copyMaker(records, projectId, entry);
   // This is me is kept by the project's id, which the copy shares with its complete project: someone already named here
   // is shown, and changing them is asked, since it changes who you are in the complete project too on this computer.
+  // Someone is set whenever This is me names anyone for this id, in the copy or not (added to the project after the copy
+  // was made, or trashed before): either way a pick here changes who you are in the project too, so it's asked.
   const selfId = useProjectSelf(projectId);
-  const current = askWho ? copySelf(records, projectId, selfId) : null;
+  const drawnFor = useCopyView((v) => v.project);
+  const selfSet = askWho && selfId !== null;
+  const inCopy = selfSet ? copySelf(records, projectId, selfId) : null;
+  const currentName = inCopy ? inCopy.fields.name || t('people.unnamed') : null;
   const [changing, setChanging] = useState(false);
-  const showList = askWho && (current === null || changing);
+  const showList = askWho && (!selfSet || changing);
   const people = showList ? copyPeople(records, projectId, entry.departments) : [];
   const someoneElse = useRef<HTMLButtonElement>(null);
   // Focus starts on Someone else, which sets no one: never on a person, where Enter would pick them. After the window's
@@ -82,20 +87,28 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
     if (showList) someoneElse.current?.focus();
   }, [showList]);
   const pick = (person: CopyPerson) => {
-    const confirm = current
-      ? async () =>
-          (await ask({
-            title: t('copySheet.changeTitle'),
-            text: t('copySheet.changeAsk', { current: current.fields.name || t('people.unnamed'), project, person: person.fields.name || t('people.unnamed') }),
-            choices: [
-              { id: 'cancel', label: t('common.cancel') },
-              { id: 'change', label: t('copySheet.changeConfirm') },
-            ],
-            cancel: 'cancel',
-          })) === 'change'
-      : undefined;
+    const name = person.fields.name || t('people.unnamed');
+    const plan = pickPlan(selfId, currentName, person.record.id);
+    const confirm =
+      plan.kind === 'ask'
+        ? async () =>
+            (await ask({
+              title: t('copySheet.changeTitle'),
+              text:
+                plan.current === null
+                  ? t('copySheet.changeAskSomeoneElse', { project, person: name })
+                  : t('copySheet.changeAsk', { current: plan.current, project, person: name }),
+              choices: [
+                { id: 'cancel', label: t('common.cancel') },
+                { id: 'change', label: t('copySheet.changeConfirm') },
+              ],
+              cancel: 'cancel',
+            })) === 'change'
+        : undefined;
     void pickCopyPerson(projectId, person, {
       ...(confirm ? { confirm } : {}),
+      // The question can stay up through a switch: then nothing is set on a project no longer on screen.
+      stillOpen: () => drawnFor !== null && projectStore.getState().project === drawnFor && copyStore.getState().project === drawnFor,
       // The window goes first, so focus lands in the workspace that opens rather than back where it was.
       close: () => {
         flushSync(closeCopySheet);
@@ -110,9 +123,12 @@ function CopySheet({ entry, projectId, fallbackName, askWho }: CopySheetProps) {
             {maker === null ? t('copySheet.what', { project, departments, date }) : t('copySheet.whatBy', { project, departments, date, person: maker })}
           </p>
           <p>{t('copySheet.holds')}</p>
+          {selfSet && !changing && <p data-copy-you="">{currentName === null ? t('copySheet.youAreSomeoneElse') : t('copySheet.youAre', { current: currentName })}</p>}
         </div>
         {askWho && !showList ? (
-          <div className="flex justify-end">
+          // OK first, where focus starts: nothing on this sheet changes who you are without a further step.
+          <div className="flex justify-end gap-2">
+            <Button onClick={closeCopySheet}>{t('copySheet.ok')}</Button>
             <Button
               data-copy-change=""
               onClick={() => {
