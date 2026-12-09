@@ -7,6 +7,8 @@ import { gearListChange, newGearItem } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
 import { keyAfterKeys } from '../ops/order';
 import { placePlanItemChange, trashPlanItemsChanges, unreadableAfter } from '../ops/planEdits';
+import { markOwner, ownerMarks, planScene } from './planBlocking';
+import { cameraSetupFrames, itemSetupId, linkFrameChanges, showFrameChanges, unlinkFrameChanges } from './planCamera';
 import { liveNamed, namedRecordCreate, sceneCharactersChange } from '../ops/revisionEdits';
 import {
   addNoteChanges,
@@ -39,6 +41,7 @@ import {
   sceneWithNumber,
   scopeField,
   scopeType,
+  type OwnedRecord,
   type PersonTimeKey,
   type ScopeField,
   type ScopeRow,
@@ -189,7 +192,7 @@ export type SuggestionFlag =
  * words stay for a record or a reader that still names it. A copy's create (D.4d) whose id the project holds already:
  * live (`already_there`), or as another kind of item (`id_taken`).
  */
-export type CantApply = 'scene_first' | 'not_need' | 'no_edit' | 'already_there' | 'id_taken';
+export type CantApply = 'scene_first' | 'not_need' | 'no_edit' | 'already_there' | 'id_taken' | 'other_setup' | 'order_taken';
 
 export interface ChangedField {
   field: string;
@@ -492,6 +495,11 @@ export interface Proposal {
    * when the copy named none. Undefined for any other proposal, whose record gets a new id.
    */
   createId?: string | null;
+  /**
+   * A copy's (D.3b review, H1): when its suggestion was brought in. What a plan item's Trash takes with it must be as it
+   * was then, when the bring-in held it to the copy: anything changed or made since is outside.
+   */
+  heldUntil?: string;
 }
 
 /** What a proposal would write, its flags, and for a `create` the id of the record it would make. */
@@ -512,6 +520,7 @@ function checkFields(
   day: SbdRecord | null = null,
   creating = false,
   before: ReadonlyMap<string, JsonValue> | null = null,
+  parentId: string | null = null,
 ): void {
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
@@ -521,7 +530,7 @@ function checkFields(
       continue;
     }
     const saw = before?.get(field);
-    const problem = rule.check(value, { records, record, day, ...(saw === undefined ? {} : { before: saw }) });
+    const problem = rule.check(value, { records, record, day, ...(saw === undefined ? {} : { before: saw }), ...(creating ? { parentId } : {}) });
     if (problem === 'taken' && typeof value === 'string') {
       flags.push({ kind: 'invalid', field, problem, number: value, inTrash: (sceneWithNumber(records, value)?.trashedAt ?? null) !== null });
     } else if (problem) flags.push({ kind: 'invalid', field, problem });
@@ -658,6 +667,9 @@ const define = (props: Record<string, JsonValue>, field: string, value: JsonValu
  */
 function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, records: Records, target: SbdRecord, before: ReadonlyMap<string, JsonValue>): Step[] {
   const steps: Step[] = [];
+  // A camera's frame links, then the frame it shows (D.3b review, M1): after every other edit, whatever order the fields came in.
+  const late: Step[] = [];
+  const shown: Step[] = [];
   const set: Record<string, JsonValue> = {};
   const unset: string[] = [];
   for (const [field, value] of props) {
@@ -704,15 +716,17 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
       const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
       steps.push((now) => sceneCharactersChange(now, target.id, wanted));
     } else if (field === 'shot_ids' && target.type === 'plan_item') {
-      // A camera's frames (D.3b), as the Frames tile links them: the frames suggested, in their order, then what the stored
-      // list keeps that a person can't see (a frame in the Trash, one gone), so a restore still finds its camera.
+      // A camera's frames (D.3b review, M1) by the Frames tile's own edits, a frame at a time: each linked one off every
+      // other camera that lists it (linkFrameChanges), each let go off every camera (unlinkFrameChanges). What the list
+      // keeps that a person can't see (a frame in the Trash, one gone) stays, as the tile leaves it.
       const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
-      const unseen = (Array.isArray(stored) ? stored : []).filter((id) => !liveOf(records, id, 'shot') && !wanted.includes(id as string));
-      const list = [...wanted, ...unseen];
-      if (!same(list, stored ?? [])) {
-        if (list.length > 0) define(set, field, list);
-        else if (stored !== undefined) unset.push(field);
-      }
+      const storedIds = Array.isArray(stored) ? stored : [];
+      for (const id of wanted) if (!storedIds.includes(id)) late.push((now) => linkFrameChanges(now, target.id, id));
+      for (const id of storedIds) if (typeof id === 'string' && liveOf(records, id, 'shot') && !wanted.includes(id)) late.push((now) => unlinkFrameChanges(now, target.id, id));
+    } else if (field === 'shown_shot_id' && target.type === 'plan_item') {
+      // The frame its cone draws, as the Selection tile picks one (showFrameChanges), once its frames are linked.
+      if (typeof value === 'string' && !off) shown.push((now) => showFrameChanges(now, target.id, value));
+      else if (stored !== undefined) shown.push((now) => (now[target.id]?.props.shown_shot_id === undefined ? [] : [{ kind: 'update', id: target.id, unset: ['shown_shot_id'] }]));
     } else if (rule.listOf !== undefined) {
       // Every other list in the rows is a gear list (7.0 round 3): a new one needs the edit a person makes for it, which
       // keeps what they can't see, never a whole list written over.
@@ -725,7 +739,7 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
   if (Object.keys(set).length > 0 || unset.length > 0) {
     steps.unshift(() => [{ kind: 'update', id: target.id, ...(Object.keys(set).length > 0 ? { set } : {}), ...(unset.length > 0 ? { unset } : {}) }]);
   }
-  return steps;
+  return [...steps, ...late, ...shown];
 }
 
 /**
@@ -845,6 +859,40 @@ function idHeld(records: Records, proposal: Proposal, row: ScopeRow, entry: Scop
   return null;
 }
 
+/** A record not in the project yet, for readers that take one: its id, type and place, and no props. */
+const blankRecord = (id: string, type: SbdRecord['type'], parentId: string | null): SbdRecord => ({
+  id,
+  type,
+  parentId,
+  sortKey: '',
+  props: {},
+  trashedAt: null,
+  trashedBy: null,
+  createdAt: '',
+  updatedAt: '',
+});
+
+/**
+ * What the plan host refuses of a plan item beyond each field's own check (D.3b review): a frame linked to a camera only
+ * from its own setup, as the Frames tile offers them (M1); a mark's `order` never one another position of its owner in the
+ * scene has, Trash included (L3, 6.7's rule). `was` is the item as stored (null for a new one), `after` as it would be.
+ */
+function planItemFlags(records: Records, was: SbdRecord | null, after: SbdRecord, props: ReadonlyMap<string, JsonValue>, flags: SuggestionFlag[]): void {
+  const frames = props.get('shot_ids');
+  if (Array.isArray(frames)) {
+    const stored = was !== null && Array.isArray(was.props.shot_ids) ? was.props.shot_ids : [];
+    const setupId = itemSetupId(records, after);
+    const own = setupId === null ? [] : cameraSetupFrames(records, setupId).map((frame) => frame.id);
+    if (frames.some((frame) => !stored.includes(frame) && !(typeof frame === 'string' && own.includes(frame)))) flags.push({ kind: 'cant_apply', why: 'other_setup' });
+  }
+  const order = props.get('order');
+  if (typeof order === 'string' && after.props.kind === 'mark' && order !== was?.props.order) {
+    const owner = markOwner(records, after);
+    const scene = planScene(records, after.parentId);
+    if (owner && scene && ownerMarks(records, scene.id, owner).some((mark) => mark.id !== after.id && mark.props.order === order)) flags.push({ kind: 'cant_apply', why: 'order_taken' });
+  }
+}
+
 /**
  * A department's record made as a person makes it (D.4d): gear as the Gear tile's + New makes an item (newGearItem) with
  * the create's fields set on it, a `department` record after the project's others as its screen makes one; under `id`.
@@ -870,7 +918,16 @@ function departmentCreate(
     return { writes: [{ ...made, record: { ...made.record, props: { ...made.record.props, ...set } } }], createdId: id };
   }
   // A plan item (D.3b) placed in its setup's plan as the Library places one, at the front.
-  if (type === 'plan_item' && parentId !== null) return { writes: [placePlanItemChange(records, parentId, id, set)], createdId: id };
+  if (type === 'plan_item' && parentId !== null) {
+    // Its frames linked, and the one it shows picked, by the Frames tile's and the Selection tile's edits (review M1).
+    const own: Record<string, JsonValue> = {};
+    for (const [field, value] of Object.entries(set)) if (field !== 'shot_ids' && field !== 'shown_shot_id') define(own, field, value);
+    const frames = Array.isArray(set.shot_ids) ? set.shot_ids.filter((frame): frame is string => typeof frame === 'string') : [];
+    const shownId = set.shown_shot_id;
+    const steps: Step[] = [() => [placePlanItemChange(records, parentId, id, own)], ...frames.map((frame): Step => (now) => linkFrameChanges(now, id, frame))];
+    if (typeof shownId === 'string') steps.push((now) => showFrameChanges(now, id, shownId));
+    return { writes: foldEdits(records, steps), createdId: id };
+  }
   // No department's row makes any other type; one that would needs its own edit here first.
   if (type !== 'department') throw new Error(`No edit makes a ${type} for a department.`);
   // Past an odd imported key, after the last readable one (6.23), in the Trash too, as departmentAssistantChange keys one.
@@ -929,7 +986,7 @@ export function proposedChange(
     if (!parent) flags.push({ kind: 'gone', what: 'parent' });
     else if (!entry.parents.includes(parent.type) || (parent.type === 'project' && parent.id !== projectId)) flags.push({ kind: 'invalid', field: 'parent_id', problem: 'type' });
     else if (parent.trashedAt !== null) flags.push({ kind: 'trashed', what: 'parent' });
-    checkFields(entry, data.props, records, null, flags, null, true);
+    checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId);
     if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
       flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
     }
@@ -942,6 +999,16 @@ export function proposedChange(
     if ((proposal.targetType === 'character' || proposal.targetType === 'location') && !data.props.has('name')) flags.push({ kind: 'invalid', field: 'name', problem: 'empty' });
     // A copy's create (D.4d) names its record by the copy's id: one the project holds already is never made twice.
     const restore = proposal.createId === undefined ? null : idHeld(records, proposal, row, entry, flags);
+    // A record brought back from the Trash (D.3b review, H2) stays where it was, and is the department's own as the create
+    // would leave it, not only as it was.
+    if (restore !== null && row.department !== undefined) {
+      const after: OwnedRecord = { id: restore.id, parentId: restore.parentId, props: { ...restore.props, ...createdProps(entry, data.props) } };
+      if (data.parentId !== restore.parentId || !rowOwns(row, entry, records, after)) flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+    }
+    if (proposal.targetType === 'plan_item' && row.department !== undefined) {
+      const made: SbdRecord = { ...(restore ?? blankRecord(proposal.createId ?? '', 'plan_item', data.parentId)), props: { ...(restore?.props ?? {}), ...Object.fromEntries(data.props) } };
+      planItemFlags(records, restore, made, data.props, flags);
+    }
     if (!parent || !open(flags)) return none();
     if (row.department !== undefined || proposal.createId !== undefined) {
       if (mode === 'flags') return flagsOnly();
@@ -1005,6 +1072,7 @@ export function proposedChange(
   if (data.kind === 'update') {
     const record = isSheet ? dayCallsheet(records, target.id) : target;
     checkFields(entry, data.props, records, record, flags, isSheet ? target : null, false, data.before);
+    if (target.type === 'plan_item' && row.department !== undefined) planItemFlags(records, target, { ...target, props: updatedProps(entry, target, data.props) }, data.props, flags);
     if (target.type === 'shot' && data.props.has('shoot_day_id') && !same(data.props.get('shoot_day_id'), target.props.shoot_day_id)) {
       const status = data.props.has('status') ? data.props.get('status') : shotFields(target.props).status;
       if (offDayStatus(records, target.props.shoot_day_id, data.props.get('shoot_day_id'), status)) flags.push({ kind: 'cant_apply', why: 'not_need' });
@@ -1040,6 +1108,19 @@ export function proposedChange(
       if (writes.length === 0) {
         flags.push({ kind: 'invalid', field: 'data', problem: 'unreadable' });
         return none();
+      }
+      // What it takes with it (D.3b review, H1): each the department's own, and as it was when the copy's change came in,
+      // when the bring-in held it to the copy; else nothing is trashed.
+      if (row.department !== undefined) {
+        const sweeps = writes.flatMap((change) => (change.kind === 'trash' && change.id !== target.id ? [change.id] : []));
+        const held = (id: string): boolean => {
+          const swept = recordOf(records, id);
+          return swept !== null && rowOwns(row, entry, records, swept) && (proposal.heldUntil === undefined || swept.updatedAt < proposal.heldUntil);
+        };
+        if (!sweeps.every(held)) {
+          flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+          return none();
+        }
       }
       return { flags, writes, createdId: null };
     }
@@ -1277,7 +1358,7 @@ export function ownFieldFlags(records: Records, targetType: string, data: Extrac
   if (!entry) return [{ kind: 'outside_scope', what: 'type', name: cleanText(targetType, MAX_WORD) || '?' }];
   if (!entry.kinds.includes('create')) return [{ kind: 'outside_scope', what: 'kind', name: 'create' }];
   if (data.type !== targetType) flags.push({ kind: 'invalid', field: 'type', problem: 'type' });
-  checkFields(entry, data.props, records, null, flags, null, true);
+  checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId);
   // A department's own record (D.3), as the create would make it.
   if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
     flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(targetType, MAX_WORD) || '?' });
@@ -1369,6 +1450,7 @@ export function reviewSuggestion(
           data,
           // A copy's create makes its record under the copy's own id (D.4d).
           ...(fromCopy && data.kind === 'create' ? { createId: suggestion.targetId } : {}),
+          ...(fromCopy ? { heldUntil: record.createdAt } : {}),
         },
         row,
         slate,
@@ -1390,6 +1472,8 @@ const CANT_APPLY_WORDS: Readonly<Record<CantApply, MessageKey>> = {
   no_edit: 'suggestion.flag.noEdit',
   already_there: 'suggestion.flag.alreadyThere',
   id_taken: 'suggestion.flag.idTaken',
+  other_setup: 'suggestion.flag.otherSetup',
+  order_taken: 'suggestion.flag.orderTaken',
 };
 
 /**

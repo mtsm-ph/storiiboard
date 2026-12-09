@@ -4686,6 +4686,9 @@ export const es: Messages = {
   'history.copyWithdrawn.other': 'Se marcaron {count} cambios de la copia de {copy} como retirados o enviados de nuevo',
   'suggestion.flag.alreadyThere': 'No se puede aplicar: el proyecto ya lo tiene; sus cambios posteriores llegan como sugerencias propias.',
   'suggestion.flag.idTaken': 'No se puede aplicar: otro tipo de elemento del proyecto ya tiene su id.',
+  // D.3b, revisión: lo que el plano no acepta de un elemento del plano de un departamento
+  'suggestion.flag.otherSetup': 'No se puede aplicar: una cámara solo filma cuadros de su propio emplazamiento.',
+  'suggestion.flag.orderTaken': 'No se puede aplicar: otra posición del mismo dueño ya tiene ese lugar.',
   'suggestion.flag.trashedRestoreFirst': 'En la Papelera: restaura primero el elemento desde la Papelera y luego aplica esto.',
   'suggestion.flag.waitingCreate': 'En espera: el elemento viene de otro cambio de esta copia. Aplica ese primero.',
   'suggestion.flag.withdrawn': 'Retirado en la copia: la copia deshizo este cambio. Recházalo.',

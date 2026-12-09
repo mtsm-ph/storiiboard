@@ -1,11 +1,13 @@
 import { list, t, type MessageKey } from '../i18n';
 import { lineWithinRule, MAX_LINE, MAX_LINES, unreadableLines } from './breakdown';
-import { CAMERA_LETTERS, frameLens, freeLetters, isFocal, isSensorSize, isSqueeze } from './cameraGear';
+import { CAMERA_LETTERS, frameLens, freeLetters, gearKind, isFocal, isSensorSize, isSqueeze } from './cameraGear';
+import { wallNeeds } from './openings';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { departmentRecord } from './departmentSettings';
 import { GEAR_SOURCES, MAX_QUANTITY, MAX_WATTS } from './gear';
-import { PLAN_ITEM_KINDS, PLAN_MAX_SIZE, PLAN_REACH, planFields } from './plan';
+import { cameraFields, iconGroup, iconIdOf, openingsInView, PLAN_ITEM_KINDS, PLAN_MAX_SIZE, PLAN_REACH, planItemFields as wallFields } from './plan';
 import { itemLayer } from './planBlocking';
+import { itemSetupId } from './planCamera';
 import { LAYER_DEPARTMENT } from './planLayers';
 import type { JsonValue, Props, RecordType, SbdRecord } from './record';
 import { recordsOfType } from './recordIndex';
@@ -81,6 +83,8 @@ export interface FieldContext {
    * are what it added and took off since then. Undefined otherwise.
    */
   before?: JsonValue;
+  /** For a create (D.3b): the record it would be made under, so a plan item's links are read in its own plan. */
+  parentId?: string | null;
 }
 
 /**
@@ -784,6 +788,77 @@ const ID_TEXT = /^[A-Za-z0-9_-]+$/;
 /** An icon's id as the kit names one: its folder and file name (`set-art/sofa`); one the library lacks still reads. */
 const ICON_ID = /^[a-z0-9-]+\/[a-z0-9-]+$/;
 
+/** The kinds a plan row makes or reads (review M2, M3): every kind but a path (none is written) and north (the room's). */
+const PLAN_ROW_KINDS: readonly string[] = PLAN_ITEM_KINDS.filter((kind) => kind !== 'path' && kind !== 'north');
+
+/** The plan an item is in, or would be made in: the stored record's parent, or a create's. */
+const planOf = ({ record, parentId }: FieldContext): string | null => record?.parentId ?? parentId ?? null;
+
+/** A live plan item of the same plan as the item, that `is` reads (review M2: a door's wall, a mark's camera); null takes it off. */
+function inPlan(label: MessageKey, is: (props: Readonly<Record<string, JsonValue>>) => boolean): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => (value === null ? null : typeof value !== 'string' ? 'type' : value.length > MAX_ID ? 'not_found' : null);
+  return {
+    label,
+    check: (value, context) => {
+      const problem = shape(value);
+      if (problem || typeof value !== 'string') return problem;
+      const other = Object.hasOwn(context.records, value) ? context.records[value] : undefined;
+      const plan = planOf(context);
+      return other?.type === 'plan_item' && other.trashedAt === null && plan !== null && other.parentId === plan && is(other.props) ? null : 'not_found';
+    },
+    shape,
+    stored: { kind: 'text', max: MAX_ID },
+    takesOff: isNull,
+  };
+}
+
+/** A live gear item of one kind (review L2, as the host's pickers: a camera's body only a body, its lens only a lens); null takes it off. */
+function gearOfKind(label: MessageKey, kind: 'camera_body' | 'lens'): ScopeField {
+  const base = idOf(label, 'gear_item', true);
+  return {
+    ...base,
+    check: (value, context) => {
+      const problem = base.check(value, context);
+      if (problem || typeof value !== 'string') return problem;
+      const gear = context.records[value];
+      return gear && gearKind(gear.props) === kind ? null : 'not_found';
+    },
+  };
+}
+
+/** An icon id; on an update only within its own group (review H3), as the Library swaps an icon for another of its kind. */
+const planIconShape = (value: JsonValue): ValueProblem | null =>
+  value === null ? null : typeof value !== 'string' ? 'type' : value.length > MAX_ID ? 'too_long' : ICON_ID.test(value) ? null : 'choice';
+const planIcon: ScopeField = {
+  label: 'suggestionScope.field.icon',
+  check: (value, { record }) => {
+    const problem = planIconShape(value);
+    if (problem || record === null) return problem;
+    const was = iconIdOf(record.props);
+    const now = typeof value === 'string' ? value : '';
+    // A camera, light or frame with no icon of its own reads as its kind's: compared by group only where it has one.
+    return was !== '' && iconGroup(was) !== iconGroup(now) ? 'choice' : null;
+  },
+  shape: planIconShape,
+  stored: { kind: 'text', max: MAX_ID },
+  takesOff: isNull,
+};
+
+/** A box's width; a wall's never shorter than its doors and windows need (review L3, as 6.2b's second review holds it). */
+const widthShape = (value: JsonValue): ValueProblem | null =>
+  value === null ? 'empty' : typeof value !== 'number' ? 'type' : Number.isFinite(value) && value > 0 && value <= PLAN_MAX_SIZE ? null : 'range';
+const wallWidth: ScopeField = {
+  label: 'history.field.openingWidth',
+  check: (value, { records, record }) => {
+    const problem = widthShape(value);
+    if (problem || record === null || typeof value !== 'number' || wallFields(record.props) === null) return problem;
+    return value < wallNeeds(openingsInView(records, record.id).map((o) => o.fields)) - 1e-4 ? 'range' : null;
+  },
+  shape: widthShape,
+  stored: { kind: 'short' },
+  takesOff: isNull,
+};
+
 /**
  * A plan item's fields (D.3b): every prop D.1's table sends with a plan item, each checked as the plan host's own edits
  * keep it (src/core/model/plan.ts's readers and bounds: PLAN_REACH, PLAN_MAX_SIZE, heights to 1 000 m, a beam to 360°,
@@ -795,31 +870,33 @@ function planItemFields(): Readonly<Record<string, ScopeField>> {
   const size = (n: number) => n > 0 && n <= PLAN_MAX_SIZE;
   const height = (n: number) => n > 0 && n <= MOST_HEIGHT;
   return {
-    kind: choice('history.field.kind', PLAN_ITEM_KINDS, false),
+    // Given on a create only (review H3), as gear's department: a change of kind is a change of layer. Never a path (none
+    // is written) nor north (the room's, review M2 and M3).
+    kind: { ...choice('history.field.kind', PLAN_ROW_KINDS, false), createOnly: true },
     x: planNumber('history.field.position', reach),
     y: planNumber('history.field.position', reach),
-    width: planNumber('history.field.openingWidth', size),
+    width: wallWidth,
     height: planNumber('history.field.depth', size),
     rotation: planNumber('history.field.rotation', (n) => n >= 0 && n < 360, true),
     locked: flag('suggestionScope.field.locked'),
     name: text('history.field.name', SHORT_TEXT, true, STORED_TEXT),
     height_m: planNumber('history.field.wallHeight', height, true),
-    icon: shaped('suggestionScope.field.icon', MAX_ID, (v) => ICON_ID.test(v)),
+    icon: planIcon,
     points: planPoints,
     from: idOf('history.field.connectorStart', 'plan_item', true),
     to: idOf('history.field.connectorEnd', 'plan_item', true),
-    wall_id: idOf('history.field.wall', 'plan_item', true),
+    wall_id: inPlan('history.field.wall', (props) => wallFields(props) !== null),
     along_m: planNumber('history.field.alongWall', (n) => n >= 0 && n <= PLAN_REACH, true),
     width_m: planNumber('history.field.openingWidth', size, true),
     hinge: choice('history.field.hinge', ['start', 'end'], true),
     swing: choice('history.field.swing', ['left', 'right'], true),
     sill_height_m: planNumber('history.field.sillHeight', height, true),
     top_height_m: planNumber('history.field.topHeight', height, true),
-    body_id: idOf('history.field.cameraBody', 'gear_item', true),
+    body_id: gearOfKind('history.field.cameraBody', 'camera_body'),
     shot_ids: idsOf('history.field.cameraFrames', 'shot', 'shot_ids', true),
     shown_shot_id: idOf('history.field.shownFrame', 'shot', true),
     lens_mm: { label: 'history.field.lensMm', check: lensShape, shape: lensShape, stored: { kind: 'short' }, takesOff: isNull },
-    lens_id: idOf('history.field.lensId', 'gear_item', true),
+    lens_id: gearOfKind('history.field.lensId', 'lens'),
     on_side: flag('history.field.onSide', true),
     stop_at_walls: flag('history.field.stopAtWalls', false),
     gear_id: idOf('history.field.planGear', 'gear_item', true),
@@ -829,7 +906,7 @@ function planItemFields(): Readonly<Record<string, ScopeField>> {
     own_date: shaped('history.field.ownDate', SHORT_VALUE, isDayDate),
     at_photo: flag('history.field.atPhoto'),
     character_id: idOf('history.field.markCharacter', 'character', true),
-    camera_id: idOf('history.field.markCamera', 'plan_item', true),
+    camera_id: inPlan('history.field.markCamera', (props) => cameraFields(props) !== null),
     order: shaped('suggestionScope.field.order', MAX_ID, (v) => ORDER_KEY.test(v)),
     media_id: idOf('history.field.mediaId', 'media', true),
     scaled: flag('suggestionScope.field.scaled'),
@@ -848,10 +925,13 @@ function planItemFields(): Readonly<Record<string, ScopeField>> {
  * as a change would leave it.
  */
 export function planItemDepartment(records: Records, record: OwnedRecord): Department | null {
-  const plan = record.parentId !== null && Object.hasOwn(records, record.parentId) ? records[record.parentId] : undefined;
-  if (plan?.type !== 'plan' || planFields(plan.props)?.kind !== 'setup') return null;
   const props: Props = record.props;
-  const layer = itemLayer(records, { id: record.id ?? '', type: 'plan_item', parentId: record.parentId, sortKey: '', props, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' });
+  // Never north (the room's) nor a path (review M2, M3), whatever plan holds one.
+  if (props.kind === 'north' || props.kind === 'path') return null;
+  const item: SbdRecord = { id: record.id ?? '', type: 'plan_item', parentId: record.parentId, sortKey: '', props, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' };
+  // Only in its setup's own plan, the one the plan view reads, the setup and the plan live (itemSetupId, review M2).
+  if (itemSetupId(records, item) === null) return null;
+  const layer = itemLayer(records, item);
   const department = layer === null ? null : LAYER_DEPARTMENT[layer];
   return department === null || department === 'cast' || department === 'client' ? null : department;
 }
@@ -959,7 +1039,8 @@ export function scopeWords(row: ScopeRow): { title: string; lines: string[] } {
     const parts = {
       type: t(entry.label),
       kinds: list(entry.kinds.map((kind) => t(KIND_WORD[kind]))),
-      fields: list(Object.values(entry.fields).map((field) => t(field.label))),
+      // Each name once (D.3b review, L4): a plan item's x and y are both its position, a wall's and an opening's width both width.
+      fields: list([...new Set(Object.values(entry.fields).map((field) => t(field.label)))]),
     };
     return entry.limit === undefined ? t('suggestionScope.line', parts) : t('suggestionScope.lineLimited', { ...parts, limit: t(entry.limit, vars) });
   });

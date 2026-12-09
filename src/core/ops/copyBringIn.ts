@@ -10,6 +10,7 @@ import type { ProjectFile } from '../storage/driver';
 import { readAnyChangeFile, type AnyChangeFileRead, type SignedChangeFile, type SignedOp } from '../storage/signedChangeFile';
 import { apply, loadRecords, type Change, type OpOptions } from './ops';
 import { keyAfter, keyAfterKeys } from './order';
+import { trashPlanItemsChanges } from './planEdits';
 import { bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
 
 // A department copy's changes brought in (D.4d; docs/SBD_FORMAT.md, "Bringing one in (D.4d)"): a version 2 change file,
@@ -120,7 +121,15 @@ export function copyHolds(
  */
 export interface HeldSince {
   made: ReadonlySet<string>;
+  /** Moved since; and (D.3b review, M4) any that was in the Trash when the copy was made: the copy never held it. */
   moved: ReadonlySet<string>;
+  /** Every one any step since touched: one none did is as it was then, so one in the Trash now was in it then (M4). */
+  touched: ReadonlySet<string>;
+  /**
+   * Plan items whose state a mark's layer reads changed since (D.3b review, L1): made, moved, taken away, or in or out of
+   * the Trash. A mark naming one as its camera may have changed layer with it, so it isn't held.
+   */
+  cameras: ReadonlySet<string>;
   unknown: boolean;
 }
 
@@ -128,7 +137,7 @@ export interface HeldSince {
 export type GearSince = HeldSince;
 
 /** What heldSince reads when the copy's time can't be read: nothing is anyone's own. */
-export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), unknown: true };
+export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), unknown: true };
 export const GEAR_UNKNOWN = HELD_UNKNOWN;
 
 /** The record types whose being a department's own is read as the copy held it. */
@@ -148,19 +157,29 @@ export async function heldSince(file: ProjectFile, madeAt: string | null): Promi
         CASE json_extract(coalesce(o.after, o.before), '$.type')
           WHEN 'gear_item' THEN ${changed('$.props.department')}
           ELSE (${changed('$.parent_id')} OR ${changed('$.props.kind')} OR ${changed('$.props.icon')} OR ${changed('$.props.camera_id')})
-        END AS moved
+        END AS moved,
+        json_extract(coalesce(o.after, o.before), '$.type') AS type,
+        ${changed('$.trashed_at')} AS live,
+        json_extract(o.before, '$.trashed_at') IS NOT NULL AS was_trashed
       FROM ops o JOIN op_groups g ON g.id = o.group_id
-      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN (${[...HELD_TYPES].map((type) => `'${type}'`).join(', ')})`,
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN (${[...HELD_TYPES].map((type) => `'${type}'`).join(', ')})
+      ORDER BY o.seq`,
     [new Date(madeAt).toISOString()],
   );
   const made = new Set<string>();
   const moved = new Set<string>();
+  const touched = new Set<string>();
+  const cameras = new Set<string>();
   for (const row of rows) {
     const id = String(row.id);
+    // The first step since says how it was when the copy was made: its `before`. In the Trash then, it was never held.
+    if (!touched.has(id) && Number(row.fresh) !== 1 && Number(row.was_trashed) === 1) moved.add(id);
+    touched.add(id);
     if (Number(row.fresh) === 1) made.add(id);
     else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
+    if (row.type === 'plan_item' && (Number(row.fresh) === 1 || Number(row.gone) === 1 || Number(row.moved) === 1 || Number(row.live) === 1)) cameras.add(id);
   }
-  return { made, moved, unknown: false };
+  return { made, moved, touched, cameras, unknown: false };
 }
 
 /** The name D.4d gave it, when it read gear alone: the same read, plan items included. */
@@ -215,6 +234,11 @@ class Splitter {
     if (record?.type === 'gear_item' || record?.type === 'plan_item') {
       if (this.since.unknown || this.since.moved.has(record.id)) return null;
       if (this.since.made.has(record.id) && !this.copyMade.has(record.id)) return null;
+      // In the Trash now and untouched since: in it when the copy was made, so never held (review M4).
+      if (record.trashedAt !== null && !this.since.touched.has(record.id)) return null;
+      // A mark whose camera changed since may have changed layer with it (review L1).
+      const camera = record.props.camera_id;
+      if (record.type === 'plan_item' && typeof camera === 'string' && this.since.cameras.has(camera)) return null;
     }
     if (record?.type === 'plan_item') return ownedBy(planItemDepartment(this.records, record), this.departments);
     if (record) return ownedBy(record.props.department, this.departments);
@@ -250,6 +274,12 @@ class Splitter {
       const held = recordOf(this.records, op.target.id)?.type === type;
       const made = op.kind === 'create' && !held ? createdDepartment(this.records, type, data, typeof op.target.id === 'string' ? op.target.id : null) : undefined;
       const department = op.kind === 'create' && !held ? ownedBy(made, this.departments) : this.departmentOf(op.target.id);
+      // A plan item's Trash takes others with it (a wall's doors and windows, a camera's later positions): each must be
+      // this department's own as the copy held it too, or the whole trash is outside (review H1).
+      if (type === 'plan_item' && op.kind === 'trash' && department !== null && typeof op.target.id === 'string') {
+        const swept = trashPlanItemsChanges(this.records, [op.target.id]).flatMap((change) => (change.kind === 'trash' && change.id !== op.target.id ? [change.id] : []));
+        if (swept.some((id) => this.departmentOf(id) !== department)) return [{ department: null, data }];
+      }
       return [{ department, data }];
     }
     return [{ department: null, data }];

@@ -9,6 +9,7 @@ import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
 import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
+import { assignFrameChanges } from '../model/planCamera';
 import { bringInAnyChangeFile, copyHolds } from './copyBringIn';
 import { apply, loadRecords, log } from './ops';
 import { applySuggestion } from './suggestions';
@@ -41,6 +42,12 @@ let projectId: string;
 let madeAt = '';
 
 const box = { x: 1, y: 1, width: 0.4, height: 0.4, rotation: 0 };
+const wall = { kind: 'wall', x: 0, y: 0, width: 4, height: 0.1, rotation: 0 };
+const door = (wallId: string) => ({ kind: 'door', wall_id: wallId, along_m: 1, width_m: 0.9, hinge: 'start', swing: 'left' });
+// Ids a copy's create may name (lowercase UUIDs).
+const MARK_M = '0a1b0000-0000-4000-8000-0000000000b1';
+const OLD_LIGHT = '0a1b0000-0000-4000-8000-0000000000b2';
+const OLD_GEAR = '0a1b0000-0000-4000-8000-0000000000b3';
 
 beforeEach(async () => {
   setLocale('en');
@@ -61,6 +68,35 @@ beforeEach(async () => {
     make('kit', 'plan_item', 'sp1', { kind: 'icon', icon: 'production/first-aid', ...box }, 'f'),
     make('roomsofa', 'plan_item', 'room', { kind: 'icon', icon: 'set-art/sofa', ...box, width: 2, height: 0.9 }, 'b'),
     make('mark', 'plan_item', 'block', { kind: 'mark', icon: 'cast/cast-mark', ...box }, 'b'),
+    make('cammark', 'plan_item', 'sp1', { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam', order: 'V', ...box }, 'g'),
+    // D.3b review: a second setup with its own plan and camera; a second plan of Setup 1 that the plan view doesn't read;
+    // frames of each setup; a second camera of Setup 1 holding 1A; walls and doors of Setup 1 and the room; north.
+    make('st2', 'setup', 'sc1', { name: '' }, 'b'),
+    make('sp2', 'plan', 'st2', { kind: 'setup', name: '' }),
+    make('sp1b', 'plan', 'st1', { kind: 'setup', name: '' }, 'b'),
+    make('f1', 'shot', 'sc1', { number: '1A', status: 'need', setup_id: 'st1' }, 'b'),
+    make('f2', 'shot', 'sc1', { number: '1B', status: 'need', setup_id: 'st1' }, 'c'),
+    make('f3', 'shot', 'sc1', { number: '1C', status: 'need', setup_id: 'st2' }, 'd'),
+    make('camB', 'plan_item', 'sp1', { kind: 'camera', icon: 'camera/camera', shot_ids: ['f1'], ...box }, 'h'),
+    make('cam2', 'plan_item', 'sp2', { kind: 'camera', icon: 'camera/camera', ...box }, 'b'),
+    make('cammark2', 'plan_item', 'sp1', { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam', order: 'W', ...box }, 'i'),
+    make(MARK_M, 'plan_item', 'sp1', { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam', order: 'X', ...box }, 'j'),
+    make('swall', 'plan_item', 'sp1', wall, 'k'),
+    make('swall2', 'plan_item', 'sp1', wall, 'l'),
+    make('swall3', 'plan_item', 'sp1', wall, 'm'),
+    make('sdoor3', 'plan_item', 'sp1', door('swall3'), 'n'),
+    make('roomdoor', 'plan_item', 'room', door('swall2'), 'c'),
+    make('roomwall', 'plan_item', 'room', wall, 'd'),
+    make('snorth', 'plan_item', 'sp1', { kind: 'north', icon: 'production/north', ...box }, 'o'),
+    make(OLD_LIGHT, 'plan_item', 'sp1', { kind: 'light', icon: 'lighting/fresnel', ...box }, 'p'),
+    make(OLD_GEAR, 'gear_item', projectId, { name: 'Old flag', department: 'grip-electric', quantity: 1, source: 'owned' }, 'a'),
+    make('body1', 'gear_item', projectId, { name: 'Alexa', department: 'camera', kind: 'camera_body', camera_letter: 'A', quantity: 1, source: 'owned' }, 'b'),
+    make('lens1', 'gear_item', projectId, { name: 'Prime 50', department: 'camera', kind: 'lens', focal_min_mm: 50, focal_max_mm: 50, quantity: 1, source: 'owned' }, 'c'),
+  ]);
+  // In the Trash already when the copies are made (review M4).
+  await apply(project.file, [
+    { kind: 'trash', id: OLD_LIGHT },
+    { kind: 'trash', id: OLD_GEAR },
   ]);
   const [setup] = (await log(project.file)).slice(-1);
   madeAt = new Date(Date.parse(setup?.timestamp ?? '')).toISOString();
@@ -81,11 +117,17 @@ const suggestions = async (): Promise<SbdRecord[]> =>
 const move = (id: string, props: Props, before: Props): Op => ({ kind: 'update', target: { id, type: 'plan_item', label: '', updated_at: at }, data: { props, before } });
 
 /** A copy's file of one change, signed as its Send my changes… signs one, brought into Harbor Lights. */
+/** Each file a change of its own (a group the project hasn't seen), so every bring-in adds what it holds. */
+let sent = 0;
+
 async function bring(copyId: string, key: string, ops: Op[]) {
-  const body: SignedBody = { id: '9e0f3c52-5a0e-4c47-9a7e-000000000001', projectId, projectName: 'Harbor Lights', copyId, createdAt: at, sender: { name: 'Robin Vale' }, changes: [{ group: group(1), at, author: 'Robin Vale', ops }] };
+  sent += 1;
+  const id = `9e0f3c52-5a0e-4c47-9a7e-${String(sent).padStart(12, '0')}`;
+  const body: SignedBody = { id, projectId, projectName: 'Harbor Lights', copyId, createdAt: at, sender: { name: 'Robin Vale' }, changes: [{ group: group(100 + sent), at, author: 'Robin Vale', ops }] };
   const done = await bringInAnyChangeFile(project.file, projectId, new TextEncoder().encode(await writeSignedChangeFile(body, key)), { author: 'Kevin' });
   expect(done.ok).toBe(true);
-  return suggestions();
+  // This file's suggestions only.
+  return (await suggestions()).filter((s) => s.props.change_file_id === id);
 }
 
 describe('a department’s plan items in a setup’s plan', () => {
@@ -118,7 +160,6 @@ describe('a department’s plan items in a setup’s plan', () => {
   });
 
   it('trashes a camera with its later positions, as the plan’s Delete does', async () => {
-    await apply(project.file, [{ kind: 'create', record: { id: 'cammark', type: 'plan_item', parentId: 'sp1', sortKey: 'g', props: { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam', order: 'V', ...box } } }]);
     const [trash] = await bring(CAMERA_COPY, CAMERA_KEY, [{ kind: 'trash', target: { id: 'cam', type: 'plan_item', label: '', updated_at: at } }]);
     expect(trash?.props.scope).toBe('department:camera');
     expect((await applySuggestion(project.file, projectId, trash?.id ?? '')).applied).toBe(true);
@@ -166,9 +207,9 @@ describe('what a department’s plan row never reaches', () => {
     const review = reviewSuggestion(await records(), projectId, changed?.id ?? '');
     expect(review?.canApply).toBe(false);
     expect(review?.flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'plan_item' });
-    // A camera made a light is refused the same way.
+    // A camera's kind is given on a create only (review H3): made a light, it is outside the scope.
     const [light] = (await bring(CAMERA_COPY, CAMERA_KEY, [move('cam', { kind: 'light' }, { kind: 'camera' })])).filter((s) => s.props.target_id === 'cam');
-    expect(reviewSuggestion(await records(), projectId, light?.id ?? '')?.flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'plan_item' });
+    expect(reviewSuggestion(await records(), projectId, light?.id ?? '')?.flags).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'kind' });
   });
 
   it('refuses a reparent to another plan, which no row holds', async () => {
@@ -207,8 +248,8 @@ describe('what a department’s plan row never reaches', () => {
     await apply(project.file, [{ kind: 'update', id: 'kit', set: { icon: 'camera/sticks' } }], { author: 'Kevin' });
     await outside(CAMERA_COPY, CAMERA_KEY, move('kit', { x: 3 }, { x: 1 }));
     // An item made in the project since is no copy's either.
-    await apply(project.file, [{ kind: 'create', record: { id: 'cam2', type: 'plan_item', parentId: 'sp1', sortKey: 'h', props: { kind: 'camera', ...box } } }], { author: 'Kevin' });
-    await outside(CAMERA_COPY, CAMERA_KEY, move('cam2', { x: 3 }, { x: 1 }));
+    await apply(project.file, [{ kind: 'create', record: { id: 'cam9', type: 'plan_item', parentId: 'sp1', sortKey: 'z', props: { kind: 'camera', ...box } } }], { author: 'Kevin' });
+    await outside(CAMERA_COPY, CAMERA_KEY, move('cam9', { x: 3 }, { x: 1 }));
   });
 
   it('lets a light the copy made, applied here, be changed later by the same copy', async () => {
@@ -248,5 +289,180 @@ describe('the plan row in words', () => {
   it('reads both switches on for a copy listed without them', async () => {
     const held = copyHolds(await copiesOf(project.file), CAMERA_COPY);
     expect(held).toMatchObject({ ok: true, switches: { leaveOutContacts: true, leaveOutText: true } });
+  });
+});
+
+describe('D.3b review: what a plan item’s change can’t reach', () => {
+  const trash = (id: string): Op => ({ kind: 'trash', target: { id, type: 'plan_item', label: '', updated_at: at } });
+  const flagsOf = async (id: string | undefined) => reviewSuggestion(await records(), projectId, id ?? '')?.flags ?? [];
+  const outsideRecord = { kind: 'outside_scope', what: 'record', name: 'plan_item' };
+  const live = async (...ids: string[]) => {
+    const now = await records();
+    for (const id of ids) expect(now[id]?.trashedAt, id).toBeNull();
+  };
+
+  it('H1: refuses a camera’s Trash that would take a mark added since the copy was made; nothing is trashed', async () => {
+    await apply(project.file, [{ kind: 'create', record: { id: 'late', type: 'plan_item', parentId: 'sp1', sortKey: 'q', props: { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam', order: 'Y', ...box } } }]);
+    const [made] = await bring(CAMERA_COPY, CAMERA_KEY, [trash('cam')]);
+    expect(made?.props.scope).toBe('outside');
+    expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(false);
+    await live('cam', 'late', 'cammark');
+  });
+
+  it('H1: refuses it too when the mark is added after the change came in', async () => {
+    const [made] = await bring(CAMERA_COPY, CAMERA_KEY, [trash('cam')]);
+    expect(made?.props.scope).toBe('department:camera');
+    await apply(project.file, [{ kind: 'create', record: { id: 'late', type: 'plan_item', parentId: 'sp1', sortKey: 'q', props: { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam', order: 'Y', ...box } } }]);
+    expect(await flagsOf(made?.id)).toContainEqual(outsideRecord);
+    expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(false);
+    await live('cam', 'late');
+  });
+
+  it('H1: refuses a wall’s Trash that would take a door added since, or a door of the room’s (Scenario B); takes its own door', async () => {
+    await apply(project.file, [{ kind: 'create', record: { id: 'latedoor', type: 'plan_item', parentId: 'sp1', sortKey: 'q', props: door('swall') } }]);
+    const [added] = await bring(ART_COPY, ART_KEY, [trash('swall')]);
+    expect(added?.props.scope).toBe('outside');
+    const room = (await bring(ART_COPY, ART_KEY, [trash('swall2')])).find((s) => s.props.target_id === 'swall2');
+    expect(room?.props.scope).toBe('outside');
+    for (const s of [added, room]) expect((await applySuggestion(project.file, projectId, s?.id ?? '')).applied).toBe(false);
+    await live('swall', 'latedoor', 'swall2', 'roomdoor');
+    // A wall and its door both held as the copy held them: trashed together, as the plan's Delete does.
+    const own = (await bring(ART_COPY, ART_KEY, [trash('swall3')])).find((s) => s.props.target_id === 'swall3');
+    expect(own?.props.scope).toBe('department:art');
+    expect((await applySuggestion(project.file, projectId, own?.id ?? '')).applied).toBe(true);
+    const now = await records();
+    expect([now.swall3?.trashedAt, now.sdoor3?.trashedAt].every((t) => t !== null)).toBe(true);
+  });
+
+  it('H2: refuses bringing a mark back from the Trash into another setup’s plan, on another camera', async () => {
+    await apply(project.file, [{ kind: 'trash', id: MARK_M }]);
+    const create: Op = {
+      kind: 'create',
+      target: { id: MARK_M, type: 'plan_item', label: '' },
+      data: { type: 'plan_item', parent_id: 'sp2', after_id: null, props: { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam2', order: 'X', ...box } },
+    };
+    const [made] = await bring(CAMERA_COPY, CAMERA_KEY, [create]);
+    const review = reviewSuggestion(await records(), projectId, made?.id ?? '');
+    expect(review?.canApply).toBe(false);
+    expect(review?.flags).toContainEqual(outsideRecord);
+    expect((await records())[MARK_M]?.trashedAt).not.toBeNull();
+  });
+
+  it('H3: an icon changes within its group, never across; kind never changes', async () => {
+    const [within] = await bring(CAMERA_COPY, CAMERA_KEY, [move('cam', { icon: 'camera/dolly-track' }, { icon: 'camera/sticks' })]);
+    expect((await applySuggestion(project.file, projectId, within?.id ?? '')).applied).toBe(true);
+    expect((await records()).cam?.props.icon).toBe('camera/dolly-track');
+    const row = departmentRow('camera');
+    const update = (id: string, props: Record<string, unknown>) =>
+      proposedChange(
+        // A camera keeps its layer whatever icon it shows, so only the icon's own rule refuses this.
+        recsNow,
+        projectId,
+        { kind: 'update', targetId: id, targetType: 'plan_item', targetUpdatedAt: null, data: { kind: 'update', props: new Map(Object.entries(props) as [string, never][]), before: new Map() } },
+        row,
+      ).flags;
+    const recsNow = await records();
+    expect(update('cam', { icon: 'lighting/fresnel' })).toContainEqual({ kind: 'invalid', field: 'icon', problem: 'choice' });
+    expect(update('cam', { kind: 'icon' })).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'kind' });
+  });
+
+  it('M1: links a frame through the Frames tile’s edit, taking it off the camera that had it; refuses another setup’s frame', async () => {
+    const before = await records();
+    const expected = assignFrameChanges(before, 'f1', 'cam');
+    const [linked] = await bring(CAMERA_COPY, CAMERA_KEY, [move('cam', { shot_ids: ['f1'] }, {})]);
+    expect((await applySuggestion(project.file, projectId, linked?.id ?? '')).applied).toBe(true);
+    const now = await records();
+    // Each record the tile's edit writes reads as that edit would leave it.
+    for (const change of expected) {
+      if (change.kind !== 'update') continue;
+      const was = before[change.id]?.props ?? {};
+      const want = Object.fromEntries(Object.entries({ ...was, ...change.set }).filter(([key]) => !(change.unset ?? []).includes(key)));
+      expect(now[change.id]?.props, change.id).toEqual(want);
+    }
+    expect(now.cam?.props.shot_ids).toEqual(['f1']);
+    expect(now.camB?.props.shot_ids).toBeUndefined();
+    const [other] = await bring(CAMERA_COPY, CAMERA_KEY, [move('cam', { shot_ids: ['f1', 'f3'] }, { shot_ids: ['f1'] })]);
+    expect(await flagsOf(other?.id)).toContainEqual({ kind: 'cant_apply', why: 'other_setup' });
+  });
+
+  it('M2, M3: a door’s wall and a mark’s camera in its own plan; no path, no north; a create only in the setup’s read plan, the setup live', async () => {
+    const row = departmentRow('camera');
+    const art = departmentRow('art');
+    const recs = await records();
+    const create = (r: typeof row, parentId: string, props: Record<string, unknown>) =>
+      proposedChange(
+        recs,
+        projectId,
+        { kind: 'create', targetId: null, targetType: 'plan_item', targetUpdatedAt: null, createId: NEW_LIGHT, data: { kind: 'create', type: 'plan_item', parentId, afterId: null, props: new Map(Object.entries(props) as [string, never][]) } },
+        r,
+      ).flags;
+    expect(create(art, 'sp1', door('roomwall'))).toContainEqual({ kind: 'invalid', field: 'wall_id', problem: 'not_found' });
+    expect(create(art, 'sp1', door('swall'))).toEqual([]);
+    expect(create(row, 'sp1', { kind: 'mark', icon: 'cast/next-position', camera_id: 'cam2', ...box })).toContainEqual({ kind: 'invalid', field: 'camera_id', problem: 'not_found' });
+    expect(create(row, 'sp1', { kind: 'path', camera_id: 'cam' })).toContainEqual({ kind: 'invalid', field: 'kind', problem: 'choice' });
+    expect(create(art, 'sp1', { kind: 'north', icon: 'production/north', ...box })).toContainEqual({ kind: 'invalid', field: 'kind', problem: 'choice' });
+    // Setup 1's second plan isn't the one its view reads.
+    expect(create(row, 'sp1b', { kind: 'camera', ...box })).toContainEqual(outsideRecord);
+    expect(create(row, 'sp2', { kind: 'camera', ...box })).toEqual([]);
+    // North in a setup's plan is no department's, for an update too.
+    const [north] = await bring(ART_COPY, ART_KEY, [move('snorth', { rotation: 90 }, { rotation: 0 })]);
+    expect(north?.props.scope).toBe('outside');
+    // A setup in the Trash takes no new item.
+    await apply(project.file, [{ kind: 'trash', id: 'st2' }]);
+    expect(
+      proposedChange(
+        await records(),
+        projectId,
+        { kind: 'create', targetId: null, targetType: 'plan_item', targetUpdatedAt: null, createId: NEW_LIGHT, data: { kind: 'create', type: 'plan_item', parentId: 'sp2', afterId: null, props: new Map(Object.entries({ kind: 'camera', ...box }) as [string, never][]) } },
+        row,
+      ).flags,
+    ).toContainEqual(outsideRecord);
+  });
+
+  it('M4: never brings back what was in the Trash when the copy was made, a plan item or gear', async () => {
+    const light: Op = { kind: 'create', target: { id: OLD_LIGHT, type: 'plan_item', label: '' }, data: { type: 'plan_item', parent_id: 'sp1', after_id: null, props: { kind: 'light', icon: 'lighting/fresnel', ...box } } };
+    const gear: Op = {
+      kind: 'create',
+      target: { id: OLD_GEAR, type: 'gear_item', label: 'Old flag' },
+      data: { type: 'gear_item', parent_id: projectId, after_id: null, props: { name: 'Old flag', department: 'grip-electric', quantity: 1, source: 'owned' } },
+    };
+    const made = await bring(GRIP_COPY, GRIP_KEY, [light, gear]);
+    expect(made.map((s) => s.props.scope)).toEqual(['outside', 'outside']);
+    for (const s of made) expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(false);
+    const now = await records();
+    expect([now[OLD_LIGHT]?.trashedAt, now[OLD_GEAR]?.trashedAt].every((t) => t !== null)).toBe(true);
+  });
+
+  it('L1: reads a mark as not held once its camera went to the Trash and back since the copy was made', async () => {
+    await apply(project.file, [{ kind: 'trash', id: 'cam' }]);
+    await apply(project.file, [{ kind: 'restore', id: 'cam' }]);
+    const [made] = (await bring(CAMERA_COPY, CAMERA_KEY, [move('cammark2', { x: 3 }, { x: 1 })])).filter((s) => s.props.target_id === 'cammark2');
+    expect(made?.props.scope).toBe('outside');
+  });
+
+  it('L2, L3: a body only a body, a lens only a lens; a wall never shorter than its door; a mark’s place never another’s of its owner', async () => {
+    const recs = await records();
+    // Changed since what the proposal saw (it names no before) is beside the point here: left out.
+    const update = (r: ReturnType<typeof departmentRow>, id: string, props: Record<string, unknown>) =>
+      proposedChange(recs, projectId, { kind: 'update', targetId: id, targetType: 'plan_item', targetUpdatedAt: null, data: { kind: 'update', props: new Map(Object.entries(props) as [string, never][]), before: new Map() } }, r).flags.filter(
+        (flag) => flag.kind !== 'changed_since',
+      );
+    const camera = departmentRow('camera');
+    expect(update(camera, 'cam', { body_id: 'lens1' })).toContainEqual({ kind: 'invalid', field: 'body_id', problem: 'not_found' });
+    expect(update(camera, 'cam', { lens_id: 'body1' })).toContainEqual({ kind: 'invalid', field: 'lens_id', problem: 'not_found' });
+    expect(update(camera, 'cam', { body_id: 'body1', lens_id: 'lens1' })).toEqual([]);
+    expect(update(departmentRow('art'), 'swall3', { width: 1 })).toContainEqual({ kind: 'invalid', field: 'width', problem: 'range' });
+    expect(update(departmentRow('art'), 'swall3', { width: 3 })).toEqual([]);
+    expect(update(camera, 'cammark2', { order: 'V' })).toContainEqual({ kind: 'cant_apply', why: 'order_taken' });
+    expect(update(camera, 'cammark2', { order: 'Z' })).toEqual([]);
+  });
+
+  it('L4: names each field once', () => {
+    const line = scopeWords(departmentRow('camera')).lines.at(-1) ?? '';
+    expect(line.match(/\bposition\b/g)).toHaveLength(1);
+    expect(line.match(/\bwidth\b/g)).toHaveLength(1);
+    setLocale('es');
+    const es = scopeWords(departmentRow('camera')).lines.at(-1) ?? '';
+    expect(es.match(/posición/g)).toHaveLength(1);
   });
 });

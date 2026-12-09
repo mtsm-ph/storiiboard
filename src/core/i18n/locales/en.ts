@@ -4701,6 +4701,9 @@ export const en = {
   'history.copyWithdrawn.other': 'Marked {count} changes from the {copy} copy withdrawn or sent again',
   'suggestion.flag.alreadyThere': 'Can’t be applied: the project already has it; its later changes come as their own suggestions.',
   'suggestion.flag.idTaken': 'Can’t be applied: another kind of item in the project already has its id.',
+  // D.3b review: what the plan host refuses of a department's plan item
+  'suggestion.flag.otherSetup': 'Can’t be applied: a camera shoots only frames of its own setup.',
+  'suggestion.flag.orderTaken': 'Can’t be applied: another position of the same owner already has that place.',
   'suggestion.flag.trashedRestoreFirst': 'In the Trash: restore the item from the Trash first, then apply this.',
   'suggestion.flag.waitingCreate': 'Waiting: the item comes from another change of this copy. Apply that one first.',
   'suggestion.flag.withdrawn': 'Withdrawn in the copy: the copy took this change back. Reject it.',
