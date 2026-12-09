@@ -170,6 +170,11 @@ export const createIdsOf = (file: SignedChangeFile): string[] =>
 
 /** The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches). */
 const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability']);
+/**
+ * Frames and their scenes (D.3d review): whether the copy held one is read from the first step since alone, so no other
+ * row of theirs is read (frames are edited far more than anything else).
+ */
+const FIRST_STEP_TYPES: readonly string[] = ['shot', 'scene'];
 
 /**
  * Reads the project's History since `madeAt` (the copies entry's `made_at`): every op of a gear item or a plan item in a
@@ -209,6 +214,20 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
     if (Number(row.fresh) === 1) made.add(id);
     else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
     if (row.type === 'plan_item' && (Number(row.fresh) === 1 || Number(row.gone) === 1 || Number(row.moved) === 1 || Number(row.live) === 1)) cameras.add(id);
+  }
+  // A frame or a scene: made since, or in the Trash when the copy was made, by its first step since (SQLite gives a bare
+  // column the row MIN picked). Moved, trashed and restored since, it was still the copy's.
+  for (const row of await file.query(
+    `SELECT o.record_id AS id, o.before IS NULL AS fresh, json_extract(o.before, '$.trashed_at') IS NOT NULL AS was_trashed, MIN(o.seq) AS first
+      FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN (${FIRST_STEP_TYPES.map((type) => `'${type}'`).join(', ')})
+      GROUP BY o.record_id`,
+    [new Date(madeAt).toISOString()],
+  )) {
+    const id = String(row.id);
+    touched.add(id);
+    if (Number(row.fresh) === 1) made.add(id);
+    else if (Number(row.was_trashed) === 1) moved.add(id);
   }
   const holders = new Set<string>();
   for (const row of await file.query(
@@ -401,7 +420,7 @@ class Splitter {
     const data = op.data ?? {};
     const type = op.target.type;
     if (isObject(data) && Object.keys(data).every((key) => key === 'props' || key === 'before') && op.kind === 'update' && isObject(data.props)) {
-      if (type === 'shot' && isObject(data.props.department_status)) return this.statusParts(data.props, isObject(data.before) ? data.before : null);
+      if (type === 'shot' && isObject(data.props.department_status)) return this.statusParts(data.props, isObject(data.before) ? data.before : null, this.frameHeld(op.target.id));
       if (type === 'shoot_day' && Array.isArray(data.props.gear_ids)) return this.lineParts(op.target.id, data.props, isObject(data.before) ? data.before : null);
     }
     if (type === 'availability') {
@@ -435,8 +454,28 @@ class Splitter {
     return [{ department: null, data }];
   }
 
-  /** A frame's status: each of the copy's departments' entries a part of its own; every other field and entry the rest. */
-  private statusParts(props: JsonObject, before: JsonObject | null): Part[] {
+  /**
+   * Whether a frame is one the copy held (D.3d review): in the project when the copy was made, out of the Trash then and
+   * under a scene out of it then (by each one's first step since: `moved` names one in the Trash then, `made` one made
+   * since), and live now. Moved to another scene, or trashed and restored since, it is still the one the copy held. Its
+   * ticks and notes come back only to such a frame, so a forged change can't reach one the copy never had.
+   */
+  private frameHeld(id: JsonValue | undefined): boolean {
+    const frame = recordOf(this.records, id);
+    if (frame?.type !== 'shot' || frame.trashedAt !== null || this.since.unknown) return false;
+    if (this.since.moved.has(frame.id) || this.since.made.has(frame.id)) return false;
+    const scene = recordOf(this.records, frame.parentId);
+    if (scene === null) return false;
+    if (this.since.moved.has(scene.id)) return false;
+    // A scene in the Trash now that no step since touched was in it when the copy was made.
+    return scene.trashedAt === null || this.since.touched.has(scene.id);
+  }
+
+  /**
+   * A frame's status: each of the copy's departments' entries a part of its own, on a frame the copy held (`held`); every
+   * other field and entry the rest, and the whole of it on a frame the copy never held.
+   */
+  private statusParts(props: JsonObject, before: JsonObject | null, held: boolean): Part[] {
     const own = new Map<Department, { status: JsonObject; was: JsonObject }>();
     const rest: { props: JsonObject; before: JsonObject } = { props: {}, before: {} };
     const restStatus: JsonObject = {};
@@ -444,7 +483,7 @@ class Splitter {
     const status = isObject(props.department_status) ? props.department_status : {};
     const was = before !== null && isObject(before.department_status) ? before.department_status : null;
     for (const [key, entry] of Object.entries(status)) {
-      const department = ownedBy(key, this.departments);
+      const department = held ? ownedBy(key, this.departments) : null;
       if (department === null) {
         define(restStatus, key, entry);
         if (was !== null && Object.hasOwn(was, key)) define(restWas, key, was[key] ?? null);

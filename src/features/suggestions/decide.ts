@@ -6,6 +6,7 @@ import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { flagAllowsApply, reviewFlagWords, reviewSuggestion, type SuggestionFlag, type SuggestionReview } from '../../core/model/suggestion';
 import type { Change } from '../../core/ops/ops';
 import { applySuggestionChanges, rejectSuggestionChanges } from '../../core/ops/suggestions';
+import { logMark, restoreApplyChanges, type HeldRead } from './restoreApply';
 
 // Apply and Reject in the app (7.2, Phase 7 decision 5): each runs 7.0's change-list functions inside the project
 // store's queue (`applyWith`), so it works from the records as its turn comes and writes behind every edit queued before
@@ -107,6 +108,56 @@ export async function applyOutcome(
 /** Applies one suggestion as one op group. Resolves to whether it was written. */
 export async function applyOne(id: string, options: { strict?: boolean; queue?: DecisionQueue; opened?: object | null } = {}): Promise<boolean> {
   return (await applyOutcome(id, options)).kind === 'done';
+}
+
+/** The queue as Restore and apply uses it: its build reads the log once more before it writes, so it may wait. */
+export interface RestoreQueue extends Omit<DecisionQueue, 'applyWith'> {
+  applyWith: (build: (records: Records, slate: SlateNumbers) => { changes: Change[] } | Promise<{ changes: Change[] }>) => Promise<boolean>;
+  /** The open file's log mark (restoreApply.ts, logMark), read at the turn. */
+  logMark: () => Promise<number>;
+}
+
+const appRestoreQueue: RestoreQueue = {
+  ...appQueue,
+  applyWith: (build) => projectStore.getState().applyWith(build),
+  logMark: async () => {
+    const file = projectStore.getState().project?.file;
+    // No file open: a mark no read ever gives, so the turn refuses.
+    return file ? logMark(file) : -1;
+  },
+};
+
+/** What a person was shown before pressing Restore and apply: the History read, and the restore and its time. */
+export interface RestoreShown {
+  held: HeldRead;
+  ids: readonly string[];
+  trashedAt: string;
+}
+
+/**
+ * Restore and apply (D.5a): a copy's update whose target is in the Trash, brought back as the Trash's Restore does and
+ * then applied, as one op group (restoreApply.ts), for the project `opened`. Worked out again at its turn from the
+ * History read before it (`shown.held`): a step since that read (the log grew), or a restore or a time other than the
+ * one shown, writes nothing (`changed`), as does one no longer offered (restored by hand, decided, its department moved).
+ */
+export async function restoreApplyOutcome(
+  id: string,
+  shown: RestoreShown,
+  { queue = appRestoreQueue, opened = queue.project() }: { queue?: RestoreQueue; opened?: object | null } = {},
+): Promise<ApplyOutcome> {
+  const projectId = queue.projectId();
+  if (opened === null || projectId === null || queue.project() !== opened) return { kind: 'elsewhere' };
+  const made = { value: false };
+  const written = await queue.applyWith(async (records, slate) => {
+    if (queue.project() !== opened) return { changes: [] };
+    if ((await queue.logMark()) !== shown.held.mark || queue.project() !== opened) return { changes: [] };
+    const changes = restoreApplyChanges(records, projectId, id, { by: queue.by(), slate }, shown.held.since, { ids: shown.ids, trashedAt: shown.trashedAt });
+    made.value = changes !== null;
+    return { changes: changes ?? [] };
+  });
+  if (written && made.value) return { kind: 'done' };
+  if (queue.project() !== opened) return { kind: 'elsewhere' };
+  return made.value ? { kind: 'failed' } : { kind: 'changed', flag: null };
 }
 
 /** What became of one Reject: written; decided meanwhile or gone (`changed`); refused at its write; or another file. */

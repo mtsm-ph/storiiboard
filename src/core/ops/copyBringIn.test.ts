@@ -12,6 +12,7 @@ import { readSignedChangeFile, writeSignedChangeFile, type SignedBody } from '..
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { bringInAnyChangeFile, bringInCopyFile, copyBringInChanges, copyHolds, gearSince, MAX_COPY_SUGGESTIONS } from './copyBringIn';
 import { apply, loadRecords, log, undo } from './ops';
+import { trashScene } from './storyboardEdits';
 import { applySuggestion, bringInChangeFile, rejectSuggestion, rejectSuggestionChanges } from './suggestions';
 
 // A department copy's changes brought in (D.4d; docs/SBD_FORMAT.md, "Bringing one in (D.4d)"): real signed files, written
@@ -225,6 +226,100 @@ describe('a copy’s file brought in', () => {
     expect(now[SCARF]).toMatchObject({ type: 'gear_item', parentId: projectId, trashedAt: null, props: { name: 'Scarf', department: 'wardrobe', quantity: 1, source: 'owned' } });
     const create = (await suggestions())[1];
     expect(create?.props).toMatchObject({ status: 'approved', created_id: SCARF });
+  });
+});
+
+describe('a department’s note brought in (D.3d)', () => {
+  it('applies its own note through the Inspector’s edit, and one undo takes it back', async () => {
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [status(F1, { wardrobe: { note: 'Rain coat over the dress' } }, { wardrobe: { note: null } })])]));
+    const [made] = await suggestions();
+    expect(made?.props).toMatchObject({ scope: 'department:wardrobe', data: { props: { department_status: { wardrobe: { note: 'Rain coat over the dress' } } } } });
+    expect(await flagsOf(made?.id ?? '')).toEqual([]);
+    expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(true);
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true, note: 'Rain coat over the dress' } });
+    await undo(project.file);
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true } });
+  });
+
+  it('holds a frame’s note to a frame the copy held: one in the Trash when the copy was made and restored since is outside', async () => {
+    const F2 = '0f1a0000-0000-4000-8000-000000000002';
+    await apply(project.file, [{ kind: 'create', record: { id: F2, type: 'shot', parentId: 'sc1', sortKey: 'b', props: { number: '1B', status: 'need' } } }]);
+    await apply(project.file, [{ kind: 'trash', id: F2 }]);
+    // The copies are made now, with 1B in the Trash; it is restored after.
+    const [last] = (await log(project.file)).slice(-1);
+    madeAt = new Date(Date.parse(last?.timestamp ?? '')).toISOString();
+    await setCopies(...LISTED());
+    await apply(project.file, [{ kind: 'restore', id: F2 }]);
+    await bring(
+      await signed(WARDROBE_COPY, WARDROBE_KEY, [
+        change(1, [status(F2, { wardrobe: { note: 'Forged' } }, { wardrobe: { note: null } })]),
+        change(2, [status(F1, { wardrobe: { note: 'Rain coat' } }, { wardrobe: { note: null } })]),
+      ]),
+    );
+    const [forged, held] = await suggestions();
+    expect(forged?.props).toMatchObject({ target_id: F2, scope: 'outside' });
+    expect((await review(forged?.id ?? ''))?.canApply).toBe(false);
+    // The frame the copy held still takes its own note.
+    expect(held?.props).toMatchObject({ target_id: F1, scope: 'department:wardrobe' });
+    expect((await review(held?.id ?? ''))?.canApply).toBe(true);
+  });
+
+  /** The copies listed as made now, after every step so far. */
+  const copiesMadeNow = async () => {
+    const [last] = (await log(project.file)).slice(-1);
+    madeAt = new Date(Date.parse(last?.timestamp ?? '')).toISOString();
+    await setCopies(...LISTED());
+  };
+  const tickAndNote = (frame: string) =>
+    signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [status(frame, { wardrobe: { working: true, note: 'Rain coat' } }, { wardrobe: { working: false, note: null } })])]);
+
+  it('holds a frame the copy held after it moved to another scene (round 2, M1)', async () => {
+    await apply(project.file, [{ kind: 'create', record: { id: 'sc2', type: 'scene', parentId: projectId, sortKey: 'b', props: { number: '2', name: 'DOCK' } } }]);
+    await copiesMadeNow();
+    await apply(project.file, [{ kind: 'move', id: F1, parentId: 'sc2', sortKey: 'a' }]);
+    await bring(await tickAndNote(F1));
+    const [made] = await suggestions();
+    expect(made?.props).toMatchObject({ target_id: F1, scope: 'department:wardrobe' });
+    expect((await review(made?.id ?? ''))?.canApply).toBe(true);
+  });
+
+  it('holds a frame the copy held after its scene was trashed and the trash undone (round 2, M1)', async () => {
+    await apply(project.file, trashScene(await records(), 'sc1'));
+    expect((await records())[F1]?.trashedAt).not.toBeNull();
+    await undo(project.file);
+    expect((await records())[F1]?.trashedAt).toBeNull();
+    await bring(await tickAndNote(F1));
+    const [made] = await suggestions();
+    expect(made?.props).toMatchObject({ target_id: F1, scope: 'department:wardrobe' });
+    expect((await review(made?.id ?? ''))?.canApply).toBe(true);
+  });
+
+  it('never holds a frame under a scene that was in the Trash when the copy was made, restored since (round 2, L3)', async () => {
+    const F3 = '0f1a0000-0000-4000-8000-000000000003';
+    await apply(project.file, [
+      { kind: 'create', record: { id: 'sc3', type: 'scene', parentId: projectId, sortKey: 'c', props: { number: '3', name: 'HOLD' } } },
+      { kind: 'create', record: { id: F3, type: 'shot', parentId: 'sc3', sortKey: 'a', props: { number: '3A', status: 'need' } } },
+    ]);
+    await apply(project.file, [{ kind: 'trash', id: 'sc3' }]);
+    await copiesMadeNow();
+    await apply(project.file, [{ kind: 'restore', id: 'sc3' }]);
+    await bring(await tickAndNote(F3));
+    const [made] = await suggestions();
+    expect(made?.props).toMatchObject({ target_id: F3, scope: 'outside' });
+    expect((await review(made?.id ?? ''))?.canApply).toBe(false);
+  });
+
+  it('refuses a note for a department the copy isn’t, and one past the bound', async () => {
+    await bring(
+      await signed(WARDROBE_COPY, WARDROBE_KEY, [
+        change(1, [status(F1, { camera: { note: 'Use the B body' } }, { camera: { note: null } })]),
+        change(2, [status(F1, { wardrobe: { note: 'a'.repeat(2001) } }, { wardrobe: { note: null } })]),
+      ]),
+    );
+    const made = await suggestions();
+    expect(made).toHaveLength(2);
+    for (const s of made) expect((await review(s.id))?.canApply, s.id).toBe(false);
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true } });
   });
 });
 

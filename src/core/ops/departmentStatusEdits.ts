@@ -1,4 +1,4 @@
-import { departmentStatusChange, departmentStatuses, statusIn, withState, type DepartmentStatuses } from '../model/departmentStatus';
+import { departmentStatusChange, departmentStatuses, statusIn, withNote, withState, type DepartmentStatuses } from '../model/departmentStatus';
 import type { OWN_TICKS } from '../model/suggestionScope';
 import type { SbdRecord } from '../model/record';
 import type { Change } from './ops';
@@ -27,4 +27,14 @@ export function frameTickChange(records: Records, shotId: string, department: st
   const shot = Object.hasOwn(records, shotId) ? records[shotId] : undefined;
   if (shot?.type !== 'shot' || shot.trashedAt !== null) return [];
   return departmentStatusEdit(records, shotId, (now) => (statusIn(now, department)[tick] === on ? null : withState(now, department, tick, on)));
+}
+
+/**
+ * One department's note on a live frame set to `text` as typed in the Inspector (D.3d): trimmed, cut to the bound, ''
+ * taking it off; [] when it already reads so. Every other entry, the department's ticks and Priority stay as they are.
+ */
+export function frameNoteChange(records: Records, shotId: string, department: string, text: string): Change[] {
+  const shot = Object.hasOwn(records, shotId) ? records[shotId] : undefined;
+  if (shot?.type !== 'shot' || shot.trashedAt !== null) return [];
+  return departmentStatusEdit(records, shotId, (now) => withNote(now, department, text));
 }

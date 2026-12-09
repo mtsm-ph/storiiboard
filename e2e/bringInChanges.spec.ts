@@ -23,6 +23,10 @@ const detail = (page: Page) => tile(page).locator('[data-suggestion-detail]');
 const working = (page: Page) =>
   inspector(page).getByRole('grid', { name: 'Departments on this frame' }).getByRole('checkbox', { name: 'Wardrobe: Working on it', exact: true });
 const COPY_NAME = 'Harbor Lights Wardrobe copy';
+const departments = (page: Page) => sidebar(page).getByRole('list', { name: 'Departments' });
+/** The review mark on a department in the sidebar (D.5a). */
+const toReviewMark = (page: Page, name: string) => departments(page).getByRole('button', { name: new RegExp(`^${name}`) }).getByRole('img', { name: 'Changes to review' });
+const copyGroup = (page: Page) => tile(page).locator('[data-suggestion-group]');
 
 async function addPerson(page: Page, name: string, department: string) {
   await people(page).getByRole('button', { name: '+ New person' }).click();
@@ -57,9 +61,15 @@ test('a Wardrobe copy’s tick and new gear come back as suggestions, and Apply 
   await board(page).getByRole('button', { name: '+ Frame in SC 01' }).click();
   await expect(board(page).locator('[data-shot-id]')).toHaveCount(1);
 
-  // The Wardrobe copy, made for Mara.
+  // The Wardrobe copy, made for Mara. Wardrobe's workspace is in the sidebar's Departments, with nothing to review yet.
   await sidebar(page).getByRole('button', { name: /^Production/ }).click();
   await addPerson(page, 'Mara Vale', 'Wardrobe');
+  await sidebar(page).getByRole('button', { name: /^Storyboard/ }).click();
+  await board(page).locator('[data-shot-id]').first().click();
+  await inspector(page).getByRole('grid', { name: 'Departments on this frame' }).getByRole('button', { name: 'Wardrobe: open its workspace' }).click();
+  await expect(departments(page).getByRole('button', { name: /^Wardrobe/ })).toBeVisible();
+  await expect(toReviewMark(page, 'Wardrobe')).toHaveCount(0);
+  await sidebar(page).getByRole('button', { name: /^Production/ }).click();
   await projectMenu(page).click();
   await page.getByRole('button', { name: 'Department copy…', exact: true }).click();
   await copyWindow(page).getByRole('switch', { name: 'Wardrobe' }).click();
@@ -105,16 +115,21 @@ test('a Wardrobe copy’s tick and new gear come back as suggestions, and Apply 
   await page.getByRole('button', { name: 'Import changes…', exact: true }).click();
   await (await chooser).setFiles({ name: download.suggestedFilename(), mimeType: 'application/json', buffer });
   await expect(notice(page)).toContainText('Brought in 2 changes from the Wardrobe copy.');
+  // Wardrobe in the sidebar carries the mark while its copy's changes wait (D.5a).
+  await expect(toReviewMark(page, 'Wardrobe')).toBeVisible();
 
   // Reviewed from its line: the group is the copy's; each change says where it came from.
   await notice(page).getByRole('button', { name: 'Review', exact: true }).click();
   await expect(tile(page).getByRole('heading', { name: /^From the Wardrobe copy/ })).toBeVisible();
+  // Named by its copy, counted, and to review (D.5a).
+  await expect(copyGroup(page).locator('[data-copy-counts]')).toHaveText('2 changes brought in · 0 outside the scope · 0 decided');
+  await expect(copyGroup(page).locator('[data-copy-status]')).toHaveText('Changes to review');
   const rows = tile(page).getByRole('list', { name: /Suggestions from the Wardrobe copy/ }).getByRole('button');
   await expect(rows).toHaveText(['Change SC 01 · 1A', 'Add Rain coat']);
   await rows.first().click();
   // The copy's steps carry its own log's author: none signed in there, so it reads as the copy alone.
   await expect(detail(page)).toContainText('From the Wardrobe copy');
-  await expect(detail(page)).toContainText('Working on it and Done');
+  await expect(detail(page)).toContainText('Working on it, Done and its note');
   await expect(detail(page)).toContainText('SuggestedWardrobe: Working on it');
   await detail(page).getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(notice(page)).toContainText('Applied the suggestion.');
@@ -122,6 +137,11 @@ test('a Wardrobe copy’s tick and new gear come back as suggestions, and Apply 
   await detail(page).getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(notice(page)).toContainText('Applied the suggestion.');
   await expect(rows).toHaveCount(0);
+  // Every change decided: the group stays, applied with the last decision's date and a tick; the sidebar's mark goes.
+  await expect(copyGroup(page).locator('[data-copy-status="applied"]')).toHaveText(/^Changes applied · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  await expect(copyGroup(page).locator('[data-copy-counts]')).toHaveText('2 changes brought in · 0 outside the scope · 2 decided');
+  await expect(copyGroup(page)).not.toContainText('Approved');
+  await expect(toReviewMark(page, 'Wardrobe')).toHaveCount(0);
 
   // The project now has the frame's tick and the coat, Wardrobe's.
   await sidebar(page).getByRole('button', { name: /^Storyboard/ }).click();

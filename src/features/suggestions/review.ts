@@ -15,6 +15,9 @@ import { DEPARTMENT_ROW_PREFIX, DEPARTMENT_ROWS, SCRIPT_REVISION_SCOPE, scopeFie
 import { statusText } from '../../core/model/departmentStatus';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
+import { importGroupId } from './importGroup';
+
+export { importGroupId };
 
 // The review screen's readers (7.2, Phase 7 decision 5): the project's suggestions grouped by the change file that
 // brought them in, newest import first, each group's suggestions in the file's order (the order bring-in gave them);
@@ -29,7 +32,10 @@ type Records = Readonly<Record<string, SbdRecord>>;
 
 /** One import: the suggestions one change file brought in. */
 export interface SuggestionGroup {
-  /** The change file's id; for a suggestion that names none, its own id: each such one is an import of its own. */
+  /**
+   * The change file's id; for a suggestion that names none, its own id: each such one is an import of its own. A copy's
+   * by its copy and its file (importGroupId).
+   */
   id: string;
   /** `source` as text: `mcp` for the assistant's, `change_file` otherwise. */
   source: string;
@@ -43,10 +49,12 @@ export interface SuggestionGroup {
   pending: string[];
   /** A department copy's import (D.4d): the departments its suggestions are under, in the call sheet's order. */
   departments?: Department[];
+  /** A department copy's import (D.5a): the copy it came from, by the id the bring-in verified; its name is read by it. */
+  copyId?: string;
 }
 
 /** The department a copy's suggestion is under (D.4d), by its scope; null for any other. */
-function copyDepartment(suggestion: Suggestion): Department | null {
+export function copyDepartment(suggestion: Suggestion): Department | null {
   if (suggestion.source !== COPY_SOURCE || suggestion.scope === null || !suggestion.scope.startsWith(DEPARTMENT_ROW_PREFIX)) return null;
   const department = suggestion.scope.slice(DEPARTMENT_ROW_PREFIX.length);
   return isDepartment(department) ? department : null;
@@ -95,12 +103,13 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
     const last = new Map<string, string>();
     for (const record of projectSuggestions(records, projectId)) {
       const suggestion = suggestionOf(record);
-      const id = suggestion.changeFileId ?? record.id;
+      const id = importGroupId(suggestion, record.id);
       let group = groups.get(id);
       if (!group) {
         group = { id, source: suggestion.source, authors: [], broughtInAt: record.createdAt, ids: [], pending: [] };
         groups.set(id, group);
       }
+      if (suggestion.source === COPY_SOURCE && suggestion.copyId !== null) group.copyId ??= suggestion.copyId;
       const department = copyDepartment(suggestion);
       const under = group.departments ?? [];
       if (department !== null && !under.includes(department)) group.departments = DEPARTMENTS.filter((d) => d === department || under.includes(d));

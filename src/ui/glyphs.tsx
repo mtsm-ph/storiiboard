@@ -190,6 +190,27 @@ export function DepartmentStateGlyph({
 }
 
 /**
+ * A department copy's changes (D.5a), in the colour around it (so it reads on the sidebar's accent fill): changes to
+ * review, a filled dot in a ring; changes applied, a tick; every change rejected, a cross. Always beside words or with a label: never the only cue.
+ */
+export function ReviewMarkGlyph({ state }: { state: 'to_review' | 'applied' | 'rejected' }) {
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="shrink-0">
+      {state === 'to_review' ? (
+        <>
+          <circle cx="5" cy="5" r="4.25" fill="none" className="stroke-current" strokeWidth="1.5" />
+          <circle cx="5" cy="5" r="1.75" className="fill-current" />
+        </>
+      ) : state === 'applied' ? (
+        <path d="M1.25 5.25 3.9 7.9 8.75 2.25" fill="none" className="stroke-current" strokeWidth="1.5" />
+      ) : (
+        <path d="M2 2 8 8M8 2 2 8" fill="none" className="stroke-current" strokeWidth="1.5" />
+      )}
+    </svg>
+  );
+}
+
+/**
  * Shot numbers locked: a closed padlock. Open, the shackle lifts. `inherit` draws it in the text colour around it, for
  * a button whose ink fill shows it pressed (6.8's layer lock).
  */
