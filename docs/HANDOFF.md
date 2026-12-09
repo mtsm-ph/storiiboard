@@ -31,6 +31,11 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 - **Readings he can overrule (Dec 7 and 8):** Copy image prompt last in the frame menu; Bring back's redo after Clean
   up; the mend at open; the contact filter's " at " rule; the department copy names the nearest hospital's numbers;
   the checked rename on exFAT; `list_suggestions` naming availability's and a board item's fields.
+- **D.6b's three format questions** (each recommended yes, each a format addition): an update carries
+  `pending_groups`, the changes the project took in but hasn't decided, so they stay shown in the copy (now they leave
+  until applied); each `copies` entry and update records the project's `file_id`, so a backup, version or archive twin
+  can't write a stale update (now refused by the twins list and any folder named Backups); a copy's suggestion records
+  the update it was sent from, so Restore and apply judges from that update (now from `made_at`, stricter).
 - **His Mac, the HDR HEIF.**
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
@@ -379,7 +384,24 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 9: D.4d, D.3b, D.3c, the tile accent and #327 merged)
+### Next session: start here (Dec 9, paused by Kevin: D.3d and D.5a merged; D.6a and D.6b open)
+
+- **Merged since the last start here:** #330 (D.3d, a department's own note on a frame) and #331 (D.5a, a copy's file
+  reviewed as a group; Restore and apply) on dec09-b, past its one red; #332 (docs); #333 (the forbidden-name check
+  in its own workflow, names.yml, so docs PRs are checked too). `v2` = dec09-b's tree plus #332 and #333.
+- **dec09-b's one red, owed a fix:** `e2e/planUnderlay.spec.ts:257` timed out twice (Linux). The whole-pixel walk in
+  `e2e/wholePixels.ts` got slow with #281's columns (up to ~174 steps; planUnderlay's `tries` was raised to 400). Not a
+  rerun: branch `fix/whole-pixel-walk` holds an unfinished, unchecked commit that predicts the viewport from two or
+  three measurements (`e2e/wholePixelSearch.ts` and its test). Finish it, run the plan specs, open the PR, checkpoint.
+- **Open PRs, stacked:** #334 (D.6a, the project's copies list, Revoke, Update copy…, the sent-through marker) on
+  `checkpoint/dec09-c` (Linux, both installers and both launch checks green; Mac end to end still running at the
+  pause: read it first); #335 (D.6b, Take update in a copy, replay, marks; three break-it rounds, all fixed) on #334,
+  needs its own checkpoint after #334 merges.
+- **Next:** read dec09-c, merge #334 if green; the whole-pixel fix; checkpoint #335; then D.7 (folders, files,
+  cheap backups) and D.8, SBD_FORMAT.md first with a design review before code (that caught D.6b's highs early).
+  D.5b waits for Kevin (trust). cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 9: D.4d, D.3b, D.3c, the tile accent and #327 merged)
 
 - **Merged:** #326 (D.4d, a copy's changes brought in for review) on dec08-h; #327 (the video rewrite test made
   certain, #316's test names made up, the forbidden-name check in the PR checks) past dec08-i's red, which was #281's;
