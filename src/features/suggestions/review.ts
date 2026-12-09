@@ -43,10 +43,12 @@ export interface SuggestionGroup {
   pending: string[];
   /** A department copy's import (D.4d): the departments its suggestions are under, in the call sheet's order. */
   departments?: Department[];
+  /** A department copy's import (D.5a): the copy it came from, by the id the bring-in verified; its name is read by it. */
+  copyId?: string;
 }
 
 /** The department a copy's suggestion is under (D.4d), by its scope; null for any other. */
-function copyDepartment(suggestion: Suggestion): Department | null {
+export function copyDepartment(suggestion: Suggestion): Department | null {
   if (suggestion.source !== COPY_SOURCE || suggestion.scope === null || !suggestion.scope.startsWith(DEPARTMENT_ROW_PREFIX)) return null;
   const department = suggestion.scope.slice(DEPARTMENT_ROW_PREFIX.length);
   return isDepartment(department) ? department : null;
@@ -101,6 +103,7 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
         group = { id, source: suggestion.source, authors: [], broughtInAt: record.createdAt, ids: [], pending: [] };
         groups.set(id, group);
       }
+      if (suggestion.source === COPY_SOURCE && suggestion.copyId !== null) group.copyId ??= suggestion.copyId;
       const department = copyDepartment(suggestion);
       const under = group.departments ?? [];
       if (department !== null && !under.includes(department)) group.departments = DEPARTMENTS.filter((d) => d === department || under.includes(d));

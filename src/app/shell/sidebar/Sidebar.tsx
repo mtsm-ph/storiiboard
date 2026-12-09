@@ -1,5 +1,5 @@
 import { cx } from '../../../ui/cx';
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useMemo, useRef } from 'react';
 import { ComingItem, Menu, menuItemClass } from '../../../ui/Menu';
 import { canOpenFiles } from '../../fileAccess';
 import { newProject, openRecent, recentStore } from '../../projects/actions';
@@ -21,7 +21,9 @@ import { deleteBoard } from '../../../features/moodboards/boardActions';
 import { moodboardStore, useMoodboard } from '../../../features/moodboards/moodboardStore';
 import { HIDE_SIDEBAR_ID, sidebarShortcut } from './sidebarToggle';
 import { IconButton } from '../../../ui/Button';
-import { SidebarGlyph } from '../../../ui/glyphs';
+import { ReviewMarkGlyph, SidebarGlyph } from '../../../ui/glyphs';
+import { useListedCopies } from '../../../features/suggestions/copiesListed';
+import { departmentsToReview, pendingCopies } from '../../../features/suggestions/copyGroups';
 import { useScrollLane } from '../../../ui/scrollLane';
 import { isMac } from '../undoShortcuts';
 import { GearButton, ProfileButton, WebVersionItem } from './SidebarFoot';
@@ -47,6 +49,8 @@ interface SidebarProps {
 /** How many recent projects the switcher lists; All projects… has the rest. */
 const SWITCHER_RECENT = 8;
 
+const NO_PENDING: ReadonlyMap<string, readonly Department[]> = new Map();
+
 export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelectScene, onShowProjects, onHide }: SidebarProps) {
   const shortcut = sidebarShortcut(isMac());
   const layouts = useLayouts((s) => s.layouts);
@@ -67,6 +71,11 @@ export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelec
   const openPath = project?.file.path ?? null;
   const departments = useWorkspaceState((s) => s.departments);
   const departmentsHeading = useId();
+  // A department whose copy has changes still to review carries the Suggestions tile's mark (D.5a). Read by a token of
+  // the suggestions alone (pendingCopies), so an edit to anything else hands back the very same map.
+  const pendingByCopy = useProject((s) => (s.project ? pendingCopies(s.records, s.project.projectId) : NO_PENDING));
+  const listedCopies = useListedCopies();
+  const toReview = useMemo(() => departmentsToReview(pendingByCopy, listedCopies), [pendingByCopy, listedCopies]);
   const customs = useWorkspaceState((s) => s.customs);
   const customsHeading = useId();
   // While a project opens, no workspace can be chosen (src/app/openingProject.ts): the list is about to move.
@@ -294,6 +303,11 @@ export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelec
                       {workspace.label}
                       {isUnsaved(layoutsOf(layouts, workspace.id)) && (
                         <span aria-label={t('sidebar.unsavedLayout')} role="img" className="inline-block size-1.5 rounded-full bg-current" />
+                      )}
+                      {toReview.has(department) && (
+                        <span data-changes-to-review="" aria-label={t('sidebar.changesToReview')} role="img" className="ml-auto inline-flex">
+                          <ReviewMarkGlyph state="to_review" />
+                        </span>
                       )}
                     </button>
                   </li>
