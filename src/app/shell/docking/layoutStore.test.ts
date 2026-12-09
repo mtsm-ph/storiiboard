@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEPARTMENT_WORKSPACES, departmentWorkspaceId, WORKSPACES, workspaceById, type WorkspaceId } from '../workspaces';
 import { loadSettings } from '../../../core/storage/settings';
-import { removeTile, sameLayout, split, stack, tilesIn, type Layout } from './layout';
+import { removeTile, sameLayout, split, stack, stackOf, tilesIn, type Layout } from './layout';
 import { canUndoLayout, createLayoutStore, isUnsaved, LAYOUTS_KEY, layoutsOf, PREVIOUS_DEFAULTS, usable, withoutOldDefault } from './layoutStore';
 
 function memory(initial: string | null = null) {
@@ -473,6 +473,39 @@ describe('side columns widened for the palette button (Kevin, Dec 8)', () => {
     const changed = removeTile(lastOld(camera)(), 'inspector');
     const kept = layoutsOf(createLayoutStore(machine({ [camera]: { current: changed, saved: changed } })).getState().layouts, camera);
     expect(sameLayout(kept.saved, changed)).toBe(true);
+  });
+
+  it('keep a tile the person left maximized in an untouched old default, found by its tile in the new one', () => {
+    const maximizedOn = (layout: Layout, tile: string): Layout => {
+      const stackId = stackOf(layout, tile)?.id;
+      if (!stackId) throw new Error(`no ${tile}`);
+      return { ...layout, maximized: stackId };
+    };
+    const cases: [WorkspaceId, Layout, string][] = [
+      ['storyboard', lastOld('storyboard')(), 'inspector'],
+      ['production', lastOld('production')(), 'checks'],
+      // Through TILES_ADDED: Setup's default from before the Setups tile (6.0).
+      [
+        'setup',
+        {
+          root: split('row', [split('column', [stack(['layers']), stack(['library'])], [120, 688]), split('column', [stack(['plan']), stack(['frames'])], [658, 150]), stack(['selection'])], [248, 824, 336]),
+          maximized: null,
+        },
+        'plan',
+      ],
+    ];
+    for (const [workspace, old, tile] of cases) {
+      const stored = maximizedOn(old, tile);
+      const layouts = layoutsOf(createLayoutStore(machine({ [workspace]: { current: stored, saved: stored } })).getState().layouts, workspace);
+      for (const layout of [layouts.saved, layouts.current]) {
+        expect(sameLayout(layout, workspaceById(workspace).defaultLayout())).toBe(true);
+        expect(layout.maximized).toBe(stackOf(layout, tile)?.id);
+      }
+    }
+    // A maximized id that names no stack of the old layout leaves the new default unmaximized.
+    const stray = { ...lastOld('storyboard')(), maximized: 'gone' };
+    const plain = layoutsOf(createLayoutStore(machine({ storyboard: { current: stray, saved: stray } })).getState().layouts, 'storyboard');
+    expect(plain.current.maximized).toBeNull();
   });
 
   it('give Production’s default from before the Checks tile (7.4) the new default too', () => {

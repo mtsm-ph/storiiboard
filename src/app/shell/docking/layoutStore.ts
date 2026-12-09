@@ -241,10 +241,21 @@ function setupLeftColumn(heights: number[]): Layout {
   };
 }
 
+/**
+ * The workspace's default of today in place of `old`, an earlier default never changed. A tile the person left maximized
+ * stays so where the new default still has it: the stack ids are new, so it is found by its open tile.
+ */
+function todaysDefault(workspace: WorkspaceId, old: Layout): Layout {
+  const next = workspaceById(workspace).defaultLayout();
+  const was = old.maximized ? findStack(old, old.maximized) : undefined;
+  const now = was ? stackOf(next, was.active) : undefined;
+  return now ? { ...next, maximized: now.id } : next;
+}
+
 /** The workspace's default of today when `layout` is exactly one of its earlier ones (a default never changed), else `layout`. */
 export function withoutOldDefault(workspace: WorkspaceId, layout: Layout): Layout {
   const old = PREVIOUS_DEFAULTS[workspace] ?? [];
-  return old.some((made) => sameLayout(layout, made())) ? workspaceById(workspace).defaultLayout() : layout;
+  return old.some((made) => sameLayout(layout, made())) ? todaysDefault(workspace, layout) : layout;
 }
 
 const offeredKey = (added: (typeof TILES_ADDED)[number]) => `${added.workspace}:${added.tile}`;
@@ -269,7 +280,7 @@ function giveShare(node: LayoutNode, tile: TileId, share: number, nearId: string
 function withAdded(saved: Layout, added: (typeof TILES_ADDED)[number]): Layout {
   if (tilesIn(saved).includes(added.tile)) return saved;
   // Never changed from the old default: the new one is what the person would have had.
-  if (sameLayout(saved, added.previousDefault())) return workspaceById(added.workspace).defaultLayout();
+  if (sameLayout(saved, added.previousDefault())) return todaysDefault(added.workspace, saved);
   const near = stackOf(saved, added.near);
   let next = near ? dropTile(saved, added.tile, near.id, added.zone) : openTile(saved, added.tile);
   // Split from its neighbour, it would get half that one tile's room; it gets its share of the column instead.

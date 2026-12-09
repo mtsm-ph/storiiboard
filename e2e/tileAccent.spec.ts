@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { SETTINGS_KEY } from '../src/core/storage/settings';
 import { skipOnboarding } from './onboarding';
+import { tileTitleProblems } from './tileTitles';
 
 // The tile accent (Kevin, Dec 6): each tile's own colour, a 3 px strip along the top of its title bar, chosen from the
 // palette button among the tile's buttons. Kept with the layouts on this computer, so each test starts clean.
@@ -127,7 +128,7 @@ test('in a narrow tile the palette gives way first, then maximize, and close sta
     }, width);
     expect((await inspector.boundingBox())?.width).toBeCloseTo(width, 0);
   };
-  // The widths Tile.tsx's comment works out: all three buttons fit down to 162 px, two down to 138 px.
+  // The widths src/ui/tileRoom.ts works out: all three buttons fit down to 162 px, two down to 138 px.
   await at(162);
   await expect(palette).toBeVisible();
   await at(161);
@@ -143,6 +144,43 @@ test('in a narrow tile the palette gives way first, then maximize, and close sta
   await expect(close).toBeVisible();
   await at(80);
   await expect(close).toBeVisible();
+});
+
+test('a button hidden by a resize hands its focus to the next one shown, never to the page', async ({ page }) => {
+  const inspector = tile(page, 'Frame inspector');
+  const palette = page.getByRole('button', { name: 'Color of Frame inspector' });
+  const maximize = page.getByRole('button', { name: 'Maximize Frame inspector' });
+  const close = page.getByRole('button', { name: 'Close Frame inspector' });
+  const at = async (width: number) => {
+    await inspector.evaluate((el, w) => {
+      (el as HTMLElement).style.cssText += `;width:${String(w)}px;min-width:${String(w)}px;max-width:${String(w)}px;flex:none`;
+    }, width);
+  };
+  await at(200);
+  await palette.focus();
+  await at(161);
+  await expect(palette).toBeHidden();
+  await expect(maximize).toBeFocused();
+  await at(137);
+  await expect(maximize).toBeHidden();
+  await expect(close).toBeFocused();
+
+  // The colour list open, focus on a swatch: a window resize that narrows the tile closes the list and hides its
+  // button, and focus goes to maximize.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await inspector.evaluate((el) => {
+    (el as HTMLElement).style.cssText = '';
+  });
+  await expect(palette).toBeVisible();
+  await palette.click();
+  const list = page.getByRole('group', { name: 'Color of Frame inspector' });
+  await expect(list.getByRole('button', { name: /^Automatic/ })).toBeFocused();
+  // Narrower than 162 px at the default shares once the window is.
+  await page.setViewportSize({ width: 880, height: 720 });
+  await expect.poll(async () => (await inspector.boundingBox())?.width ?? 0).toBeLessThan(162);
+  await expect(list).toBeHidden();
+  await expect(palette).toBeHidden();
+  await expect(maximize).toBeFocused();
 });
 
 test('the project switcher’s panel is the sidebar’s width, and the colour list its own', async ({ page }) => {
@@ -406,35 +444,10 @@ for (const language of ['en', 'es'] as const) {
     for (const { section, button } of buttons) {
       await button.click();
       await expect(page.locator('[data-tile-accent-strip]').first()).toBeVisible();
-      // Each dock tile: its palette button shown, its title not cut and clear of it.
-      const problems = () =>
-        page.evaluate(() => {
-          const out: string[] = [];
-          const tiles = [...document.querySelectorAll('section[data-stack-id]')];
-          if (tiles.length === 0) out.push('no tiles');
-          for (const tile of tiles) {
-            const name = tile.getAttribute('aria-label') ?? '?';
-            const bar = tile.firstElementChild;
-            const title = bar?.querySelector('span.sb-label[title]');
-            const palette = bar?.querySelector('[data-tile-accent] button');
-            if (!(title instanceof HTMLElement) || !(palette instanceof HTMLElement)) {
-              out.push(`${name}: no title or palette button`);
-              continue;
-            }
-            const paletteBox = palette.getBoundingClientRect();
-            if (paletteBox.width === 0) out.push(`${name}: palette hidden`);
-            // The text's own width against its box's, both unrounded: WebKit rounds scrollWidth up and clientWidth down,
-            // so a title that fits in 81.02 px reads 82 > 81 there.
-            const text = document.createRange();
-            text.selectNodeContents(title);
-            const needs = text.getBoundingClientRect().width;
-            const has = title.getBoundingClientRect().width;
-            if (needs > has + 0.05) out.push(`${name}: title cut (${needs.toFixed(2)} > ${has.toFixed(2)})`);
-            if (title.getBoundingClientRect().right > paletteBox.left + 0.5) out.push(`${name}: title under the palette`);
-          }
-          return out;
-        });
-      await expect.poll(problems, { message: `${language} ${section}` }).toEqual([]);
+      // Each dock tile: its palette button shown, its title not cut and clear of it (e2e/tileTitles.ts). Fonts first, so
+      // a title is never measured in its fallback.
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      await expect.poll(() => tileTitleProblems(page), { message: `${language} ${section}` }).toEqual([]);
     }
   });
 }

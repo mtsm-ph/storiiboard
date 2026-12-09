@@ -7,7 +7,7 @@ import { useScrollLane } from './scrollLane';
 import type { TileAccentChoice } from './theme/tileAccent';
 import { useTileAccent } from './theme/tileAccentContext';
 import { TileAccentMenu } from './TileAccentMenu';
-import { useTileRoom } from './tileRoom';
+import { useFocusKeptOnHide, useTileRoom } from './tileRoom';
 import { t } from '../core/i18n';
 
 export interface TileTab {
@@ -77,6 +77,8 @@ export function Tile({
   // Which of its buttons the title bar has room for, by the tile's outer width (src/ui/tileRoom.ts).
   const section = useRef<HTMLElement>(null);
   const room = useTileRoom(section);
+  const actions = useRef<HTMLDivElement>(null);
+  useFocusKeptOnHide(actions, room);
 
   return (
     <section
@@ -171,7 +173,7 @@ export function Tile({
         {/* In a narrow tile the buttons give way one by one, so the title keeps room for its number and a letter or two
             (48 px, about "01 / S…"): the palette first, in a tile under 162 px, then maximize, under 138 px; close
             never. By the tile's outer width, whatever its border renders as (src/ui/tileRoom.ts). */}
-        <div className="ml-auto flex shrink-0">
+        <div ref={actions} className="ml-auto flex shrink-0">
           {onAccentChange && (
             // The `hidden` attribute, which the stylesheet's reset makes win over `flex`.
             <div className="flex" hidden={room !== 'all'}>
