@@ -156,6 +156,13 @@ export type GearSince = HeldSince;
 export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), logged: new Set(), unknown: true };
 export const GEAR_UNKNOWN = HELD_UNKNOWN;
 
+/** How many ids one read of `logged` asks about at most. */
+const LOGGED_SLICE = 500;
+
+/** The ids a copy's file's creates name (D.3c review 2): the only ids heldSince reads `logged` for. */
+export const createIdsOf = (file: SignedChangeFile): string[] =>
+  file.changes.flatMap((change) => change.ops.flatMap((op) => (op.kind === 'create' && typeof op.target.id === 'string' ? [op.target.id] : [])));
+
 /** The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches). */
 const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability']);
 
@@ -163,9 +170,10 @@ const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'pers
  * Reads the project's History since `madeAt` (the copies entry's `made_at`): every op of a gear item or a plan item in a
  * step later than it. A copy is listed no earlier than the newest step before it, and every step after it is stamped
  * strictly later (copyListedAt and stepAfter in src/core/ops/ops.ts, D.4d review 4), so a step at that very time was
- * before the copy.
+ * before the copy. `logged` is read only for `createIds`, the ids a change file's creates name (D.3c review 2): what a
+ * create asks is all it is read for, so a bring-in never scans the whole log for it.
  */
-export async function heldSince(file: ProjectFile, madeAt: string | null): Promise<HeldSince> {
+export async function heldSince(file: ProjectFile, madeAt: string | null, createIds: readonly string[] = []): Promise<HeldSince> {
   if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return HELD_UNKNOWN;
   const changed = (path: string) => `json_extract(o.before, '${path}') IS NOT json_extract(o.after, '${path}')`;
   const rows = await file.query(
@@ -208,11 +216,18 @@ export async function heldSince(file: ProjectFile, madeAt: string | null): Promi
   }
   // Every stretch the log ever wrote, before the copy or since, and every record Empty Trash erased (D.3c review, H1).
   const logged = new Set<string>();
-  for (const row of await file.query(
-    `SELECT DISTINCT record_id AS id FROM ops
-      WHERE coalesce(json_extract(coalesce(after, before), '$.type'), 'availability') = 'availability'`,
-  )) {
-    logged.add(String(row.id));
+  const asked = [...new Set(createIds)];
+  // In slices, so no statement holds more values than any SQLite build takes.
+  for (let at = 0; at < asked.length; at += LOGGED_SLICE) {
+    const slice = asked.slice(at, at + LOGGED_SLICE);
+    for (const row of await file.query(
+      `SELECT DISTINCT record_id AS id FROM ops
+        WHERE record_id IN (${slice.map(() => '?').join(', ')})
+          AND coalesce(json_extract(coalesce(after, before), '$.type'), 'availability') = 'availability'`,
+      slice,
+    )) {
+      logged.add(String(row.id));
+    }
   }
   return { made, moved, touched, cameras, holders, logged, unknown: false };
 }
@@ -288,13 +303,15 @@ class Splitter {
   }
 
   /**
-   * Whether a create's id names a record made in the copy (D.3c review, H1 and L3): one this copy's own create made here
-   * (applied, `copyMade`), whatever the project holds of it now; else one the project never held: not in it now, and no
-   * step ever wrote it as a stretch or erased it (`logged`), so it can't be one the project held then or made since.
+   * Whether a create's id names a record made in the copy (D.3c review, H1 and L3): a new record this copy's own create
+   * made here (applied, `copyMade`, and made since the copy was listed, `made`: review 2, since a Bring back of a held
+   * stretch is applied as a restore and names the held id too), whatever the project holds of it now; else one the
+   * project never held: not in it now, and no step ever wrote it as a stretch or erased it (`logged`), so it can't be one
+   * the project held then or made since.
    */
   private madeInCopy(id: JsonValue | undefined): boolean {
     if (typeof id !== 'string') return false;
-    if (this.copyMade.has(id)) return true;
+    if (this.copyMade.has(id) && this.since.made.has(id)) return true;
     return !this.since.unknown && recordOf(this.records, id) === null && !this.since.logged.has(id) && !this.since.touched.has(id) && !this.since.made.has(id);
   }
 
@@ -673,7 +690,7 @@ export async function bringInCopyFile(file: ProjectFile, projectId: string, read
   const held = copyHolds(await copiesOf(file), read.copyId);
   if (!held.ok) return held;
   const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
-  const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt), held.switches);
+  const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt, createIdsOf(read)), held.switches);
   if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
   if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, { ...options, alsoWrite: [...(options.alsoWrite ?? []), copyStillHolds(read.copyId)] });
   return { ok: true, broughtIn };

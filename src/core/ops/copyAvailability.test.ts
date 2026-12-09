@@ -9,7 +9,7 @@ import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
 import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
-import { bringInAnyChangeFile } from './copyBringIn';
+import { bringInAnyChangeFile, heldSince } from './copyBringIn';
 import { apply, emptyTrash, loadRecords, log, undo } from './ops';
 import { applySuggestion } from './suggestions';
 
@@ -45,6 +45,7 @@ type Op = SignedBody['changes'][number]['ops'][number];
 let folder: TestFolder;
 let project: Project;
 let projectId: string;
+let madeAt = '';
 
 beforeEach(async () => {
   setLocale('en');
@@ -73,7 +74,7 @@ beforeEach(async () => {
   await apply(project.file, [make(HELD_UNDONE, 'availability', 'kit', away('2026-12-30', '2026-12-30'))]);
   await apply(project.file, removeStretch(Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r])), HELD_TRASHED));
   const [last] = (await log(project.file)).slice(-1);
-  const madeAt = new Date(Date.parse(last?.timestamp ?? '')).toISOString();
+  madeAt = new Date(Date.parse(last?.timestamp ?? '')).toISOString();
   const entry = (copyId: string, key: string, departments: string[]) => ({ copy_id: copyId, departments, made_at: madeAt, made_by: null, key, revoked_at: null, made: true });
   const copies = { format: 1, copies: [entry(WARDROBE_COPY, WARDROBE_KEY, ['wardrobe']), entry(CAST_COPY, CAST_KEY, ['cast']), entry(CLIENT_COPY, CLIENT_KEY, ['client'])] };
   await project.file.tx([{ sql: "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES ('m-copies', ?, ?, 't', 't')", params: [COPIES_META_KEY, JSON.stringify(copies)] }]);
@@ -174,6 +175,17 @@ describe('a department’s own people’s dates, brought in', () => {
     expect((await applySuggestion(project.file, projectId, back?.id ?? '')).applied).toBe(true);
     // Back, with the note the project kept.
     expect((await records())[HELD]).toMatchObject({ trashedAt: null, props: { note: 'Dentist' } });
+
+    // Review 2: that Bring back was a restore, not a stretch made in the copy, so removed and brought back again with a
+    // note, it is still outside, and the project's note stays.
+    await apply(project.file, removeStretch(await records(), HELD));
+    const [again] = await bring(WARDROBE_COPY, WARDROBE_KEY, [add(HELD, 'robin', away('2026-12-20', '2026-12-22', 'Overwritten'))]);
+    expect(again?.props.scope).toBe('outside');
+    expect((await review(again))?.canApply).toBe(false);
+    // Read under Wardrobe's row as if the bring-in had put it there, the review itself refuses the note too.
+    await apply(project.file, [{ kind: 'update', id: again?.id ?? '', set: { scope: 'department:wardrobe' } }]);
+    expect((await review(again))?.flags).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'note' });
+    expect((await records())[HELD]?.props.note).toBe('Dentist');
   });
 
   it('removes a stretch as Cast and crew’s Remove does: a trash op', async () => {
@@ -294,6 +306,19 @@ describe('a create naming a stretch the project no longer holds', () => {
       departmentRow('wardrobe'),
     ).flags;
     expect(flags).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'note' });
+  });
+
+  it('reads the log only for the ids it is asked about, and still finds an undone and an erased stretch (review 2)', async () => {
+    await undo(project.file);
+    await undo(project.file);
+    await undo(project.file);
+    await apply(project.file, [{ kind: 'trash', id: 'gus' }]);
+    expect(await emptyTrash(project.file)).not.toBeNull();
+    const asked = await heldSince(project.file, madeAt, [HELD_UNDONE, HELD_GUS, NEW_ONE]);
+    expect([...asked.logged].sort()).toEqual([HELD_UNDONE, HELD_GUS].sort());
+    expect((await heldSince(project.file, madeAt, [HELD_UNDONE])).logged).toEqual(new Set([HELD_UNDONE]));
+    // Nothing asked, nothing read: the held stretch's own id isn't in it.
+    expect((await heldSince(project.file, madeAt)).logged.size).toBe(0);
   });
 
   it('is outside when the project made the stretch since and took it away again', async () => {

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { list, t, tn } from '../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../core/model/department';
 import { cleanText } from '../core/model/suggestion';
-import { copyBringInChanges, copyHolds, heldSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
+import { copyBringInChanges, copyHolds, createIdsOf, heldSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
 import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
 import { copiesOf, copyStillHolds } from '../core/storage/departmentCopy';
@@ -150,7 +150,7 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
       return { changes: [] };
     }
     // The project's gear and plan items since the copy was made, from History: whose they are, as the copy held them.
-    const since = await heldSince(opened.file, held.madeAt);
+    const since = await heldSince(opened.file, held.madeAt, createIdsOf(file));
     // The records as they are now: the reads above may have waited.
     const now = projectStore.getState().project === opened ? projectStore.getState().records : records;
     // Held to the copy's switches as this project recorded them (D.3b), never as its file says.

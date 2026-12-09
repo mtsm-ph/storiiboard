@@ -1453,16 +1453,23 @@ export function ownFieldFlags(records: Records, targetType: string, data: Extrac
 
 /**
  * Whether a copy's create makes a record made in the copy (D.3c review, H1 and L3): one this copy's own create made here
- * (an applied create of the same copy whose `created_id` it is), whatever the project holds of it now; else one the
+ * (an applied create of the same copy whose `created_id` it is, and which made it new: its `created_at` no earlier than
+ * the decision), whatever the project holds of it now; else one the
  * project doesn't hold, read under a department's row, which the bring-in gives such a create only when the project's
  * History shows it never held, made or erased it (copyBringIn.ts, madeInCopy). Never "not in the records" alone.
  */
 function copyMadeIt(records: Records, suggestion: Suggestion): boolean {
   const id = suggestion.targetId;
   if (id === null || suggestion.copyId === null) return false;
+  // Only a create that made a new record (review 2): a Bring back of a held stretch is applied as a restore and names the
+  // held id too, but the record keeps its old created_at, from before the decision. Times that can't be read count as none.
+  const stored = recordOf(records, id);
+  const createdAt = stored === null ? Number.NaN : Date.parse(stored.createdAt);
   const made = recordsOfType(records, 'suggestion').some((record) => {
     const { props } = record;
-    return props.source === COPY_SOURCE && props.copy_id === suggestion.copyId && props.kind === 'create' && props.status === 'approved' && props.created_id === id;
+    if (props.source !== COPY_SOURCE || props.copy_id !== suggestion.copyId || props.kind !== 'create' || props.status !== 'approved' || props.created_id !== id) return false;
+    const decidedAt = typeof props.decided_at === 'string' ? Date.parse(props.decided_at) : Number.NaN;
+    return Number.isFinite(createdAt) && Number.isFinite(decidedAt) && createdAt >= decidedAt;
   });
   if (made) return true;
   return recordOf(records, id) === null && scopeRowFor(suggestion) !== null;
