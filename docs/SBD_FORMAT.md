@@ -2470,7 +2470,11 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   two of them own in parts (a frame's entries for Wardrobe and Art; a day's gear list adding Camera's and Grip's lines)
   is split into one suggestion per department, each with only its part. An op that none of them owns, and the part of a split
   op that none of them owns, is kept with `scope` `outside`: flagged outside the scope and never applied, whatever
-  the record's department reads later. The review names its copy by that copy's other suggestions, never by the file.
+  the record's department reads later. Gear counts as a department's own only as the copy held it: in the project when
+  the copy was made (the `copies` entry's `made_at`), that department's then, and with no step since (undo, redo and
+  restore included) that changed its `department` or removed it; or made by this copy through a `create` applied here.
+  Anything else goes `outside`, so a change from a copy never sets a prop the copy didn't hold. The review names its
+  copy by that copy's other suggestions, never by the file.
   A `create` whose `target.id` isn't a lowercase UUID refuses the file whole. Nothing else writes `source` `copy`: a version
   1 file can never set `source` or `scope` (7.1, 7.11).
 - A change already in the project (a suggestion with the same `copy_id` and `copy_group` exists, whatever its status)

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
 import { COPIES_META_KEY } from '../model/copyKeys';
-import type { Props, SbdRecord } from '../model/record';
+import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { reviewFlagWords, reviewSuggestion, type SuggestionFlag } from '../model/suggestion';
 import { readChangeFile } from '../storage/changeFile';
 import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
@@ -10,7 +10,7 @@ import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
 import { readSignedChangeFile, writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
-import { bringInAnyChangeFile, bringInCopyFile, copyBringInChanges, copyHolds, MAX_COPY_SUGGESTIONS } from './copyBringIn';
+import { bringInAnyChangeFile, bringInCopyFile, copyBringInChanges, copyHolds, gearSince, MAX_COPY_SUGGESTIONS } from './copyBringIn';
 import { apply, loadRecords, log, undo } from './ops';
 import { applySuggestion, bringInChangeFile, rejectSuggestion, rejectSuggestionChanges } from './suggestions';
 
@@ -40,10 +40,13 @@ const LAMP = '01a30000-0000-4000-8000-000000000004';
 const SCARF = '05ca7f00-0000-4000-8000-000000000005';
 const CREW_COPY = 'ad5f4162-ce8f-4071-b263-5e4fd0c1b2a3';
 
+/** When the copies were made: just after the project's setup step, so its gear was each department's then. */
+let madeAt = '';
+
 const entry = (copyId: string, key: string, departments: string[], more: Record<string, unknown> = {}) => ({
   copy_id: copyId,
   departments,
-  made_at: '2026-12-08T10:00:00.000Z',
+  made_at: madeAt,
   made_by: null,
   key,
   revoked_at: null,
@@ -124,9 +127,12 @@ beforeEach(async () => {
     make(LAMP, 'gear_item', projectId, { name: 'Lamp', department: 'art', quantity: 1, source: 'owned' }, 'e'),
     make('lens2', 'gear_item', projectId, { name: 'Prime 50', department: 'camera', quantity: 1, source: 'owned' }, 'f'),
     make('stand', 'gear_item', projectId, { name: 'C-stand', department: 'grip-electric', quantity: 4, source: 'owned' }, 'g'),
+    make('tape', 'gear_item', projectId, { name: 'Gaffer tape', quantity: 1, source: 'owned' }, 'h'),
     make('day1', 'shoot_day', projectId, { date: '2026-12-10', gear_ids: ['cam', COAT] }),
     make('dp', 'person', projectId, { name: 'Mara Reed', role: 'dp', departments: ['camera'] }),
   ]);
+  const [setup] = (await log(project.file)).slice(-1);
+  madeAt = new Date(Date.parse(setup?.timestamp ?? '') + 1).toISOString();
   await project.file.tx([{ sql: "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES ('m-copies', ?, '{}', 't', 't')", params: [COPIES_META_KEY] }]);
   await setCopies(...LISTED());
 });
@@ -245,7 +251,7 @@ describe('what a copy’s change may touch: the project’s own list of copies, 
     const before = await everything();
     expect(await bringInCopyFile(project.file, projectId, read.file)).toEqual({
       ok: false,
-      refusal: { kind: 'revoked', departments: ['wardrobe'], madeAt: '2026-12-08T10:00:00.000Z' },
+      refusal: { kind: 'revoked', departments: ['wardrobe'], madeAt },
     });
     expect(await everything()).toBe(before);
   });
@@ -256,7 +262,7 @@ describe('what a copy’s change may touch: the project’s own list of copies, 
     if (!read.ok) throw new Error('The file was refused.');
     const held = copyHolds(await copiesOf(project.file), WARDROBE_COPY);
     if (!held.ok) throw new Error('The copy should hold.');
-    const built = copyBringInChanges(await records(), projectId, read.file, held.departments);
+    const built = copyBringInChanges(await records(), projectId, read.file, held.departments, await gearSince(project.file, held.madeAt));
     for (const revoked of [
       [entry(WARDROBE_COPY, WARDROBE_KEY, ['wardrobe'], { revoked_at: '2026-12-09T10:00:00.000Z' })],
       [entry(WARDROBE_COPY, WARDROBE_KEY, ['wardrobe'], { made: false })],
@@ -375,6 +381,73 @@ describe('an op outside the copy’s departments stays outside, whatever its rec
     await moveCamToWardrobe();
     await neverApplies(made[1]?.id ?? '');
     expect((await records()).day1?.props.gear_ids).toEqual(['cam', COAT]);
+  });
+});
+
+describe('gear the department’s own only as the copy held it (review 2, H1)', () => {
+  const give = (id: string, department: string | null) =>
+    apply(project.file, [department === null ? { kind: 'update', id, unset: ['department'] } : { kind: 'update', id, set: { department } }], { author: 'Robin Vale' });
+  const notes = (id: string): Op => ({ kind: 'update', target: { id, type: 'gear_item', label: 'Item', updated_at: at }, data: { props: { notes: 'Ours now', owner: 'Robin Vale', day_rate: 1 }, before: {} } });
+  const trash = (id: string): Op => ({ kind: 'trash', target: { id, type: 'gear_item', label: 'Item', updated_at: at } });
+
+  /** Brings in a Wardrobe copy's ops; resolves to each suggestion's scope and whether it can be applied. */
+  async function broughtIn(ops: Op[]): Promise<[JsonValue | undefined, boolean | undefined][]> {
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, ops.map((op, i) => change(i + 1, [op]))));
+    const out: [JsonValue | undefined, boolean | undefined][] = [];
+    for (const s of await suggestions()) out.push([s.props.scope, (await review(s.id))?.canApply]);
+    return out;
+  }
+
+  it('keeps Camera’s body, moved to Wardrobe after the copy was made, outside: its notes and its trash', async () => {
+    await give('cam', 'wardrobe');
+    expect(await broughtIn([notes('cam'), trash('cam')])).toEqual([
+      ['outside', false],
+      ['outside', false],
+    ]);
+  });
+
+  it('keeps gear with no department, given to Wardrobe after the copy was made, outside: its notes, its trash, its line on a day', async () => {
+    await give('tape', 'wardrobe');
+    const line: Op = {
+      kind: 'update',
+      target: { id: 'day1', type: 'shoot_day', label: '2026-12-10', updated_at: at },
+      data: { props: { gear_ids: ['cam', COAT, 'tape'] }, before: { gear_ids: ['cam', COAT] } },
+    };
+    expect(await broughtIn([notes('tape'), trash('tape'), line])).toEqual([
+      ['outside', false],
+      ['outside', false],
+      ['outside', false],
+    ]);
+  });
+
+  it('applies a change to an item that was Wardrobe’s all along', async () => {
+    expect(await broughtIn([notes(COAT)])).toEqual([['department:wardrobe', true]]);
+    const [only] = await suggestions();
+    expect((await applySuggestion(project.file, projectId, only?.id ?? '')).applied).toBe(true);
+    expect((await records())[COAT]?.props).toMatchObject({ notes: 'Ours now', owner: 'Robin Vale', day_rate: 1 });
+  });
+
+  it('reads an item this copy made, through a create applied here, as its own in a later file', async () => {
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate(SCARF, 'Scarf')])]));
+    const [create] = await suggestions();
+    expect((await applySuggestion(project.file, projectId, create?.id ?? '')).applied).toBe(true);
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(2, [gearRename(SCARF, 'Wool scarf', 'Scarf')])], { id: fileId(2) }));
+    const rename = (await suggestions()).at(-1);
+    expect(rename?.props.scope).toBe('department:wardrobe');
+    expect((await applySuggestion(project.file, projectId, rename?.id ?? '')).applied).toBe(true);
+  });
+
+  it('keeps an item moved away from Wardrobe and back since the copy was made outside', async () => {
+    await give(COAT, 'art');
+    await give(COAT, 'wardrobe');
+    expect(await broughtIn([notes(COAT)])).toEqual([['outside', false]]);
+  });
+
+  it('keeps an item outside when its move was undone since the copy was made', async () => {
+    await give(COAT, 'art');
+    await undo(project.file);
+    expect((await records())[COAT]?.props.department).toBe('wardrobe');
+    expect(await broughtIn([notes(COAT)])).toEqual([['outside', false]]);
   });
 });
 
@@ -519,7 +592,9 @@ describe('a create under the copy’s id', () => {
     await apply(project.file, [{ kind: 'trash', id: LAMP }]);
     await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(2, [gearCreate(LAMP, 'Lamp')])], { id: fileId(2) }));
     const lamp = (await suggestions()).at(-1);
-    expect(await flagsOf(lamp?.id ?? '')).toEqual([{ kind: 'outside_scope', what: 'record', name: 'gear_item' }]);
+    // Art's lamp is no department of this copy's: its Bring back is outside the scope.
+    expect(lamp?.props.scope).toBe('outside');
+    expect(await flagsOf(lamp?.id ?? '')).toEqual([{ kind: 'outside_scope', what: 'field', name: 'scope' }]);
   });
 
   it('makes a later change to the record it makes wait for it', async () => {

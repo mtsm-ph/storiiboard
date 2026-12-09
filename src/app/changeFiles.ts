@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { list, t, tn } from '../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../core/model/department';
 import { cleanText } from '../core/model/suggestion';
-import { copyBringInChanges, copyHolds, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
+import { copyBringInChanges, copyHolds, gearSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
 import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
 import { copiesOf, copyStillHolds } from '../core/storage/departmentCopy';
@@ -140,8 +140,6 @@ export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?:
 async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<BringInOutcome> {
   // Set inside the build, at its turn (cast, so the compiler doesn't narrow it to this first value).
   let outcome = { kind: 'not_written' } as BringInOutcome;
-  const { saveFailed, error } = projectStore.getState();
-  const saved = { saveFailed, error };
   const written = await projectStore.getState().applyWith(async (records) => {
     if (projectStore.getState().project !== opened) return { changes: [] };
     const held = copyHolds(await copiesOf(opened.file), file.copyId);
@@ -149,24 +147,26 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
       outcome = { kind: 'refused', refusal: held.refusal };
       return { changes: [] };
     }
-    // The records as they are now: the read above may have waited.
+    // The project's gear since the copy was made, from History: whose it is, as the copy held it.
+    const since = await gearSince(opened.file, held.madeAt);
+    // The records as they are now: the reads above may have waited.
     const now = projectStore.getState().project === opened ? projectStore.getState().records : records;
-    const broughtIn = copyBringInChanges(now, opened.projectId, file, held.departments);
+    const broughtIn = copyBringInChanges(now, opened.projectId, file, held.departments, since);
     outcome = broughtIn.refusal ? { kind: 'refused', refusal: broughtIn.refusal } : { kind: 'copy', broughtIn };
     if (broughtIn.refusal) return { changes: [] };
     return { changes: broughtIn.changes, alsoWrite: [copyStillHolds(file.copyId)] };
   });
   // Written, or nothing to write: either way what it found is said. Refused by the store (it said why): nothing.
-  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) return refusedByGuard(opened, file.copyId, saved);
+  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) return refusedByGuard(opened, file.copyId);
   return outcome;
 }
 
 /**
  * A copy's write the store refused (D.4d review, L1): when the copy no longer holds (revoked, or no longer listed and made,
- * after the check in the queue), it was the guard (copyStillHolds) that refused it, not a failed save, so the store's
- * save and error lines go back as they were and the refusal is said in words. Anything else is the store's own failure.
+ * after the check in the queue), it was the guard (copyStillHolds) that refused it, which the store reads as a refusal,
+ * never a failed save (isCopyGuardFailure), so the refusal is said here in words. Anything else is the store's own.
  */
-async function refusedByGuard(opened: Project, copyId: string, saved: { saveFailed: string | null; error: string | null }): Promise<BringInOutcome> {
+async function refusedByGuard(opened: Project, copyId: string): Promise<BringInOutcome> {
   let held: ReturnType<typeof copyHolds>;
   try {
     held = copyHolds(await copiesOf(opened.file), copyId);
@@ -174,7 +174,6 @@ async function refusedByGuard(opened: Project, copyId: string, saved: { saveFail
     return { kind: 'not_written' };
   }
   if (held.ok) return { kind: 'not_written' };
-  if (projectStore.getState().project === opened) projectStore.setState(saved);
   return { kind: 'refused', refusal: held.refusal };
 }
 
@@ -189,7 +188,8 @@ function copyWords(broughtIn: CopyBroughtIn): string {
   if (broughtIn.withdrawn > 0) parts.push(tn('changes.copy.withdrawn', broughtIn.withdrawn, { copy }));
   if (broughtIn.sentAgain > 0) parts.push(tn('changes.copy.sentAgain', broughtIn.sentAgain, { copy }));
   if (parts.length > 0) return parts.join(' ');
-  if (broughtIn.already > 0) return t('changes.copy.already', { copy });
+  // Every change already in, or every undone step already marked withdrawn: the same file brought in again.
+  if (broughtIn.already > 0 || broughtIn.alreadyWithdrawn > 0) return t('changes.copy.already', { copy });
   // Holding no changes, or only steps undone in the copy that never came in here: nothing to bring in or mark.
   return broughtIn.empty ? t('changes.copy.empty', { copy }) : t('changes.copy.nothingNew', { copy });
 }

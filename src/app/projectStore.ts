@@ -8,6 +8,7 @@ import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, em
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
+import { isCopyGuardFailure } from '../core/storage/departmentCopy';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
@@ -240,7 +241,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         return await write();
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message !== CHANGED_ON_DISK) set({ saveFailed: message });
+        // A copy's bring-in refused by its guard (D.4d) is a refusal its caller says in words, never a failed save.
+        if (message !== CHANGED_ON_DISK && !isCopyGuardFailure(message)) set({ saveFailed: message });
         throw error;
       }
     };
@@ -268,6 +270,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           if (message === CHANGED_ON_DISK) {
             if (counted) lostIn(project).groups.push(failedGroupId(error));
             set({ changedOnDisk: true });
+          } else if (isCopyGuardFailure(message)) {
+            // Refused, not failed: the bring-in reads its copy again and says why (src/app/changeFiles.ts).
           } else {
             set({ error: message });
             // Said wherever the edit was made: the board has no field of its own to show it in, and an edit that

@@ -312,14 +312,24 @@ export async function markCopyMade(file: ProjectFile, copyId: string, now: Date)
  * doesn't, its row's `key` is null, which the table refuses (NOT NULL), so the whole transaction rolls back.
  */
 export function copyStillHolds(copyId: string): Statement {
+  return { sql: GUARD_SQL, params: [crypto.randomUUID(), COPIES_META_KEY, copyId, copyId, copyId] };
+}
+
+/**
+ * Whether a write's failure is copyStillHolds refusing it (D.4d review 2, L1-a): the one statement that ever writes a
+ * null `key` into `meta`, so SQLite's own words for it name that column. The store reads it as a refusal, never a failed
+ * save; the bring-in says why in words.
+ */
+export const isCopyGuardFailure = (message: string): boolean => message.includes('NOT NULL constraint failed: meta.key');
+
+const GUARD_SQL = guardSql();
+
+function guardSql(): string {
   const holds = `EXISTS (SELECT 1 FROM meta WHERE key = ? AND ${readable(
     `${ENTRY_PATH} IS NOT NULL AND json_type(meta.value, ${ENTRY_PATH} || '.made') = 'true'
       AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'`,
   )})`;
-  return {
-    sql: `INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, NULL, '', '', '' WHERE NOT ${holds}`,
-    params: [crypto.randomUUID(), COPIES_META_KEY, copyId, copyId, copyId],
-  };
+  return `INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, NULL, '', '', '' WHERE NOT ${holds}`;
 }
 
 /**

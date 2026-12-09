@@ -52,6 +52,8 @@ export interface CopyBroughtIn {
   withdrawn: number;
   /** Suggestions marked withdrawn that the copy sent again (a redo there), unmarked now. */
   sentAgain: number;
+  /** Undone groups whose suggestions are all marked withdrawn already (the same file brought in again): nothing to mark. */
+  alreadyWithdrawn: number;
   /** The departments its suggestions are under, in the call sheet's order: the copy's own when it makes none. */
   departments: Department[];
   /** Whether the file holds neither changes nor undone groups. */
@@ -83,17 +85,57 @@ const TARGET_MAPPED = new Map([
  * Whether the copy's own entry in the project's list holds: listed, made, not revoked, with departments this version
  * knows. Its departments, from the project's list only, or why the file is refused (as signedChangeFile.ts refuses).
  */
-export function copyHolds(copies: CopiesRead, copyId: string): { ok: true; departments: Department[] } | { ok: false; refusal: ChangeFileRefusal } {
+export function copyHolds(copies: CopiesRead, copyId: string): { ok: true; departments: Department[]; madeAt: string | null } | { ok: false; refusal: ChangeFileRefusal } {
   if (copies.kind === 'unreadable') return { ok: false, refusal: { kind: 'copies_unreadable' } };
   if (copies.kind !== 'list') return { ok: false, refusal: { kind: 'other_copy' } };
   const entry = copies.copies.find((listed) => listed.copy_id === copyId);
   if (entry === undefined || entry.made !== true) return { ok: false, refusal: { kind: 'other_copy' } };
   const departments = Array.isArray(entry.departments) ? entry.departments.filter((d): d is Department => isDepartment(d)) : [];
   if (departments.length === 0) return { ok: false, refusal: { kind: 'copies_unreadable' } };
+  const madeAt = typeof entry.made_at === 'string' ? entry.made_at : null;
   if (entry.revoked_at !== null && entry.revoked_at !== undefined) {
-    return { ok: false, refusal: { kind: 'revoked', departments, madeAt: typeof entry.made_at === 'string' ? entry.made_at : null } };
+    return { ok: false, refusal: { kind: 'revoked', departments, madeAt } };
   }
-  return { ok: true, departments };
+  return { ok: true, departments, madeAt };
+}
+
+/**
+ * The project's gear since a copy was made (D.4d review 2, H1), from its History, which is append-only: the items made
+ * since (`made`), and those whose department changed since, or that were taken away whole (`moved`), undo, redo and
+ * restore steps included. `unknown` when the copy was made can't be read: then no gear reads as any department's
+ * own. A copy held another department's gear as view only, so an item moved into its department since is never its own:
+ * a change to it would set props the copy never held.
+ */
+export interface GearSince {
+  made: ReadonlySet<string>;
+  moved: ReadonlySet<string>;
+  unknown: boolean;
+}
+
+/** What gearSince reads when the copy's time can't be read: nothing is anyone's own. */
+export const GEAR_UNKNOWN: GearSince = { made: new Set(), moved: new Set(), unknown: true };
+
+/**
+ * Reads the project's History for its gear since `madeAt` (the copies entry's `made_at`): every op of a gear item in a
+ * step at that time or later. Conservative: a step at the very time the copy was made counts as after it.
+ */
+export async function gearSince(file: ProjectFile, madeAt: string | null): Promise<GearSince> {
+  if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return GEAR_UNKNOWN;
+  const rows = await file.query(
+    `SELECT o.record_id AS id, o.before IS NULL AS fresh, o.after IS NULL AS gone,
+        json_extract(o.before, '$.props.department') IS NOT json_extract(o.after, '$.props.department') AS moved
+      FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE g.timestamp >= ? AND json_extract(coalesce(o.after, o.before), '$.type') = 'gear_item'`,
+    [new Date(madeAt).toISOString()],
+  );
+  const made = new Set<string>();
+  const moved = new Set<string>();
+  for (const row of rows) {
+    const id = String(row.id);
+    if (Number(row.fresh) === 1) made.add(id);
+    else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
+  }
+  return { made, moved, unknown: false };
 }
 
 /** A create of this copy still pending in the project, or made earlier in this bring-in: by the id it makes. */
@@ -117,11 +159,21 @@ class Splitter {
     private readonly records: Records,
     private readonly departments: readonly Department[],
     private readonly creates: ReadonlyMap<string, PendingCreate>,
+    private readonly since: GearSince,
+    private readonly copyMade: ReadonlySet<string>,
   ) {}
 
-  /** The department a gear item's or a `department` record's id belongs to: in the project, else a pending create's. */
+  /**
+   * The department a gear item's or a `department` record's id belongs to: in the project, else a pending create's. A
+   * gear item in the project is a department's own only when it was that department's when the copy was made and its
+   * department hasn't changed since (or this copy made it, through a create applied here), as the copy held it.
+   */
   private departmentOf(id: JsonValue | undefined): Department | null {
     const record = recordOf(this.records, id);
+    if (record?.type === 'gear_item') {
+      if (this.since.unknown || this.since.moved.has(record.id)) return null;
+      if (this.since.made.has(record.id) && !this.copyMade.has(record.id)) return null;
+    }
     if (record) return ownedBy(record.props.department, this.departments);
     const made = typeof id === 'string' ? this.creates.get(id) : undefined;
     return made ? ownedBy(made.department, this.departments) : null;
@@ -136,7 +188,10 @@ class Splitter {
       if (type === 'shoot_day' && Array.isArray(data.props.gear_ids)) return this.lineParts(op.target.id, data.props, isObject(data.before) ? data.before : null);
     }
     if (type === 'gear_item' || type === 'department') {
-      const department = op.kind === 'create' && isObject(data) && isObject(data.props) ? ownedBy(data.props.department, this.departments) : this.departmentOf(op.target.id);
+      // A create of a new id is the department its fields give; one naming a record the project holds (a Bring back of an
+      // item in the Trash) is read as that record, since the copy was made.
+      const held = recordOf(this.records, op.target.id)?.type === type;
+      const department = op.kind === 'create' && !held && isObject(data) && isObject(data.props) ? ownedBy(data.props.department, this.departments) : this.departmentOf(op.target.id);
       return [{ department, data }];
     }
     return [{ department: null, data }];
@@ -277,9 +332,15 @@ function suggestionProps(
 }
 
 /** The project's suggestions from this copy, by the copy's group: brought in before, whatever their status. */
-function copySuggestions(records: Records, projectId: string, copyId: string): { byGroup: Map<string, SbdRecord[]>; creates: Map<string, PendingCreate> } {
+function copySuggestions(
+  records: Records,
+  projectId: string,
+  copyId: string,
+): { byGroup: Map<string, SbdRecord[]>; creates: Map<string, PendingCreate>; copyMade: Set<string> } {
   const byGroup = new Map<string, SbdRecord[]>();
   const creates = new Map<string, PendingCreate>();
+  // What this copy's creates made here, applied: made since the copy was, yet the copy's own.
+  const copyMade = new Set<string>();
   for (const record of Object.values(records)) {
     if (record.type !== 'suggestion' || record.parentId !== projectId) continue;
     const { props } = record;
@@ -292,8 +353,9 @@ function copySuggestions(records: Records, projectId: string, copyId: string): {
       const data = props.data;
       creates.set(props.target_id, { suggestionId: record.id, department: isObject(data) && isObject(data.props) ? data.props.department : undefined });
     }
+    if (props.kind === 'create' && props.status === 'approved' && typeof props.created_id === 'string') copyMade.add(props.created_id);
   }
-  return { byGroup, creates };
+  return { byGroup, creates, copyMade };
 }
 
 const hasMark = (record: SbdRecord): boolean => record.props.withdrawn_at !== undefined && record.props.withdrawn_at !== null;
@@ -303,7 +365,7 @@ const hasMark = (record: SbdRecord): boolean => record.props.withdrawn_at !== un
  * project's own `copies` entry lists for it (copyHolds): a create a suggestion, placed after the project's suggestions,
  * and the withdrawn marks set or taken off. Pure: the caller writes it as one op group, with copyStillHolds beside it.
  */
-export function copyBringInChanges(records: Records, projectId: string, file: SignedChangeFile, departments: readonly Department[]): CopyBroughtIn {
+export function copyBringInChanges(records: Records, projectId: string, file: SignedChangeFile, departments: readonly Department[], since: GearSince): CopyBroughtIn {
   const ordered = DEPARTMENTS.filter((d) => departments.includes(d));
   const empty = file.changes.length === 0 && (file.undone ?? []).length === 0;
   const none = (refusal?: ChangeFileRefusal): CopyBroughtIn => ({
@@ -312,14 +374,15 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
     already: 0,
     withdrawn: 0,
     sentAgain: 0,
+    alreadyWithdrawn: 0,
     departments: [...ordered],
     empty,
     ...(refusal ? { refusal } : {}),
   });
   // A copy listed with no department this version knows can't be read under any row.
   if (ordered.length === 0) return none({ kind: 'copies_unreadable' });
-  const { byGroup, creates } = copySuggestions(records, projectId, file.copyId);
-  const splitter = new Splitter(records, ordered, creates);
+  const { byGroup, creates, copyMade } = copySuggestions(records, projectId, file.copyId);
+  const splitter = new Splitter(records, ordered, creates, since, copyMade);
   const keys = Object.values(records)
     .filter((record) => record.parentId === projectId && record.type === 'suggestion')
     .map((record) => record.sortKey);
@@ -365,8 +428,11 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
   }
   // Undone in the copy since: every suggestion of that group from this copy is marked, once.
   let withdrawn = 0;
+  let alreadyWithdrawn = 0;
   for (const group of file.undone ?? []) {
-    for (const record of byGroup.get(group) ?? []) {
+    const known = byGroup.get(group) ?? [];
+    if (known.length > 0 && known.every(hasMark)) alreadyWithdrawn += 1;
+    for (const record of known) {
       if (hasMark(record)) continue;
       marks.push({ kind: 'update', id: record.id, stamp: ['withdrawn_at'] });
       withdrawn += 1;
@@ -378,6 +444,7 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
     already,
     withdrawn,
     sentAgain,
+    alreadyWithdrawn,
     departments: under.size > 0 ? ordered.filter((d) => under.has(d)) : [...ordered],
     empty,
   };
@@ -395,7 +462,7 @@ export async function bringInCopyFile(file: ProjectFile, projectId: string, read
   const held = copyHolds(await copiesOf(file), read.copyId);
   if (!held.ok) return held;
   const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
-  const broughtIn = copyBringInChanges(records, projectId, read, held.departments);
+  const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await gearSince(file, held.madeAt));
   if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
   if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, { ...options, alsoWrite: [...(options.alsoWrite ?? []), copyStillHolds(read.copyId)] });
   return { ok: true, broughtIn };
