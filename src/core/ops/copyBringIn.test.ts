@@ -228,6 +228,32 @@ describe('a copy’s file brought in', () => {
   });
 });
 
+describe('a department’s note brought in (D.3d)', () => {
+  it('applies its own note through the Inspector’s edit, and one undo takes it back', async () => {
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [status(F1, { wardrobe: { note: 'Rain coat over the dress' } }, { wardrobe: { note: null } })])]));
+    const [made] = await suggestions();
+    expect(made?.props).toMatchObject({ scope: 'department:wardrobe', data: { props: { department_status: { wardrobe: { note: 'Rain coat over the dress' } } } } });
+    expect(await flagsOf(made?.id ?? '')).toEqual([]);
+    expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(true);
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true, note: 'Rain coat over the dress' } });
+    await undo(project.file);
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true } });
+  });
+
+  it('refuses a note for a department the copy isn’t, and one past the bound', async () => {
+    await bring(
+      await signed(WARDROBE_COPY, WARDROBE_KEY, [
+        change(1, [status(F1, { camera: { note: 'Use the B body' } }, { camera: { note: null } })]),
+        change(2, [status(F1, { wardrobe: { note: 'a'.repeat(2001) } }, { wardrobe: { note: null } })]),
+      ]),
+    );
+    const made = await suggestions();
+    expect(made).toHaveLength(2);
+    for (const s of made) expect((await review(s.id))?.canApply, s.id).toBe(false);
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true } });
+  });
+});
+
 describe('what a copy’s change may touch: the project’s own list of copies, never the file', () => {
   it('reads a change named as the DP’s under the copy’s departments’ rows alone', async () => {
     const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat'), gearRename('cam', 'Alexa', 'Alexa Mini')], 'Mara Reed')], {

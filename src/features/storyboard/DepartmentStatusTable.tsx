@@ -1,13 +1,26 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
 import { t } from '../../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
-import { DEPARTMENT_STATE_LABELS, DEPARTMENT_STATES, inState, orderedDepartments, statusIn, withState, type DepartmentStatuses } from '../../core/model/departmentStatus';
+import {
+  DEPARTMENT_STATE_LABELS,
+  DEPARTMENT_STATES,
+  inState,
+  NOTE_MAX,
+  orderedDepartments,
+  statusIn,
+  withNote,
+  withState,
+  type DepartmentStatuses,
+} from '../../core/model/departmentStatus';
+import { TextField } from '../../ui/fields';
 import { DepartmentStateGlyph } from '../../ui/glyphs';
 
 // Department status in the inspector (polish 6): a row per department, Priority first, and a box per state. One Tab
 // stop for the whole table; the arrows move between boxes and Space ticks, as in a spreadsheet. In the inspector, each
 // department's name opens its workspace (3.6a): a cell of its own, left of Priority, in the same arrow-key grid.
 // Approved is the scene's since 3.6b (SceneApprovalTable), so a frame's columns end at Done.
+// Under the grid, each of its departments' own note on the frame (D.3d), in the grid's order: a field per department, so
+// the grid stays one Tab stop and every note is its own, labelled ("Wardrobe note").
 
 /** The columns, in order. Seen is automatic (polish 6b): shown, never ticked by hand. */
 const COLUMNS = DEPARTMENT_STATES;
@@ -158,6 +171,18 @@ export function DepartmentStatusTable({ statuses, seen, onEdit, onOpen, only, ro
           );
         })}
       </div>
+      <div className="flex flex-col gap-1.5">
+        {order.map((department) => (
+          <NoteField
+            key={department}
+            label={t('departmentStatus.noteLabel', { department: DEPARTMENT_LABELS[department] })}
+            value={statusIn(statuses, department).note}
+            onCommit={(text) => {
+              onEdit((now) => withNote(now, department, text));
+            }}
+          />
+        ))}
+      </div>
       {/* The columns in words, for anyone who doesn't know the shapes yet. */}
       {legend && (
         <ul aria-label={t('departmentStatus.legend')} className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px]">
@@ -170,5 +195,27 @@ export function DepartmentStatusTable({ statuses, seen, onEdit, onOpen, only, ro
         </ul>
       )}
     </div>
+  );
+}
+
+/**
+ * A department's note: saved when left or on Enter, as the Inspector's other text fields are, one op each; Escape first
+ * puts back the saved note. Keyed by the note, so an undo or another window's edit shows at once.
+ */
+function NoteField({ label, value, onCommit }: { label: string; value: string; onCommit: (text: string) => void }) {
+  return (
+    <TextField
+      key={value}
+      label={label}
+      defaultValue={value}
+      maxLength={NOTE_MAX}
+      onBlur={(event) => {
+        if (event.currentTarget.value !== value) onCommit(event.currentTarget.value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+        else if (event.key === 'Escape') event.currentTarget.value = value;
+      }}
+    />
   );
 }

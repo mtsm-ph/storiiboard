@@ -104,6 +104,39 @@ describe('the Frame inspector', () => {
   });
 });
 
+describe('a department’s note on the frame (D.3d)', () => {
+  const statuses = departmentStatuses({ department_status: { wardrobe: { working: true, note: 'Rain coat over the dress' }, camera: { note: 42 } } });
+
+  it('gives each department a labelled note field under its ticks, at most 2,000 characters, in en and es', () => {
+    const html = renderToString(<DepartmentStatusTable statuses={statuses} seen={[]} onEdit={noop} />);
+    expect(html.match(/maxLength="2000"/gi)).toHaveLength(DEPARTMENTS.length);
+    expect(html).toMatch(/<span class="sb-label">Wardrobe note<\/span><input type="text"[^>]*value="Rain coat over the dress"/);
+    // A stored note this version can't read shows as none.
+    expect(html).toMatch(/<span class="sb-label">Camera note<\/span><input type="text"[^>]*value=""/);
+    // The grid is still one Tab stop; each note is its own field after it.
+    expect(html.match(/tabindex="0"/g)).toHaveLength(1);
+    setLocale('es');
+    expect(renderToString(<DepartmentStatusTable statuses={statuses} seen={[]} onEdit={noop} only="wardrobe" />)).toContain('Nota de Vestuario');
+    setLocale('en');
+  });
+
+  it('shows only the departments’ notes whose ticks are shown: one department’s workspace, a focus view’s own part', () => {
+    const one = renderToString(<DepartmentStatusTable statuses={statuses} seen={[]} onEdit={noop} only="wardrobe" />);
+    expect(one.match(/maxLength="2000"/gi)).toHaveLength(1);
+    expect(one).toContain('Wardrobe note');
+    const html = renderToString(
+      <RestOfCrew
+        fold="frame"
+        departments={['camera', 'wardrobe', 'sound']}
+        focus={['wardrobe']}
+        render={(rows, part, last) => <DepartmentStatusTable statuses={statuses} seen={[]} onEdit={noop} rows={rows} label={part} legend={last} />}
+      />,
+    );
+    expect(html).toContain('Wardrobe note');
+    expect(html).not.toContain('Camera note');
+  });
+});
+
 describe('a focus view (3.6c)', () => {
   const statuses = departmentStatuses({ department_status: { camera: { done: true }, sound: { priority: true }, art: { working: true } } });
 

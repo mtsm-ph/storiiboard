@@ -426,7 +426,7 @@ describe('What a department can change, in words', () => {
     en: {
       title: 'What Wardrobe can change',
       lines: [
-        'Frames (only Wardrobe’s own entry): change. Fields: Working on it and Done.',
+        'Frames (only Wardrobe’s own entry): change. Fields: Working on it, Done and its note.',
         'Department settings (only Wardrobe’s own): add and change. Fields: department and assistant may read its files.',
         'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes and watts.',
         'Shoot days (only lines of Wardrobe’s own gear): change. Fields: gear list lines.',
@@ -465,11 +465,11 @@ describe('What a department can change, in words', () => {
     }
     setLocale('es');
     expect(scopeWords(WARDROBE).title).toBe('Lo que puede cambiar Vestuario');
-    expect(scopeWords(WARDROBE).lines[0]).toBe('Cuadros (solo la entrada propia de Vestuario): cambiar. Campos: En proceso y Listo.');
+    expect(scopeWords(WARDROBE).lines[0]).toBe('Cuadros (solo la entrada propia de Vestuario): cambiar. Campos: En proceso, Listo y su nota.');
   });
 
   it('names a field only a department’s row has by its name, not as the suggestion’s data', () => {
-    expect(reviewFlagWords({ kind: 'invalid', field: 'department_status', problem: 'not_own' }, 'shot')).toBe('Can’t be applied: Working on it and Done names another department’s.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'department_status', problem: 'not_own' }, 'shot')).toBe('Can’t be applied: Working on it, Done and its note names another department’s.');
     expect(reviewFlagWords({ kind: 'invalid', field: 'quantity', problem: 'range' }, 'gear_item')).toBe('Can’t be applied: quantity is out of range.');
     expect(reviewFlagWords({ kind: 'invalid', field: 'squeeze', problem: 'range' }, 'gear_item')).toBe('Can’t be applied: squeeze is out of range.');
   });

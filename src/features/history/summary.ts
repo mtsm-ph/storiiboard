@@ -800,7 +800,7 @@ export const changeValue = (change: FieldChange, value: JsonValue | undefined, u
   (isPrivate(change)
     ? privateValue(change, value)
     : isStatus(change)
-    ? statusText(value)
+    ? statusText(value, true)
     : isSceneApproval(change)
     ? sceneApprovalText(value)
     : isClient(change)

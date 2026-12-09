@@ -12,7 +12,10 @@ import { isRole, type Role } from './role';
 //   keeps who did. A person who is both counts once.
 //
 // Stored in the shot's `department_status` prop, by department id, with only what's set:
-//   { "camera": { "priority": true, "done": true } }
+//   { "camera": { "priority": true, "done": true, "note": "Use the B body" } }
+// The note (D.3d, Kevin Dec 8) is the department's own, typed under its ticks: text, trimmed, at most NOTE_MAX
+// characters. A stored note this version can't read (not text, or past the bound: a hand-edited or newer file's) reads
+// as none and stays as stored until someone types a note there.
 // Before schema 9 an entry kept `approvals` too, the frame's own sign-offs; migration 9 moved them to the scene. A shot
 // read from an older point in History still has them: they're read for History's words, kept as stored, and shown
 // nowhere else.
@@ -67,6 +70,8 @@ export interface DepartmentStatus {
   priority: boolean;
   working: boolean;
   done: boolean;
+  /** The department's own note on the frame (D.3d); '' for none, or for a stored one this version can't read. */
+  note: string;
   /** A frame's own sign-offs from before schema 9, read only for History's words (approvals are per scene now). */
   approvals: Approval[];
   /** The entry as stored, so what a newer version keeps beside these (a field, an approver) is never dropped. */
@@ -76,7 +81,28 @@ export interface DepartmentStatus {
 /** By department id. Ids this version doesn't know (a newer one's) are kept as they are, never dropped. */
 export type DepartmentStatuses = Readonly<Record<string, DepartmentStatus>>;
 
-const EMPTY: DepartmentStatus = { priority: false, working: false, done: false, approvals: [], raw: {} };
+const EMPTY: DepartmentStatus = { priority: false, working: false, done: false, note: '', approvals: [], raw: {} };
+
+/** A department's note on a frame, in characters (UTF-16 code units, as an input's maxLength counts them). */
+export const NOTE_MAX = 2000;
+
+/** A stored note as shown: text within the bound, else none (kept as stored all the same). */
+export const noteOf = (value: JsonValue | undefined): string => (typeof value === 'string' && value.length <= NOTE_MAX ? value : '');
+
+/** Whether an entry's stored note, if any, is one this version reads (absent counts): only such a note is ever replaced. */
+export const noteReadable = (value: JsonValue | undefined): boolean => value === undefined || (typeof value === 'string' && value.length <= NOTE_MAX);
+
+/**
+ * Typed text as a note is stored: trimmed and cut to NOTE_MAX, never between the two halves of a surrogate pair (an
+ * emoji), then trimmed again so a cut never leaves a space at the end.
+ */
+export function cleanNote(text: string): string {
+  let note = text.trim().slice(0, NOTE_MAX);
+  // A field's maxLength can cut a paste the same way, so the end is checked whatever the length.
+  const last = note.charCodeAt(note.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) note = note.slice(0, -1);
+  return note.trim();
+}
 
 export type JsonObject = { [key: string]: JsonValue };
 export const isObject = (value: JsonValue | undefined): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -92,9 +118,11 @@ export function approvalOf(value: JsonValue): Approval | null {
 function statusOf(value: JsonValue): DepartmentStatus {
   if (!isObject(value)) return EMPTY;
   const approvals = Array.isArray(value.approvals) ? value.approvals.map(approvalOf).filter((a): a is Approval => a !== null) : [];
-  return { priority: value.priority === true, working: value.working === true, done: value.done === true, approvals, raw: value };
+  return { priority: value.priority === true, working: value.working === true, done: value.done === true, note: noteOf(value.note), approvals, raw: value };
 }
 
+// The note isn't here: it's written back from `raw` as stored (withNote rewrites `raw`), so a note this version can't
+// read is never dropped.
 const KNOWN = new Set(['priority', 'working', 'done', 'approvals']);
 /** What an entry keeps that this version doesn't read: other fields, and approvals by roles it doesn't know. */
 const unreadFields = (raw: Readonly<JsonObject>): JsonObject => Object.fromEntries(Object.entries(raw).filter(([key]) => !KNOWN.has(key)));
@@ -133,13 +161,18 @@ export function approvalWho(approval: Approval): string {
     : t('departmentStatus.whoRole', { roles: list(approval.roles.map((role) => APPROVER_IN_SENTENCE[role])) });
 }
 
-/** One department's status in words, as History lists it: "Priority, Done, approved by Kevin Matos (DP)", or —. */
-export function statusText(value: JsonValue | undefined): string {
+/**
+ * One department's status in words, as History lists it: "Priority, Done, approved by Kevin Matos (DP)", or —. Its note
+ * as any field's text (D.3d), on one line and cut to 40 characters when `short`, as History's lists cut a value.
+ */
+export function statusText(value: JsonValue | undefined, short = false): string {
   if (value === undefined) return '—';
   const status = statusOf(value);
   const states = (['priority', 'working', 'done'] as const).filter((s) => status[s]).map((s) => DEPARTMENT_STATE_LABELS[s]);
   const approvals = status.approvals.map((a) => t('departmentStatus.approvedByWho', { who: approvalWho(a) }));
-  return [...states, ...approvals].join(', ') || '—';
+  const line = short ? status.note.replace(/\s+/g, ' ') : status.note;
+  const note = short && line.length > 40 ? `${line.slice(0, 39)}…` : line;
+  return [...states, ...approvals, ...(note ? [t('departmentStatus.noteText', { note })] : [])].join(', ') || '—';
 }
 
 export const statusIn = (statuses: DepartmentStatuses, department: string): DepartmentStatus => statuses[department] ?? EMPTY;
@@ -176,6 +209,19 @@ export function departmentStatusChange(next: DepartmentStatuses): { set: Props; 
 /** `statuses` with one ticked state of one department turned on or off. */
 export function withState(statuses: DepartmentStatuses, department: string, state: TickedState, on: boolean): DepartmentStatuses {
   return { ...statuses, [department]: { ...statusIn(statuses, department), [state]: on } };
+}
+
+/**
+ * `statuses` with one department's note set to `text` as typed (cleaned; '' takes it off), or null when the note already
+ * reads so. A stored note this version can't read is replaced only by text typed over it: emptying a field that shows
+ * none never touches it.
+ */
+export function withNote(statuses: DepartmentStatuses, department: string, text: string): DepartmentStatuses | null {
+  const status = statusIn(statuses, department);
+  const note = cleanNote(text);
+  if (note === status.note && (note === '' || noteReadable(status.raw.note))) return null;
+  const rest: JsonObject = Object.fromEntries(Object.entries(status.raw).filter(([key]) => key !== 'note'));
+  return { ...statuses, [department]: { ...status, note, raw: note === '' ? rest : { ...rest, note } } };
 }
 
 /** The departments in the inspector's order: Priority first, then the rest, each group in call-sheet order. */

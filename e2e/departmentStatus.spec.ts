@@ -136,6 +136,26 @@ test('only the director or the DP approves a scene, with who, and a change shows
   await expect(approvalRow(page, 'Camera')).not.toContainText('approved by');
 });
 
+test('a department’s note on a frame is saved on Enter, kept through a reload, and undo takes it off (D.3d)', async ({ page }) => {
+  const note = inspector(page).getByRole('textbox', { name: 'Wardrobe note', exact: true });
+  await note.fill('  Rain coat over the dress  ');
+  await note.press('Enter');
+  await expect(note).not.toBeFocused();
+  // Trimmed as it's stored.
+  await expect(note).toHaveValue('Rain coat over the dress');
+
+  await page.reload();
+  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Bey County/ }).click();
+  await board(page).locator('[data-shot-id]').first().click();
+  await expect(inspector(page).getByRole('textbox', { name: 'Wardrobe note', exact: true })).toHaveValue('Rain coat over the dress');
+  // Another department's note is its own.
+  await expect(inspector(page).getByRole('textbox', { name: 'Camera note', exact: true })).toHaveValue('');
+
+  await board(page).locator('[data-shot-id]').first().click();
+  await page.keyboard.press(await undoKey(page));
+  await expect(inspector(page).getByRole('textbox', { name: 'Wardrobe note', exact: true })).toHaveValue('');
+});
+
 test('two quick ticks both stay, each worked out from the frame as it is when it lands', async ({ page }) => {
   await box(page, 'Art: Priority').focus();
   // No waits between keys: the second tick lands before the first has re-rendered.

@@ -54,8 +54,11 @@ export type LeftOut =
   /** What the assistant may read and who may let it (Kevin, Dec 6): settings about the assistant, not production data. */
   | 'access';
 
-/** How a given prop is given: as stored; as free text (emails and phone numbers taken out); or only some of its keys. */
-export type Given = 'value' | 'text' | { readonly keys: readonly string[] };
+/**
+ * How a given prop is given: as stored; as free text (emails and phone numbers taken out); only some of its keys; or a
+ * map of entries (by department) given as stored but for the keys `typed` names in each entry, which are free text.
+ */
+export type Given = 'value' | 'text' | { readonly keys: readonly string[] } | { readonly typed: readonly string[] };
 
 export interface TypeRule {
   readonly given: Readonly<Record<string, Given>>;
@@ -134,7 +137,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       status: v,
       action: tx,
       dialogue: tx,
-      department_status: v,
+      // Each department's ticks as stored; its note (D.3d) is typed text, scrubbed as an action is.
+      department_status: { typed: ['note'] },
       departments: v,
       media_id: v,
       shoot_day_id: v,
@@ -883,6 +887,16 @@ function givenValue(rule: Given | undefined, value: JsonValue, scrub: boolean): 
   if (rule === 'value') return value;
   const text = (inner: JsonValue) => (scrub ? viewText(inner) : inner);
   if (rule === 'text') return text(value);
+  if ('typed' in rule) {
+    // Anything not shaped as the map of entries the app writes (a hand-edited or newer file's) is read whole as text.
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return text(value);
+    return Object.fromEntries(
+      Object.entries(value).map(([id, entry]): [string, JsonValue] => {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return [id, text(entry)];
+        return [id, Object.fromEntries(Object.entries(entry).map(([key, inner]) => [key, rule.typed.includes(key) ? text(inner) : inner]))];
+      }),
+    );
+  }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const kept = Object.entries(value).filter(([key]) => rule.keys.includes(key));
   return text(Object.fromEntries(kept));
@@ -1252,7 +1266,7 @@ function openedValues(
     if (!opens) continue;
     for (const [key, rule] of Object.entries(opens)) {
       const stored = record.props[key];
-      if (typeof rule === 'object') {
+      if (typeof rule === 'object' && 'keys' in rule) {
         if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) continue;
         for (const inner of rule.keys) {
           const value = Object.hasOwn(stored, inner) ? stored[inner] : undefined;

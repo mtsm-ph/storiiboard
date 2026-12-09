@@ -2691,8 +2691,8 @@ D.3d (Kevin's answers of Dec 8) adds a department's own note on a frame, `note` 
   entry, Priority or approvals;
 - a department's copy holds only its own departments' entries, so only its own notes (D.1 already keeps other
   departments' entries out);
-- the assistant reads a note as any typed text: through the shared filter (src/core/model/assistantView.ts), with no
-  phone number or email in it unless the project's "Let the assistant read contact details" is on;
+- the assistant reads a note as any typed text: through the shared free-text filter (src/core/model/assistantView.ts),
+  which holds a phone number or an email back whatever the project's contact switch says, as for every typed text;
 - a note counts toward that department's approval basis as `working` and `done` do (3.15 already reads it); a note
   typed after an approval turns that department's approval "Changed since approval", never another's.
 
