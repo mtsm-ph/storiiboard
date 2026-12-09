@@ -40,7 +40,7 @@ const LAMP = '01a30000-0000-4000-8000-000000000004';
 const SCARF = '05ca7f00-0000-4000-8000-000000000005';
 const CREW_COPY = 'ad5f4162-ce8f-4071-b263-5e4fd0c1b2a3';
 
-/** When the copies were made: just after the project's setup step, so its gear was each department's then. */
+/** When the copies were made: at the setup step, as listCopy would list one (copyListedAt), so its gear was theirs. */
 let madeAt = '';
 
 const entry = (copyId: string, key: string, departments: string[], more: Record<string, unknown> = {}) => ({
@@ -132,7 +132,7 @@ beforeEach(async () => {
     make('dp', 'person', projectId, { name: 'Mara Reed', role: 'dp', departments: ['camera'] }),
   ]);
   const [setup] = (await log(project.file)).slice(-1);
-  madeAt = new Date(Date.parse(setup?.timestamp ?? '') + 1).toISOString();
+  madeAt = new Date(Date.parse(setup?.timestamp ?? '')).toISOString();
   await project.file.tx([{ sql: "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES ('m-copies', ?, '{}', 't', 't')", params: [COPIES_META_KEY] }]);
   await setCopies(...LISTED());
 });
@@ -468,6 +468,31 @@ describe('a step after a copy, on a clock that runs slow (review 3)', () => {
     const [forged] = await suggestions();
     expect(forged?.props.scope).toBe('outside');
     expect((await review(forged?.id ?? ''))?.canApply).toBe(false);
+  });
+});
+
+describe('a copy listed after steps stamped ahead of its clock (review 4)', () => {
+  it('lists it no earlier than those steps, so a coat made just before the copy is Wardrobe’s own and the copy’s update applies', async () => {
+    const DUFFLE = '0d0ff1e0-0000-4000-8000-000000000006';
+    const LATE_COPY = 'cf7b6384-e0a1-4293-9485-7061f2e3d4c5';
+    const LATE_KEY = keyOf(6);
+    // Steps stamped an hour ahead (another computer's clock): the coat is made, then the copy is listed on this clock.
+    await apply(project.file, [{ kind: 'create', record: { id: DUFFLE, type: 'gear_item', parentId: projectId, sortKey: 'i', props: { name: 'Duffle coat', department: 'wardrobe', quantity: 1, source: 'owned' } } }], {
+      author: 'Robin Vale',
+      now: () => new Date(Date.now() + 60 * 60_000),
+    });
+    const [coatStep] = (await log(project.file)).slice(-1);
+    const now = new Date();
+    await listCopy(project.file, { copy_id: LATE_COPY, departments: ['wardrobe'], made_at: now.toISOString(), made_by: null, key: LATE_KEY, revoked_at: null, made: false }, now);
+    await markCopyMade(project.file, LATE_COPY, now);
+    const listed = await copiesOf(project.file);
+    const entryNow = listed.kind === 'list' ? listed.copies.find((c) => c.copy_id === LATE_COPY) : undefined;
+    expect(Date.parse(String(entryNow?.made_at))).toBeGreaterThanOrEqual(Date.parse(coatStep?.timestamp ?? ''));
+    await bring(await signed(LATE_COPY, LATE_KEY, [change(1, [gearRename(DUFFLE, 'Wool duffle coat', 'Duffle coat')])]));
+    const [update] = await suggestions();
+    expect(update?.props.scope).toBe('department:wardrobe');
+    expect((await applySuggestion(project.file, projectId, update?.id ?? '')).applied).toBe(true);
+    expect((await records())[DUFFLE]?.props.name).toBe('Wool duffle coat');
   });
 });
 

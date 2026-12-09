@@ -3,7 +3,7 @@ import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
-import { loadRecords, stepAfter } from '../ops/ops';
+import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
@@ -265,10 +265,15 @@ async function refusal(file: ProjectFile): Promise<Error> {
  * row when there is none. It is not an op: no History step, nothing ⌘Z takes back. A row this version can't read is
  * never written over: the copy is refused (COPIES_UNREADABLE), as it is when the row would grow past its bound
  * (COPIES_FULL). Whether it took is read back by the copy's id.
+ *
+ * Its `made_at` is never before the newest step already in the file (copyListedAt, D.4d review 4), so every step before
+ * the copy reads as before it, and its own gear as its department's when it was made, whatever the clocks say.
  */
 export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date): Promise<void> {
   const at = now.toISOString();
-  const json = JSON.stringify(entry);
+  const asked = Date.parse(entry.made_at);
+  const listed: CopyListed = { ...entry, made_at: await copyListedAt(file, Number.isNaN(asked) ? now : new Date(asked)) };
+  const json = JSON.stringify(listed);
   await file.tx([
     {
       sql: `UPDATE meta SET value = json_insert(value, '$.copies[#]', json(?)), updated_at = ?
@@ -284,7 +289,7 @@ export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date):
   ]);
   if (!(await isListed(file, entry.copy_id))) throw await refusal(file);
   // Every later step is stamped after the copy was made, whatever this computer's clock says (D.4d review 3).
-  await stepAfter(file, entry.made_at);
+  await stepAfter(file, listed.made_at);
 }
 
 /** Whether the project's `copies` row, read as readable() reads it, lists the copy. */

@@ -79,9 +79,9 @@ beforeEach(async () => {
   project = await createProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
   const coat: Props = { name: 'Pea coat', department: 'wardrobe', quantity: 1, source: 'owned' };
   await apply(project.file, [{ kind: 'create', record: { id: 'coat', type: 'gear_item', parentId: project.projectId, sortKey: 'a', props: coat } }]);
-  // Made just after the coat was: it was Wardrobe's then.
+  // Made at the coat's step, as listCopy lists one (copyListedAt): it was Wardrobe's then.
   const [made] = (await log(project.file)).slice(-1);
-  const madeAt = new Date(Date.parse(made?.timestamp ?? '') + 1).toISOString();
+  const madeAt = new Date(Date.parse(made?.timestamp ?? '')).toISOString();
   const copies = { format: 1, copies: [{ copy_id: COPY_ID, departments: ['wardrobe'], made_at: madeAt, made_by: null, key: KEY, revoked_at: null, made: true }] };
   await project.file.tx([{ sql: "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES ('m-copies', ?, ?, 't', 't')", params: [COPIES_META_KEY, JSON.stringify(copies)] }]);
 });

@@ -264,23 +264,38 @@ async function stepTime(file: ProjectFile, now: () => Date): Promise<string> {
 
 /**
  * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), as one JSON array of texts, read in the same
- * statement as the newest step's time. Nested CASEs, so no JSON function runs on text that isn't JSON (it would throw):
+ * statement as the newest step's time. Nested CASEs, so no JSON function runs on text that isn't JSON (it would throw),
+ * and each entry is read only through a CASE that passes it on when it is an object, whatever order SQLite takes the
+ * WHERE's terms in:
  * an entry this version can't read (not text, not JSON, another format, `copies` not a list) adds nothing.
  */
-const COPIES_MADE_AT = `(SELECT json_group_array(json_extract(e.value, '$.made_at'))
+const COPIES_MADE_AT = `(SELECT json_group_array(json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at'))
     FROM meta, json_each(CASE WHEN typeof(meta.value) = 'text' AND json_valid(meta.value) THEN
       (CASE WHEN json_type(meta.value) = 'object' AND json_extract(meta.value, '$.format') IS 1 AND json_type(meta.value, '$.copies') = 'array'
         THEN meta.value ELSE '{"copies":[]}' END) ELSE '{"copies":[]}' END, '$.copies') AS e
-    WHERE meta.key = '${COPIES_META_KEY}' AND e.type = 'object' AND json_type(e.value, '$.made_at') = 'text')`;
+    WHERE meta.key = '${COPIES_META_KEY}' AND json_type(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at') IS 'text')`;
 
 /** The newest of the texts that read as times; -Infinity for none. */
 function newestTime(texts: readonly unknown[]): number {
   let newest = Number.NEGATIVE_INFINITY;
   for (const text of texts) {
-    const at = typeof text === 'string' ? Date.parse(text) : Number.NaN;
-    if (!Number.isNaN(at) && at > newest) newest = at;
+    const at = typeof text === 'string' ? copyTime(text) : null;
+    if (at !== null && at > newest) newest = at;
   }
   return newest;
+}
+
+/** The furthest ahead of this computer's clock a copy's `made_at` is taken: a year. */
+const MAX_AHEAD = 366 * 24 * 60 * 60_000;
+
+/**
+ * A copy's `made_at` as a time the step clock takes, or null: one that isn't a time, or more than a year ahead of this
+ * clock (D.4d review 4), adds nothing, so a hand-edited entry can neither push every step's time far away nor past the
+ * last time a Date can hold (which would throw a RangeError at every step).
+ */
+function copyTime(text: string): number | null {
+  const at = Date.parse(text);
+  return Number.isNaN(at) || at > Date.now() + MAX_AHEAD ? null : at;
 }
 
 function readStepClock(file: ProjectFile): Promise<{ last: number }> {
@@ -316,12 +331,22 @@ export function startStepClock(file: ProjectFile): void {
 }
 
 /**
+ * The time a department copy is listed at (D.4d review 4): `asked` (the copy's clock), but never before the newest step
+ * already in this file, so every step before the copy is at or before its `made_at`, and (stepAfter) every step after it
+ * strictly later, whatever the clocks say: gearSince reads only steps later than it. Hands out no step time of its own.
+ */
+export async function copyListedAt(file: ProjectFile, asked: Date): Promise<string> {
+  const clock = await readStepClock(file).catch(() => readStepClock(file));
+  return new Date(Math.max(asked.getTime(), clock.last)).toISOString();
+}
+
+/**
  * A department copy listed in this file (D.4d review 3, src/core/storage/departmentCopy.ts's listCopy): every later step
  * gets a time after its `made_at`, as the clock read at open would have given it had the copy been listed then.
  */
 export async function stepAfter(file: ProjectFile, madeAt: string): Promise<void> {
-  const at = Date.parse(madeAt);
-  if (Number.isNaN(at)) return;
+  const at = copyTime(madeAt);
+  if (at === null) return;
   const clock = await readStepClock(file).catch(() => null);
   // A read that failed reads the entry itself next time.
   if (clock) clock.last = Math.max(clock.last, at);

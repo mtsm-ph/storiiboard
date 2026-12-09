@@ -117,7 +117,9 @@ export const GEAR_UNKNOWN: GearSince = { made: new Set(), moved: new Set(), unkn
 
 /**
  * Reads the project's History for its gear since `madeAt` (the copies entry's `made_at`): every op of a gear item in a
- * step at that time or later. Conservative: a step at the very time the copy was made counts as after it.
+ * step later than it. A copy is listed no earlier than the newest step before it, and every step after it is stamped
+ * strictly later (copyListedAt and stepAfter in src/core/ops/ops.ts, D.4d review 4), so a step at that very time was
+ * before the copy.
  */
 export async function gearSince(file: ProjectFile, madeAt: string | null): Promise<GearSince> {
   if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return GEAR_UNKNOWN;
@@ -125,7 +127,7 @@ export async function gearSince(file: ProjectFile, madeAt: string | null): Promi
     `SELECT o.record_id AS id, o.before IS NULL AS fresh, o.after IS NULL AS gone,
         json_extract(o.before, '$.props.department') IS NOT json_extract(o.after, '$.props.department') AS moved
       FROM ops o JOIN op_groups g ON g.id = o.group_id
-      WHERE g.timestamp >= ? AND json_extract(coalesce(o.after, o.before), '$.type') = 'gear_item'`,
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') = 'gear_item'`,
     [new Date(madeAt).toISOString()],
   );
   const made = new Set<string>();
