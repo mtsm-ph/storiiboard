@@ -1,5 +1,5 @@
 import { cx } from '../../../ui/cx';
-import { useEffect, useId, useMemo, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { ComingItem, Menu, menuItemClass } from '../../../ui/Menu';
 import { canOpenFiles } from '../../fileAccess';
 import { newProject, openRecent, recentStore } from '../../projects/actions';
@@ -22,8 +22,7 @@ import { moodboardStore, useMoodboard } from '../../../features/moodboards/moodb
 import { HIDE_SIDEBAR_ID, sidebarShortcut } from './sidebarToggle';
 import { IconButton } from '../../../ui/Button';
 import { ReviewMarkGlyph, SidebarGlyph } from '../../../ui/glyphs';
-import { useListedCopies } from '../../../features/suggestions/copiesListed';
-import { departmentsToReview, pendingCopies } from '../../../features/suggestions/copyGroups';
+import { pendingDepartments } from '../../../features/suggestions/copyGroups';
 import { useScrollLane } from '../../../ui/scrollLane';
 import { isMac } from '../undoShortcuts';
 import { GearButton, ProfileButton, WebVersionItem } from './SidebarFoot';
@@ -49,7 +48,7 @@ interface SidebarProps {
 /** How many recent projects the switcher lists; All projects… has the rest. */
 const SWITCHER_RECENT = 8;
 
-const NO_PENDING: ReadonlyMap<string, readonly Department[]> = new Map();
+const NO_PENDING: ReadonlySet<Department> = new Set();
 
 export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelectScene, onShowProjects, onHide }: SidebarProps) {
   const shortcut = sidebarShortcut(isMac());
@@ -71,11 +70,9 @@ export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelec
   const openPath = project?.file.path ?? null;
   const departments = useWorkspaceState((s) => s.departments);
   const departmentsHeading = useId();
-  // A department whose copy has changes still to review carries the Suggestions tile's mark (D.5a). Read by a token of
-  // the suggestions alone (pendingCopies), so an edit to anything else hands back the very same map.
-  const pendingByCopy = useProject((s) => (s.project ? pendingCopies(s.records, s.project.projectId) : NO_PENDING));
-  const listedCopies = useListedCopies();
-  const toReview = useMemo(() => departmentsToReview(pendingByCopy, listedCopies), [pendingByCopy, listedCopies]);
+  // A department with a copy's change still to review under it carries the Suggestions tile's mark (D.5a). Read by a
+  // token of the suggestions alone (pendingDepartments), so an edit to anything else hands back the very same set.
+  const toReview = useProject((s) => (s.project ? pendingDepartments(s.records, s.project.projectId) : NO_PENDING));
   const customs = useWorkspaceState((s) => s.customs);
   const customsHeading = useId();
   // While a project opens, no workspace can be chosen (src/app/openingProject.ts): the list is about to move.

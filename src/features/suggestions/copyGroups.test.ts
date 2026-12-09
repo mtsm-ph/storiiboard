@@ -13,12 +13,16 @@ import {
   copyGroupStatus,
   copyGroupStatusLine,
   copyIdsKey,
-  departmentsToReview,
-  pendingCopies,
-  pendingCopiesRun,
+  DECIDED_SHOWN,
+  decidedCopyGroups,
+  decidedCopyGroupsRun,
+  pendingDepartments,
+  pendingDepartmentsRun,
   type ListedCopies,
 } from './copyGroups';
-import { plain, suggestionGroups } from './review';
+import { AFTER_DECISION, focusAfterDecision } from './decisionFocus';
+import { importGroupId, plain, suggestionGroups } from './review';
+import { t } from '../../core/i18n';
 
 // A department copy's file in the Suggestions tile (D.5a): named by its copy as the project's own `copies` entry lists it,
 // never by the file's claim; counted (brought in, outside the scope, decided); "Changes to review" while any change
@@ -127,12 +131,12 @@ describe('a copy’s file as a group', () => {
 
   it('counts what it brought, what came in outside the scope and what is decided, in English and Spanish', () => {
     const counts = copyGroupCounts(waiting, groupOf(waiting));
-    expect(counts).toEqual({ brought: 3, outside: 1, decided: 2, pending: 1, lastDecidedAt: LATE });
+    expect(counts).toEqual({ brought: 3, outside: 1, decided: 2, applied: 1, pending: 1, lastDecidedAt: LATE });
     expect(plain(copyGroupCountsLine(counts))).toBe('3 changes brought in · 1 outside the scope · 2 decided');
-    expect(plain(copyGroupCountsLine({ brought: 1, outside: 0, decided: 1, pending: 0, lastDecidedAt: null }))).toBe('1 change brought in · 0 outside the scope · 1 decided');
+    expect(plain(copyGroupCountsLine({ brought: 1, outside: 0, decided: 1, applied: 1, pending: 0, lastDecidedAt: null }))).toBe('1 change brought in · 0 outside the scope · 1 decided');
     setLocale('es');
     expect(plain(copyGroupCountsLine(counts))).toBe('3 cambios incorporados · 1 fuera de lo permitido · 2 decididos');
-    expect(plain(copyGroupCountsLine({ brought: 1, outside: 1, decided: 1, pending: 0, lastDecidedAt: null }))).toBe('1 cambio incorporado · 1 fuera de lo permitido · 1 decidido');
+    expect(plain(copyGroupCountsLine({ brought: 1, outside: 1, decided: 1, applied: 0, pending: 0, lastDecidedAt: null }))).toBe('1 cambio incorporado · 1 fuera de lo permitido · 1 decidido');
   });
 
   it('reads Changes to review while any change waits, then Changes applied with the last decision’s date', () => {
@@ -147,6 +151,16 @@ describe('a copy’s file as a group', () => {
     setLocale('es');
     expect(plain(copyGroupStatusLine(open))).toBe('Cambios por revisar');
     expect(plain(copyGroupStatusLine(done))).toBe(`Cambios aplicados · ${when}`);
+  });
+
+  it('reads Changes rejected with the last decision’s date when every decided change was rejected (L3)', () => {
+    const rejected = { ...decided, s2: suggestion('s2', 'department:wardrobe', 'rejected', LATE) };
+    const status = copyGroupStatus(copyGroupCounts(rejected, groupOf(rejected)));
+    expect(status).toEqual({ kind: 'rejected', at: LATE });
+    const when = localDateTime(new Date(LATE));
+    expect(plain(copyGroupStatusLine(status))).toBe(`Changes rejected · ${when}`);
+    setLocale('es');
+    expect(plain(copyGroupStatusLine(status))).toBe(`Cambios rechazados · ${when}`);
   });
 
   it('never says Approved for a copy’s changes', () => {
@@ -164,32 +178,107 @@ describe('a copy’s file as a group', () => {
 });
 
 describe('the sidebar’s mark', () => {
-  it('is on each of a copy’s departments while it has a change pending, and goes once none is', () => {
-    expect(departmentsToReview(pendingCopies(waiting, 'p'), listed)).toEqual(new Set(['art', 'wardrobe']));
-    // Before the list is read: the departments its pending changes are under.
-    expect(departmentsToReview(pendingCopies(waiting, 'p'), new Map())).toEqual(new Set(['wardrobe']));
-    expect(departmentsToReview(pendingCopies(decided, 'p'), listed)).toEqual(new Set());
+  it('is on the departments a pending change is under, never on the copy’s other departments, and goes once none is', () => {
+    // The copy is listed for Wardrobe and Art; its pending change is Wardrobe's alone (L5).
+    expect(pendingDepartments(waiting, 'p')).toEqual(new Set(['wardrobe']));
+    expect(pendingDepartments(decided, 'p')).toEqual(new Set());
+    // Outside the scope: under no department, so no mark.
+    expect(pendingDepartments({ ...decided, s3: suggestion('s3', 'outside', 'pending') }, 'p')).toEqual(new Set());
     // Only a copy's: a change file's or the assistant's pending suggestion puts no mark anywhere.
     const assistant = { ...decided, a1: record('a1', 'suggestion', 'p', { ...suggestion('a1', 'department:wardrobe', 'pending').props, source: 'mcp', scope: null, copy_id: null }) };
-    expect(pendingCopies(assistant, 'p').size).toBe(0);
-    // Another copy's pending change marks its own departments only.
+    expect(pendingDepartments(assistant, 'p').size).toBe(0);
+    // Another copy's pending change marks its own department.
     const other = { ...decided, o1: suggestion('o1', 'department:art', 'pending', null, OTHER, 'other-file') };
-    expect(departmentsToReview(pendingCopies(other, 'p'), new Map([[OTHER, ['art']]]))).toEqual(new Set(['art']));
+    expect(pendingDepartments(other, 'p')).toEqual(new Set(['art']));
   });
 
-  it('isn’t worked out again for an edit to anything but a suggestion, and hands back the same map', () => {
+  it('isn’t worked out again for an edit to anything but a suggestion, and hands back the same set', () => {
     const first = { ...waiting };
-    const read = pendingCopies(first, 'p');
-    const runs = pendingCopiesRun();
+    const read = pendingDepartments(first, 'p');
+    const runs = pendingDepartmentsRun();
     // A gear item renamed: a new records object, no suggestion changed.
     const edited = { ...first, coat: { ...base.coat, props: { ...base.coat.props, name: 'Wool coat' } } };
-    expect(pendingCopies(edited, 'p')).toBe(read);
-    expect(pendingCopiesRun()).toBe(runs);
+    expect(pendingDepartments(edited, 'p')).toBe(read);
+    expect(pendingDepartmentsRun()).toBe(runs);
     expect(copyIdsKey(edited, 'p')).toBe(COPY);
     // A suggestion decided: worked out again, and the mark goes.
     const after = { ...edited, s1: suggestion('s1', 'department:wardrobe', 'approved', LATE) };
-    expect(pendingCopies(after, 'p').size).toBe(0);
-    expect(pendingCopiesRun()).toBe(runs + 1);
+    expect(pendingDepartments(after, 'p').size).toBe(0);
+    expect(pendingDepartmentsRun()).toBe(runs + 1);
+  });
+});
+
+describe('decided copy groups (L2)', () => {
+  /** Seven files from the copy, each with one change, all decided; brought in in order, so the last is the newest. */
+  const files = Array.from({ length: 7 }, (_, i) => `8d0f3c52-5a0e-4c47-9a7e-00000000010${String(i)}`);
+  const sevenDecided = Object.fromEntries(files.map((file, i) => [`d${String(i)}`, suggestion(`d${String(i)}`, 'department:wardrobe', 'approved', EARLY, COPY, file)]));
+
+  it('lists a copy’s files with nothing left to review, newest first, past the ones to review', () => {
+    const records = { ...base, ...sevenDecided, s1: suggestion('s1', 'department:wardrobe', 'pending') };
+    const ids = decidedCopyGroups(records, 'p');
+    expect(ids).toHaveLength(7);
+    expect(ids[0]).toBe(importGroupId({ source: 'copy', copyId: COPY, changeFileId: files[6] ?? '' }, ''));
+    // The tile shows the newest DECIDED_SHOWN, then Show older.
+    expect(DECIDED_SHOWN).toBe(5);
+    expect(ids.slice(0, DECIDED_SHOWN)).toHaveLength(5);
+    expect(t('review.showOlder')).toBe('Show older');
+    setLocale('es');
+    expect(t('review.showOlder')).toBe('Ver anteriores');
+  });
+
+  it('isn’t worked out again for an edit to anything but a suggestion', () => {
+    const records = { ...base, ...sevenDecided };
+    const read = decidedCopyGroups(records, 'p');
+    const runs = decidedCopyGroupsRun();
+    const edited = { ...records, coat: { ...base.coat, props: { ...base.coat.props, quantity: 3 } } };
+    expect(decidedCopyGroups(edited, 'p')).toBe(read);
+    expect(decidedCopyGroupsRun()).toBe(runs);
+    const reopened = { ...edited, d0: suggestion('d0', 'department:wardrobe', 'pending', null, COPY, files[0]) };
+    expect(decidedCopyGroups(reopened, 'p')).toHaveLength(6);
+    expect(decidedCopyGroupsRun()).toBe(runs + 1);
+  });
+});
+
+describe('a copy’s group is its own (M1)', () => {
+  it('never takes in another copy’s changes, or a version 1 file’s, that name the same file id', () => {
+    const v1 = record('v1', 'suggestion', 'p', { ...suggestion('v1', 'department:wardrobe', 'pending').props, source: 'change_file', scope: null, copy_id: null }, 'k-v1');
+    const records = { ...base, s1: suggestion('s1', 'department:wardrobe', 'pending'), o1: suggestion('o1', 'department:art', 'pending', null, OTHER, FILE), v1 };
+    const groups = suggestionGroups(records, 'p');
+    expect(groups.map((group) => group.ids)).toHaveLength(3);
+    const byCopy = new Map(groups.map((group) => [group.copyId ?? null, group.ids]));
+    expect(byCopy.get(COPY)).toEqual(['s1']);
+    expect(byCopy.get(OTHER)).toEqual(['o1']);
+    expect(byCopy.get(null)).toEqual(['v1']);
+    // A version 1 file's group keeps its file's id, as before.
+    expect(groups.find((group) => group.copyId === undefined)?.id).toBe(FILE);
+  });
+});
+
+describe('after a decision', () => {
+  it('says Show decisions with its visible words first, in English and Spanish (L4)', () => {
+    expect(t('review.showInLogOf', { from: 'the Wardrobe copy' }).startsWith(t('review.showInLog'))).toBe(true);
+    setLocale('es');
+    expect(t('review.showInLogOf', { from: 'la copia de Vestuario' }).startsWith(t('review.showInLog'))).toBe(true);
+  });
+
+  it('focuses Restore and apply first when it is offered, else Apply, else the empty line (L4)', () => {
+    const focused: string[] = [];
+    const root = (present: readonly string[]) => ({
+      querySelector: (selector: string) =>
+        present.includes(selector)
+          ? {
+              focus: () => {
+                focused.push(selector);
+              },
+            }
+          : null,
+    });
+    const [restore, applyButton, empty] = AFTER_DECISION;
+    expect(focusAfterDecision(root([applyButton, restore, empty]))).toBe(restore);
+    expect(focusAfterDecision(root([applyButton, empty]))).toBe(applyButton);
+    expect(focusAfterDecision(root([empty]))).toBe(empty);
+    expect(focused).toEqual([restore, applyButton, empty]);
+    expect(focusAfterDecision(null)).toBeNull();
   });
 });
 

@@ -27,10 +27,13 @@ import {
   copyGroupSentAs,
   copyGroupStatus,
   copyGroupStatusLine,
+  DECIDED_SHOWN,
+  decidedCopyGroups,
   type ListedCopies,
 } from './copyGroups';
 import { applyNotice, applyOutcome, applyRest, rejectOne, rejectRest, restoreApplyOutcome, runNotice } from './decide';
-import { restoreApplyOffer, type RestoreApply } from './restoreApply';
+import { readHeld, restoreApplyCopy, restoreApplyOffer, restoredIds, type HeldRead, type RestoreApply } from './restoreApply';
+import { focusAfterDecision } from './decisionFocus';
 import {
   authorName,
   copyName,
@@ -42,6 +45,7 @@ import {
   groupListName,
   groupReviews,
   headline,
+  importGroupId,
   openGroupName,
   plain,
   reorderPlaces,
@@ -129,7 +133,7 @@ const groupHeading = (group: SuggestionGroup, listed: ListedCopies): string => {
 };
 
 /** The import a decided suggestion came in with: its change file, else itself (suggestionGroups's ids). */
-const importOf = (suggestion: Suggestion): string => suggestion.changeFileId ?? suggestion.id;
+const importOf = (suggestion: Suggestion): string => importGroupId(suggestion, suggestion.id);
 
 export function SuggestionsTile() {
   const project = useProject((s) => s.project);
@@ -150,8 +154,11 @@ function Review() {
   const projectId = project?.projectId ?? '';
   const groups = suggestionGroups(records, projectId);
   const waiting = groups.filter((group) => group.pending.length > 0);
-  // A copy's file stays shown once decided (D.5a): its group says Changes applied, with the last decision's date.
-  const shownGroups = groups.filter((group) => group.pending.length > 0 || group.source === COPY_SOURCE);
+  // A copy's file stays shown once decided (D.5a), collapsed below the ones to review: the newest few, then Show older.
+  const decidedCopies = decidedCopyGroups(records, projectId);
+  const [decidedShown, setDecidedShown] = useState(DECIDED_SHOWN);
+  const shownDecided = decidedCopies.slice(0, decidedShown).flatMap((id) => groups.filter((group) => group.id === id));
+  const shownGroups = [...waiting, ...shownDecided];
   const listed = useListedCopies();
   const [chosen, setChosen] = useState<string | null>(null);
   const [filter, setFilter] = useState<LogFilter>('all');
@@ -198,8 +205,7 @@ function Review() {
 
   useEffect(() => {
     if (focusAsk === null) return;
-    const root = tileRef.current;
-    (root?.querySelector<HTMLElement>('[data-suggestion-detail] [data-review-apply]') ?? root?.querySelector<HTMLElement>('[data-review-empty]'))?.focus();
+    focusAfterDecision(tileRef.current);
   }, [focusAsk]);
   const focusAfter = () => {
     setFocusAsk((last) => (last ?? 0) + 1);
@@ -211,8 +217,25 @@ function Review() {
   // Only the open group is reviewed, once per records object (review.ts).
   const reviews = openGroup ? groupReviews(records, projectId, openGroup, slate) : new Map<string, SuggestionReview>();
   const selected = selectedId === null ? null : (reviews.get(selectedId) ?? null);
-  // Restore and apply (D.5a), worked out for the one suggestion shown, once per records object.
-  const offer = selected === null ? null : restoreApplyOffer(records, projectId, selected.suggestion.id, slate);
+  // Restore and apply (D.5a), for the one suggestion shown: what its copy held is read from History (readHeld) after each
+  // edit, only while that suggestion could be one, and the offer is shown only from a read made for these records.
+  const file = project?.file ?? null;
+  const restoreCopy = selected === null ? null : restoreApplyCopy(records, selected.suggestion.id);
+  const [heldRead, setHeldRead] = useState<{ records: Records; copyId: string; read: HeldRead } | null>(null);
+  useEffect(() => {
+    if (file === null || restoreCopy === null) return;
+    let current = true;
+    readHeld(file, restoreCopy)
+      .then((read) => {
+        if (current) setHeldRead({ records, copyId: restoreCopy, read });
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [file, restoreCopy, records]);
+  const shownHeld = heldRead !== null && heldRead.records === records && heldRead.copyId === restoreCopy ? heldRead.read : null;
+  const offer = selected === null || shownHeld === null ? null : restoreApplyOffer(records, projectId, selected.suggestion.id, shownHeld.since, slate);
 
   /** The next action: where a stopped run got to is no longer news. */
   const acted = () => {
@@ -260,12 +283,14 @@ function Review() {
 
   /** Restore and apply (D.5a): the record back from the Trash with what went with it, then the change, in one step. */
   const restoreApply = async (id: string, group: SuggestionGroup, targetType: string) => {
-    if (busy.current) return;
+    // What the person was shown when they pressed: at its turn, anything else writes nothing (L1).
+    if (busy.current || offer === null || shownHeld === null || offer.review.suggestion.id !== id) return;
+    const shown = { held: shownHeld, ids: restoredIds(offer.restore), trashedAt: offer.trashedAt };
     busy.current = true;
     acted();
     setDeciding(true);
     try {
-      const outcome = await restoreApplyOutcome(id);
+      const outcome = await restoreApplyOutcome(id, shown);
       if (outcome.kind === 'done') {
         showInfo(t('review.restoredApplied'), { step: true });
         moveOn(id, group);
@@ -408,6 +433,18 @@ function Review() {
             }}
           />
         ))}
+        {decidedCopies.length > decidedShown && (
+          <div className="border-b border-border p-3">
+            <Button
+              data-review-show-older=""
+              onClick={() => {
+                setDecidedShown((n) => n + DECIDED_SHOWN);
+              }}
+            >
+              {t('review.showOlder')}
+            </Button>
+          </div>
+        )}
       </section>
       <section aria-labelledby={logHeading} className="flex flex-col">
         <div className="flex flex-wrap items-end gap-3 border-b border-border p-3">

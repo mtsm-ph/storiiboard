@@ -2,18 +2,23 @@ import type { SbdRecord } from '../../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../../core/model/shotNumbers';
 import { COPY_SOURCE, keptSuggestion, reviewSuggestion, scopeRowFor, type SuggestionReview } from '../../core/model/suggestion';
 import { rowOwns, scopeType } from '../../core/model/suggestionScope';
+import { copyHolds, gearSince, HELD_UNKNOWN, type HeldSince } from '../../core/ops/copyBringIn';
 import type { Change } from '../../core/ops/ops';
 import { applySuggestionChanges, type SuggestionDecision } from '../../core/ops/suggestions';
+import { copiesOf } from '../../core/storage/departmentCopy';
+import type { ProjectFile } from '../../core/storage/driver';
 import { restoreChanges } from '../trash/trash';
 
 // Restore and apply (D.5a; docs/SBD_FORMAT.md, "Bringing one in (D.4d)", Review): a copy's update whose target is in the
 // project's Trash ("In the Trash since") can be applied in one op group that first brings the record back exactly as
 // the Trash's own Restore does (restoreChanges: with what went to the Trash with it) and then writes the change, so one
-// undo takes all of it back. Offered only when that restore is the department's own as the copy held it: every record
-// it brings back is one the department's row owns (a type its row says which are its own, and that record its own),
-// none was made after the change came in, and none was changed since but by going to the Trash; and the restore does
-// nothing but restore (no renumbered scene, no picture swapped). Anything else keeps the flag that says to restore it
-// from the Trash first. Apply the rest never takes one: it applies only unflagged adds.
+// undo takes all of it back. Offered only when that restore is the department's own as the copy held it, read from the
+// project's History since the copy was made (heldSince, as the bring-in reads it): every record it brings back is a type
+// the department's row says which are its own, that record its own, neither made nor moved since the copy was made, and
+// touched since (one in the Trash that no step since touched was in it when the copy was made, so never held); a mark's
+// camera unchanged since, and no plan of its setup in or out of the Trash since; and the restore does nothing but
+// restore (no renumbered scene, no picture swapped). Anything else keeps the flag that says to restore it from the Trash
+// first. Apply the rest never takes one: it applies only unflagged adds.
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
@@ -26,6 +31,28 @@ export interface RestoreApply {
   trashedAt: string;
 }
 
+/** The copy's History since it was made, and how long the log was when it was read (logMark). */
+export interface HeldRead {
+  since: HeldSince;
+  mark: number;
+}
+
+/** The log's length as its newest op's number: it only grows (append-only), so a different one means a step since. */
+export async function logMark(file: ProjectFile): Promise<number> {
+  const [row] = await file.query('SELECT COALESCE(MAX(seq), 0) AS n FROM ops');
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * Reads what the copy held, for Restore and apply: the log's mark first, so a step written while the History is read
+ * makes the mark stale and the turn refuses. A copy the project no longer lists as made (or revoked) holds nothing.
+ */
+export async function readHeld(file: ProjectFile, copyId: string): Promise<HeldRead> {
+  const mark = await logMark(file);
+  const held = copyHolds(await copiesOf(file), copyId);
+  return { mark, since: held.ok ? await gearSince(file, held.madeAt) : HELD_UNKNOWN };
+}
+
 /** The records as a restore of only these leaves them: out of the Trash, nothing else changed. */
 function restored(records: Records, ids: readonly string[]): Records {
   const next: Record<string, SbdRecord> = { ...records };
@@ -36,22 +63,27 @@ function restored(records: Records, ids: readonly string[]): Records {
   return next;
 }
 
-/** A time as a number, NaN for one that can't be read (which then holds nothing). */
-const time = (at: string): number => (at === '' ? Number.NaN : Date.parse(at));
-
-/**
- * Restore and apply for a copy's pending update whose target is in the Trash, or null when it isn't offered: not such a
- * suggestion, a restore that isn't the department's own as the copy held it, or a change that still couldn't be applied
- * with the record back.
- */
-export function restoreApplyReview(records: Records, projectId: string, suggestionId: string, slate: SlateNumbers = NO_SLATE_NUMBERS): RestoreApply | null {
+/** The copy's suggestion id a Restore and apply is for, or null when it can't be one (cheap: no restore worked out). */
+export function restoreApplyCopy(records: Records, suggestionId: string): string | null {
   const record = Object.hasOwn(records, suggestionId) ? records[suggestionId] : undefined;
   if (record?.type !== 'suggestion') return null;
   const suggestion = keptSuggestion(record);
   if (suggestion.source !== COPY_SOURCE || suggestion.status !== 'pending' || suggestion.kind !== 'update' || suggestion.targetId === null) return null;
+  const target = Object.hasOwn(records, suggestion.targetId) ? records[suggestion.targetId] : undefined;
+  return target && target.trashedAt !== null ? suggestion.copyId : null;
+}
+
+/**
+ * Restore and apply for a copy's pending update whose target is in the Trash, or null when it isn't offered: not such a
+ * suggestion, a restore that isn't the department's own as the copy held it (`since`, read by readHeld), or a change
+ * that still couldn't be applied with the record back.
+ */
+export function restoreApplyReview(records: Records, projectId: string, suggestionId: string, since: HeldSince, slate: SlateNumbers = NO_SLATE_NUMBERS): RestoreApply | null {
+  if (since.unknown || restoreApplyCopy(records, suggestionId) === null) return null;
+  const suggestion = keptSuggestion(records[suggestionId] as SbdRecord);
   const row = scopeRowFor(suggestion);
   if (row?.department === undefined) return null;
-  const target = Object.hasOwn(records, suggestion.targetId) ? records[suggestion.targetId] : undefined;
+  const target = records[suggestion.targetId ?? ''];
   // A stretch is never listed in the Trash (D.3c review, M2): its removal is undone in History, so it has no restore here.
   if (!target || target.trashedAt === null || target.type === 'availability') return null;
   const restore = restoreChanges(records, projectId, target.id, slate);
@@ -59,18 +91,27 @@ export function restoreApplyReview(records: Records, projectId: string, suggesti
   const ids = restore.flatMap((change) => (change.kind === 'restore' ? [change.id] : []));
   if (!ids.includes(target.id)) return null;
   const after = restored(records, ids);
-  // When the change came in: the bring-in held it to the copy then (the sweep's check in proposedChange, D.3b review H1).
-  const heldUntil = time(record.createdAt);
   const held = (id: string): boolean => {
     const back = after[id];
-    const was = records[id];
-    if (!back || !was) return false;
+    if (!back) return false;
+    // As the bring-in holds a department's record (copyBringIn.ts, departmentOf): made or moved since the copy was made,
+    // never; in the Trash and untouched since, in it when the copy was made, so never held either.
+    if (since.made.has(id) || since.moved.has(id) || !since.touched.has(id)) return false;
+    if (back.type === 'plan_item') {
+      // A mark whose camera changed since may have changed layer with it.
+      const camera = back.props.camera_id;
+      if (typeof camera === 'string' && since.cameras.has(camera)) return false;
+      // Its setup, or any plan of its setup, in or out of the Trash at some step since: which plan its view reads may differ.
+      const setupId = back.parentId === null ? null : (after[back.parentId]?.parentId ?? null);
+      const ofSetup = (holder: string) => {
+        const plan = after[holder];
+        return holder === back.parentId || (setupId !== null && (holder === setupId || (plan?.type === 'plan' && plan.parentId === setupId)));
+      };
+      if ([...since.holders].some(ofSetup)) return false;
+    }
     const entry = scopeType(row, back.type);
     // Only a type the row says which are its own (gear, a department's record, a plan item): never a shared record.
-    if (!entry?.owns || !rowOwns(row, entry, after, back)) return false;
-    const updated = time(was.updatedAt);
-    const untouched = updated < heldUntil || (was.trashedAt !== null && was.updatedAt === was.trashedAt);
-    return time(was.createdAt) < heldUntil && untouched;
+    return entry?.owns !== undefined && rowOwns(row, entry, after, back);
   };
   if (!ids.every(held)) return null;
   const review = reviewSuggestion(after, projectId, suggestionId, slate);
@@ -78,12 +119,12 @@ export function restoreApplyReview(records: Records, projectId: string, suggesti
   return { restore, review, trashedAt: target.trashedAt };
 }
 
-// The offer the tile shows, kept per records object and slate numbers (as review.ts keeps a group's reviews), so the
-// tile works it out once per edit for the one suggestion it shows, never on every render.
-const offered = new WeakMap<Records, Map<string, { slate: SlateNumbers; offer: RestoreApply | null }>>();
+// The offer the tile shows, kept per records object, History read and slate numbers (as review.ts keeps a group's
+// reviews), so the tile works it out once per edit for the one suggestion it shows, never on every render.
+const offered = new WeakMap<Records, Map<string, { since: HeldSince; slate: SlateNumbers; offer: RestoreApply | null }>>();
 
-/** restoreApplyReview, kept per records object, project, suggestion and slate numbers. */
-export function restoreApplyOffer(records: Records, projectId: string, suggestionId: string, slate: SlateNumbers): RestoreApply | null {
+/** restoreApplyReview, kept per records object, project, suggestion, History read and slate numbers. */
+export function restoreApplyOffer(records: Records, projectId: string, suggestionId: string, since: HeldSince, slate: SlateNumbers): RestoreApply | null {
   let byId = offered.get(records);
   if (!byId) {
     byId = new Map();
@@ -91,20 +132,32 @@ export function restoreApplyOffer(records: Records, projectId: string, suggestio
   }
   const key = `${projectId}/${suggestionId}`;
   const known = byId.get(key);
-  if (known && known.slate === slate) return known.offer;
-  const offer = restoreApplyReview(records, projectId, suggestionId, slate);
-  byId.set(key, { slate, offer });
+  if (known && known.slate === slate && known.since === since) return known.offer;
+  const offer = restoreApplyReview(records, projectId, suggestionId, since, slate);
+  byId.set(key, { since, slate, offer });
   return offer;
 }
 
+/** The ids a restore brings back, in its order. */
+export const restoredIds = (restore: readonly Change[]): string[] => restore.flatMap((change) => (change.kind === 'restore' ? [change.id] : []));
+
 /**
  * Restore and apply's one op group: the Trash's restore, then Apply's own change list worked out on the records as the
- * restore leaves them (the change and the suggestion's decision). Null when it isn't offered.
+ * restore leaves them (the change and the suggestion's decision). Null when it isn't offered, or (`shown`) when what it
+ * would bring back, or when the target went to the Trash, isn't what the person was shown.
  */
-export function restoreApplyChanges(records: Records, projectId: string, suggestionId: string, decision: SuggestionDecision): Change[] | null {
-  const offer = restoreApplyReview(records, projectId, suggestionId, decision.slate);
+export function restoreApplyChanges(
+  records: Records,
+  projectId: string,
+  suggestionId: string,
+  decision: SuggestionDecision,
+  since: HeldSince,
+  shown?: { ids: readonly string[]; trashedAt: string },
+): Change[] | null {
+  const offer = restoreApplyReview(records, projectId, suggestionId, since, decision.slate);
   if (offer === null) return null;
-  const ids = offer.restore.flatMap((change) => (change.kind === 'restore' ? [change.id] : []));
+  const ids = restoredIds(offer.restore);
+  if (shown && (shown.trashedAt !== offer.trashedAt || shown.ids.length !== ids.length || shown.ids.some((id, i) => ids[i] !== id))) return null;
   const { changes } = applySuggestionChanges(restored(records, ids), projectId, suggestionId, decision);
   return changes === null ? null : [...offer.restore, ...changes];
 }
