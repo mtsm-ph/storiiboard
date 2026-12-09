@@ -2780,21 +2780,25 @@ after a design review (Dec 9).
 - Take update… in a copy's project menu opens an update file and refuses it whole, with words, writing nothing,
   unless: its `copy` entry is format 1 with an `update` field; its `project_id` and `copy_id` are this copy's; its
   `copy_key` equals this copy's (compared in constant time); and its `update` is greater than the update this copy is
-  on (0 for the copy as first made): the same or an older one is "already taken". Taking an update clears the redo
+  on (`on_update`, 0 for the copy as first made): the same or an older one is "already taken". Taking an update clears the redo
   stack.
-- An update file opened by itself (not through Take update…) opens read-only, saying "This is update N of your copy:
+- An update file not yet taken (its entry has `update` and its log no `update_taken` group) opened by itself opens
+  read-only, saying "This is update N of your copy:
   open your copy and take it with Take update…", so a holder never works in two files of one copy.
-- The copy's own `copy` entry gains `update` (the update it is on, absent for 0) and `sent_through` (the update's
+- The copy's own `copy` entry gains `on_update` (the update it is on, absent for 0) and `sent_through` (the update's
   `taken_through`; a later update's replaces it even when it is older, and one this copy's log doesn't hold reads as
   none, so everything after the starting point is unsent again and the project skips what it already has).
 - `update_taken` is a new starting point, as "Copy made" is: an op group of that kind with no ops, `stack_below`,
   `undo_top` and `redo_top` null, so ⌘Z never undoes it and Restore never goes before it. The copy's records are
   rewritten to the update's in the same transaction, outside the op log (as a copy's file is first written), so no
-  older value the update withholds stays in History or the Trash. Two exceptions keep the copy's values: props D.1's
-  table never sends of a record the copy made itself (a stretch's note), and records an unsent op names, which are
-  kept until the replay below writes them or lists them.
-- Then each unsent change is replayed, oldest first, each as an op group of its own that keeps the change's first
-  group id (as a redo does), so a send names it once and an undo of it in the copy is the project's withdrawal.
+  value the update withholds is added to History or the Trash; restoring an old value from a step before the latest
+  `update_taken` is barred, as Restore to a point is. Every record becomes the update's, with two exceptions that
+  keep the copy's values: props D.1's table never sends of a record the copy made itself (a stretch's note), and the
+  fields an unsent op wrote, which keep the copy's values until the replay below writes them or the person decides a
+  listed op.
+- Then each unsent change is replayed, oldest first, each as a new op group linked to the change's original group
+  (`target_group_id`, as a redo is): a send names the original, once, and an undo of the replay in the copy is the
+  project's withdrawal of the original.
   Unsent: every op of a group after `sent_through`, and every op of a group up to it that D.4c would not have sent (a
   note card, a frame's action: what stayed in the copy is never overwritten unseen). Against the update:
   - a field that still reads as its `before` is written; a field the update changed is written with the copy's value
@@ -2813,7 +2817,9 @@ after a design review (Dec 9).
   and that changes the project took in but hasn't decided leave the copy until it applies them (Kevin may choose to
   carry them: see Only Kevin).
 - A send after an update reads the log only from the latest `update_taken`: its changes are the replayed and later
-  groups, `undone` those among them undone, and its body names `update` (absent for 0). Ownership "at Copy made"
+  groups, named by their original groups, while `undone` keeps D.4c's reach over the whole log (every group since
+  "Copy made" not in effect that touched the department's rows, a withdrawal made before the update included); its
+  body names `update` (the copy's `on_update`, absent for 0). Ownership "at Copy made"
   reads "at the latest update taken". The project judges what the sender held from `update_times[update-1]`, and
   refuses an `update` above its entry's `updates` or with no time.
 - Until Kevin answers on a project's identity, Update copy… is off in a project opened as a backup, a named version
