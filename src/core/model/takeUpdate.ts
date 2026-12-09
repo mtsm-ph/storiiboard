@@ -399,7 +399,15 @@ export function planTake(input: TakePlanInput): TakePlan {
           const status = statusPartOf(part);
           const field = status ? STATUS : part;
           // Absent stays absent (L6): only a value the update holds, null included, is `theirs`.
-          const mark: UpdateMark = { record_id: recordId, field, part: status ? `${status.department}.${status.key}` : null, ...(theirs === undefined ? {} : { theirs }), group: id };
+          const mark: UpdateMark = {
+            record_id: recordId,
+            field,
+            part: status ? `${status.department}.${status.key}` : null,
+            ...(theirs === undefined ? {} : { theirs }),
+            group: id,
+            // A fresh replay isn't linked to its change (M3): the change is named here, for the value before the update (N2).
+            ...(taken ? { original: group.name } : {}),
+          };
           marked.set(key, mark);
           groupMarks.push(mark);
         }

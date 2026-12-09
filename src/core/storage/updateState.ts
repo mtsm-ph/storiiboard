@@ -144,12 +144,39 @@ export async function liveMarks(file: ProjectFile, records: Readonly<Record<stri
   const markGroups = [...new Set(stored.filter((m) => !isLook(m) && after.has(m.group)).map((m) => redoOf.get(m.group) ?? m.group))];
   const written = new Map<string, SbdRecord | null>();
   for (const op of await opsOfGroups(file, markGroups)) written.set(`${op.groupId}\u0000${op.recordId}`, op.after);
-  const marks = stored.filter((mark) => {
-    if (isLook(mark)) return true;
-    if (!after.has(mark.group) || undone.has(mark.group)) return false;
-    const mine = written.get(`${redoOf.get(mark.group) ?? mark.group}\u0000${mark.record_id}`);
+  const holds = (mark: UpdateMark, mine: SbdRecord | null | undefined): boolean => {
     const part = markPart(mark);
     return mine !== undefined && same(partOn(records[mark.record_id], part), partOn(mine, part));
-  });
-  return { marks, stale: marks.length !== stored.length };
+  };
+  // A mark whose replay is undone goes back to the replay before it that wrote the part, if any (N6): read only when needed.
+  const undoneMarks = stored.filter((m) => !isLook(m) && after.has(m.group) && undone.has(m.group));
+  const seqOf = new Map(groups.map((g) => [g.id, g.seq]));
+  const earlier =
+    undoneMarks.length === 0
+      ? []
+      : (await opsOfGroups(file, groups.filter((g) => g.seq > start && g.kind === 'edit' && !undone.has(g.id)).map((g) => redoOf.get(g.id) ?? g.id))).map((op) => ({
+          ...op,
+          // The group the write stands for: the redone one, by its first id.
+          group: groups.find((g) => redoOf.get(g.id) === op.groupId)?.id ?? op.groupId,
+        }));
+  const marks: UpdateMark[] = [];
+  for (const mark of stored) {
+    if (isLook(mark)) {
+      marks.push(mark);
+      continue;
+    }
+    if (!after.has(mark.group)) continue;
+    if (!undone.has(mark.group)) {
+      if (holds(mark, written.get(`${redoOf.get(mark.group) ?? mark.group}\u0000${mark.record_id}`))) marks.push(mark);
+      continue;
+    }
+    const part = markPart(mark);
+    const at = seqOf.get(mark.group) ?? 0;
+    const before = earlier
+      .filter((op) => op.recordId === mark.record_id && (seqOf.get(op.group) ?? 0) < at && !same(partOn(op.before, part), partOn(op.after, part)))
+      .at(-1);
+    // Still the copy's value that replay wrote, and still not the director's: the clash stands, against that replay.
+    if (before && holds(mark, before.after) && !same(partOn(before.after, part), mark.theirs)) marks.push({ ...mark, group: before.group });
+  }
+  return { marks, stale: marks.length !== stored.length || marks.some((m, i) => m !== stored[i]) };
 }

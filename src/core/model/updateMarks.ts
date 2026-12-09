@@ -51,6 +51,11 @@ export interface UpdateMark {
    */
   theirs?: JsonValue;
   group: string;
+  /**
+   * For a mark first set on a fresh replay (N2: one replaying what D.4c never sent of a change the project already has, so
+   * not linked to it): that change's group, the copy's own step before the update, where its value before is read.
+   */
+  original?: string;
 }
 
 const isObject = (value: unknown): value is { [key: string]: JsonValue } => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -68,14 +73,15 @@ export function lookOp(value: JsonValue): UpdateLookOp | null {
 /** One entry, rebuilt clean; null when out of shape. */
 function markOf(value: unknown): UpdateMark | null {
   if (!isObject(value)) return null;
-  const { record_id, field, part, theirs, group } = value;
+  const { record_id, field, part, theirs, group, original } = value;
+  if (!(original === undefined || isCopyId(original))) return null;
   if (!isCopyId(record_id) || !isCopyId(group)) return null;
   if (!(field === null || (typeof field === 'string' && field.length > 0 && field.length <= 100))) return null;
   if (!(part === null || (typeof part === 'string' && part.length > 0 && part.length <= 200))) return null;
   if (field === null) {
     if (typeof part !== 'string' || !(LOOK_WHYS as readonly string[]).includes(part) || theirs === undefined || lookOp(theirs) === null) return null;
   }
-  return { record_id, field, part, ...(theirs === undefined ? {} : { theirs }), group };
+  return { record_id, field, part, ...(theirs === undefined ? {} : { theirs }), group, ...(original === undefined ? {} : { original }) };
 }
 
 /** The stored row, read: every entry in shape, at most MAX_UPDATE_MARKS; none for no row or one that can't be read. */
@@ -100,4 +106,9 @@ export function readUpdateMarks(raw: unknown): UpdateMark[] {
 export const isLook = (mark: UpdateMark): boolean => mark.field === null;
 
 /** The same entry: by record, field and part, and its group. */
-export const sameMark = (a: UpdateMark, b: UpdateMark): boolean => a.record_id === b.record_id && a.field === b.field && a.part === b.part && a.group === b.group;
+/**
+ * The same entry: a field mark by its record, field and part (one a field, whichever replay it is read against now: N6
+ * moves it back when its replay is undone); a change to look at by those and its group.
+ */
+export const sameMark = (a: UpdateMark, b: UpdateMark): boolean =>
+  a.record_id === b.record_id && a.field === b.field && a.part === b.part && (a.field !== null || a.group === b.group);

@@ -1,15 +1,15 @@
-import { groupsInEffectAt, sentName, startAt, type CopyChange } from '../model/copyChanges';
+import { groupsInEffectAt, sentName, type CopyChange } from '../model/copyChanges';
 import { copyEntry, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { SbdRecord } from '../model/record';
-import { planTake, type Touch, type TouchedGroup } from '../model/takeUpdate';
+import { planTake, same, type Touch, type TouchedGroup } from '../model/takeUpdate';
 import { MAX_UPDATE_MARKS, type UpdateMark } from '../model/updateMarks';
 import { firstOps, loadRecords, opsOfGroups, recordWrite, takeUpdateStatements } from '../ops/ops';
 import type { ProjectFile, Statement } from './driver';
 import { setMeta } from './migrate';
 import { missingFileRows } from './projectJson';
 import { fittingChanges, readCopyChanges } from './sendChanges';
-import { liveMarks, logGroups, markPart, marksStatement, storedCopyEntry, storedMarks, updateFieldsOf } from './updateState';
+import { liveMarks, logGroups, markPart, marksStatement, partOn, storedCopyEntry, storedMarks, updateFieldsOf } from './updateState';
 
 // Take update… in a department's copy (D.6b; docs/SBD_FORMAT.md, "Taking an update: the copy's side"). The open copy takes
 // an update file its project wrote (D.6a): checked first, refused whole with its own words and nothing written, unless it is
@@ -127,13 +127,11 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
   const inEffect = groupsInEffectAt(groups);
   const touches = touchesOf(await opsOfGroups(copy, inEffect.map((g) => g.applied)));
   const touched: TouchedGroup[] = inEffect.map((g) => ({ name: g.id, seq: g.seq, touches: touches.get(g.applied) ?? new Map() }));
-  // Where `sent_through` sits (L2): among every group since the latest start, undone ones too, by the name each is sent
-  // under; one the log doesn't hold is none, so everything since the start is unsent again.
-  const start = startAt(groups);
-  const sentSeq =
-    checked.takenThrough === null
-      ? null
-      : (groups.filter((g) => g.seq > start && (g.kind === 'edit' || g.kind === 'restore' || g.kind === 'bring_back') && sentName(g) === checked.takenThrough).map((g) => g.seq)[0] ?? null);
+  // Where `sent_through` sits (L2, N7): among every group of the copy, undone ones and those before the latest start too,
+  // by the name each is sent under, the newest of that name (a replay after the start carries its original's); one the log
+  // doesn't hold is none, so everything since the start is unsent again.
+  const named = checked.takenThrough === null ? [] : groups.filter((g) => (g.kind === 'edit' || g.kind === 'restore' || g.kind === 'bring_back') && sentName(g) === checked.takenThrough);
+  const sentSeq = named.length === 0 ? null : Math.max(...named.map((g) => g.seq));
   const read = await readCopyChanges(copy, copyRecords, checked.entry);
   const sent = new Map<string, CopyChange>(fittingChanges(read.changes).changes.map((change) => [change.group, change]));
   const madeHere = new Set((await firstOps(copy)).filter((op) => op.before === null && op.after !== null).map((op) => op.recordId));
@@ -163,6 +161,8 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
     const again = plan.written.some((w) => w.name === name && linked.has(w.replay) && w.record === mark.record_id && w.part === part);
     const last = plan.written.filter((w) => w.record === mark.record_id && w.part === part).at(-1);
     if (!again || !last || plan.marks.some((m) => m.record_id === mark.record_id && markPart(m) === part)) continue;
+    // Only while the update still holds the director's value (N5): one that took the copy's, or another, ends the mark.
+    if (!same(partOn(Object.hasOwn(updateRecords, mark.record_id) ? updateRecords[mark.record_id] : undefined, part), mark.theirs)) continue;
     carried.push({ ...mark, group: last.replay });
   }
   const kept = (await storedMarks(copy)).filter((mark) => mark.field === null);

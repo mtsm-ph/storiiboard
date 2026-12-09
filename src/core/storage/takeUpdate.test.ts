@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
 import { copyEntry, type CopyEntry } from '../model/copyEntry';
@@ -8,10 +8,10 @@ import { copyHolds } from '../ops/copyBringIn';
 import { bringInAnyChangeFile } from '../ops/copyBringIn';
 import { apply, BEFORE_UPDATE_TAKEN, history, loadRecords, log, opsBeforeUpdate, redo, restoreTo, undo, UPDATE_TAKEN, type Change } from '../ops/ops';
 import { applySuggestion } from '../ops/suggestions';
-import { copiesOf, COPY_META_KEY, COPY_UPDATE_TWIN, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
+import { copiesOf, COPY_META_KEY, COPY_UPDATE_IN_BACKUPS, COPY_UPDATE_TWIN, inBackupsFolder, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile } from './driver';
 import { nodeDriver } from './nodeDriver';
-import { createProject, openProject, type Project } from './project';
+import { createProject, openProject, UPDATE_OTHER_VERSION, type Project } from './project';
 import { copyChangeFile, readCopyChanges } from './sendChanges';
 import { rememberTwin } from './settings';
 import { readSignedChangeFile, writeSignedChangeFile } from './signedChangeFile';
@@ -466,6 +466,7 @@ describe('the project’s side (D.6b)', () => {
 describe('break-it findings (D.6b review)', () => {
   it('H1: two unsent renames against the director’s rename leave one live mark, sent with the value before the update', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat A' } }], ROBIN);
+    const first = await newestEdit(copy.file);
     await apply(copy.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat B' } }], ROBIN);
     const second = await newestEdit(copy.file);
     await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat P' } }], ROBIN_PROJECT);
@@ -473,11 +474,50 @@ describe('break-it findings (D.6b review)', () => {
     expect((await record('coat'))?.props.name).toBe('Coat B');
     const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
     expect(marks.map((m) => [m.record_id, m.field, m.theirs])).toEqual([['coat', 'name', 'Coat P']]);
+    // N1: the value before the update goes on the change the project meets first, G1's; G2's before is the copy's own.
     const { file } = await send();
-    const change = file.changes.find((c) => c.group === second);
-    const before = (change?.ops[0]?.data as { before: Record<string, unknown> } | null)?.before;
-    expect(before?.name).toBe('Pea coat');
-    expect(before?.name).not.toBe('Coat P');
+    const beforeOf = (group: string) => (file.changes.find((c) => c.group === group)?.ops[0]?.data as { before: Record<string, unknown> } | null)?.before;
+    expect(beforeOf(first)?.name).toBe('Pea coat');
+    expect(beforeOf(first)?.name).not.toBe('Coat P');
+    expect(beforeOf(second)?.name).toBe('Coat A');
+  });
+
+  it('N6: when the replay holding a moved mark is undone, the mark goes back to the one before it, while it still clashes', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat A' } }], ROBIN);
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat B' } }], ROBIN);
+    await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat P' } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    const steps = await log(copy.file);
+    const takenAt = steps.find((x) => x.kind === UPDATE_TAKEN)?.seq ?? 0;
+    const replays = steps.filter((g) => g.kind === 'edit' && g.seq > takenAt);
+    await undo(copy.file, ROBIN);
+    expect((await record('coat'))?.props.name).toBe('Coat A');
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.field, m.theirs, m.group])).toEqual([['coat', 'name', 'Coat P', replays[0]?.id]]);
+    // Undone down to the update's own value: no clash left.
+    await undo(copy.file, ROBIN);
+    expect((await liveMarks(copy.file, await recordsOf(copy.file))).marks).toEqual([]);
+  });
+
+  it('N5: carries a mark only while the update still holds the director’s value', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Wet coats' } } } }], ROBIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    expect((await liveMarks(copy.file, await recordsOf(copy.file))).marks).toHaveLength(1);
+    // The director takes the copy's value: the next update ends the mark.
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Wet coats' } } } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    expect((await liveMarks(copy.file, await recordsOf(copy.file))).marks).toEqual([]);
+  });
+
+  it('N7: places `sent_through` among the groups before the latest start too', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } }], ROBIN);
+    await bringIn((await send()).text);
+    await taken(await writeUpdate());
+    await apply(copy.file, [{ kind: 'update', id: 'f2', set: { department_status: { wardrobe: { working: true } } } }], ROBIN);
+    // The project has taken nothing new: the next update's `taken_through` is still the change from before the start.
+    const done = await taken(await writeUpdate());
+    expect(done).toMatchObject({ replayed: 1, taken: true });
   });
 
   it('H2: carries a field mark to the next take while its original is replayed again, and drops it once taken in', async () => {
@@ -488,6 +528,10 @@ describe('break-it findings (D.6b review)', () => {
     await taken(await writeUpdate());
     const carried = (await liveMarks(copy.file, await recordsOf(copy.file))).marks;
     expect(carried.map((m) => [m.record_id, m.part, m.theirs])).toEqual([['f1', 'wardrobe.note', 'Dry coats']]);
+    // N1: carried, it still sends the value before the first update.
+    const [original] = (await log(copy.file)).filter((g) => g.kind === 'edit');
+    const sentNow = (await send()).file.changes.find((c) => c.group === original?.id);
+    expect(sentNow?.ops[0]?.data).toMatchObject({ before: { department_status: { wardrobe: { note: null } } } });
     // The project takes it in: the next update's `taken_through` names it, and the mark goes.
     await bringIn((await send()).text);
     await taken(await writeUpdate());
@@ -522,6 +566,8 @@ describe('break-it findings (D.6b review)', () => {
   });
 
   it('M3: replays what D.4c never sent of a change the project has as a fresh step, so it arrives (the lamp’s count)', async () => {
+    // The director changes the lamp's count too (N2: the mark on the fresh replay names its change).
+    await apply(project.file, [{ kind: 'update', id: 'lamp', set: { quantity: 7 } }], ROBIN_PROJECT);
     // One step: Wardrobe's tick (sent) and another department's lamp's count (stays in the copy).
     await apply(
       copy.file,
@@ -538,9 +584,13 @@ describe('break-it findings (D.6b review)', () => {
     await taken(await writeUpdate());
     const replay = (await log(copy.file)).at(-1);
     expect(replay?.targetGroupId).toBeNull();
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.field, m.theirs, m.original])).toEqual([['lamp', 'quantity', 7, original]]);
     const { text, file } = await send();
     expect(file.changes.map((c) => c.group)).toEqual([replay?.id]);
     expect(file.changes.map((c) => c.group)).not.toContain(original);
+    // Sent with the count before the update (none), never the director's 7.
+    expect(file.changes[0]?.ops[0]?.data).toMatchObject({ props: { quantity: 5 }, before: { quantity: null } });
     await bringIn(text);
     const arrived = Object.values(await recordsOf(project.file)).find((r) => r.type === 'suggestion' && r.props.target_id === 'lamp');
     expect(arrived?.props).toMatchObject({ scope: 'department:wardrobe', data: { props: { quantity: 5 } } });
@@ -577,7 +627,7 @@ describe('break-it findings (D.6b review)', () => {
     mkdirSync(folder.path('Backups'), { recursive: true });
     const backup = await createProject(folder.path('Backups/Harbor Lights 2026-12-09 10-00.sbd'), { driver: nodeDriver, backups: false });
     try {
-      await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), backup.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_UPDATE_TWIN);
+      await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), backup.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_UPDATE_IN_BACKUPS);
     } finally {
       await backup.close();
     }
@@ -591,6 +641,36 @@ describe('break-it findings (D.6b review)', () => {
       expect(JSON.stringify(await copiesOf(project.file))).toBe(before);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('round 2 findings (D.6b review)', () => {
+  it('N4: a file in any folder named Backups, the app’s own backups root, or a pre-migration copy is a backup; a project path isn’t', () => {
+    expect(inBackupsFolder('C:/Users/robin/Films/Harbor Lights.sbd')).toBe(false);
+    expect(inBackupsFolder('C:\\Users\\robin\\Films\\Harbor Lights.sbd')).toBe(false);
+    expect(inBackupsFolder('C:/Users/robin/Films/Backups/Harbor Lights 2026-12-09 10-00.sbd')).toBe(true);
+    // Any ancestor, and in any case on Windows.
+    expect(inBackupsFolder('C:\\Users\\robin\\Films\\backups\\old\\Harbor Lights.sbd')).toBe(true);
+    // The app's own root for a synced project's backups (sbd.rs local_backups_root): `<app data>/Backups/<Project> <key>/`.
+    expect(inBackupsFolder('C:/Users/robin/AppData/Roaming/com.storiiboard.app/Backups/Harbor Lights 1a2b3c4d/Harbor Lights 2026-12-09 10-00.sbd')).toBe(true);
+    expect(inBackupsFolder('/Users/robin/Library/Application Support/com.storiiboard.app/Backups/Harbor Lights 1a2b3c4d/Harbor Lights 2026-12-09 10-00.sbd')).toBe(true);
+    // A pre-migration copy (backups.ts migrationBackupName).
+    expect(inBackupsFolder('/Users/robin/Films/Harbor Lights.sbd.bak-v15-2026-12-09 10-00')).toBe(true);
+    // A folder only named like one isn't.
+    expect(inBackupsFolder('/Users/robin/Films/My Backups 2026/Harbor Lights.sbd')).toBe(false);
+  });
+
+  it('N3: an update not yet taken from another schema, lower or higher, is refused at open, unchanged', async () => {
+    for (const shift of [-1, 1]) {
+      const path = await writeUpdate();
+      const file = await nodeDriver.open(path);
+      const [row] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
+      await file.tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'schema_version'", params: [String(Number(row?.value) + shift)] }]);
+      await file.close();
+      const before = readFileSync(path);
+      await expect(openProject(path, { driver: nodeDriver, backups: false, now: at }), String(shift)).rejects.toThrow(UPDATE_OTHER_VERSION);
+      expect(readFileSync(path).equals(before), String(shift)).toBe(true);
     }
   });
 });

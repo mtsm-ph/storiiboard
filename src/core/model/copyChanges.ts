@@ -746,10 +746,12 @@ export function copyChanges(records: Records, log: CopyLog, entry: { departments
   const byId = new Map(log.groups.map((g) => [g.id, g]));
   // A replay of an update (D.6b) counts only when it carried something the departments' rows send (M4): undoing one that
   // wrote only what stays in the copy (a frame's Priority, a note card) withdraws nothing the project has of its original.
+  // One Sender for every such check (N8), made only when a replay is among the undone.
+  let alone: Sender | null = null;
   const carried = (id: string): boolean => {
     const group = byId.get(id);
     if (group?.kind !== 'edit' || group.targetGroupId === null) return true;
-    const alone = new Sender(records, entry.departments, log.firsts ?? ordered);
+    alone ??= new Sender(records, entry.departments, log.firsts ?? ordered);
     return alone.group({ id: group.targetGroupId, at: group.timestamp, author: group.author, applied: id }, byGroup.get(id) ?? [], false).change !== null;
   };
   const undone = [

@@ -4766,6 +4766,9 @@ export const es: Messages = {
   // Tomar una actualización en la copia de un departamento (D.6b)
   'history.tookUpdate': 'Se tomó la actualización {n}',
   'history.tookAnUpdate': 'Se tomó una actualización',
+  'error.updateOtherVersion': 'Esta actualización se hizo con otra versión de Storiiboard: pide una actualización nueva.',
+  'error.copyUpdateInBackups': 'Este archivo está en una carpeta de respaldos: Actualizar copia… está desactivado aquí.',
+  'departmentCopy.updateOffBackups': 'Este archivo está en una carpeta de respaldos: Actualizar copia… está desactivado aquí.',
   'error.copyUpdateTwin': 'Este proyecto se abrió desde un respaldo, una versión con nombre o un Archivo completo, así que no hace actualizaciones: su lista de actualizaciones puede ser más antigua que la del proyecto.',
   'history.versionBeforeUpdate': 'De antes de que esta copia tomara su actualización: no se puede abrir.',
   'error.beforeUpdateTaken': 'El historial no puede volver a antes de que esta copia tomara su actualización.',

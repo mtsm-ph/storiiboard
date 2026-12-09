@@ -8,7 +8,11 @@ import type { ProjectFile, SqlDriver } from './driver';
 import { migrate, setMeta, type MigrationResult } from './migrate';
 import { fileName, fileStem, isSameFile } from './paths';
 import { rememberRecent } from './recent';
+import { MIGRATIONS } from './migrations';
 import { untakenUpdate } from './updateState';
+
+/** Said when an update not yet taken is from another schema (D.6b, N3; `error.updateOtherVersion`): it opens unchanged or not at all. */
+export const UPDATE_OTHER_VERSION = 'This update was made by another version of Storiiboard: ask for a new update.';
 
 export interface Project {
   readonly file: ProjectFile;
@@ -116,6 +120,8 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
     if (untaken) {
       const [row] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
       const version = Number(row?.value ?? 0);
+      // Never upgraded (that would write to it), so only one at this version's schema opens (N3).
+      if (version !== MIGRATIONS.length) throw new Error(UPDATE_OTHER_VERSION);
       migration = { from: version, to: version, backup: null };
       const [existing] = await file.query("SELECT id FROM records WHERE type = 'project' AND parent_id IS NULL LIMIT 1");
       if (!existing) throw new Error('That project file has no project in it.');

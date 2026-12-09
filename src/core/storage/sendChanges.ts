@@ -1,4 +1,4 @@
-import { bounded, copyChanges, groupsInEffect, startAt, undoneGroups, type CopyChange, type CopyChanges, type CopyOp, type LogOp } from '../model/copyChanges';
+import { bounded, copyChanges, groupsInEffect, sentName, startAt, undoneGroups, type CopyChange, type CopyChanges, type CopyOp, type LogOp } from '../model/copyChanges';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { CopyEntry } from '../model/copyEntry';
 import type { JsonValue, SbdRecord } from '../model/record';
@@ -74,50 +74,46 @@ const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonV
 
 /**
  * A marked field (D.6b, "The director also changed this") goes with the `before` it had before the update, so the project
- * shows it as changed since and both values side by side: its replay's own `before` is the update's value, which would
- * read as no clash at all. The value is read from the change's original group, the copy's own step before the update.
+ * shows it as changed since and both values side by side: a replay's own `before` is the update's value, which would read
+ * as no clash at all. It goes on the change of the first replay since the start that wrote the part (N1: the one the
+ * project meets first; a later replay's `before` is the copy's own value then), and the value is read from that replay's
+ * original, the copy's own step before the update: its link, or for a fresh replay the original the mark names (N2).
  */
 async function withMarkedBefores(file: ProjectFile, records: Readonly<Record<string, SbdRecord>>, changes: CopyChange[]): Promise<CopyChange[]> {
   const { marks } = await liveMarks(file, records);
   const fields = marks.filter((mark) => mark.field !== null);
   if (fields.length === 0) return changes;
   const log = await logGroups(file);
-  const groups = new Map(log.map((g) => [g.id, g]));
-  // Each mark by the change it is sent in: its (last) replay's original.
-  const byChange = new Map<string, typeof fields>();
-  for (const mark of fields) {
-    const original = groups.get(mark.group)?.targetGroupId;
-    if (!original) continue;
-    byChange.set(original, [...(byChange.get(original) ?? []), mark]);
-  }
-  if (byChange.size === 0) return changes;
-  // The value before the update (H1): the first linked replay since the start that wrote the marked part names the copy's
-  // own step before the update; that step's first write of the record holds it, even when later replays wrote it again.
   const start = startAt(log);
-  const replays = log.filter((g) => g.seq > start && g.kind === 'edit' && g.targetGroupId !== null);
-  const replayOps = await opsOfGroups(file, replays.map((g) => g.id));
-  const firstOriginal = new Map<string, string>();
+  const edits = log.filter((g) => g.seq > start && g.kind === 'edit');
+  const bySeq = new Map(edits.map((g) => [g.id, g]));
+  const editOps = (await opsOfGroups(file, edits.map((g) => g.id))).sort((a, b) => a.seq - b.seq);
+  // For each mark: the change it goes on, and the step before the update its value is read from.
+  const placed: { mark: (typeof fields)[number]; change: string; source: string }[] = [];
   for (const mark of fields) {
     const part = markPart(mark);
-    const op = replayOps.find((o) => o.recordId === mark.record_id && !same(partOn(o.before, part), partOn(o.after, part)));
-    const original = op ? groups.get(op.groupId)?.targetGroupId : null;
-    if (original) firstOriginal.set(`${mark.record_id}\u0000${part}`, original);
+    const op = editOps.find((o) => o.recordId === mark.record_id && !same(partOn(o.before, part), partOn(o.after, part)));
+    const first = op ? bySeq.get(op.groupId) : undefined;
+    if (!first) continue;
+    const source = first.targetGroupId ?? mark.original;
+    if (source === undefined) continue;
+    placed.push({ mark, change: sentName(first), source });
   }
+  if (placed.length === 0) return changes;
   const firstBefore = new Map<string, SbdRecord | null>();
-  for (const op of await opsOfGroups(file, [...new Set(firstOriginal.values())])) {
+  for (const op of await opsOfGroups(file, [...new Set(placed.map((p) => p.source))])) {
     const key = `${op.groupId}\u0000${op.recordId}`;
     if (!firstBefore.has(key)) firstBefore.set(key, op.before);
   }
   return changes.map((change) => {
-    const marked = byChange.get(change.group);
-    if (!marked) return change;
+    const mine = placed.filter((p) => p.change === change.group);
+    if (mine.length === 0) return change;
     const ops = change.ops.map((op) => {
-      const mine = marked.filter((m) => m.record_id === op.target.id);
-      if (op.kind !== 'update' || mine.length === 0 || !isObject(op.data) || !isObject(op.data.before)) return op;
+      const here = mine.filter((p) => p.mark.record_id === op.target.id);
+      if (op.kind !== 'update' || here.length === 0 || !isObject(op.data) || !isObject(op.data.before)) return op;
       const before: { [key: string]: JsonValue } = { ...op.data.before };
-      for (const mark of mine) {
-        const original = firstOriginal.get(`${mark.record_id}\u0000${markPart(mark)}`);
-        const was = original === undefined ? undefined : firstBefore.get(`${original}\u0000${mark.record_id}`);
+      for (const { mark, source } of here) {
+        const was = firstBefore.get(`${source}\u0000${mark.record_id}`);
         if (was === undefined || !Object.hasOwn(before, mark.field ?? '')) continue;
         const value = partOn(was, markPart(mark));
         if (mark.field === 'department_status' && mark.part !== null) {

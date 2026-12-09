@@ -10,7 +10,7 @@ import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
-import { isTwinFile, listedCopies } from '../../core/storage/departmentCopy';
+import { inBackupsFolder, isTwinFile, listedCopies } from '../../core/storage/departmentCopy';
 import { fileName } from '../../core/storage/paths';
 
 import { Button } from '../../ui/Button';
@@ -302,7 +302,7 @@ export function DepartmentCopyDialog() {
         records={records}
         projectId={project.projectId}
         disabled={running !== null}
-        updateOff={isTwinFile(project.file.path) ? t('departmentCopy.updateOffTwin') : null}
+        updateOff={inBackupsFolder(project.file.path) ? t('departmentCopy.updateOffBackups') : isTwinFile(project.file.path) ? t('departmentCopy.updateOffTwin') : null}
         onUpdate={(row) => void save(row)}
         onRevoke={(row) => void revoke(row)}
       />

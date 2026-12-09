@@ -4781,6 +4781,9 @@ export const en = {
   // Taking an update in a department's copy (D.6b)
   'history.tookUpdate': 'Took update {n}',
   'history.tookAnUpdate': 'Took an update',
+  'error.updateOtherVersion': 'This update was made by another version of Storiiboard: ask for a new update.',
+  'error.copyUpdateInBackups': 'This file sits in a backups folder: Update copy… is off here.',
+  'departmentCopy.updateOffBackups': 'This file sits in a backups folder: Update copy… is off here.',
   'error.copyUpdateTwin': 'This project was opened from a backup, a named version or a Full archive, so it makes no update: its list of updates may be older than the project’s.',
   'history.versionBeforeUpdate': 'From before this copy took its update: it can’t be opened.',
   'error.beforeUpdateTaken': 'History can’t go back before this copy took its update.',

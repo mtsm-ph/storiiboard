@@ -2813,7 +2813,8 @@ after a design review (Dec 9).
 - Marks live in the copy's `meta` as `update_marks`, a JSON list of `{record_id, field, part, theirs, group}` (`part`
   a sub-field or null; at most 2,000; read bounded and rebuilt clean). A "needs a look" entry has `field` null, `part`
   its reason, `theirs` what the copy did (kind, type, parent, place, the props before and after) and `group` the
-  original change; a field mark's `group` is the replay's own group. Keep mine takes the mark off; Take the
+  original change; a field mark's `group` is the replay's own group, and `original` (optional) the change it replays
+  when that replay is a group of its own. Keep mine takes the mark off; Take the
   director's writes the update's value as an op and takes the mark off; a mark goes when its group is undone or its
   field no longer holds the copy's value; a later replay that writes a marked part moves the mark to itself, and a
   mark still undecided at the next update is carried into it while its change is unsent and the field holds the copy's
@@ -2830,8 +2831,12 @@ after a design review (Dec 9).
   refuses an `update` above its entry's `updates` or with no time.
 - Until Kevin answers on a project's identity, Update copy… is off in a project opened as a backup, a named version
   or a Full archive twin, so a twin's older count can't write a stale update: the app remembers such paths on this
-  computer (a setting, never in a project), so a twin moved or opened on another computer isn't recognised.
-- An update made at another schema version is refused rather than migrated; a copy can't take its own file.
+  computer (a setting, never in a project), so a twin moved or opened on another computer isn't recognised; and a file
+  under any folder named `Backups`, or in this computer's local backups, never writes an update (a real project kept in
+  a folder of that name loses Update copy… too, and is told so).
+- An update made at another schema version is refused rather than migrated, at Take update and when opened alone; a
+  copy can't take its own file. A marked field's pre-update `before` goes on the first change since the update that
+  wrote it.
 - Additive: `update_taken` is a group kind an older version shows as "a step" with nothing to undo; the new `copy`
   fields and `update_marks` are meta rows an older version keeps and never reads; a body's `update` is read only from
   D.6b.
