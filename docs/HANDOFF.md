@@ -7,384 +7,50 @@ It replaces nothing in either; it says where the work stands and what comes next
 ## Only Kevin (keep current; the same list ends every report)
 
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
-Kevin's Dec 8 note (`private/` report of Dec 7 night, answered) settled the tile accent, 7.11's claim, D.1's readings,
-who is asking, the partly written file and the Mac encoder. Still his:
+Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent's widths, GitHub's Mac shortage (a
+line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 
-- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`), printed in chat Dec 8 with
-  recommendations. Unblocks: building it.
-- **Departments by file, format answers for D.3b to D.8:** the copy records its two switches in its `copy` entry; the
-  complete project keeps a list of the copies it made (a `meta` row); copies carry their own people's availability; a
-  `note` key in a department's own entry on a frame. Recommended: yes to each. Readings: the room (walls, doors,
-  windows, north) belongs to no department; cast and client rows hold availability only; Priority isn't a
-  department's; a department may change its own gear's day rate; camera bodies and lenses only in the camera row;
-  board pictures wait for D.7. Unblocks: D.3b to D.3d, D.4.
-- **The three plans** (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): their
-  questions, each with a recommendation; two are format additions (the kept script's `txt`, `docx`, `md`; a credit
-  line on a board picture). Unblocks: building each.
-- **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
-  the old picture live rather than Clean up ending the redo stack; the mend at open; the contact filter's " at " rule.
-- **Readings he can overrule (Dec 8):** the department copy names the nearest hospital's numbers as an exception;
-  on a drive with neither an exclusive rename nor hard links (exFAT on a Mac) a new project from data uses a checked
-  rename (a microsecond window, as changes.rs); `list_suggestions` names availability's and a board item's fields
-  where it said "unknown fields".
-- **The tile accent (#281) cuts tile titles** (English and Spanish; `e2e/spanish.spec.ts:91` red on dec08-f): its
-  palette button took the title's 24 px. Every fix the tests allow changes the look: (1, recommended) widen the default
-  narrow columns (Storyboard 248/824/336 to about 276/782/350, Setup the same, Production 400/680/336 to 400/664/352);
-  (2) "01/" in every title bar; (3) the palette only on hover or focus. Unblocks: merging #281.
-- **GitHub had no Mac for the installer job twice** (dec08-c's rerun, dec08-f: "not acquired by Runner … capacity
-  constraints"). Each is rerun; twice for the same cause, so his.
-- **Departments by file, more readings (Dec 8, D.4):** Empty Trash in a copy says to send first and a send counts
-  emptied edits; more than 2,000 changes in a copy is refused until a "sent through" marker (a format addition: his
-  yes); `undone` lists only steps that touched the rows.
-- **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty).
+- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`) and **the three plans' questions**
+  (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): his next note. Unblocks:
+  building each.
+- **Where a department's trust is recorded (D.5b):** decision 6 says a trusted person's in-scope changes apply on
+  import, but a copy's file proves only its copy (by its key), never a person. Recommended: a `trusted` flag on the
+  copy's entry in the project's `copies` list (a format addition), set by the project's owner. Unblocks: applying on
+  import.
+- **A department's note for the assistant:** no MCP tool returns one; adding it to `get_shots` is a change to the tool
+  list, and whether a department's "the assistant may not read" covers its notes is his call. Recommended: add it,
+  covered by that switch. Unblocks: D.8's assistant part.
+- **The automation proposals** (`private/AUTOMATION_PROPOSALS_DEC09.md`): three gaps (PowerShell not covered by the
+  delete and git denies; `gh pr merge` pre-allowed for every agent; builder.md still allowing `npx vitest`) and the
+  hooks and agents ranked. Recommended: close the three gaps, then hooks 1 to 5.
+- **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
+  400/660/356, not 276/782/350 and 400/664/352); department notes sit under one "Department notes" fold in the
+  Inspector; a camera trashed with its later positions is never offered Restore and apply; a revoked copy's changes
+  keep Apply but never Restore and apply; "Changes rejected" when every change of a file was rejected; copies made
+  before D.3c (dev only) aren't told apart; Bey County stays in the hundreds of test lines written before the rule (only lines a PR adds are checked).
+- **Readings he can overrule (Dec 7 and 8):** Copy image prompt last in the frame menu; Bring back's redo after Clean
+  up; the mend at open; the contact filter's " at " rule; the department copy names the nearest hospital's numbers;
+  the checked rename on exFAT; `list_suggestions` naming availability's and a board item's fields.
+- **His Mac, the HDR HEIF.**
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
 
-## What a cloud session can and can't do
+### Next session: start here (Dec 9: D.4d, D.3b, D.3c, the tile accent and #327 merged)
 
-- **Can:** read and change the code; run `npm run lint`, `npm test` (Vitest) and the Chromium end-to-end tests on
-  Linux; open, review and merge pull requests; push checkpoint branches.
-- **Can't:** run the desktop app; test the GPU encoders (Media Foundation on Windows, VideoToolbox on a Mac); build or
-  try the installers; run anything on a Mac or on Windows. Those come from CI:
-  - every pull request runs the quick checks on Linux (lint, types, unit tests, Rust tests with the ffmpeg sidecar);
-  - a push to `checkpoint/<name>` runs the smoke and screenshot tests on Linux and on the Mac, builds both installers,
-    and runs the Rust tests on the Mac and on Windows (so the real encoders run there; Windows' runner has no GPU, so
-    only Microsoft's software H.264 encoder runs there, never the hardware one);
-  - a push to `checkpoint/baselines-<name>` regenerates the Linux and Mac screenshot baselines as artifacts.
-- The Rust tests need the ffmpeg sidecars in `src-tauri/binaries` (git ignores them). In a Linux session, build them
-  with `scripts/ffmpeg/build.sh x86_64-unknown-linux-gnu src-tauri/binaries` (needs `nasm`; about 10 minutes), or
-  leave the Rust tests to CI. See `scripts/ffmpeg/README.md`.
-- **Network (Nov 6):** the default cloud environment blocks ffmpeg.org, so the build script can't download. This
-  session made a personal environment, **storiiboard** (Kevin approved it), that also allows ffmpeg.org,
-  downloads.videolan.org (dav1d), github.com and codeload.github.com; start new sessions on it. GitHub's archive
-  downloads were still refused through the proxy even so; `git clone --depth 1 --branch release-3.0.6` of zimg works,
-  and `git archive --format=tar --prefix=zimg-release-3.0.6/ HEAD | gzip -n` reproduces GitHub's tarball byte for byte
-  (its SHA-256 matches the pin), so the pinned file can be made locally.
-- **The reviewer agent** (`.claude/agents/reviewer.md`: read-only, reads a diff file, reports findings by severity) is
-  loaded only when a session starts on a branch that has it. This session started on `main`, which doesn't, so its
-  reviews ran on the `Plan` agent type (no Edit or Write tools) with `reviewer.md`'s instructions given word for word
-  and "Read, Grep and Glob only, no shell". Start sessions on `v2` to get the agent itself. Write the diff
-  (`git diff origin/v2...HEAD`) to a file it can read and point it there.
-- **Windows and Mac code without a Windows or a Mac (D2):** `rustup target add x86_64-pc-windows-gnu`,
-  `apt-get install -y gcc-mingw-w64-x86-64`, then `TAURI_CONFIG='{"bundle":{"externalBin":[]}}' cargo clippy --target
-  x86_64-pc-windows-gnu --all-targets -- -D warnings` in `src-tauri` type-checks and lints the whole app and its tests
-  for Windows (the override only skips Tauri's check for the Windows sidecars). For the Mac, `rustup target add
-  aarch64-apple-darwin` and a scratch crate that includes a module by `#[path]` with `libc` checks code that uses only
-  `libc` (the app as a whole needs a Mac's C toolchain). Neither runs anything: the checkpoint still does.
+- **Merged:** #326 (D.4d, a copy's changes brought in for review) on dec08-h; #327 (the video rewrite test made
+  certain, #316's test names made up, the forbidden-name check in the PR checks) past dec08-i's red, which was #281's;
+  #328 (D.3b, a copy's switches and the plan layer row) and #329 (D.3c, a copy's own people's availability) on
+  dec08-j; #281 (the tile accent, wider side columns) on dec09-a. `v2` = dec08-j's and dec09-a's trees merged.
+- **Flaky, first record each:** `e2e/player.spec.ts` "the frame's clip plays in the inspector…" (dec08-j, Mac);
+  `e2e/projects.spec.ts` "an import whose LUT is damaged…" (dec09-a, Mac, a timeout). Watch: Mac timeouts showed twice
+  with #281's tiles (windowTab on dec08-f, this one); if a third comes, profile the tile's ResizeObserver.
+- **Open PRs:** #330 (D.3d, a department's own note on a frame) and #331 (D.5a, a copy's file reviewed as a group;
+  Restore and apply), stacked, on checkpoint dec09-b.
+- **Next:** D.5b waits for Kevin (trust); D.6 (updates out, the "sent through" marker), SBD_FORMAT.md first and a
+  break-it review; then D.7 and D.8. cross-spawn 7.1.2 on or after Dec 13.
 
-## Merged (Phase 2, into `v2`)
-
-| PR | Milestone |
-|---|---|
-| #71 | 2.1: LGPL ffmpeg and ffprobe sidecars, built in CI from one pinned release; Rust reads a video's facts |
-| #72 | 2.2a: schema 8 (video records, `clip`, `from_video`, `luts`); timecode maths; Rust stills and file status; the browser stand-in |
-| #73 | 2.2b: link a video to a frame by drop or browse; the inspector's Video section; the missing flag and Relink |
-| #74 | 2.3a: the playback-copy engine (`src-tauri/src/playback.rs`); see "2.3a as built" in `docs/PLAN.md` |
-| #76 | D1: zimg and dav1d built into ffmpeg; HDR stills and copies tone-mapped to BT.709; AV1; see "D1 as built" |
-| #77 | D2: the free-space floor for copies; ffmpeg ends with the app, crash or not (`src-tauri/src/os.rs`); see "D2 as built" |
-| #79 | 2.3c: silent tracks left out of the mix; a relink's undo never leaves the other file's copy; see "2.3c as built" |
-| #80 | 2.4: the Player plays real footage (stepping, timecode, in and out, scrubbing) from playback copies; review stop A reached; see "2.4 as built" |
-| #81 | 2.5: LUTs per video (a .cube grades the playback copy, never the original; one edit each, undoable); see "2.5 as built" |
-| #82 | 2.6: framing a frame's clip over the Player (the window moves and zooms over the take, one undo step each); see "2.6 as built" |
-| #83 | 2.7: still capture into a frame (from the original, graded, framed, one undo step); see "2.7 as built" |
-| #84 | 2.8a: the frame's clip plays in the inspector (in to out, framed, from the copy, only when asked); see "2.8a as built" |
-| #78 | 2.3b: the copies as the person sees them (queue, inspector, Settings → Storage, licences); mono tracks mixed; see "2.3b as built" |
-| #85 | 2.8b: Save clip as file (from the original, framed, graded, frame-exact, with sound, `SC004_4A.mp4`); see "2.8b as built" |
-| #86 | 2.9: project data as JSON, out and back (the whole project, History and Trash included); see "2.9 as built" |
-
-Phase 0 and Phase 1 (with its polish) are merged too; `docs/PLAN.md` has every milestone and its PR. Phase 1's gate
-(a real scene boarded in one sitting) is Kevin's to run.
-
-## Open branches and pull requests
-
-- **PR #1, `claude/add-core-features-qkifh` (draft):** from before the v2 rebuild. Leave it alone; it's Kevin's to
-  close.
-- Every other branch on the remote is merged work, or a `checkpoint/*` branch (CI runs only).
-
-### 2.3a: how it went, and what's left
-
-Five review rounds. Round 2's four mediums (N1 to N4) and its lows were fixed in round 3; reviews 3 and 4 found more,
-fixed in turn: the stall timer could never fire once ffmpeg was running (FFmpeg 8 prints progress every half second
-even when stuck, so only a count that goes up now counts), and `-profile:v high` failed every Windows copy (h264_mf
-takes the number, 100), which the checkpoint caught. Round 5 left nothing high or medium. The last checkpoint
-(`checkpoint/playback-2.3a-r6`) ran the copies on the Mac's VideoToolbox and Windows' software encoder.
-
-Its two tests on Kevin's own computers (the hardware encoder, a drive unplugged) head 2.3b's checklist, below.
-
-Lows deferred from the 2.3a reviews (noted, not planned yet):
-- (Done in D2: a crash or Force Quit no longer leaves an encode's ffmpeg running; see "D2 as built".)
-- A root shared by two computers (a NAS folder picked on both): each one's start-up clean-up and Move delete the other's
-  half copies, and request ids start at 0 in every run, so partial names can collide. Fix: a per-machine token in partial
-  names (`lock::Machine`'s id), and delete only this machine's partials, or others' only when old.
-- A Clear (or the cap) running just as a make finishes can delete the copy that make returns; 2.4 must handle a copy
-  going missing under the Player anyway (below).
-- The "can't be set aside" branch of the settings load has no test (it needs a folder the test can't write; root ignores
-  permissions, so skip when root).
-- (Done in 2.3b: sound stored as separate mono tracks, as Canon and Sony MXF keep it, is mixed into the copy's
-  stereo, Kevin's decision of Nov 6; it used to keep only CH1.)
-
-Deferred from round 1 (still open): progress and Cancel for a long Move; key stability across path spellings; playing a
-copy while the original's drive is unplugged (the record could keep size and time, for 2.4); the Player's open copy
-evicted by the cap, Clear or a move (2.4); FAT32 roots and copies over 4 GB; a root inside a synced folder (warn, using
-`synced.rs`); Forget when the remembered list couldn't be read.
-
-### D1: how it went, and what's left
-
-Three review rounds, nothing high or medium after the first; each fix tested. The first commit's checkpoint built zimg
-and dav1d on all three platforms (Homebrew on the Mac, MSYS2 on Windows) and ran the HDR and AV1 tests on VideoToolbox
-and Media Foundation. On the way: FFmpeg 8's own filters (bwdif, scale) refuse frames tagged with a matrix swscale
-doesn't know (ICtCp, constant luminance), so HDR files so tagged are re-tagged for them and zscale reads the real one
-(`video::ToneMap`); the file's HDR peak (MaxCLL, else the mastering display's) is handed to tonemap for PQ, since zscale
-drops the metadata; a still tone-maps only its own frame (`trim` on the file's clock, the same time the seek uses).
-
-Two checkpoints failed on Nov 6 because the Windows runner couldn't reach ffmpeg.org (timeouts and reset connections),
-and the GitHub integration can't rerun failed jobs (403). So the pins and the download moved to
-`scripts/ffmpeg/sources.sh`, and the checkpoint now has a `sources` job on Linux that fetches the three tarballs once
-into a cache every runner can restore (`enableCrossOsArchive`, keyed by `sources.sh`). The Mac and Windows builds take
-them through `SBD_FFMPEG_SOURCES`, still checked against their checksums, and download any that's missing (with
-retries for up to a quarter of an hour). If a Windows build still can't get its sources, look at the `sources` job
-first, then at whether the Windows restore found the cache.
-
-Lows deferred from the D1 reviews:
-- SDR files tagged with such a matrix (YCgCo screen captures, say) still fail in stills and copies, as before D1:
-  give them the same re-tag with a matrix-only zscale (`m=bt709`) after the scale.
-- Dolby Vision profile 5 (IPT, no PQ tag) isn't recognised and shows as ordinary video; profiles 8.1 and 8.4 play as
-  their HDR10 or HLG base layer, which is right.
-- zimg's HLG uses a 1.2 gamma per channel rather than BT.2100's luminance-based one: a slight saturation shift.
-- The HDR peak is read from the container only; a transport stream that carries it only in its frames gets 1000 nits.
-- HDR copies may keep the original's mastering and light-level boxes beside their BT.709 tags (unverified: making a
-  test file with them needs an encoder the LGPL build doesn't have).
-- Windows' `ffmpeg-SOURCE.txt` names the MSYS2 packages by who owns the linked libraries (paths through `cygpath`), with
-  the old name match as a fallback; check its text in the next checkpoint's artifact.
-
-### D2: how it went, and what's left
-
-Review round 1 (four lenses, refute-first) found two mediums, both fixed: room was made by removing a whole batch of
-copies before checking the drive gave the space back (now one at a time, stopping when one's space doesn't come back,
-as with a Time Machine snapshot), and the older copy tests read the runner's real disk against the 10 GB floor (tests
-now start with a drive that can't tell). Its lows were fixed too: a refusal for room no longer marks an earlier copy's
-sound unreadable; a Move to a drive below the floor is refused with nothing changed; a Mac's leftover ffmpeg is known
-by its id and start time, so a moved app or a development build still finds it; the kill test holds the killed app's
-ffmpeg by a handle on Windows. Before the PR, the whole app was linted for Windows here (MinGW, above).
-
-Round 2 found one medium, fixed: room-making kept no memory, so on a drive that keeps a removed copy's space each new
-request removed one more copy; now that drive is remembered with what it had free, and nothing more goes there for
-room until it reads more free. Lows fixed with it: the drive is read for up to a second after a removal (a NAS reports
-freed space late), and just before each, without charging the copy being made for what it wrote meanwhile; a copy that
-can't be removed is passed over only while the rest can still make the room; the watcher removes copies only if they
-could also cover what's still to be written; a Move where nothing could cross is put back, with the folder it made;
-Windows reads free space through the system's own spelling of the path (past 260 characters); and a copy that ends
-between two readings is checked against the floor once more before it's kept.
-
-Round 3 found one medium in the same place: the remembered drive was forgotten as soon as its reading rose at all, and
-a refused copy's own partial, once deleted, makes it rise. Rather than patch each edge, room-making was made simpler:
-the watcher during a copy only reads (down to the floor, the copy stops); room is made only on the make's own thread,
-before its copy and once more when the copy is whole, so two never make room at once; a remembered drive is
-forgotten only once its reading shows the space came back (by half the removed copy, plus what the refusal itself gave
-back), or after half an hour, or when the floor or the folder changes. A Move put back for want of room keeps the new
-folder on the list if a copy crossed there but its original couldn't go. The tests got a pretend drive that answers
-by thread, so the watch and the final check are each tested alone (both checked by breaking each in turn).
-
-Round 4 found a high in a test (it took 30 minutes from `Instant::now()`, which panics on a Windows machine up for
-less than that: the clock starts at boot) and a medium: with the watch only reading, a copy bigger than its estimate,
-or one of unknown length, was stopped at the floor every time though older copies could make the room. Fixed: a
-remembered drive keeps the time it's forgotten (a deadline, only ever added to); a copy stopped at the floor is
-measured by what it wrote (bytes per frame times its frames, or twice what it wrote when its length isn't known) and
-made once more if older copies can make that room. With them: a new floor no longer forgets a remembered drive (a Move
-that took effect does); a refused Move keeps the new folder on the list only if it wrote a copy there.
-
-The first checkpoint (`checkpoint/d2-windows-sys` at f4529cb) passed on Windows (the Job Object and kill tests, both
-installers) but the Mac's Rust tests failed: from one moment on, every copy test there stalled (ffmpeg made no
-progress for 90 s, and even a killed one didn't end for 10 s), which points at the runner (its encoder service or its
-disk) rather than at one test. The only heavy new work then was the floor-watch test's two 1080p encodes, one stopped
-the moment it started; it now uses a light clip. The checkpoint also prints the runner's free space before the Rust
-tests and what's left running after a failure (the test step has a 40-minute limit of its own, so a hang still gets
-that printout). The second and third checkpoints (9ede3c3, d29925c) passed on Windows again; both Mac installer jobs
-waited 15 minutes for a `macos-latest` runner and were cancelled before they started, while the smoke job on `macos-26`
-started at once, so the installers now run on `macos-26` too (decided by default, review). The fourth checkpoint
-(13d923b, `checkpoint/d2-windows-sys`) passed everywhere: the Mac's Rust tests ran in a few minutes with no stall (the
-first run's stall didn't come back once the floor test stopped making 1080p encodes), and Windows ran the Job Object
-and kill tests again.
-
-Round 5 left nothing high or medium; its lows are below.
-
-Lows deferred from D2 (noted, not planned yet):
-- Room is made only from the copies in the folder copies go to now; copies of ours in another folder on the same drive
-  (the cache folder standing in while a picked drive is away, a Move's leftovers) aren't removed for it.
-- On a Mac, `statvfs` doesn't count the space macOS can purge on its own, so the app may make room (or refuse) when
-  Finder shows more free; and APFS local snapshots can keep a removed copy's space for a while.
-- On a Mac, a crash still leaves a probe's or a still's ffmpeg running until it finishes (it ends when it next writes to
-  the closed pipe), or for good if it's stuck reading a share that stopped answering: their timeouts are the app's,
-  and only the encodes' process ids are kept.
-- If `playback-running.txt` can't be written (the data folder's drive full or read-only), the encode runs unrecorded,
-  and a crash then leaves it running.
-- A video whose earlier copy has no sound, refused for room, gets that copy back as if its sound were unreadable, and
-  each later request for it waits its turn and tries again. 2.3b could say "no room" instead (a flag on `MadeCopy`).
-- Raising the floor removes nothing at once; the next copy keeps to it.
-- The retry after the floor (round 4) can't tell a copy that outgrew its estimate from another program still filling
-  the drive: it may remove older copies and then be stopped again. Fix: read the drive before the first attempt, and
-  retry only if the copy itself brought it down (or cap what the retry may remove at the estimate's excess).
-- For a video of unknown length the retry asks for twice what was written, which measures the drive's spare room, not
-  the copy; better not to retry on such an estimate (or find the length first). The estimate can also fall below what
-  was written when the header's frame count was short.
-- A copy whose ffmpeg ended on its own just as the watch saw the floor is thrown away and made again, where the final
-  check could have judged it.
-- A Cancel during the retry's room-making doesn't stop the removals already under way.
-- A refused Move's "crossed" check looks for a file at the destination, not one this Move wrote.
-- Tests: the floor-retry test doesn't count attempts, and no test pins a refusal after measuring; Held's survival across
-  a refused Move and a new floor is untested.
-- A copy held by another program is found only when its turn to go comes, so older copies may already have gone when
-  the rest can't make the room (renaming the candidates aside first would find it before anything goes).
-- A NAS that shows freed space more than a second late gets that drive remembered after one removal; it's forgotten
-  once the reading shows the space, so the next copy goes ahead, but the one asking then is refused.
-
-### 2.3b: how it went, and what's left
-
-What it is: "2.3b as built" in `docs/PLAN.md`. The page's side of the copies: the queue
-(`src/features/video/playbackCopies.ts`), the drivers (`src/app/playback.ts`: the desktop one over Tauri's commands, the
-browser build's stand-in), the inspector's copy line, and Settings → Storage's sections for this computer
-(`src/app/project/PlaybackCopies.tsx`). Rust adds the mix of several mono tracks (`playback.rs`, `video::audio_tracks`)
-and `licence_text` (`src-tauri/src/licences.rs`). The end-to-end tests found that Escape in a window opened from inside
-Settings closed Settings too; fixed in `InAppWindow` for every window.
-
-Review round 1 (Nov 6): one high, four mediums, all fixed and tested.
-- The high: any failed attempt dropped the mix of mono tracks, so on Windows without a GPU (the hardware encoder fails
-  first, then the software one makes the copy) every copy kept CH1 only. The mix is now given up only when it's the
-  cause (the mix alone tried for a second, as the first track is); then the tracks that decode are mixed. Tests: the
-  mix kept after a failing first encoder; a broken first track leaves the second, never a copy without sound.
-- Make playback copy lost keyboard focus (the button went as the copy was queued): Make and Cancel are one button now.
-- The cap or floor saved on leaving the field moved focus to the status line, and a change made while another action
-  ran was dropped while the field still showed it: saves now go beside actions, leave focus alone, and snap back if not
-  saved.
-- Lows fixed with them: a cancelled copy's late result no longer overwrites the same video queued again; a copy known
-  as made is looked for again when asked for; a lower cap tells the inspector; an undo of a relink makes the inspector
-  look again; Forget saves before forgetting and says so in its own words; a cancelled confirm leaves focus on its
-  button; the status line is read after the copies are; Move says a copy is being made before asking for a folder;
-  the copies unreadable say why and offer Move back; Spanish thousands in the GB fields; an entry out of range says so;
-  the e2e Cancel no longer races the stand-in; stronger test assertions (handle, localized failure, levels within 1 dB).
-- The a11y sweep's "Tab goes round" test clicked blank space in Storage with no project open, which had no controls
-  before 2.3b; it now uses Project's panel, which still has none (Tab from a panel with controls goes into them).
-
-Review round 2: nothing high or medium (two mediums raised, both refuted). Its lows, fixed with tests: when a mix
-can't be made but each track decodes alone, the first track alone (round 1 had made that copy fail); a mix that reads
-counts as the sound read; a Cancel stops the trying of tracks one by one; tracks that can't be counted give no copy
-yet rather than one with CH1 alone; Forget refuses when its list couldn't be read at start (it would come back); a
-failure keeps its words through a Clear, a Move or a cap change; a shown copy is looked for again once another is
-made (only shown ones: each look counts as a use for the cap); the copy button lets go of focus it no longer has,
-sends focus to Relink if the video went missing, ignores a double click and a held key, and takes focus on a click
-(a Mac's WebKit doesn't); thousands only as grouped ("12.5" in Spanish was saved as 125); a failed re-read says so;
-Enter saves the cap or the floor where it is, focus kept, and each save is said; the re-queue test can now fail.
-
-Review round 3 (round 2's fixes only): one medium, fixed: the copy button let go of focus when the whole window lost
-it (another app in front), so a copy finishing meanwhile left focus on the page; it now lets go only when focus is on
-something else (an end-to-end check sends the window's blur and fails without the fix). Its two lows, fixed: tracks
-that can't be counted no longer mark an earlier copy without sound as settled for the session; a field reset after a
-save keeps what the person typed on since.
-
-Checkpoint r1 (`checkpoint/playback-2.3b-r1`, before round 1's fixes): smoke and screenshots passed on Linux and the
-Mac. Windows' Rust tests failed on the mix, as round 1 found ("the second track is heard: -91 dB": the hardware encoder
-failed, the mix was dropped); fixed. The Mac's failed once in `holds_a_finished_copy_to_the_floor_before_it_keeps_it`
-(D2's test, one mono track, so not the mix): its second copy failed in the encoder, which the test can't say more of.
-It passed at D2's checkpoint; 2.3b added copy-making tests that run beside it, and VideoToolbox is the Mac's only
-encoder. The tests now print ffmpeg's own words for a failing test (`#[cfg(test)]` only), so a repeat says why.
-
-Checkpoint r2 (`checkpoint/playback-2.3b-r2`, round 1's fixes): all green. The Rust tests passed on the Mac
-(VideoToolbox; the floor test too) and on Windows (the mix kept after the hardware encoder failed), both installers
-built and their `.sbd` association checked, and the smoke and screenshot tests passed on Linux and the Mac.
-
-Checkpoint r3 (`checkpoint/playback-2.3b-r3`, round 2's fixes): all green again on the Mac and Windows. Round 3's
-fixes (ae5d298) came after it and change nothing a platform does differently; the quick checks passed on them.
-
-For Kevin, on his own computers, in this order (Kevin, Nov 6):
-1. **Windows with a GPU: a copy of a real FX3 clip made by the hardware Media Foundation encoder** (NV12, High
-   profile). Link the clip to a frame; the copy starts on its own. Task Manager's Performance tab, under the GPU, should
-   show its Video Encode graph rise while the copy is made. CI has no GPU, so that path has never run; if it fails, the
-   software encoder makes the copy anyway, more slowly, and the graph stays flat.
-2. **A Mac: a long take on an external drive; unplug the drive halfway through its copy.** The inspector should say the
-   copy failed, with Try again, and the copies' folder (shown in Settings → Storage) should hold nothing of it.
-3. A Sony or Canon MXF that keeps its channels as separate mono tracks: open its copy from the copies' folder in
-   QuickTime or VLC (the Player comes in 2.4); both channels' sound should be there, on both sides, never clipped.
-4. Settings → Storage in the installed app: the free space roughly as Finder or Explorer shows it (a little under on a
-   Mac); Licences… shows the text of each of the five files; Move to another drive… and Move back; Clear…, after which
-   the inspector says "No playback copy yet."
-5. Forget remembered videos…: afterwards a video outside its project's folder shows as missing, with Relink.
-
-Lows deferred (noted, not planned yet):
-- A copy refused for room (the floor) shows as failed and waits for Try again: nothing asks for it again once room
-  comes back (a Clear, a bigger cap, a lower floor).
-- Reopening the same project (after a sync conflict, say) stops the copy being made and drops the queue, as any project
-  switch does; it could carry on instead.
-- After a mix that couldn't be checked (the file stopped answering) and a second failure, the sound test tries only
-  the first track; an earlier copy without sound is likewise kept by a test of the first track only.
-- The cap or the floor going back after a failed save has no test that can fail: the unit tests draw the page once
-  (no DOM library; adding one waits for Kevin), and the stand-in's saves never fail.
-- The e2e run in a cloud session is Chromium only (WebKit isn't installed here); the screenshot tests differ there by
-  about 1% of pixels, all text antialiasing, as the container's Chromium build isn't the baselines'. The checkpoint
-  compares them on CI's own browsers.
-
-## Next steps, in order
-
-0. **2.3c** (PR #79, merged Nov 7; checkpoint r5 all green): silent tracks left out of the mix; a relink's undo never leaves the other file's
-   copy. Review round 1: two mediums fixed (five 4-second windows could miss a mic live for minutes of a long take,
-   and a take of unknown length was read whole: now forty 1-second windows, never more than 40 s read, its own 90 s
-   allowance), and lows (a track ffmpeg says nothing of is kept; the Trash no longer stops a copy; two tests made able
-   to fail). Left as lows: a Cancel during the listening waits for it to end (up to 90 s on a share that stopped
-   answering), as the sound checks do; a relink undone before its old copy finishes makes that copy again from the
-   start. Review round 2: lows only, fixed (a restore from the Trash makes the inspector look again at once; the
-   40 s cap on a take of unknown length tested); the hook-level test of that restore waits for a DOM test library
-   (a new dependency, Kevin's call).
-   Checkpoint r1: Windows green; the Mac's Rust tests failed four copies that stalled together, ffmpeg stuck in
-   VideoToolbox's service, as at D2: the runner's virtual GPU hangs when several encode sessions run at once, and 2.3c
-   added copies. The app makes one at a time; the Mac tests now do too (a test-only turn in `encode`). That alone
-   didn't do it (r4: the same four failed, the first hang at a different copy than r1's): VideoToolbox on the runner's
-   virtual GPU wedges once a run opens many sessions in a row, whichever copy it lands on. The sound tests, which test
-   the sound, now encode their picture with FFmpeg's own MPEG-4 (as on Linux), sparing about ten sessions; every
-   other test still uses VideoToolbox. The app is unchanged.
-1. **2.4** (PR #80, merged Nov 7; seven review rounds, checkpoint stop-a-r7 all green; review stop A reached, its checklist below; see "2.4 as built" in `docs/PLAN.md` and Review stop A below): the Player tile plays real footage (frame stepping, timecode, in and out, scrubbing), through Tauri's asset
-   protocol scoped to the copies' folder. Copies have their index at the end (no `+faststart`); if the Mac's webview
-   stumbles on that over the asset protocol, add the index pass back with a time allowance for it and bump `RECIPE`.
-   Handle a copy going missing under the Player (the cap, Clear, a Move). **Review stop A** after it: run a checkpoint,
-   write the checklist into the handoff, and keep going (Kevin tests in batches).
-2. **2.5** LUTs (PR #81, merged Nov 7; three review rounds, checkpoint 2.5-r2 all green; see "2.5 as built" in
-   `docs/PLAN.md` and "2.5: decisions" below): a `.cube` per video, applied to playback copies (stills in 2.7), never
-   the original; the LUT joins the copy's key. Then **2.6** crop over the Player (PR #82, merged Nov 7; three review rounds,
-   checkpoints all green; see "2.6 as built"); **2.7** still capture into a frame (PR #83, merged Nov 7; two review rounds;
-   see "2.7 as built"; from the original, LUT and crop
-   applied, `from_video` recorded); **2.8** clip capture, in two: **2.8a** the frame's clip plays in the inspector (PR #84, merged
-   Nov 7; two review rounds; see "2.8a as built"), then **2.8b** Save clip as file (PR #85, merged Nov 7; four review rounds; see "2.8b as built"; rendered
-   from the original,
-   graded and framed, frame-accurate, with sound, named like the frame exports: `SC004_4A.mp4`);
-   **2.9** JSON export and import, lossless (PR #86, merged Nov 7; three review rounds; see "2.9 as built" and "2.9: decisions").
-3. **Phase 2 gate** (reached Nov 7): every Phase 2 milestone is merged. The gate checkpoint, `checkpoint/phase2-gate`
-   on `v2` at d42f6ed (2.9's merge), passed every job Nov 7 (smoke and screenshots on Linux and the Mac, both installers); the
-   checklist is "Phase 2 gate: Kevin's checklist" below. The gate itself: a still from a reference clip lands in a
-   frame in a few clicks, on Kevin's own footage (item 3). Don't wait; Phase 3 follows.
-4. **Phase 3** (production data; plan and decision sheet written Nov 7: "Phase 3 milestones" in `docs/PLAN.md`,
-   `docs/PHASE3_DECISIONS.md`; build from 3.1), after the gate checkpoint passes: first write a Phase 3 plan and a one-page decision
-   sheet (each decision: the question in plain words, the options, the recommendation and why, how hard it is to
-   change later), then build in milestone order. Scope: project details and company profiles; locations (address
-   search, map, photos, contacts, parking and power notes); cast and crew; department workspaces from a shot's row;
-   shoot days with totals and the Calendar tile (month and week); gear per day linked to shots; a client contact and
-   deliverables checklist; notification history; Assets and attachments. **Stop at the Phase 3 gate** (Kevin's real
-   shoot's people, places and gear are entered) with a checkpoint and a checklist.
-5. **Phase 3 gate** (reached Nov 9): 3.1 to 3.11 are merged (#88 to #104); 3.4 waits for Kevin. The gate checkpoint,
-   `checkpoint/phase3-gate` on `v2` at 5cf9875 (3.11's merge), passed every job Nov 9 (smoke on Linux and in WebKit on the Mac, both installers; run 42596717084). The checklist is "Phase 3 gate:
-   Kevin's checklist" below, riskiest first. **Stop here:** Phase 4 (call sheets) starts in plan mode once Kevin says
-   go (CLAUDE.md: build only the current phase).
-
-### 2.5: decisions taken (Kevin can overrule any; none changes the file format)
-
-- A LUT belongs to the video record, so every frame of a take shows the same grade. A frame of its own grade would
-  need a second video record for the same file (Link video again); say if frames should carry their own.
-- For HDR footage (HLG, PQ) a LUT replaces the tone-mapping rather than following it: a camera's LUT is made for the
-  signal it recorded. A LUT made for tone-mapped Rec.709 would look wrong on HDR footage; say if that's the case.
-- A LUT change asks for the graded copy straight away, as a relink does, so the Player shows the grade without a click.
-- LUT rows stay in the project once stored, even when no video names one (an undo, a LUT taken off). They're small
-  (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
-- Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
-
-### Next session: start here (Dec 8, late night: D.4a to D.4c and the Vitest fix merged on dec08-g)
+### Earlier: start here (Dec 8, late night: D.4a to D.4c and the Vitest fix merged on dec08-g)
 
 **`checkpoint/dec08-g`** (run 48159869275; v2 + #322 + #323, carrying #320 and #321): every job green. Linux 757, Mac
 WebKit 754, nothing failed or flaky; Rust 556 (Windows) and 569 (Mac); both launch checks passed strictly. The Mac
