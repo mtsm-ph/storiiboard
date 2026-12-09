@@ -2038,8 +2038,10 @@ decision 3: it never writes the .sbd). Its props:
 | target_label | The target as the suggester saw it, shown as text |
 | target_updated_at | The target's `updated_at` when it was suggested |
 | status | `pending`, then `approved` (applied) or `rejected` |
-| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage; 7.11, a revised script) |
-| scope | The scope row it is read under (7.11): absent for the assistant's; `script_revision` for a revised script's, read only when `source` is `app`; any other value is flagged outside the scope |
+| source | `change_file`, or `mcp` for the assistant's; `app` for one made in the app itself (7.8, Suggest coverage; 7.11, a revised script); `copy` for a department copy's (D.4d) |
+| scope | The scope row it is read under (7.11): absent for the assistant's; `script_revision` for a revised script's, read only when `source` is `app`; `department:<id>` for a copy's, read only when `source` is `copy` (D.4d); any other value is flagged outside the scope |
+| copy_id, copy_group | A copy's (D.4d): the copy it came from and the copy's op group it was part of |
+| withdrawn_at | A copy's (D.4d): when the copy said it undid that group; absent or null otherwise |
 | change_file_id | The change file's id; for one made in the app, the id of the group it was made in |
 | author | `{ "name", "role", "person_id"? }`, copied from the file's `people`; never contact details |
 | note | The suggester's words, shown as text |
@@ -2047,7 +2049,7 @@ decision 3: it never writes the .sbd). Its props:
 | suggested_at | When it was suggested (`created_at` in the file) |
 | decided_by, decided_at | Who applied or rejected it, the author as the op log records it, and when: the time of the op group that applied or rejected it, as `trashed_at` keeps its trash's time (a bring_back keeps it, as it keeps `trashed_at`) |
 | created_id | For an applied `create`: the id of the record it made |
-| after_suggestion | For a `create` whose parent is another `create` of the same file: that suggestion's id |
+| after_suggestion | For a `create` whose parent is another `create` of the same file: that suggestion's id; for a copy's update or trash whose target a pending `create` of the same copy makes (D.4d): that create's id |
 
 Apply is one op group: the target's ops, made by the edits a person makes by hand (the board's, the Inspector's, the
 Days tile's, the Gear picker's, the call sheet's), several fields of one record folded into one op, then the
@@ -2446,7 +2448,59 @@ a `create` once a group makes it the department's own (the Gear tile's + New, th
 after that group. A schema upgrade's rewrite is never sent. Empty Trash in a copy erases what
 it empties from the log, so the window says first to send, and a send counts emptied edits as "can't be sent". The
 writer checks version 2's bounds before it signs: an op past a per-op bound stays in the copy and is counted; more
-than 2,000 changes or ops in all is refused with words, and names the file `<Project> <Departments> changes YYYY-MM-DD HH-mm.sbdchanges`.
+than 2,000 changes or ops in all is refused with words that say to ask for a new copy (until D.6's "sent through"
+marker), and names the file `<Project> <Departments> changes YYYY-MM-DD HH-mm.sbdchanges`.
+
+#### Bringing one in (D.4d)
+
+Departments decisions 4, 5 and 8 (Nov 16) and Kevin's answers of Dec 8: a copy's changes come back only as pending
+suggestions, each applied or rejected by a person, and each is held to the rows of the departments the project's own
+`copies` entry lists for that copy, never to anything the file or the copy says.
+
+- By hand only: Import changes… or a file dropped on the window. The Suggestions folder (7.6) stays the assistant's:
+  its pass reads version 1 only, and a version 2 file there is counted among those that couldn't be read, as before.
+- The file is read and checked as above. Then, in one transaction, `copies` is read again and the copy checked again
+  (listed, made, not revoked): a copy revoked between the check and the write is refused whole, nothing written.
+- Each op of each new change becomes one `suggestion` under the project, in the order made, all in one op group, so one
+  undo takes the whole file back. Its props: `kind`, `target_*` and `data` as a version 1 suggestion's of the same kind;
+  `source` `copy`; `scope` `department:<id>`; `copy_id` (the verified copy's), `copy_group` (the change's `group`);
+  `change_file_id` (the body's `id`); `suggested_at` (the change's `at`); `author` (the change's author, cleaned as
+  version 1 cleans names, shown as the copy's claim: "sent as Robin Vale"); `status` `pending`.
+- `scope` is the department whose row owns the op, among the copy's departments as the project lists them. An op that
+  two of them own in parts (a frame's entries for Wardrobe and Art; a day's gear list adding Camera's and Grip's lines)
+  is split into one suggestion per department, each with only its part. An op that none of them owns is kept under the
+  copy's first department and flagged outside the scope, never applied. Nothing else writes `source` `copy`: a version
+  1 file can never set `source` or `scope` (7.1, 7.11).
+- A change already in the project (a suggestion with the same `copy_id` and `copy_group` exists, whatever its status)
+  is skipped, so a send that repeats earlier changes costs nothing. Undoing a bring-in removes its suggestions, so the
+  same file brings them in again, as a file brought in by hand does.
+- Read under its row: a `suggestion` whose `source` is `copy` and `scope` is `department:<id>` for a department this
+  version knows is read under that department's row (D.3); any other `scope` with `source` `copy` is outside the scope.
+- A `create` makes the record with the copy's id (`target.id`), and `created_id` is that id. When the project already
+  holds a live record with that id it can't be applied ("The project already has it; its later changes come as their
+  own suggestions"). When the project holds it in the Trash, of the same type, Apply restores it and writes the
+  create's fields in one op group. Any other type with that id can't be applied.
+- An update or trash whose target is made by a `create` of the same copy still pending waits for it: its
+  `after_suggestion` names that create, and it is *waiting* until the create is applied.
+- An update or trash whose target is in the project's Trash is *in the Trash*, with words that say to restore it from
+  the Trash first (taking an own item out of the Trash in the copy isn't sent: D.3's rows hold no restore).
+- Withdrawn: for each group in `undone`, every suggestion from the same `copy_id` with that `copy_group` gets
+  `withdrawn_at` (the bring-in's time) in the same op group. A withdrawn pending suggestion is flagged "Withdrawn in the
+  copy": Reject stays open, Apply doesn't. A withdrawn applied one is shown with words that say the copy took it back,
+  and the project's History or Trash takes it back by hand; nothing is undone for the person. A group later sent again
+  in `changes` (a redo in the copy) has `withdrawn_at` taken off its suggestions in the bring-in's op group. A group in
+  `undone` never matches suggestions from another copy.
+- A file whose new changes would make more than 2,000 suggestions is refused whole, with words that say to ask for a
+  new copy.
+- Apply writes through the same edits a person makes by hand: a frame's own entry in `department_status` (Working on
+  it, Done), the department's `department` record, its gear (create, update, trash), its lines on a day's gear list.
+  Every field a department's row allows is a prop D.1's table sends with that department's own records, so a change
+  from a copy never sets a prop the copy didn't hold (a test pins it field by field).
+- The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in".
+
+Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
+which every version keeps. A version before D.4d reads such a suggestion's `scope` as outside the scope and never
+applies it.
 
 ## A department's copy (D.1)
 
