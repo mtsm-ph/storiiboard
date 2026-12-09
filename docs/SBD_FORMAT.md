@@ -1704,7 +1704,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | shot | support, height, move | text | From lists in the inspector (1.8); free text is kept |
 | shot | status | `have`, `need`, `source` | A new frame is `need` |
 | shot | action, dialogue | text | |
-| shot | department_status | object by department id | Polish 6 (schema 6). `{ "camera": { "priority": true, "working": true, "done": true } }`: only what's set. Until schema 9 an entry also kept `approvals`, the frame's own sign-offs by the director or the DP (`{ name, roles, at }`); migration 9 moved them to the scene (`department_approvals`) and took them off. One read from an older point in History is written back as stored. Ids and fields this version doesn't know are kept as they are. Department ids: src/core/model/department.ts |
+| shot | department_status | object by department id | Polish 6 (schema 6). `{ "camera": { "priority": true, "working": true, "done": true, "note": "Use the B body" } }`: only what's set. `note` (D.3d, Kevin Dec 8): the department's own note on the frame, text up to 2,000 characters, trimmed, `''` or absent for none; typed in the Inspector under that department, by anyone (a focus view, not access control). Until schema 9 an entry also kept `approvals`, the frame's own sign-offs by the director or the DP (`{ name, roles, at }`); migration 9 moved them to the scene (`department_approvals`) and took them off. One read from an older point in History is written back as stored. Ids and fields this version doesn't know are kept as they are. Department ids: src/core/model/department.ts |
 | shot | departments | array of department ids | Before schema 6 only: read as Priority, taken off by the migration |
 | shot | media_id | record id | 1.11. The `media` record the frame shows, a child of the shot. Missing for an empty frame |
 | shot | crop | `{ x, y, zoom }` | 1.11. How the picture sits in the frame (below). Missing means centred at zoom 1 |
@@ -2685,6 +2685,17 @@ Availability isn't one of the Trash's kinds: a copy's trash of a stretch is a `t
 is.
 The cast and client rows hold availability only (Kevin, Dec 8): from D.3c they hold none of D.3a's frame ticks,
 department record, gear or day lines.
+
+D.3d (Kevin's answers of Dec 8) adds a department's own note on a frame, `note` in its entry of `department_status`:
+- a department's row may set it in its own entry only (Working on it, Done and the note), never another department's
+  entry, Priority or approvals;
+- a department's copy holds only its own departments' entries, so only its own notes (D.1 already keeps other
+  departments' entries out);
+- the assistant reads a note as any typed text: through the shared filter (src/core/model/assistantView.ts), with no
+  phone number or email in it unless the project's "Let the assistant read contact details" is on;
+- a note counts toward that department's approval basis as `working` and `done` do (3.15 already reads it); a note
+  typed before an approval turns that department's approval "Changed since approval", never another's;
+- History shows that a department's note changed, never its text, as for a call sheet's notes.
 
 Later rows, each with Kevin's answer first where it changes the format: its own
 notes on a frame (D.3d), its board and its items, files in its folder (D.7).
