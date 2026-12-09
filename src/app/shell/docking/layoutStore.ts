@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
-import { ALL_WORKSPACES, isCustomWorkspaceId, TILES, workspaceById, type WorkspaceId } from '../workspaces';
+import { ALL_WORKSPACES, DEPARTMENT_WORKSPACES, isCustomWorkspaceId, TILES, workspaceById, type WorkspaceId } from '../workspaces';
 import { loadSettings, saveSettings } from '../../../core/storage/settings';
 import { tileAccentsOf, type TileAccentChoice, type TileAccentId } from '../../../ui/theme/tileAccent';
 import {
@@ -173,13 +173,60 @@ export const TILES_ADDED: readonly {
  * default replaced, never removed (TILES_ADDED's `previousDefault` did this for one case in 6.0).
  */
 export const PREVIOUS_DEFAULTS: Readonly<Partial<Record<WorkspaceId, readonly (() => Layout)[]>>> = {
+  storyboard: [
+    // Until the tile accent (Dec 8): the boards' 248 and 336 px side columns, too narrow beside the palette button.
+    () => ({
+      root: split(
+        'row',
+        [stack(['scenes']), split('column', [stack(['board']), stack(['player'])], [518, 290]), stack(['inspector'])],
+        [248, 824, 336],
+      ),
+      maximized: null,
+    }),
+  ],
   setup: [
     // 6.0 to 6.8: Setups, Layers and the Library in the left column; the Selection tile alone at the right.
     () => setupLeftColumn([400, 120, 288]),
     // 6.8's review rounds, before the Library moved under the Selection tile in 6.9.
     () => setupLeftColumn([272, 288, 248]),
     () => setupLeftColumn([304, 256, 248]),
+    // 6.9 until the tile accent (Dec 8): the Library under the Selection tile, the side columns 248 and 336 px.
+    () => ({
+      root: split(
+        'row',
+        [
+          split('column', [stack(['setups']), stack(['layers'])], [404, 404]),
+          split('column', [stack(['plan']), stack(['frames'])], [658, 150]),
+          split('column', [stack(['selection']), stack(['library'])], [444, 364]),
+        ],
+        [248, 824, 336],
+      ),
+      maximized: null,
+    }),
   ],
+  production: [
+    // 7.4 until the tile accent (Dec 8): the Checks tile under the call sheet, the right column 336 px. The default
+    // from before the Checks tile is TILES_ADDED's `previousDefault`, which takes the default of today as it is.
+    () => ({
+      root: split(
+        'row',
+        [
+          split('column', [stack(['days']), stack(['calendar'])], [404, 404]),
+          split('column', [stack(['sheet']), stack(['checks'])], [588, 220]),
+          split('column', [stack(['locations']), stack(['gear']), stack(['people'])], [270, 269, 269]),
+        ],
+        [400, 680, 336],
+      ),
+      maximized: null,
+    }),
+  ],
+  // 3.6a until the tile accent (Dec 8): each department's workspace laid out as the Storyboard was, 248 and 336 px.
+  ...Object.fromEntries(
+    DEPARTMENT_WORKSPACES.map((workspace) => [
+      workspace.id,
+      [() => ({ root: split('row', [stack(['scenes']), stack(['department']), stack(['inspector'])], [248, 824, 336]), maximized: null })],
+    ]),
+  ),
 };
 
 /** The Setup workspace's default as it was from 6.0 to 6.8, its left column's three heights as given. */

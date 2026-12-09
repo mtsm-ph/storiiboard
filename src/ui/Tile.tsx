@@ -7,6 +7,7 @@ import { useScrollLane } from './scrollLane';
 import type { TileAccentChoice } from './theme/tileAccent';
 import { useTileAccent } from './theme/tileAccentContext';
 import { TileAccentMenu } from './TileAccentMenu';
+import { useTileRoom } from './tileRoom';
 import { t } from '../core/i18n';
 
 export interface TileTab {
@@ -73,9 +74,13 @@ export function Tile({
   // The body is what scrolls in most tiles (it is a block, so their own roots grow with their content).
   const body = useRef<HTMLDivElement>(null);
   useScrollLane(body);
+  // Which of its buttons the title bar has room for, by the tile's outer width (src/ui/tileRoom.ts).
+  const section = useRef<HTMLElement>(null);
+  const room = useTileRoom(section);
 
   return (
     <section
+      ref={section}
       aria-label={title}
       data-stack-id={stackId}
       data-tile-accent-shown={shown.id}
@@ -83,8 +88,7 @@ export function Tile({
       style={{ ...accentVariables, ...style }}
     >
       <div
-        // A container, so its buttons give way by its width (below).
-        className={cx('@container relative flex h-titlebar shrink-0 items-center gap-2 border-b border-border pr-1 pl-2', drag && 'touch-none select-none')}
+        className={cx('relative flex h-titlebar shrink-0 items-center gap-2 border-b border-border pr-1 pl-2', drag && 'touch-none select-none')}
         onPointerDown={(event) => {
           // The title bar drags the tile, except from its own buttons (the grip is the one that does) and the open
           // colour list.
@@ -165,19 +169,19 @@ export function Tile({
         )}
 
         {/* In a narrow tile the buttons give way one by one, so the title keeps room for its number and a letter or two
-            (48 px, about "01 / S…"): the palette first, below a 148 px title bar content box (a tile 161 px wide or
-            less, with its padding and outline), then maximize, below 124 px (137 px or less); close never. Each width
-            is the grip, the minimum title, the gaps and the buttons still shown: 12 + 8 + 48 + 8 + 24 per button. */}
+            (48 px, about "01 / S…"): the palette first, in a tile under 162 px, then maximize, under 138 px; close
+            never. By the tile's outer width, whatever its border renders as (src/ui/tileRoom.ts). */}
         <div className="ml-auto flex shrink-0">
           {onAccentChange && (
-            <div className="flex @max-[148px]:hidden">
+            // The `hidden` attribute, which the stylesheet's reset makes win over `flex`.
+            <div className="flex" hidden={room !== 'all'}>
               <TileAccentMenu title={title} choice={accent} onChange={onAccentChange} />
             </div>
           )}
           {onToggleMaximize && (
             <IconButton
               size="sm"
-              className="@max-[124px]:hidden"
+              hidden={room === 'one'}
               label={t(maximized ? 'tile.restore' : 'tile.maximize', { title })}
               onClick={onToggleMaximize}
             >

@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { SETTINGS_KEY } from '../src/core/storage/settings';
 import { skipOnboarding } from './onboarding';
 
 // The tile accent (Kevin, Dec 6): each tile's own colour, a 3 px strip along the top of its title bar, chosen from the
@@ -370,5 +371,70 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.evaluate(() => document.fonts.ready.then(() => true));
     const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
     expect(violations.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }))).toEqual([]);
+  });
+}
+
+// Kevin, Dec 8: the default side columns widened, so every default workspace's tile titles fit whole beside the palette
+// button at the default window size, in English and in Spanish (longer); a department's workspace (Camera) too.
+const SECTIONS = {
+  en: { nav: 'Sections', names: ['Storyboard', 'Assets', 'Team', 'Setup', 'Production', 'Moodboard'], departments: 'Departments', camera: 'Camera' },
+  es: {
+    nav: 'Secciones',
+    names: ['Storyboard', 'Recursos', 'Equipo', 'Planta', 'Producción', 'Moodboard'],
+    departments: 'Departamentos',
+    camera: 'Cámara',
+  },
+} as const;
+
+for (const language of ['en', 'es'] as const) {
+  test(`every default workspace’s tile titles show whole beside the palette button (${language})`, async ({ page }) => {
+    await page.evaluate(
+      ({ key, lang }) => {
+        window.localStorage.setItem(key, JSON.stringify({ language: lang, departmentWorkspaces: ['camera'] }));
+      },
+      { key: SETTINGS_KEY, lang: language },
+    );
+    await page.reload();
+    const { nav, names, departments, camera } = SECTIONS[language];
+    const sidebar = page.getByRole('navigation', { name: nav });
+    await expect(sidebar).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const buttons = [
+      ...names.map((section) => ({ section, button: sidebar.getByRole('button', { name: new RegExp(`^${section}`) }) })),
+      { section: camera, button: sidebar.getByRole('list', { name: departments }).getByRole('button', { name: camera, exact: true }) },
+    ];
+    for (const { section, button } of buttons) {
+      await button.click();
+      await expect(page.locator('[data-tile-accent-strip]').first()).toBeVisible();
+      // Each dock tile: its palette button shown, its title not cut and clear of it.
+      const problems = () =>
+        page.evaluate(() => {
+          const out: string[] = [];
+          const tiles = [...document.querySelectorAll('section[data-stack-id]')];
+          if (tiles.length === 0) out.push('no tiles');
+          for (const tile of tiles) {
+            const name = tile.getAttribute('aria-label') ?? '?';
+            const bar = tile.firstElementChild;
+            const title = bar?.querySelector('span.sb-label[title]');
+            const palette = bar?.querySelector('[data-tile-accent] button');
+            if (!(title instanceof HTMLElement) || !(palette instanceof HTMLElement)) {
+              out.push(`${name}: no title or palette button`);
+              continue;
+            }
+            const paletteBox = palette.getBoundingClientRect();
+            if (paletteBox.width === 0) out.push(`${name}: palette hidden`);
+            // The text's own width against its box's, both unrounded: WebKit rounds scrollWidth up and clientWidth down,
+            // so a title that fits in 81.02 px reads 82 > 81 there.
+            const text = document.createRange();
+            text.selectNodeContents(title);
+            const needs = text.getBoundingClientRect().width;
+            const has = title.getBoundingClientRect().width;
+            if (needs > has + 0.05) out.push(`${name}: title cut (${needs.toFixed(2)} > ${has.toFixed(2)})`);
+            if (title.getBoundingClientRect().right > paletteBox.left + 0.5) out.push(`${name}: title under the palette`);
+          }
+          return out;
+        });
+      await expect.poll(problems, { message: `${language} ${section}` }).toEqual([]);
+    }
   });
 }
