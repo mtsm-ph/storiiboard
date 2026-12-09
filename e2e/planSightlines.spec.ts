@@ -9,7 +9,10 @@ import { closeSettings, openSettings } from './settings';
 // metres: `sight`, the shape's corner count and the box round its corners; 6.18 review: never the corners themselves).
 // While a drag is under way, the shapes the canvas has cut live are on data-plan-live, by id, in the same form.
 
-test.use({ viewport: { width: 1440, height: 900 } });
+// 1600 across (1440 until Dec 8): the walls run 3 m either side of a camera in the middle of the view at 100%, and the
+// Setup workspace's wider side columns (the tile accent) left the plan 637 px across at 1440, its left end under the
+// tool strip, where a click picks a tool rather than a wall's point.
+test.use({ viewport: { width: 1600, height: 900 } });
 test.use({ deviceScaleFactor: 1 });
 
 const errors: string[] = [];

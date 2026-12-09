@@ -359,6 +359,9 @@ test('a standing flag picked alone still resizes from its end anchor, its depth 
 });
 
 test('a measure picked alone resizes from its end anchor, its start kept (6.17 review)', async ({ page }) => {
+  // 1600 across: the 3 m measure ends 3 m right of the view's middle at 100%, past the plan's right edge at 1440 since
+  // the Setup workspace's wider side columns (the tile accent, Dec 8), where its end anchor can't be pressed.
+  await page.setViewportSize({ width: 1600, height: 900 });
   await placeFlag(page);
   // A 3 m measure along the plan, from the keyboard: R, Enter, an arrow for its direction, its length, Enter twice.
   await canvas(page).focus();

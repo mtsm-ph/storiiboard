@@ -474,7 +474,7 @@ export function BoardView({ board }: { board: SbdRecord }) {
             </button>
             {pageCount === 0 && <span className="text-[12px] text-text-muted">{t('deck.present.noPages')}</span>}
             <div className="flex h-7">
-            <Menu label={t('deck.addField')} buttonClassName="sb-label h-7 border border-text px-2.5 hover:bg-surface-raised focus-visible:-outline-offset-4" panelClassName="w-44">
+            <Menu label={t('deck.addField')} buttonClassName="sb-label h-7 border border-text px-2.5 hover:bg-surface-raised focus-visible:-outline-offset-4" panelClassName="w-64">
               {(close) => (
                 <MenuGroup>
                   {DECK_FIELDS.map((id) => (

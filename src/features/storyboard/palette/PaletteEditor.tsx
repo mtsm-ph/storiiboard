@@ -266,7 +266,7 @@ export function PaletteEditor({ sceneId, scene, palette, canGenerate, onGenerate
       {(boards.length > 0 || colors.length > 0) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {boards.length > 0 && (
-            <Menu label={t('palette.fromBoard')} buttonClassName="sb-label h-7 border border-text px-2.5 hover:bg-surface-raised focus-visible:-outline-offset-4" panelClassName="w-52">
+            <Menu label={t('palette.fromBoard')} buttonClassName="sb-label h-7 border border-text px-2.5 hover:bg-surface-raised focus-visible:-outline-offset-4" panelClassName="w-64">
               {(close) => (
                 <MenuGroup>
                   {boards.map((board) => (
