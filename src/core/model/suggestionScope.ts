@@ -826,6 +826,19 @@ function gearOfKind(label: MessageKey, kind: 'camera_body' | 'lens'): ScopeField
   };
 }
 
+/** A live gear item of the department's own (D.3b round 2), or null to take it off; another department's is `not_own`. */
+function ownGearId(department: Department): ScopeField {
+  const base = idOf('history.field.planGear', 'gear_item', true);
+  return {
+    ...base,
+    check: (value, context) => {
+      const problem = base.check(value, context);
+      if (problem || typeof value !== 'string') return problem;
+      return context.records[value]?.props.department === department ? null : 'not_own';
+    },
+  };
+}
+
 /** An icon id; on an update only within its own group (review H3), as the Library swaps an icon for another of its kind. */
 const planIconShape = (value: JsonValue): ValueProblem | null =>
   value === null ? null : typeof value !== 'string' ? 'type' : value.length > MAX_ID ? 'too_long' : ICON_ID.test(value) ? null : 'choice';
@@ -865,7 +878,7 @@ const wallWidth: ScopeField = {
  * watts as gear's), an id by the live record of the type it names. Apply also refuses what would leave the item
  * unreadable, as every write of the host does (unreadableAfter, src/core/ops/planEdits.ts).
  */
-function planItemFields(): Readonly<Record<string, ScopeField>> {
+function planItemFields(department: Department): Readonly<Record<string, ScopeField>> {
   const reach = (n: number) => Math.abs(n) <= PLAN_REACH;
   const size = (n: number) => n > 0 && n <= PLAN_MAX_SIZE;
   const height = (n: number) => n > 0 && n <= MOST_HEIGHT;
@@ -883,8 +896,9 @@ function planItemFields(): Readonly<Record<string, ScopeField>> {
     height_m: planNumber('history.field.wallHeight', height, true),
     icon: planIcon,
     points: planPoints,
-    from: idOf('history.field.connectorStart', 'plan_item', true),
-    to: idOf('history.field.connectorEnd', 'plan_item', true),
+    // A path's ends (round 2): live items of its own plan, as a door's wall is.
+    from: inPlan('history.field.connectorStart', () => true),
+    to: inPlan('history.field.connectorEnd', () => true),
     wall_id: inPlan('history.field.wall', (props) => wallFields(props) !== null),
     along_m: planNumber('history.field.alongWall', (n) => n >= 0 && n <= PLAN_REACH, true),
     width_m: planNumber('history.field.openingWidth', size, true),
@@ -899,7 +913,8 @@ function planItemFields(): Readonly<Record<string, ScopeField>> {
     lens_id: gearOfKind('history.field.lensId', 'lens'),
     on_side: flag('history.field.onSide', true),
     stop_at_walls: flag('history.field.stopAtWalls', false),
-    gear_id: idOf('history.field.planGear', 'gear_item', true),
+    // Only the department's own gear (round 2): stricter than the host's picker on purpose, as a scope rule.
+    gear_id: ownGearId(department),
     watts: planNumber('history.field.watts', (n) => n > 0 && n <= MAX_WATTS, true),
     beam_deg: planNumber('history.field.beam', (n) => n > 0 && n <= 360, true),
     time: shaped('history.field.sunTime', SHORT_VALUE, isClockTime),
@@ -988,7 +1003,7 @@ export function departmentRow(department: Department): ScopeRow {
               parents: ['plan'],
               owns: ownPlanItem,
               limit: 'suggestionScope.limit.ownLayers',
-              fields: planItemFields(),
+              fields: planItemFields(department),
             } satisfies ScopeType,
           }
         : {}),

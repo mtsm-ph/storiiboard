@@ -7,6 +7,7 @@ import { gearListChange, newGearItem } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
 import { keyAfterKeys } from '../ops/order';
 import { placePlanItemChange, trashPlanItemsChanges, unreadableAfter } from '../ops/planEdits';
+import { iconGroup, iconIdOf } from './plan';
 import { markOwner, ownerMarks, planScene } from './planBlocking';
 import { cameraSetupFrames, itemSetupId, linkFrameChanges, showFrameChanges, unlinkFrameChanges } from './planCamera';
 import { liveNamed, namedRecordCreate, sceneCharactersChange } from '../ops/revisionEdits';
@@ -859,6 +860,15 @@ function idHeld(records: Records, proposal: Proposal, row: ScopeRow, entry: Scop
   return null;
 }
 
+/** A new or restored camera's frames, each linked by the Frames tile's edit, then the one it shows (D.3b review, M1). */
+function frameSteps(id: string, set: Readonly<Record<string, JsonValue>>): Step[] {
+  const frames = Array.isArray(set.shot_ids) ? set.shot_ids.filter((frame): frame is string => typeof frame === 'string') : [];
+  const shownId = set.shown_shot_id;
+  const steps: Step[] = frames.map((frame): Step => (now) => linkFrameChanges(now, id, frame));
+  if (typeof shownId === 'string') steps.push((now) => showFrameChanges(now, id, shownId));
+  return steps;
+}
+
 /** A record not in the project yet, for readers that take one: its id, type and place, and no props. */
 const blankRecord = (id: string, type: SbdRecord['type'], parentId: string | null): SbdRecord => ({
   id,
@@ -885,8 +895,10 @@ function planItemFlags(records: Records, was: SbdRecord | null, after: SbdRecord
     const own = setupId === null ? [] : cameraSetupFrames(records, setupId).map((frame) => frame.id);
     if (frames.some((frame) => !stored.includes(frame) && !(typeof frame === 'string' && own.includes(frame)))) flags.push({ kind: 'cant_apply', why: 'other_setup' });
   }
-  const order = props.get('order');
-  if (typeof order === 'string' && after.props.kind === 'mark' && order !== was?.props.order) {
+  // Its place, whenever the change names it or its owner (round 2), read against the owner as the change leaves it.
+  const order = after.props.order;
+  const named = props.has('order') || props.has('camera_id') || props.has('character_id');
+  if (named && typeof order === 'string' && after.props.kind === 'mark') {
     const owner = markOwner(records, after);
     const scene = planScene(records, after.parentId);
     if (owner && scene && ownerMarks(records, scene.id, owner).some((mark) => mark.id !== after.id && mark.props.order === order)) flags.push({ kind: 'cant_apply', why: 'order_taken' });
@@ -909,6 +921,16 @@ function departmentCreate(
 ): Omit<ProposedChange, 'flags'> {
   // idHeld flags any other id first; this keeps a record from ever being made under one.
   if (!RECORD_ID.test(id)) throw new Error('A department’s record is made only under a record’s id.');
+  if (restore && type === 'plan_item') {
+    // A plan item brought back (round 2) takes the same steps as a new one: out of the Trash, its fields, then its frames
+    // by the Frames tile's edits and the one it shows by the Selection tile's, folded over the record as restored.
+    const restored: Record<string, SbdRecord> = { ...records };
+    restored[restore.id] = { ...restore, trashedAt: null, trashedBy: null };
+    const own: Record<string, JsonValue> = {};
+    for (const [field, value] of Object.entries(set)) if (field !== 'shot_ids' && field !== 'shown_shot_id') define(own, field, value);
+    const steps: Step[] = [...(Object.keys(own).length > 0 ? [(): Change[] => [{ kind: 'update', id: restore.id, set: own }]] : []), ...frameSteps(restore.id, set)];
+    return { writes: [{ kind: 'restore', id: restore.id }, ...foldEdits(restored, steps)], createdId: restore.id };
+  }
   if (restore) {
     const update: Change[] = Object.keys(set).length > 0 ? [{ kind: 'update', id: restore.id, set }] : [];
     return { writes: [{ kind: 'restore', id: restore.id }, ...update], createdId: restore.id };
@@ -922,11 +944,7 @@ function departmentCreate(
     // Its frames linked, and the one it shows picked, by the Frames tile's and the Selection tile's edits (review M1).
     const own: Record<string, JsonValue> = {};
     for (const [field, value] of Object.entries(set)) if (field !== 'shot_ids' && field !== 'shown_shot_id') define(own, field, value);
-    const frames = Array.isArray(set.shot_ids) ? set.shot_ids.filter((frame): frame is string => typeof frame === 'string') : [];
-    const shownId = set.shown_shot_id;
-    const steps: Step[] = [() => [placePlanItemChange(records, parentId, id, own)], ...frames.map((frame): Step => (now) => linkFrameChanges(now, id, frame))];
-    if (typeof shownId === 'string') steps.push((now) => showFrameChanges(now, id, shownId));
-    return { writes: foldEdits(records, steps), createdId: id };
+    return { writes: foldEdits(records, [() => [placePlanItemChange(records, parentId, id, own)], ...frameSteps(id, set)]), createdId: id };
   }
   // No department's row makes any other type; one that would needs its own edit here first.
   if (type !== 'department') throw new Error(`No edit makes a ${type} for a department.`);
@@ -1003,7 +1021,13 @@ export function proposedChange(
     // would leave it, not only as it was.
     if (restore !== null && row.department !== undefined) {
       const after: OwnedRecord = { id: restore.id, parentId: restore.parentId, props: { ...restore.props, ...createdProps(entry, data.props) } };
-      if (data.parentId !== restore.parentId || !rowOwns(row, entry, records, after)) flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+      // Nor does a plan item come back as another kind, or with an icon of another group (round 2, as H3 holds an update).
+      const kindChanged = proposal.targetType === 'plan_item' && after.props.kind !== restore.props.kind;
+      const wasIcon = iconIdOf(restore.props);
+      const iconChanged = proposal.targetType === 'plan_item' && wasIcon !== '' && iconGroup(wasIcon) !== iconGroup(iconIdOf(after.props));
+      if (data.parentId !== restore.parentId || kindChanged || iconChanged || !rowOwns(row, entry, records, after)) {
+        flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+      }
     }
     if (proposal.targetType === 'plan_item' && row.department !== undefined) {
       const made: SbdRecord = { ...(restore ?? blankRecord(proposal.createId ?? '', 'plan_item', data.parentId)), props: { ...(restore?.props ?? {}), ...Object.fromEntries(data.props) } };
@@ -1115,7 +1139,7 @@ export function proposedChange(
         const sweeps = writes.flatMap((change) => (change.kind === 'trash' && change.id !== target.id ? [change.id] : []));
         const held = (id: string): boolean => {
           const swept = recordOf(records, id);
-          return swept !== null && rowOwns(row, entry, records, swept) && (proposal.heldUntil === undefined || swept.updatedAt < proposal.heldUntil);
+          return swept !== null && rowOwns(row, entry, records, swept) && (proposal.heldUntil === undefined || Date.parse(swept.updatedAt) < Date.parse(proposal.heldUntil));
         };
         if (!sweeps.every(held)) {
           flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });

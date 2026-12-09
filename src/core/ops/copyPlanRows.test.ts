@@ -48,6 +48,7 @@ const door = (wallId: string) => ({ kind: 'door', wall_id: wallId, along_m: 1, w
 const MARK_M = '0a1b0000-0000-4000-8000-0000000000b1';
 const OLD_LIGHT = '0a1b0000-0000-4000-8000-0000000000b2';
 const OLD_GEAR = '0a1b0000-0000-4000-8000-0000000000b3';
+const CAM_R = '0a1b0000-0000-4000-8000-0000000000b4';
 
 beforeEach(async () => {
   setLocale('en');
@@ -91,6 +92,11 @@ beforeEach(async () => {
     make(OLD_LIGHT, 'plan_item', 'sp1', { kind: 'light', icon: 'lighting/fresnel', ...box }, 'p'),
     make(OLD_GEAR, 'gear_item', projectId, { name: 'Old flag', department: 'grip-electric', quantity: 1, source: 'owned' }, 'a'),
     make('body1', 'gear_item', projectId, { name: 'Alexa', department: 'camera', kind: 'camera_body', camera_letter: 'A', quantity: 1, source: 'owned' }, 'b'),
+    // Round 2: a camera to bring back, a mark of Setup 1's second camera, a light and grip's own stand.
+    make(CAM_R, 'plan_item', 'sp1', { kind: 'camera', icon: 'camera/camera', ...box }, 'r'),
+    make('bmark', 'plan_item', 'sp1', { kind: 'mark', icon: 'cast/next-position', camera_id: 'camB', order: 'V', ...box }, 's'),
+    make('slight', 'plan_item', 'sp1', { kind: 'light', icon: 'lighting/fresnel', ...box }, 't'),
+    make('cstand', 'gear_item', projectId, { name: 'C-stand', department: 'grip-electric', quantity: 4, source: 'owned' }, 'd'),
     make('lens1', 'gear_item', projectId, { name: 'Prime 50', department: 'camera', kind: 'lens', focal_min_mm: 50, focal_max_mm: 50, quantity: 1, source: 'owned' }, 'c'),
   ]);
   // In the Trash already when the copies are made (review M4).
@@ -464,5 +470,66 @@ describe('D.3b review: what a plan item’s change can’t reach', () => {
     setLocale('es');
     const es = scopeWords(departmentRow('camera')).lines.at(-1) ?? '';
     expect(es.match(/posición/g)).toHaveLength(1);
+  });
+});
+
+describe('D.3b review, round 2', () => {
+  const outsideRecord = { kind: 'outside_scope', what: 'record', name: 'plan_item' };
+  const flagsOf = async (id: string | undefined) => reviewSuggestion(await records(), projectId, id ?? '')?.flags ?? [];
+  const bringBack = (id: string, props: Record<string, unknown>): Op => ({
+    kind: 'create',
+    target: { id, type: 'plan_item', label: '' },
+    data: { type: 'plan_item', parent_id: 'sp1', after_id: null, props: props as Props },
+  });
+
+  it('refuses a camera brought back as an icon, and a mark brought back as a camera', async () => {
+    await apply(project.file, [{ kind: 'trash', id: CAM_R }, { kind: 'trash', id: MARK_M }]);
+    const [icon] = await bring(CAMERA_COPY, CAMERA_KEY, [bringBack(CAM_R, { kind: 'icon', icon: 'camera/sticks', ...box })]);
+    expect(await flagsOf(icon?.id)).toContainEqual(outsideRecord);
+    const [camera] = await bring(CAMERA_COPY, CAMERA_KEY, [bringBack(MARK_M, { kind: 'camera', icon: 'camera/camera', ...box })]);
+    expect(await flagsOf(camera?.id)).toContainEqual(outsideRecord);
+    // Brought back as it was, it applies.
+    const [same] = await bring(CAMERA_COPY, CAMERA_KEY, [bringBack(CAM_R, { kind: 'camera', icon: 'camera/sticks', ...box })]);
+    expect(await flagsOf(same?.id)).not.toContainEqual(outsideRecord);
+  });
+
+  it('brings a camera back with a frame on another camera, moving it as the Frames tile would', async () => {
+    await apply(project.file, [{ kind: 'trash', id: CAM_R }]);
+    const [made] = await bring(CAMERA_COPY, CAMERA_KEY, [bringBack(CAM_R, { kind: 'camera', icon: 'camera/camera', shot_ids: ['f1'], ...box })]);
+    expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(true);
+    const now = await records();
+    expect(now[CAM_R]).toMatchObject({ trashedAt: null, props: { shot_ids: ['f1'] } });
+    expect(now.camB?.props.shot_ids).toBeUndefined();
+  });
+
+  it('checks a mark’s place against the owner a change gives it', () => {
+    return records().then((recs) => {
+      const flags = proposedChange(
+        recs,
+        projectId,
+        { kind: 'update', targetId: 'cammark', targetType: 'plan_item', targetUpdatedAt: null, data: { kind: 'update', props: new Map([['camera_id', 'camB']]), before: new Map() } },
+        departmentRow('camera'),
+      ).flags;
+      expect(flags).toContainEqual({ kind: 'cant_apply', why: 'order_taken' });
+    });
+  });
+
+  it('takes as a light’s gear only the department’s own; a path’s ends only items of its own plan', async () => {
+    const recs = await records();
+    const update = (department: 'grip-electric' | 'camera', id: string, props: Record<string, unknown>) =>
+      proposedChange(recs, projectId, { kind: 'update', targetId: id, targetType: 'plan_item', targetUpdatedAt: null, data: { kind: 'update', props: new Map(Object.entries(props) as [string, never][]), before: new Map() } }, departmentRow(department)).flags.filter(
+        (flag) => flag.kind !== 'changed_since',
+      );
+    expect(update('grip-electric', 'slight', { gear_id: 'body1' })).toContainEqual({ kind: 'invalid', field: 'gear_id', problem: 'not_own' });
+    expect(update('grip-electric', 'slight', { gear_id: 'cstand' })).toEqual([]);
+    expect(update('camera', 'cam', { from: 'roomsofa' })).toContainEqual({ kind: 'invalid', field: 'from', problem: 'not_found' });
+    expect(update('camera', 'cam', { to: 'cammark' })).toEqual([]);
+  });
+
+  it('holds no item of a plan that went to the Trash and back since the copy was made', async () => {
+    await apply(project.file, [{ kind: 'trash', id: 'sp1' }]);
+    await apply(project.file, [{ kind: 'restore', id: 'sp1' }]);
+    const [made] = await bring(CAMERA_COPY, CAMERA_KEY, [move('cam', { x: 3 }, { x: 1 })]);
+    expect(made?.props.scope).toBe('outside');
   });
 });

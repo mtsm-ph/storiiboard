@@ -130,6 +130,11 @@ export interface HeldSince {
    * the Trash. A mark naming one as its camera may have changed layer with it, so it isn't held.
    */
   cameras: ReadonlySet<string>;
+  /**
+   * Plans and setups some step since shows in the Trash before it (D.3b round 2): their items' place may not be as the
+   * copy held it, so none of them is held.
+   */
+  holders: ReadonlySet<string>;
   unknown: boolean;
 }
 
@@ -137,7 +142,7 @@ export interface HeldSince {
 export type GearSince = HeldSince;
 
 /** What heldSince reads when the copy's time can't be read: nothing is anyone's own. */
-export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), unknown: true };
+export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), unknown: true };
 export const GEAR_UNKNOWN = HELD_UNKNOWN;
 
 /** The record types whose being a department's own is read as the copy held it. */
@@ -179,7 +184,15 @@ export async function heldSince(file: ProjectFile, madeAt: string | null): Promi
     else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
     if (row.type === 'plan_item' && (Number(row.fresh) === 1 || Number(row.gone) === 1 || Number(row.moved) === 1 || Number(row.live) === 1)) cameras.add(id);
   }
-  return { made, moved, touched, cameras, unknown: false };
+  const holders = new Set<string>();
+  for (const row of await file.query(
+    `SELECT DISTINCT o.record_id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE g.timestamp > ? AND json_extract(o.before, '$.type') IN ('plan', 'setup') AND json_extract(o.before, '$.trashed_at') IS NOT NULL`,
+    [new Date(madeAt).toISOString()],
+  )) {
+    holders.add(String(row.id));
+  }
+  return { made, moved, touched, cameras, holders, unknown: false };
 }
 
 /** The name D.4d gave it, when it read gear alone: the same read, plan items included. */
@@ -239,6 +252,11 @@ class Splitter {
       // A mark whose camera changed since may have changed layer with it (review L1).
       const camera = record.props.camera_id;
       if (record.type === 'plan_item' && typeof camera === 'string' && this.since.cameras.has(camera)) return null;
+      // Its plan or its setup in the Trash at some step since (round 2): not held.
+      if (record.type === 'plan_item' && record.parentId !== null) {
+        const plan = recordOf(this.records, record.parentId);
+        if (this.since.holders.has(record.parentId) || (plan !== null && plan.parentId !== null && this.since.holders.has(plan.parentId))) return null;
+      }
     }
     if (record?.type === 'plan_item') return ownedBy(planItemDepartment(this.records, record), this.departments);
     if (record) return ownedBy(record.props.department, this.departments);
