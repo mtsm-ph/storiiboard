@@ -274,6 +274,8 @@ test('a Wardrobe copy’s unavailable dates for its own person come back as a su
   await projectMenu(page).click();
   await page.getByRole('button', { name: 'Department copy…', exact: true }).click();
   await copyWindow(page).getByRole('switch', { name: 'Wardrobe' }).click();
+  // The window says what of its people's dates goes (D.3c review, L5): none yet, and never notes or other people's.
+  await expect(copyWindow(page).locator('[data-copy-availability]')).toHaveText('Unavailable dates: none of its own people’s. Notes, and other people’s dates, are left out');
   page.once('dialog', (dialog) => void dialog.accept(WARDROBE_DATES_NAME));
   await copyWindow(page).getByRole('button', { name: 'Save copy…' }).click();
   await expect(page.getByRole('status').filter({ hasText: `Exported a copy for Wardrobe to “${WARDROBE_DATES_NAME}.sbd”.` })).toBeVisible();
@@ -291,6 +293,8 @@ test('a Wardrobe copy’s unavailable dates for its own person come back as a su
   await unavailableOf(page).getByRole('button', { name: 'Add dates…' }).click();
   await unavailableOf(page).getByLabel('From').fill('2026-12-14');
   await unavailableOf(page).getByLabel('To').fill('2026-12-16');
+  // Cast and crew's note takes at most 10,000 characters, the limit a copy's note is held to (L4).
+  await expect(unavailableOf(page).getByLabel('Note')).toHaveAttribute('maxlength', '10000');
   await unavailableOf(page).getByLabel('Note').fill('Fitting in town');
   await unavailableOf(page).getByRole('button', { name: 'Add dates', exact: true }).click();
   await expect(unavailableOf(page).locator('[data-stretch]')).toContainText('Dec 14 – Dec 16, 2026');

@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
-import { personStretches, removeStretch } from '../model/availability';
+import { addStretch, personStretches, removeStretch } from '../model/availability';
 import { COPIES_META_KEY } from '../model/copyKeys';
 import type { Props, SbdRecord } from '../model/record';
-import { proposedChange, reviewSuggestion } from '../model/suggestion';
+import { proposedChange, reviewFlagWords, reviewSuggestion } from '../model/suggestion';
 import { departmentRow } from '../model/suggestionScope';
 import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
 import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { bringInAnyChangeFile } from './copyBringIn';
-import { apply, loadRecords, log } from './ops';
+import { apply, emptyTrash, loadRecords, log, undo } from './ops';
 import { applySuggestion } from './suggestions';
 
 // The availability row (D.3c; docs/SBD_FORMAT.md, "What a department may change (D.3)"): a copy's changes to its own
@@ -31,7 +31,10 @@ const CLIENT_KEY = keyOf(3);
 const HELD = '0b1c0000-0000-4000-8000-0000000000e1';
 const HELD_SAM = '0b1c0000-0000-4000-8000-0000000000e2';
 const HELD_TRASHED = '0b1c0000-0000-4000-8000-0000000000e3';
+const HELD_GUS = '0b1c0000-0000-4000-8000-0000000000e4';
+const HELD_UNDONE = '0b1c0000-0000-4000-8000-0000000000e5';
 const NEW_ONE = '0b1c0000-0000-4000-8000-0000000000f1';
+const NEW_THREE = '0b1c0000-0000-4000-8000-0000000000f3';
 const NEW_TWO = '0b1c0000-0000-4000-8000-0000000000f2';
 
 const at = '2026-12-09T08:00:00.000Z';
@@ -62,7 +65,12 @@ beforeEach(async () => {
     make(HELD, 'availability', 'robin', { ...away('2026-12-20', '2026-12-22'), note: 'Dentist' }),
     make(HELD_SAM, 'availability', 'sam', away('2026-12-23', '2026-12-23')),
     make(HELD_TRASHED, 'availability', 'robin', away('2026-11-01', '2026-11-01'), 'b'),
+    // D.3c review: Gus (wardrobe) and his stretch, to be emptied from the Trash; Kit (wardrobe), whose stretch is undone.
+    make('gus', 'person', projectId, { name: 'Gus Lane', departments: ['wardrobe'] }, 'g'),
+    make(HELD_GUS, 'availability', 'gus', away('2026-12-29', '2026-12-29')),
+    make('kit', 'person', projectId, { name: 'Kit Moss', departments: ['wardrobe'] }, 'h'),
   ]);
+  await apply(project.file, [make(HELD_UNDONE, 'availability', 'kit', away('2026-12-30', '2026-12-30'))]);
   await apply(project.file, removeStretch(Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r])), HELD_TRASHED));
   const [last] = (await log(project.file)).slice(-1);
   const madeAt = new Date(Date.parse(last?.timestamp ?? '')).toISOString();
@@ -257,5 +265,99 @@ describe('cast’s and client’s rows', () => {
     expect((await review(ticks))?.canApply).toBe(false);
     await outside(CAST_COPY, CAST_KEY, add(NEW_ONE, 'robin', away('2027-01-05', '2027-01-05')));
     await outside(CLIENT_COPY, CLIENT_KEY, add(NEW_TWO, 'rosa', away('2027-01-05', '2027-01-05')));
+  });
+});
+
+// D.3c review: what a create naming a stretch the project no longer holds may bring (H1), a stretch the copy made and
+// brought back (L3), a removal the project made first (M2), and parts a row doesn't hold (L1).
+describe('a create naming a stretch the project no longer holds', () => {
+  it('is outside when the project’s History undid the stretch since the copy was made, note or none', async () => {
+    // Undo Mara's move, the Trash of the old stretch, then Kit's stretch itself: a hard removal.
+    await undo(project.file);
+    await undo(project.file);
+    await undo(project.file);
+    expect((await records())[HELD_UNDONE]).toBeUndefined();
+    await outside(WARDROBE_COPY, WARDROBE_KEY, add(HELD_UNDONE, 'kit', away('2026-12-30', '2026-12-30', 'Private')));
+    await outside(WARDROBE_COPY, WARDROBE_KEY, add(HELD_UNDONE, 'robin', away('2026-12-30', '2026-12-30')));
+    // Read under the row as a copy's create with no verdict that it was made there, the note is outside too.
+    const flags = proposedChange(
+      await records(),
+      projectId,
+      {
+        kind: 'create',
+        targetId: null,
+        targetType: 'availability',
+        targetUpdatedAt: null,
+        createId: HELD_UNDONE,
+        data: { kind: 'create', type: 'availability', parentId: 'robin', afterId: null, props: new Map(Object.entries(away('2026-12-30', '2026-12-30', 'Private'))) },
+      },
+      departmentRow('wardrobe'),
+    ).flags;
+    expect(flags).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'note' });
+  });
+
+  it('is outside when the project made the stretch since and took it away again', async () => {
+    await apply(project.file, addStretch(await records(), 'robin', '2027-02-01', '2027-02-01', '', NEW_THREE));
+    await undo(project.file);
+    expect((await records())[NEW_THREE]).toBeUndefined();
+    await outside(WARDROBE_COPY, WARDROBE_KEY, add(NEW_THREE, 'robin', away('2027-02-01', '2027-02-01', 'Mine now')));
+  });
+
+  it('is outside when Empty Trash erased the stretch with its person, and never lands under another person', async () => {
+    await apply(project.file, [{ kind: 'trash', id: 'gus' }]);
+    expect(await emptyTrash(project.file)).not.toBeNull();
+    const now = await records();
+    expect(now.gus).toBeUndefined();
+    expect(now[HELD_GUS]).toBeUndefined();
+    await outside(WARDROBE_COPY, WARDROBE_KEY, add(HELD_GUS, 'robin', away('2026-12-29', '2026-12-29', 'Private')));
+    expect((await records())[HELD_GUS]).toBeUndefined();
+  });
+
+  it('counts as made in the copy when this copy made it, even once the project holds it in the Trash (L3)', async () => {
+    const [made] = await bring(WARDROBE_COPY, WARDROBE_KEY, [add(NEW_ONE, 'robin', away('2027-01-05', '2027-01-06', 'Fitting'))]);
+    expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(true);
+    const [removed] = await bring(WARDROBE_COPY, WARDROBE_KEY, [{ kind: 'trash', target: { id: NEW_ONE, type: 'availability', label: '', updated_at: at } }]);
+    expect((await applySuggestion(project.file, projectId, removed?.id ?? '')).applied).toBe(true);
+    expect((await records())[NEW_ONE]?.trashedAt).not.toBeNull();
+    // Restored in the copy, with its note changed there: it comes back whole, under Wardrobe's row.
+    const [back] = await bring(WARDROBE_COPY, WARDROBE_KEY, [add(NEW_ONE, 'robin', away('2027-01-05', '2027-01-06', 'Fitting moved'))]);
+    expect(back?.props.scope).toBe('department:wardrobe');
+    expect((await applySuggestion(project.file, projectId, back?.id ?? '')).applied).toBe(true);
+    expect((await records())[NEW_ONE]).toMatchObject({ trashedAt: null, props: { note: 'Fitting moved' } });
+  });
+});
+
+describe('a stretch the project removed first (M2)', () => {
+  it('reads a copy’s removal of it as no change, and a change to it in its own words', async () => {
+    await apply(project.file, removeStretch(await records(), HELD_SAM));
+    const [removed] = await bring(WARDROBE_COPY, WARDROBE_KEY, [{ kind: 'trash', target: { id: HELD_SAM, type: 'availability', label: '', updated_at: at } }]);
+    const read = await review(removed);
+    expect(read?.flags.map((f) => f.kind)).toContain('no_change');
+    expect(read?.flags.some((f) => f.kind === 'trashed')).toBe(false);
+    expect(read?.writes).toEqual([]);
+
+    const [changed] = await bring(WARDROBE_COPY, WARDROBE_KEY, [change(HELD_SAM, { to: '2026-12-24' }, { to: '2026-12-23' })]);
+    const flag = (await review(changed))?.flags.find((f) => f.kind === 'trashed');
+    expect(flag).toBeDefined();
+    if (!flag) return;
+    expect(reviewFlagWords(flag, 'availability')).toBe('Removed in the project since: undo it in History, or reject.');
+    setLocale('es');
+    expect(reviewFlagWords(flag, 'availability')).toBe('Quitadas en el proyecto desde entonces: deshazlo en el Historial, o rechaza esto.');
+  });
+});
+
+describe('a part its department’s row doesn’t hold (L1)', () => {
+  it('comes in outside for a Cast copy: its ticks, its gear and its settings record', async () => {
+    await outside(CAST_COPY, CAST_KEY, { kind: 'update', target: { id: 'f1', type: 'shot', label: '', updated_at: at }, data: { props: { department_status: { cast: { working: true } } }, before: {} } });
+    await outside(CAST_COPY, CAST_KEY, {
+      kind: 'create',
+      target: { id: NEW_THREE, type: 'gear_item', label: 'Robe' },
+      data: { type: 'gear_item', parent_id: projectId, after_id: null, props: { name: 'Robe', department: 'cast', quantity: 1, source: 'owned' } },
+    });
+    await outside(CLIENT_COPY, CLIENT_KEY, {
+      kind: 'create',
+      target: { id: NEW_ONE, type: 'department', label: '' },
+      data: { type: 'department', parent_id: projectId, after_id: null, props: { department: 'client', assistant_may_read: false } },
+    });
   });
 });

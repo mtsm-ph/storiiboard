@@ -1,4 +1,6 @@
 import { localDateTime } from '../../app/format';
+import { stretchLabel } from '../../core/model/availability';
+import { personFields } from '../../core/model/person';
 import { formatNumber, list, pluralKey, tn, t } from '../../core/i18n';
 import { dayCallsheet } from '../../core/model/callsheet';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from '../../core/model/department';
@@ -225,8 +227,26 @@ function frameSlate(records: Records, shot: SbdRecord): string {
 /** A day by its date, else as a shoot day. */
 const dayName = (day: SbdRecord): string => dayDateLabel(shootDayFields(day.props).date) || t('history.undatedDay');
 
+/**
+ * A stretch of unavailable dates (D.3c review, M1): whose and which, read from the project, never from a label the copy
+ * sent. A create's from its person and its dates; any other's from the stretch as stored (one gone: its dates unknown).
+ */
+function stretchLine(records: Records, suggestion: Suggestion): Line {
+  const { data } = suggestion;
+  const target = recordOf(records, suggestion.targetId);
+  const creating = data?.kind === 'create';
+  const personId = creating ? data.parentId : target?.type === 'availability' ? target.parentId : null;
+  const person = recordOf(records, personId);
+  const name = (person?.type === 'person' ? personFields(person.props).name.trim() : '') || t('history.aPerson');
+  const from = creating ? data.props.get('from') : target?.type === 'availability' ? target.props.from : undefined;
+  const to = creating ? data.props.get('to') : target?.type === 'availability' ? target.props.to : undefined;
+  const dates = typeof from === 'string' && typeof to === 'string' ? stretchLabel(from, to) : '';
+  return dates === '' ? line('review.target.stretchUndated', { person: name }) : line('review.target.stretch', { person: name, dates: mono(dates) });
+}
+
 /** The record a suggestion acts on, as it reads now; by the label the suggester saw (as text) once it's gone. */
 export function targetLine(records: Records, suggestion: Suggestion): Line {
+  if (suggestion.targetType === 'availability') return stretchLine(records, suggestion);
   const target = recordOf(records, suggestion.targetId);
   const fallback: Line = [suggestion.targetLabel || t('history.suggestion.anItem')];
   if (!target || suggestion.kind === 'create') return fallback;
@@ -310,6 +330,9 @@ export function headline(records: Records, suggestion: Suggestion): Line {
   const { data } = suggestion;
   const join = (parts: Line): Part => lineOfParts(parts);
   if (suggestion.kind === null) return [t('history.suggestion.unknown')];
+  // A stretch (D.3c review, M1): added or removed in Cast and crew's words; it never goes to the Trash.
+  if (suggestion.targetType === 'availability' && suggestion.kind === 'create') return line('review.what.createStretch', { item: join(item) });
+  if (suggestion.targetType === 'availability' && suggestion.kind === 'trash') return line('review.what.removeStretch', { item: join(item) });
   if (suggestion.kind === 'trash') return line('review.what.trash', { item: join(item) });
   if (suggestion.kind === 'update') return line('review.what.update', { item: join(item) });
   if (suggestion.kind === 'reorder') return line('review.what.reorder', { item: join(item) });

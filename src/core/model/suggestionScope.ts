@@ -4,7 +4,7 @@ import { CAMERA_LETTERS, frameLens, freeLetters, gearKind, isFocal, isSensorSize
 import { wallNeeds } from './openings';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { departmentRecord } from './departmentSettings';
-import { isOwnPerson } from './availability';
+import { isOwnPerson, MAX_STRETCH_NOTE } from './availability';
 import { GEAR_SOURCES, MAX_QUANTITY, MAX_WATTS } from './gear';
 import { cameraFields, iconGroup, iconIdOf, openingsInView, PLAN_ITEM_KINDS, PLAN_MAX_SIZE, PLAN_REACH, planItemFields as wallFields } from './plan';
 import { itemLayer } from './planBlocking';
@@ -982,7 +982,7 @@ const AVAILABILITY_FIELDS: Readonly<Record<string, ScopeField>> = {
   from: stretchDate('suggestionScope.field.unavailableFrom'),
   to: stretchDate('suggestionScope.field.unavailableTo'),
   state: choice('suggestionScope.field.availabilityState', ['unavailable'], false),
-  note: { ...text('suggestionScope.field.availabilityNote', LONG_TEXT), madeInCopyOnly: true },
+  note: { ...text('suggestionScope.field.availabilityNote', MAX_STRETCH_NOTE), madeInCopyOnly: true },
 };
 
 /** A stretch of the department's own people: its person (its parent) live and the department's own as stored. */

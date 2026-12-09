@@ -17,6 +17,22 @@ import { isDayDate } from './shootDay';
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
+/**
+ * The longest note a stretch keeps, in UTF-16 units (D.3c review, L4): Cast and crew's field takes no more, Add dates
+ * cuts one past it, and the availability row takes no more from a copy, so the two always agree.
+ */
+export const MAX_STRETCH_NOTE = 10_000;
+
+/** A note as a stretch keeps it: trimmed, then cut to MAX_STRETCH_NOTE, never through a surrogate pair. */
+export function stretchNote(note: string): string {
+  const trimmed = note.trim();
+  if (trimmed.length <= MAX_STRETCH_NOTE) return trimmed;
+  const cut = trimmed.slice(0, MAX_STRETCH_NOTE);
+  const last = cut.charCodeAt(cut.length - 1);
+  // A high surrogate at the end is half a character: dropped rather than kept alone.
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 /** The most days a stretch may run past its first (a year and a leap day). */
 export const MAX_STRETCH_DAYS = 366;
 
@@ -114,12 +130,12 @@ export function stretchLabel(from: string, to: string, beside?: string): string 
   return t('availability.range', { from: short(from, across), to: short(to, dated) });
 }
 
-/** A new stretch under a live person: nothing when the dates don't make one. The note is kept as typed, trimmed. */
+/** A new stretch under a live person: nothing when the dates don't make one. The note is kept as typed, trimmed and cut (stretchNote). */
 export function addStretch(records: Records, personId: string, from: string, to: string, note: string, id: string = crypto.randomUUID()): Change[] {
   if (!livePerson(records, personId) || !isStretch(from, to)) return [];
   // After every stretch they have, the Trash's too, so one put back never shares a key (keyAfterKeys reads past an odd one).
   const sortKey = keyAfterKeys(childrenOf(records, personId, 'availability').map((r) => r.sortKey));
-  const props: Props = { from, to, state: 'unavailable', note: note.trim() };
+  const props: Props = { from, to, state: 'unavailable', note: stretchNote(note) };
   return [{ kind: 'create', record: { id, type: 'availability', parentId: personId, sortKey, props } }];
 }
 

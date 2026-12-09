@@ -10,7 +10,7 @@ import { sheetFrames } from './callsheet';
 import { dayPeople, locationsOfFrames } from './schedule';
 import { projectShootDays } from './shootDay';
 import { sceneLabel } from './storyboard';
-import { t } from '../i18n';
+import { t, tn } from '../i18n';
 
 // A department's copy as a file (D.1, private/DEPARTMENTS_DECISIONS.md, decisions 1, 2 and 12): a new .sbd built from
 // the records chosen, never the project with parts hidden. The rule everything here follows (Kevin): a file on someone's
@@ -709,6 +709,15 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
   const places = new Set(copied.filter((r) => holdsAny(r.props, ruled(r, 'place_switch'))).map((r) => r.id));
   const videosWithoutPath = copied.filter((r) => r.type === 'media' && r.props.kind === 'video' && r.props.source_path === undefined && typeof records[r.id]?.props.source_path === 'string' && records[r.id]?.props.source_path !== '').length;
   return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets, ownFields, places, videosWithoutPath };
+}
+
+/**
+ * The window's line on unavailable dates (D.3c review, L5): how many of its own people's stretches go, and that their
+ * notes and other people's dates are left out, said even when none go.
+ */
+export function copyAvailabilityLine(contents: CopyContents): string {
+  const n = contents.records.filter((record) => record.type === 'availability').length;
+  return n === 0 ? t('departmentCopy.availabilityNone') : tn('departmentCopy.availability', n);
 }
 
 /** The departments in the call sheet's order, as the window lists them. */

@@ -27,6 +27,7 @@ import { addStretch, isStretch, removeStretch, stretchOf } from './availability'
 import { breakdownListOf, sameLine, withLines } from './breakdown';
 import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
+import { recordsOfType } from './recordIndex';
 import { isClockTime } from './shootDay';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from './shotNumbers';
 import { sceneLabel, shotFields } from './storyboard';
@@ -497,6 +498,12 @@ export interface Proposal {
    * when the copy named none. Undefined for any other proposal, whose record gets a new id.
    */
   createId?: string | null;
+  /**
+   * For a copy's create (D.3c review, H1): whether its record was made in the copy, as the caller read it from more than
+   * the records (reviewSuggestion: this copy's own applied create, or the bring-in's verdict). Absent: not, failing closed,
+   * so a field the row allows only on such a create (a stretch's note) is outside the scope.
+   */
+  madeInCopy?: boolean;
   /**
    * A copy's (D.3b review, H1): when its suggestion was brought in. What a plan item's Trash takes with it must be as it
    * was then, when the bring-in held it to the copy: anything changed or made since is outside.
@@ -1025,8 +1032,9 @@ export function proposedChange(
     if (!parent) flags.push({ kind: 'gone', what: 'parent' });
     else if (!entry.parents.includes(parent.type) || (parent.type === 'project' && parent.id !== projectId)) flags.push({ kind: 'invalid', field: 'parent_id', problem: 'type' });
     else if (parent.trashedAt !== null) flags.push({ kind: 'trashed', what: 'parent' });
-    // A create naming a record the project holds (a copy's Bring back) brings back what the copy held, never one it made.
-    const madeInCopy = !(typeof proposal.createId === 'string' && recordOf(records, proposal.createId) !== null);
+    // A copy's create is made in the copy only as its caller read it (H1): never from "not in the records" alone, since a
+    // record the project held, made or erased is gone from them too. Any other create makes a new record of its own.
+    const madeInCopy = proposal.createId === undefined || proposal.madeInCopy === true;
     checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId, madeInCopy);
     if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
       flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
@@ -1119,7 +1127,8 @@ export function proposedChange(
   const target = recordOf(records, proposal.targetId);
   if (!target) flags.push({ kind: 'gone', what: 'target' });
   else if (target.type !== (isSheet ? 'shoot_day' : proposal.targetType)) flags.push({ kind: 'invalid', field: 'target_type', problem: 'type' });
-  else if (target.trashedAt !== null) flags.push({ kind: 'trashed', what: 'target' });
+  // A stretch the project has removed already (D.3c review, M2): removing it again changes nothing, said as no change.
+  else if (target.trashedAt !== null && !(target.type === 'availability' && data.kind === 'trash')) flags.push({ kind: 'trashed', what: 'target' });
   // A department's own record (D.3), as it is and as an update would leave it.
   if (target && !isSheet && !(rowOwns(row, entry, records, target) && (data.kind !== 'update' || rowOwns(row, entry, records, { ...target, props: updatedProps(entry, target, data.props) })))) {
     flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
@@ -1187,6 +1196,10 @@ export function proposedChange(
       return { flags, writes, createdId: null };
     }
     if (target.type === 'availability') {
+      if (target.trashedAt !== null) {
+        flags.push({ kind: 'no_change' });
+        return { flags, writes: [], createdId: null };
+      }
       // As Cast and crew's Remove (removeStretch): a trash op, for a stretch it shows; one it can't read it can't remove.
       const writes = stretchOf(target) === null ? [] : removeStretch(records, target.id);
       if (writes.length === 0) {
@@ -1423,14 +1436,12 @@ function loopsBack(records: Records, start: Suggestion, first: string): boolean 
  * screen keeps it out of Apply the rest from the start rather than at its turn. Under a department's row (D.3), whether
  * the record would be its own. Exported for tests.
  */
-export function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow, createId?: string | null): SuggestionFlag[] {
+export function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow, madeInCopy = false): SuggestionFlag[] {
   const flags: SuggestionFlag[] = [];
   const entry = scopeType(row, targetType);
   if (!entry) return [{ kind: 'outside_scope', what: 'type', name: cleanText(targetType, MAX_WORD) || '?' }];
   if (!entry.kinds.includes('create')) return [{ kind: 'outside_scope', what: 'kind', name: 'create' }];
   if (data.type !== targetType) flags.push({ kind: 'invalid', field: 'type', problem: 'type' });
-  // A copy's create naming a record the project holds brings that one back, never one made in the copy (D.3c).
-  const madeInCopy = !(typeof createId === 'string' && recordOf(records, createId) !== null);
   checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId, madeInCopy);
   // A department's own record (D.3), as the create would make it.
   if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
@@ -1438,6 +1449,23 @@ export function ownFieldFlags(records: Records, targetType: string, data: Extrac
   }
   if (targetType === 'shot' && offDayStatus(records, undefined, data.props.get('shoot_day_id'), data.props.get('status'))) flags.push({ kind: 'cant_apply', why: 'not_need' });
   return flags;
+}
+
+/**
+ * Whether a copy's create makes a record made in the copy (D.3c review, H1 and L3): one this copy's own create made here
+ * (an applied create of the same copy whose `created_id` it is), whatever the project holds of it now; else one the
+ * project doesn't hold, read under a department's row, which the bring-in gives such a create only when the project's
+ * History shows it never held, made or erased it (copyBringIn.ts, madeInCopy). Never "not in the records" alone.
+ */
+function copyMadeIt(records: Records, suggestion: Suggestion): boolean {
+  const id = suggestion.targetId;
+  if (id === null || suggestion.copyId === null) return false;
+  const made = recordsOfType(records, 'suggestion').some((record) => {
+    const { props } = record;
+    return props.source === COPY_SOURCE && props.copy_id === suggestion.copyId && props.kind === 'create' && props.status === 'approved' && props.created_id === id;
+  });
+  if (made) return true;
+  return recordOf(records, id) === null && scopeRowFor(suggestion) !== null;
 }
 
 /**
@@ -1521,15 +1549,15 @@ export function reviewSuggestion(
           targetType: suggestion.targetType,
           targetUpdatedAt: suggestion.targetUpdatedAt,
           data,
-          // A copy's create makes its record under the copy's own id (D.4d).
-          ...(fromCopy && data.kind === 'create' ? { createId: suggestion.targetId } : {}),
+          // A copy's create makes its record under the copy's own id (D.4d), made in the copy as copyMadeIt reads it (D.3c).
+          ...(fromCopy && data.kind === 'create' ? { createId: suggestion.targetId, madeInCopy: copyMadeIt(records, suggestion) } : {}),
           ...(fromCopy ? { heldUntil: record.createdAt } : {}),
         },
         row,
         slate,
         mode,
       );
-    } else if (own.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, own, row, fromCopy ? suggestion.targetId : undefined));
+    } else if (own.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, own, row, fromCopy && copyMadeIt(records, suggestion)));
   }
   // A copy's item in the Trash is restored from the Trash first (D.4d): the copy never sends taking one out.
   const all = [...flags, ...proposed.flags].map((f): SuggestionFlag => (fromCopy && f.kind === 'trashed' && f.what === 'target' ? { ...f, restoreFirst: true } : f));
@@ -1623,6 +1651,8 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
     case 'gone':
       return t(flag.what === 'target' ? 'suggestion.flag.goneTarget' : flag.what === 'parent' ? 'suggestion.flag.goneParent' : 'suggestion.flag.goneAfter');
     case 'trashed':
+      // A stretch isn't listed in the Trash (D.3c review, M2): its removal is undone in History.
+      if (flag.what === 'target' && targetType === 'availability') return t('suggestion.flag.stretchRemoved');
       if (flag.restoreFirst) return t('suggestion.flag.trashedRestoreFirst');
       return t(flag.what === 'target' ? 'suggestion.flag.trashedTarget' : 'suggestion.flag.trashedParent');
     case 'waiting':

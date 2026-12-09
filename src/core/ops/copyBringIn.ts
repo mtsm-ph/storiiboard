@@ -117,13 +117,16 @@ export function copyHolds(
 }
 
 /**
- * The project's department-owned records since a copy was made (D.4d review 2, H1; plan items D.3b), from its History,
- * which is append-only: the gear items and plan items made since (`made`), and those moved since (`moved`), undo, redo
- * and restore steps included: a gear item whose department changed, a plan item whose plan, kind, icon or camera link
- * changed (what its layer is read from), or either taken away whole. `unknown` when the copy was made can't be read:
- * then none reads as any department's own. A copy held another department's gear as view only, and another layer's plan
- * items as no row's, so one moved into its department since is never its own: a change to it would set props the copy
- * never held.
+ * The project's department-owned records since a copy was made (D.4d review 2, H1; plan items D.3b; people and their
+ * stretches D.3c), from its History, which is append-only: those made since (`made`), and those moved since (`moved`),
+ * undo, redo and restore steps included: a gear item whose department changed; a plan item whose plan, kind, icon or
+ * camera link changed (what its layer is read from); a person whose `departments` or `role` changed, or who went into
+ * or out of the Trash; a stretch whose person changed; or any of them taken away whole. `unknown` when the copy was made
+ * can't be read: then none reads as any department's own. A copy held another department's gear as view only, another
+ * layer's plan items as no row's, and other people's stretches not at all, so one moved into its department since is
+ * never its own: a change to it would set props the copy never held. `logged` (D.3c review, H1) names every stretch the
+ * log has ever written, and every record Empty Trash erased: a create naming one of them is never a stretch made in the
+ * copy, even once the project no longer holds it.
  */
 export interface HeldSince {
   made: ReadonlySet<string>;
@@ -141,6 +144,8 @@ export interface HeldSince {
    * (round 3): which of a setup's plans its view reads may have changed, so no item of any plan of that setup is held.
    */
   holders: ReadonlySet<string>;
+  /** Every stretch any step ever wrote, and every record whose writes Empty Trash erased (its type unknown), by id. */
+  logged: ReadonlySet<string>;
   unknown: boolean;
 }
 
@@ -148,7 +153,7 @@ export interface HeldSince {
 export type GearSince = HeldSince;
 
 /** What heldSince reads when the copy's time can't be read: nothing is anyone's own. */
-export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), unknown: true };
+export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), logged: new Set(), unknown: true };
 export const GEAR_UNKNOWN = HELD_UNKNOWN;
 
 /** The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches). */
@@ -201,7 +206,15 @@ export async function heldSince(file: ProjectFile, madeAt: string | null): Promi
   )) {
     holders.add(String(row.id));
   }
-  return { made, moved, touched, cameras, holders, unknown: false };
+  // Every stretch the log ever wrote, before the copy or since, and every record Empty Trash erased (D.3c review, H1).
+  const logged = new Set<string>();
+  for (const row of await file.query(
+    `SELECT DISTINCT record_id AS id FROM ops
+      WHERE coalesce(json_extract(coalesce(after, before), '$.type'), 'availability') = 'availability'`,
+  )) {
+    logged.add(String(row.id));
+  }
+  return { made, moved, touched, cameras, holders, logged, unknown: false };
 }
 
 /** The name D.4d gave it, when it read gear alone: the same read, plan items included. */
@@ -275,6 +288,17 @@ class Splitter {
   }
 
   /**
+   * Whether a create's id names a record made in the copy (D.3c review, H1 and L3): one this copy's own create made here
+   * (applied, `copyMade`), whatever the project holds of it now; else one the project never held: not in it now, and no
+   * step ever wrote it as a stretch or erased it (`logged`), so it can't be one the project held then or made since.
+   */
+  private madeInCopy(id: JsonValue | undefined): boolean {
+    if (typeof id !== 'string') return false;
+    if (this.copyMade.has(id)) return true;
+    return !this.since.unknown && recordOf(this.records, id) === null && !this.since.logged.has(id) && !this.since.touched.has(id) && !this.since.made.has(id);
+  }
+
+  /**
    * The first of the copy's departments whose own person this is, as the copy held them (D.3c): live, in the project when
    * the copy was made, and no step since changed their departments or role, trashed or removed them. Else null.
    */
@@ -307,7 +331,20 @@ class Splitter {
    * copy never held under its switches, as the project recorded them (D.3b, copySendsProp), is outside, whole.
    */
   parts(op: SignedOp): Part[] {
-    return this.ownedParts(op).map((part) => (part.department !== null && !this.held(op, part.department, part.data) ? { department: null, data: part.data } : part));
+    return this.ownedParts(op).map((part) =>
+      part.department !== null && (!this.rowHolds(op, part.department) || !this.held(op, part.department, part.data)) ? { department: null, data: part.data } : part,
+    );
+  }
+
+  /**
+   * Whether the department's row holds this type and kind at all (D.3c review, L1): a part it doesn't (Cast's or Client's
+   * frame ticks, gear or day lines, rows that hold availability alone) is outside, never counted under the copy.
+   */
+  private rowHolds(op: SignedOp, department: Department): boolean {
+    const row = DEPARTMENT_ROWS[`${DEPARTMENT_ROW_PREFIX}${department}`];
+    const type = op.target.type;
+    const entry = row && typeof type === 'string' ? scopeType(row, type) : null;
+    return entry !== null && (entry.kinds as readonly string[]).includes(op.kind);
   }
 
   /**
@@ -319,7 +356,7 @@ class Splitter {
     if (!isObject(data) || !isObject(data.props)) return true;
     const type = op.target.type;
     if (typeof type !== 'string') return false;
-    const madeInCopy = op.kind === 'create' && recordOf(this.records, op.target.id) === null;
+    const madeInCopy = op.kind === 'create' && this.madeInCopy(op.target.id);
     const row = DEPARTMENT_ROWS[`${DEPARTMENT_ROW_PREFIX}${department}`];
     const entry = row ? scopeType(row, type) : null;
     return Object.keys(data.props).every((field) => copySendsProp(type, field, this.switches) || (madeInCopy && entry !== null && scopeField(entry, field)?.madeInCopyOnly === true));
@@ -336,7 +373,12 @@ class Splitter {
       // A new stretch is its person's; one naming a stretch the project holds (a Bring back, an update, a trash) is read as
       // that stretch, and comes back only under the person it was under (never moved to another).
       const stored = recordOf(this.records, op.target.id);
-      if (op.kind === 'create' && stored === null) return [{ department: isObject(data) ? this.personDepartment(data.parent_id) : null, data }];
+      if (op.kind === 'create' && stored === null) {
+        // Gone from the project: a new stretch only when the copy made it (H1); one the project held, made itself or
+        // erased is outside, so it can't come back under another person with a note the copy never held.
+        if (!this.madeInCopy(op.target.id)) return [{ department: null, data }];
+        return [{ department: isObject(data) ? this.personDepartment(data.parent_id) : null, data }];
+      }
       if (op.kind === 'create' && (stored?.type !== 'availability' || !isObject(data) || data.parent_id !== stored.parentId)) return [{ department: null, data }];
       return [{ department: this.stretchDepartment(op.target.id), data }];
     }

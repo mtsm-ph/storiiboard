@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { isOwnPerson } from './availability';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLocale } from '../i18n';
+import { addStretch, isOwnPerson, MAX_STRETCH_NOTE, stretchNote } from './availability';
 import { copyChanges, type LogGroup, type LogOp } from './copyChanges';
-import { copyContents, type CopyChoice } from './departmentCopy';
+import { copyAvailabilityLine, copyContents, type CopyChoice } from './departmentCopy';
 import type { Props, SbdRecord } from './record';
 import { departmentRow, scopeField, scopeType } from './suggestionScope';
 
@@ -9,6 +10,10 @@ import { departmentRow, scopeField, scopeType } from './suggestionScope';
 // may change"): only the copy's own people's stretches go, with their dates and never their note, and the copy sends its
 // changes to them through the availability row. Cast's and Client's rows hold availability alone. Made-up project and
 // people: Harbor Lights, Robin Vale.
+
+afterEach(() => {
+  setLocale('en');
+});
 
 const at = '2026-12-08T10:00:00.000Z';
 const record = (id: string, type: SbdRecord['type'], parentId: string | null, props: Props, trashedAt: string | null = null): SbdRecord => ({
@@ -141,5 +146,33 @@ describe('what a copy sends of its people’s dates', () => {
     const sent = copyChanges(records, { groups: [group('m', 1, 'copy_made'), group(G1, 2, 'edit')], ops: [op(G1, 1, held, noted)] }, { departments: ['wardrobe'] });
     expect(sent.changes).toEqual([]);
     expect(sent.kept).toBe(1);
+  });
+});
+
+describe('the copy window’s line on unavailable dates (D.3c review, L5)', () => {
+  it('counts its own people’s stretches and says notes and other people’s dates are left out, in English and Spanish', () => {
+    const line = (departments: CopyChoice['departments']) => copyAvailabilityLine(copyContents(harbor(), 'p', choice(departments)));
+    expect(line(['wardrobe'])).toBe('Unavailable dates of its own people: 1 stretch, dates only. Their notes, and other people’s dates, are left out');
+    expect(line(['cast'])).toBe('Unavailable dates of its own people: 2 stretches, dates only. Their notes, and other people’s dates, are left out');
+    expect(line(['art'])).toBe('Unavailable dates: none of its own people’s. Notes, and other people’s dates, are left out');
+    setLocale('es');
+    expect(line(['cast'])).toBe('Fechas no disponibles de sus propias personas: 2 tramos, solo las fechas. Sus notas, y las fechas de otras personas, quedan fuera');
+    expect(line(['art'])).toBe('Fechas no disponibles: ninguna de sus propias personas. Las notas, y las fechas de otras personas, quedan fuera');
+  });
+});
+
+describe('a stretch’s note limit (D.3c review, L4)', () => {
+  it('keeps at most 10,000 characters, cut by Add dates, never through a pair; the row takes no more', () => {
+    expect(MAX_STRETCH_NOTE).toBe(10_000);
+    expect(stretchNote(`  ${'a'.repeat(10_050)}  `)).toHaveLength(10_000);
+    // A pair across the limit is dropped whole.
+    expect(stretchNote(`${'a'.repeat(9_999)}\u{1F3AC}`)).toBe('a'.repeat(9_999));
+    const records = recordsOf(record('p', 'project', null, {}), record('robin', 'person', 'p', { name: 'Robin Vale' }));
+    const [made] = addStretch(records, 'robin', '2027-01-05', '2027-01-05', 'b'.repeat(12_000), 'new');
+    const kept = made?.kind === 'create' ? made.record.props?.note : undefined;
+    expect(typeof kept === 'string' ? kept.length : 0).toBe(10_000);
+    const note = scopeType(departmentRow('wardrobe'), 'availability')?.fields.note;
+    expect(note?.shape('c'.repeat(10_000))).toBeNull();
+    expect(note?.shape('c'.repeat(10_001))).toBe('too_long');
   });
 });
