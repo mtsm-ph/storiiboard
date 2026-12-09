@@ -59,10 +59,14 @@ export const COPIES_FULL_NO_REVOKE = 'This project’s list of its copies is ful
 export const COPIES_FULL_NO_UPDATE = 'This project’s list of its copies is full, so no update was made.';
 
 /**
- * Room kept in the `copies` row for each entry to grow by later (D.6a review, M1): a revoke's time, an update's count and
- * time. A new copy is listed only while the row, with it, stays this far within its bound per entry.
+ * Room kept in the `copies` row for each entry not yet revoked (D.6a review, M1 and L12): its `revoked_at`, so a revoke
+ * always fits. Listing a copy and reserving an update need the row, with them, to keep this room per such entry; a revoke
+ * is checked against the bound alone, and only a row filled by hand can refuse it.
  */
-export const ENTRY_ROOM = 64;
+export const REVOKE_ROOM = 32;
+
+/** How many entries in the row (inside readable() only) aren't revoked yet: each keeps REVOKE_ROOM. */
+const UNREVOKED = `(SELECT count(*) FROM json_each(meta.value, '$.copies') AS c WHERE coalesce(json_type(c.value, '$.revoked_at'), 'null') = 'null')`;
 
 /** The op group a copy's History starts with. */
 export const COPY_MADE = 'copy_made';
@@ -322,7 +326,7 @@ export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date):
   await file.tx([
     {
       sql: `UPDATE meta SET value = json_insert(value, '$.copies[#]', json(?)), updated_at = ?
-        WHERE key = ? AND ${readable(`length(json_insert(meta.value, '$.copies[#]', json(?))) + ${String(ENTRY_ROOM)} * (json_array_length(meta.value, '$.copies') + 1) <= ${MAX}`)}`,
+        WHERE key = ? AND ${readable(`length(json_insert(meta.value, '$.copies[#]', json(?))) + ${String(REVOKE_ROOM)} * (${UNREVOKED} + 1) <= ${MAX}`)}`,
       params: [json, at, COPIES_META_KEY, json],
     },
     {
@@ -434,45 +438,55 @@ const planRefusal = (why: 'revoked' | 'not_updatable'): Error => new Error(why =
 /**
  * Reserves an update's number before its file is written (D.6a review, L2): in one transaction, the entry's `updates`
  * goes up by one and the update's time joins `update_times`, only while the count is still the one read (so a write from
- * elsewhere meanwhile is never counted over), the copy isn't revoked, and the row stays within its bound. A failed or
- * cancelled save then leaves a gap in the numbering, never a number used twice.
+ * elsewhere meanwhile is never counted over), the copy isn't revoked, and the row keeps every unrevoked entry's room
+ * (REVOKE_ROOM). A second statement fails the transaction unless the update changed exactly one row (SQLite's changes(),
+ * the same on every driver), so the reservation took exactly when the transaction did. A failed or cancelled save then
+ * leaves a gap in the numbering, never a number used twice.
+ *
+ * Its time is never before the newest step already in the file (copyListedAt), and every later step is stamped after it
+ * (stepAfter), as a copy's `made_at` is (D.6a review, M5): what changed since an update reads as after it.
  */
 async function reserveUpdate(file: ProjectFile, copyId: string, now: Date): Promise<{ plan: Extract<ReturnType<typeof updatePlan>, { ok: true }>; at: string }> {
   return oneAtATime(file, async () => {
-    const plan = updatePlan(await copiesOf(file), copyId);
+    // How the count is stored, as SQLite reads it: the reservation's own write reads only an integer (L11).
+    const [stored] = await file.query(`SELECT json_type(meta.value, ${ENTRY_PATH} || '.updates') AS kind FROM meta WHERE key = ? AND ${readable(`${ENTRY_PATH} IS NOT NULL`)}`, [
+      copyId,
+      COPIES_META_KEY,
+      copyId,
+    ]);
+    const plan = updatePlan(await copiesOf(file), copyId, stored === undefined ? undefined : typeof stored.kind === 'string' ? stored.kind : null);
     if (!plan.ok) throw planRefusal(plan.why);
-    const at = now.toISOString();
+    const at = await copyListedAt(file, now);
     const times = JSON.stringify([...plan.times, at]);
     // CAST: a driver may hand a whole number over as a real, which JSON would keep as 1.0.
     const value = `json_set(json_set(meta.value, ${ENTRY_PATH} || '.updates', CAST(? AS INTEGER)), ${ENTRY_PATH} || '.update_times', json(?))`;
     const valueParams = [copyId, plan.update, copyId, times];
     const count = `${ENTRY_PATH} || '.updates'`;
-    await file.tx([
-      {
-        sql: `UPDATE meta SET value = ${value}, updated_at = ?
-          WHERE key = ? AND ${readable(
-            `${ENTRY_PATH} IS NOT NULL AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'
-              AND coalesce((CASE WHEN json_type(meta.value, ${count}) = 'integer' THEN json_extract(meta.value, ${count}) END), 0) = ?
-              AND length(${value}) <= ${MAX}`,
-          )}`,
-        params: [...valueParams, at, COPIES_META_KEY, copyId, copyId, copyId, copyId, plan.update - 1, ...valueParams],
-      },
-    ]);
-    const after = await copiesOf(file);
-    const entry = after.kind === 'list' ? after.copies.find((listed) => listed.copy_id === copyId) : undefined;
-    const stored = entry?.update_times;
-    if (entry?.updates === plan.update && Array.isArray(stored) && stored[plan.update - 1] === at) return { plan, at };
-    const again = updatePlan(after, copyId);
-    if (!again.ok) throw planRefusal(again.why);
-    // Still the count it was, the copy still listed and not revoked: only the bound held it back.
-    if (again.update === plan.update) throw new Error(COPIES_FULL_NO_UPDATE);
-    throw new Error(COPY_NOT_UPDATABLE);
+    try {
+      await file.tx([
+        {
+          sql: `UPDATE meta SET value = ${value}, updated_at = ?
+            WHERE key = ? AND ${readable(
+              `${ENTRY_PATH} IS NOT NULL AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'
+                AND coalesce((CASE WHEN json_type(meta.value, ${count}) = 'integer' THEN json_extract(meta.value, ${count}) END), 0) = ?
+                AND length(${value}) + ${String(REVOKE_ROOM)} * ${UNREVOKED} <= ${MAX}`,
+            )}`,
+          params: [...valueParams, at, COPIES_META_KEY, copyId, copyId, copyId, copyId, plan.update - 1, ...valueParams],
+        },
+        // The update's own count of rows changed: a null key, which the table refuses, unless it is exactly one.
+        { sql: "INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, NULL, '', '', '' WHERE changes() <> 1", params: [crypto.randomUUID()] },
+      ]);
+    } catch (error) {
+      if (!(error instanceof Error && isCopyGuardFailure(error.message))) throw error;
+      const again = updatePlan(await copiesOf(file), copyId);
+      if (!again.ok) throw planRefusal(again.why);
+      // Still the count it was, the copy still listed and not revoked: only the room held it back.
+      if (again.update === plan.update) throw new Error(COPIES_FULL_NO_UPDATE);
+      throw new Error(COPY_NOT_UPDATABLE);
+    }
+    await stepAfter(file, at);
+    return { plan, at };
   });
-}
-
-/** Whether the project's list now reads the copy as revoked. */
-async function isRevoked(file: ProjectFile, copyId: string): Promise<boolean> {
-  return copyRows(await copiesOf(file)).some((row) => row.copyId === copyId && row.revoked);
 }
 
 /**
@@ -492,9 +506,13 @@ export async function writeCopyUpdate(driver: SqlDriver, path: string, file: Pro
   run.signal?.throwIfAborted();
   const report = await importProjectJson(driver, path, data, now, {
     copyKey: true,
-    // Read again once every row is in and before the file takes its name: a copy revoked meanwhile gets no update.
+    // Read again once every row is in and before the file takes its name.
+    // Only while the list still holds this update, its number written with its time, and the copy is neither revoked,
+    // gone nor unreadable, does the file take its name (L13).
     beforeNamed: async () => {
-      if (await isRevoked(file, run.copyId)) throw new Error(COPY_REVOKED_NO_UPDATE);
+      const again = updatePlan(await copiesOf(file), run.copyId);
+      if (!again.ok) throw planRefusal(again.why);
+      if (again.times[plan.update - 1] !== at) throw new Error(COPY_NOT_UPDATABLE);
     },
   });
   return { meta, contents, report };

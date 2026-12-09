@@ -172,6 +172,9 @@ export function DepartmentCopyDialog() {
       else showInfo(said);
     } catch (error) {
       if (!controller.signal.aborted) setFailed(t('export.failed', { reason: localizeError(error instanceof Error ? error.message : String(error)) }));
+      // An update reserves its number before its file is written (L2): a failed one still counts, so the list is read
+      // again (L14).
+      if (update) setCopiesRead((n) => n + 1);
     } finally {
       if (stopper.current === controller) stopper.current = null;
       busy.current = false;

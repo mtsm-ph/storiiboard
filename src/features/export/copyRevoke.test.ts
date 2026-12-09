@@ -52,6 +52,21 @@ describe('revokeListed (D.6a)', () => {
     expect(said.ok ? '' : said.failed).toMatch(/^No se pudo revocar la copia de /);
   });
 
+  it('says a list it can’t read in its own words, in English and Spanish (L15)', async () => {
+    const [row] = await project.file.query("SELECT value FROM meta WHERE key = 'copies'");
+    const stored = JSON.parse(String(row?.value)) as { format: number; copies: object[] };
+    await project.file.tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copies'", params: [JSON.stringify({ ...stored, format: 2 })] }]);
+    expect(await revokeListed(project.file, { copyId, departments: ['wardrobe'] }, at())).toEqual({
+      ok: false,
+      failed: 'The Wardrobe copy couldn’t be revoked: this project’s list of its copies can’t be read.',
+    });
+    setLocale('es');
+    expect(await revokeListed(project.file, { copyId, departments: ['wardrobe'] }, at())).toEqual({
+      ok: false,
+      failed: 'No se pudo revocar la copia de Vestuario: no se puede leer la lista de copias de este proyecto.',
+    });
+  });
+
   it('says a full list in its own words', async () => {
     const [row] = await project.file.query("SELECT value FROM meta WHERE key = 'copies'");
     const stored = JSON.parse(String(row?.value)) as { format: number; copies: object[] };

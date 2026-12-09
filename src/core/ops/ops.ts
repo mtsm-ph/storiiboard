@@ -263,17 +263,25 @@ async function stepTime(file: ProjectFile, now: () => Date): Promise<string> {
 }
 
 /**
- * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), as one JSON array of texts, read in the same
+ * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), and every update's time in its entries'
+ * `update_times` (D.6a review, M5), as one JSON array of texts, read in the same
  * statement as the newest step's time. Nested CASEs, so no JSON function runs on text that isn't JSON (it would throw),
  * and each entry is read only through a CASE that passes it on when it is an object, whatever order SQLite takes the
  * WHERE's terms in:
  * an entry this version can't read (not text, not JSON, another format, `copies` not a list) adds nothing.
  */
-const COPIES_MADE_AT = `(SELECT json_group_array(json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at'))
-    FROM meta, json_each(CASE WHEN typeof(meta.value) = 'text' AND json_valid(meta.value) THEN
+const COPIES_ROW = `json_each(CASE WHEN typeof(meta.value) = 'text' AND json_valid(meta.value) THEN
       (CASE WHEN json_type(meta.value) = 'object' AND json_extract(meta.value, '$.format') IS 1 AND json_type(meta.value, '$.copies') = 'array'
-        THEN meta.value ELSE '{"copies":[]}' END) ELSE '{"copies":[]}' END, '$.copies') AS e
-    WHERE meta.key = '${COPIES_META_KEY}' AND json_type(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at') IS 'text')`;
+        THEN meta.value ELSE '{"copies":[]}' END) ELSE '{"copies":[]}' END, '$.copies') AS e`;
+const COPIES_MADE_AT = `(SELECT json_group_array(t) FROM (
+    SELECT json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at') AS t
+      FROM meta, ${COPIES_ROW}
+      WHERE meta.key = '${COPIES_META_KEY}' AND json_type(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at') IS 'text'
+    UNION ALL
+    SELECT u.value AS t
+      FROM meta, ${COPIES_ROW},
+        json_each(CASE WHEN e.type = 'object' AND json_type(e.value, '$.update_times') IS 'array' THEN e.value ELSE '{"update_times":[]}' END, '$.update_times') AS u
+      WHERE meta.key = '${COPIES_META_KEY}' AND u.type = 'text'))`;
 
 /** The newest of the texts that read as times; -Infinity for none. */
 function newestTime(texts: readonly unknown[]): number {

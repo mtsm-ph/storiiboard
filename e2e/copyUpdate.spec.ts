@@ -18,7 +18,7 @@ const projectMenu = (page: Page) => page.getByRole('button', { name: 'Project', 
 const notice = (page: Page) => page.locator('[data-notice]');
 const copies = (page: Page) => copyWindow(page).getByRole('list', { name: 'Copies of this project' });
 const COPY_NAME = 'Harbor Lights Wardrobe copy';
-const UPDATE_NAME = 'Harbor Lights Wardrobe update 1';
+const UPDATE_NAME = 'Harbor Lights Wardrobe update 2';
 
 async function addPerson(page: Page, name: string, department: string) {
   await people(page).getByRole('button', { name: '+ New person' }).click();
@@ -108,12 +108,19 @@ test('Harbor Lights updates its Wardrobe copy with the change taken in, then rev
   const row = copies(page).getByRole('listitem');
   await expect(row).toHaveCount(1);
   await expect(row).toContainText(/^Wardrobe, made .+ by someone/);
+  // A save that fails (a name that's taken) still used its number, reserved first: the list, read again, counts it.
+  page.once('dialog', (dialog) => {
+    void dialog.accept(COPY_NAME);
+  });
+  await row.getByRole('button', { name: 'Update copy…' }).click();
+  await expect(copyWindow(page).getByRole('alert')).toContainText('A file already exists at that path.');
+  await expect(row.locator('[data-copy-state]')).toHaveText('1 update');
   page.once('dialog', (dialog) => {
     // The Save dialog suggests the update's own name (the memory build asks for one).
     void dialog.accept(UPDATE_NAME);
   });
   await row.getByRole('button', { name: 'Update copy…' }).click();
-  await expect(page.getByRole('status').filter({ hasText: `Exported update 1 of the copy for Wardrobe to “${UPDATE_NAME}.sbd”.` })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: `Exported update 2 of the copy for Wardrobe to “${UPDATE_NAME}.sbd”.` })).toBeVisible();
 
   // The update's `copy` entry, read from the written file: the copy's own id, update 1, the change taken in.
   const entry = await page.evaluate(async (path) => {
@@ -128,12 +135,12 @@ test('Harbor Lights updates its Wardrobe copy with the change taken in, then rev
       await file.close();
     }
   }, `/memory/${UPDATE_NAME}.sbd`);
-  expect(entry.copy).toMatchObject({ format: 1, kind: 'partial', departments: ['wardrobe'], copy_id: taken.copyId, update: 1, taken_through: taken.group });
+  expect(entry.copy).toMatchObject({ format: 1, kind: 'partial', departments: ['wardrobe'], copy_id: taken.copyId, update: 2, taken_through: taken.group });
   expect(entry.hasKey).toBe(true);
 
   // The list counts it; Revoke asks first, from the keyboard, and the list marks the copy revoked with nothing to offer.
   await openCopyWindow(page);
-  await expect(row).toContainText('1 update');
+  await expect(row).toContainText('2 updates');
   const revoke = row.getByRole('button', { name: 'Revoke', exact: true });
   await revoke.focus();
   await page.keyboard.press('Enter');

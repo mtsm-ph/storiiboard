@@ -4689,6 +4689,7 @@ export const en = {
   'departmentCopy.revokeConfirm': 'Revoke copy',
   'departmentCopy.revokedDone': 'Revoked the {departments} copy.',
   'departmentCopy.revokeFailed': 'The {departments} copy couldn’t be revoked: this project’s list no longer holds it.',
+  'departmentCopy.revokeUnreadable': 'The {departments} copy couldn’t be revoked: this project’s list of its copies can’t be read.',
   // src/features/department/CopySheet.tsx (D.2)
   'copySheet.title': 'About this copy',
   'copySheet.what': 'A copy of {project} for {departments}, made {date}.',

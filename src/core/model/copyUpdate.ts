@@ -102,9 +102,10 @@ export type UpdatePlan =
 /**
  * Whether a listed copy can be given an update, and with what: made, not revoked, every department one this version
  * knows, no field this version doesn't write, its key in the form written, its `update_times` one per update so far, and
- * its next number a safe integer. Never throws.
+ * its next number a safe integer. `countType`, when the caller read it, is SQLite's json_type of the stored `updates`: a
+ * count stored as anything but an integer is refused. Never throws.
  */
-export function updatePlan(read: CopiesRead, copyId: string): UpdatePlan {
+export function updatePlan(read: CopiesRead, copyId: string, countType?: string | null): UpdatePlan {
   if (read.kind !== 'list') return { ok: false, why: 'not_updatable' };
   const entry = read.copies.find((listed) => listed.copy_id === copyId);
   const row = copyRows(read).find((listed) => listed.copyId === copyId);
@@ -115,6 +116,8 @@ export function updatePlan(read: CopiesRead, copyId: string): UpdatePlan {
   if (!Object.keys(entry).every((field) => KNOWN_ENTRY_FIELDS.has(field))) return { ok: false, why: 'not_updatable' };
   // `updates` out of shape (a text, a negative) reads as 0 in the list, but is never counted on from.
   if (entry.updates !== undefined && updatesOf(entry.updates) === 0) return { ok: false, why: 'not_updatable' };
+  // Nor one stored as anything but a JSON integer: `1.0` reads as 1 here, but the reservation's write reads only integers (L11).
+  if (countType !== undefined && countType !== null && countType !== 'integer') return { ok: false, why: 'not_updatable' };
   // The next number must be one a count can hold exactly, before anything else is read of the count.
   const update = row.updates + 1;
   if (!Number.isSafeInteger(update)) return { ok: false, why: 'not_updatable' };

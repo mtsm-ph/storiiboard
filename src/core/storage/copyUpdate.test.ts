@@ -308,17 +308,22 @@ describe('Update copy… (D.6a)', () => {
     const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
     await expect(writeCopyUpdate(failing(nodeDriver), path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow('database or disk is full');
     expect(existsSync(path)).toBe(false);
-    expect(await entryOf(copyId)).toMatchObject({ updates: 1, update_times: [at().toISOString()] });
+    // The reserved time: never before the newest step (M5), so read back rather than assumed.
+    const reserved = await entryOf(copyId);
+    expect(reserved?.updates).toBe(1);
+    const [firstTime] = (reserved?.update_times ?? []) as string[];
+    expect(reserved?.update_times).toHaveLength(1);
+    expect(Date.parse(String(firstTime))).toBeGreaterThanOrEqual(at().getTime());
     // Cancelled before it starts: nothing reserved.
     const stopped = new AbortController();
     stopped.abort();
     await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at, signal: stopped.signal })).rejects.toThrow();
     expect((await entryOf(copyId))?.updates).toBe(1);
-    const later = () => new Date('2026-12-09T11:00:00.000Z');
+    const later = () => new Date(Date.parse(String(firstTime)) + 60_000);
     const written = await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: later });
     expect(written.meta.update).toBe(2);
     expect(written.meta.made_at).toBe(later().toISOString());
-    expect(await entryOf(copyId)).toMatchObject({ updates: 2, update_times: [at().toISOString(), later().toISOString()] });
+    expect(await entryOf(copyId)).toMatchObject({ updates: 2, update_times: [firstTime, later().toISOString()] });
   });
 
   it('gives two updates at once two numbers', async () => {
@@ -376,12 +381,98 @@ describe('Update copy… (D.6a)', () => {
   });
 });
 
+describe('an update’s time and its checks (D.6a review, round 2)', () => {
+  /** A driver that runs `meanwhile` as the update's rows go in, before the file takes its name. */
+  const during = (meanwhile: () => Promise<void>): SqlDriver => ({
+    ...nodeDriver,
+    createWhole: (path, fill) =>
+      nodeDriver.createWhole(path, (file) =>
+        fill({
+          ...file,
+          tx: async (statements, options) => {
+            if (options?.imported) await meanwhile();
+            return file.tx(statements, options);
+          },
+        }),
+      ),
+  });
+
+  it('is never before the newest step, and every later step is stamped after it (M5)', async () => {
+    const copyId = await wardrobeCopy();
+    // A step stamped ahead of this computer's clock: the update asked at 10:00 is at or after it.
+    const ahead = new Date('2026-12-09T11:00:00.000Z');
+    await apply(project.file, [{ kind: 'update', id: 'sc1', set: { name: 'DOCK' } }], { author: 'Robin Vale', now: () => ahead });
+    await writeCopyUpdate(nodeDriver, folder.path('U1.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at });
+    const first = String(((await entryOf(copyId))?.update_times as string[] | undefined)?.[0]);
+    expect(Date.parse(first)).toBeGreaterThanOrEqual(ahead.getTime());
+    // An update asked ahead of every step: the next step, asked at 10:00, is strictly later than it.
+    const later = new Date('2026-12-09T12:00:00.000Z');
+    await writeCopyUpdate(nodeDriver, folder.path('U2.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: () => later });
+    await apply(project.file, [{ kind: 'update', id: 'sc1', set: { name: 'QUAY' } }], { author: 'Robin Vale', now: at });
+    const [newest] = await project.file.query('SELECT timestamp FROM op_groups ORDER BY seq DESC LIMIT 1');
+    expect(Date.parse(String(newest?.timestamp))).toBeGreaterThan(later.getTime());
+  });
+
+  it('is read back when the project opens: a step after reopening is later than every update (M5)', async () => {
+    const copyId = await wardrobeCopy();
+    const ahead = new Date(Date.now() + 2 * 24 * 60 * 60_000);
+    await writeCopyUpdate(nodeDriver, folder.path('U1.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: () => ahead });
+    await project.close();
+    project = await openProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
+    await apply(project.file, [{ kind: 'update', id: 'sc1', set: { name: 'DOCK' } }], { author: 'Robin Vale' });
+    const [newest] = await project.file.query('SELECT timestamp FROM op_groups ORDER BY seq DESC LIMIT 1');
+    expect(Date.parse(String(newest?.timestamp))).toBeGreaterThan(ahead.getTime());
+  });
+
+  it('refuses a count stored as anything but a JSON integer, in words (L11)', async () => {
+    const copyId = await wardrobeCopy();
+    const listed = await entryOf(copyId);
+    const text = JSON.stringify({ format: 1, copies: [{ ...listed, updates: 1, update_times: [at().toISOString()] }] }).replace('"updates":1', '"updates":1.0');
+    expect(text).toContain('"updates":1.0');
+    await setCopiesRow(text);
+    await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+  });
+
+  it('takes its name only while the list still holds it: a list made unreadable, or the copy gone, meanwhile leaves no file (L13)', async () => {
+    const copyId = await wardrobeCopy();
+    const listed = await entryOf(copyId);
+    const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
+    const unreadable = during(() => setCopiesRow(JSON.stringify({ format: 2, copies: [listed] })));
+    await expect(writeCopyUpdate(unreadable, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    expect(existsSync(path)).toBe(false);
+    await setCopiesRow(JSON.stringify({ format: 1, copies: [listed] }));
+    const gone = during(() => setCopiesRow(JSON.stringify({ format: 1, copies: [] })));
+    await expect(writeCopyUpdate(gone, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    expect(existsSync(path)).toBe(false);
+  });
+});
+
 describe('the `copies` row keeps room to grow (D.6a review, M1)', () => {
+  it('keeps a revoke’s room: once updates have filled what they may, the revoke still fits (L12)', async () => {
+    const copyId = await wardrobeCopy();
+    // The copy and the filler, both unrevoked: room for two revokes, then a little for updates.
+    await padRowTo(MAX_COPIES_LENGTH - 2 * 32 - 60);
+    let made = 0;
+    let refused: unknown = null;
+    for (let n = 1; n <= 10 && refused === null; n += 1) {
+      try {
+        await writeCopyUpdate(nodeDriver, folder.path(`Fill ${String(n)}.sbd`), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at });
+        made += 1;
+      } catch (error) {
+        refused = error;
+      }
+    }
+    expect(made).toBeGreaterThan(0);
+    expect(refused).toEqual(new Error(COPIES_FULL_NO_UPDATE));
+    expect(await revokeCopy(project.file, copyId, at())).toBe(true);
+    expect((await copiesOf(project.file)).kind).toBe('list');
+  });
+
   it('lists a new copy only while every entry keeps its room', async () => {
     await wardrobeCopy();
     const entryLength = JSON.stringify((await copiesRow()).copies[0]).length;
-    // Room for the next entry as it is, but not for three entries' growth on top.
-    await padRowTo(MAX_COPIES_LENGTH - entryLength - 100);
+    // Room for the next entry as it is, but not for three unrevoked entries' revokes on top (3 × 32 > 50).
+    await padRowTo(MAX_COPIES_LENGTH - entryLength - 50);
     await expect(artCopy()).rejects.toThrow(COPIES_FULL);
     expect((await copiesOf(project.file)).kind).toBe('list');
   });
