@@ -4565,6 +4565,13 @@ export const en = {
   'suggestionScope.field.scaled': 'set to scale',
   'suggestionScope.field.scaleM': 'scale distance',
   'suggestionScope.field.copiedFrom': 'copied from',
+  // D.3c: a department's own people's unavailable dates (departmentRow's availability row)
+  'suggestionScope.type.availability': 'Unavailable dates',
+  'suggestionScope.limit.ownPeople': 'only those of {department}’s own people',
+  'suggestionScope.field.unavailableFrom': 'from',
+  'suggestionScope.field.unavailableTo': 'to',
+  'suggestionScope.field.availabilityState': 'state',
+  'suggestionScope.field.availabilityNote': 'note (only on dates added in the copy)',
   'suggestion.flag.outsideRecord': 'Outside what suggestions may change: this item ({name}) isn’t the department’s own.',
   'suggestion.flag.noEdit': 'Can’t be applied yet: this version doesn’t apply a department’s changes.',
   'suggestion.problem.notOwn': 'Can’t be applied: {field} names another department’s.',

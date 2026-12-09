@@ -1,6 +1,8 @@
 import { formatDate, t } from '../i18n';
 import { keyAfterKeys } from '../ops/order';
 import type { Change } from '../ops/ops';
+import type { Department } from './department';
+import { personFields } from './person';
 import type { Props, SbdRecord } from './record';
 import { childrenByParent, childrenOf, keptFor } from './recordIndex';
 import { isDayDate } from './shootDay';
@@ -119,6 +121,18 @@ export function addStretch(records: Records, personId: string, from: string, to:
   const sortKey = keyAfterKeys(childrenOf(records, personId, 'availability').map((r) => r.sortKey));
   const props: Props = { from, to, state: 'unavailable', note: note.trim() };
   return [{ kind: 'create', record: { id, type: 'availability', parentId: personId, sortKey, props } }];
+}
+
+/**
+ * Whether a person is one of a department's own people (D.3c, docs/SBD_FORMAT.md "Which records"): their `departments`
+ * holds it, or, for Cast and Client, whose people often have no department picked, their role is `cast` or `client`
+ * (the department's own). Read on the record as stored; whether they're live, and were so when a copy was made, is the
+ * caller's.
+ */
+export function isOwnPerson(props: Props, department: Department): boolean {
+  const fields = personFields(props);
+  if (fields.departments.includes(department)) return true;
+  return (department === 'cast' && fields.role === 'cast') || (department === 'client' && fields.role === 'client');
 }
 
 /** A stretch taken off: a trash op, so undo brings it back. Nothing when it isn't a live stretch of a live person. */

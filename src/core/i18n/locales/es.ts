@@ -4550,6 +4550,13 @@ export const es: Messages = {
   'suggestionScope.field.scaled': 'puesto a escala',
   'suggestionScope.field.scaleM': 'distancia de la escala',
   'suggestionScope.field.copiedFrom': 'copiado de',
+  // D.3c: las fechas no disponibles de las propias personas de un departamento (la fila de disponibilidad de departmentRow)
+  'suggestionScope.type.availability': 'Fechas no disponibles',
+  'suggestionScope.limit.ownPeople': 'solo las de las propias personas de {department}',
+  'suggestionScope.field.unavailableFrom': 'desde',
+  'suggestionScope.field.unavailableTo': 'hasta',
+  'suggestionScope.field.availabilityState': 'estado',
+  'suggestionScope.field.availabilityNote': 'nota (solo en fechas agregadas en la copia)',
   'suggestion.flag.outsideRecord': 'Fuera de lo que una sugerencia puede cambiar: este elemento ({name}) no es del propio departamento.',
   'suggestion.flag.noEdit': 'Todavía no se puede aplicar: esta versión no aplica los cambios de un departamento.',
   'suggestion.problem.notOwn': 'No se puede aplicar: {field} nombra algo de otro departamento.',

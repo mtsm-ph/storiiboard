@@ -23,6 +23,7 @@ import {
   trashScene,
   trashShot,
 } from '../ops/storyboardEdits';
+import { addStretch, isStretch, removeStretch, stretchOf } from './availability';
 import { breakdownListOf, sameLine, withLines } from './breakdown';
 import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
@@ -522,11 +523,13 @@ function checkFields(
   creating = false,
   before: ReadonlyMap<string, JsonValue> | null = null,
   parentId: string | null = null,
+  madeInCopy = false,
 ): void {
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
-    // A field given on a create only (7.11: a new scene's number) is outside the scope on an update.
-    if (!rule || (rule.createOnly && !creating)) {
+    // A field given on a create only (7.11: a new scene's number) is outside the scope on an update; one given only on
+    // the create of a record made in the copy (D.3c: a stretch's note) is outside it on any other change.
+    if (!rule || (rule.createOnly && !creating) || (rule.madeInCopyOnly && !(creating && madeInCopy))) {
       flags.push({ kind: 'outside_scope', what: 'field', name: cleanText(field, MAX_WORD) || '?' });
       continue;
     }
@@ -816,7 +819,7 @@ function updatedProps(entry: ScopeType, target: SbdRecord, props: ReadonlyMap<st
   for (const [field, value] of props) {
     const rule = scopeField(entry, field);
     // A field given on a create only is outside the row on an update, and never written by one.
-    if (!rule || rule.byKey || rule.createOnly) continue;
+    if (!rule || rule.byKey || rule.createOnly || rule.madeInCopyOnly) continue;
     if (rule.takesOff(value)) off.add(field);
     else define(set, field, value);
   }
@@ -867,6 +870,17 @@ function frameSteps(id: string, set: Readonly<Record<string, JsonValue>>): Step[
   const steps: Step[] = frames.map((frame): Step => (now) => linkFrameChanges(now, id, frame));
   if (typeof shownId === 'string') steps.push((now) => showFrameChanges(now, id, shownId));
   return steps;
+}
+
+/**
+ * A stretch's dates as a change would leave them (D.3c), as Cast and crew takes them: both given, real dates, `to` on or
+ * after `from`, at most 366 days on. Each date's own shape is its field's check; this is the pair.
+ */
+function stretchFlags(props: Readonly<Record<string, JsonValue>>, flags: SuggestionFlag[]): void {
+  const { from, to } = props;
+  if (typeof from !== 'string') flags.push({ kind: 'invalid', field: 'from', problem: 'empty' });
+  else if (typeof to !== 'string') flags.push({ kind: 'invalid', field: 'to', problem: 'empty' });
+  else if (!isStretch(from, to)) flags.push({ kind: 'invalid', field: 'to', problem: 'range' });
 }
 
 /** A record not in the project yet, for readers that take one: its id, type and place, and no props. */
@@ -934,6 +948,13 @@ function departmentCreate(
   if (restore) {
     const update: Change[] = Object.keys(set).length > 0 ? [{ kind: 'update', id: restore.id, set }] : [];
     return { writes: [{ kind: 'restore', id: restore.id }, ...update], createdId: restore.id };
+  }
+  // A stretch (D.3c) as Cast and crew's Add dates makes one (addStretch): under its person, its note trimmed.
+  if (type === 'availability' && parentId !== null) {
+    const { from, to, note } = set;
+    const made = typeof from === 'string' && typeof to === 'string' ? addStretch(records, parentId, from, to, typeof note === 'string' ? note : '', id) : [];
+    if (made.length === 0) throw new Error('A stretch is made only with real dates under a live person.');
+    return { writes: made, createdId: id };
   }
   if (type === 'gear_item') {
     const made = newGearItem(records, projectId, id);
@@ -1004,7 +1025,9 @@ export function proposedChange(
     if (!parent) flags.push({ kind: 'gone', what: 'parent' });
     else if (!entry.parents.includes(parent.type) || (parent.type === 'project' && parent.id !== projectId)) flags.push({ kind: 'invalid', field: 'parent_id', problem: 'type' });
     else if (parent.trashedAt !== null) flags.push({ kind: 'trashed', what: 'parent' });
-    checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId);
+    // A create naming a record the project holds (a copy's Bring back) brings back what the copy held, never one it made.
+    const madeInCopy = !(typeof proposal.createId === 'string' && recordOf(records, proposal.createId) !== null);
+    checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId, madeInCopy);
     if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
       flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
     }
@@ -1037,6 +1060,11 @@ export function proposedChange(
     if (proposal.targetType === 'plan_item' && row.department !== undefined) {
       const made: SbdRecord = { ...(restore ?? blankRecord(proposal.createId ?? '', 'plan_item', data.parentId)), props: { ...(restore?.props ?? {}), ...Object.fromEntries(data.props) } };
       planItemFlags(records, restore, made, data.props, flags);
+    }
+    // A stretch (D.3c) is made, or brought back, only as one Cast and crew reads: real dates in order, at most 366 days.
+    if (proposal.targetType === 'availability') {
+      if (restore !== null && stretchOf(restore) === null) flags.push({ kind: 'invalid', field: 'data', problem: 'unreadable' });
+      stretchFlags({ state: 'unavailable', ...(restore?.props ?? {}), ...createdProps(entry, data.props) }, flags);
     }
     if (!parent || !open(flags)) return none();
     if (row.department !== undefined || proposal.createId !== undefined) {
@@ -1102,6 +1130,11 @@ export function proposedChange(
     const record = isSheet ? dayCallsheet(records, target.id) : target;
     checkFields(entry, data.props, records, record, flags, isSheet ? target : null, false, data.before);
     if (target.type === 'plan_item' && row.department !== undefined) planItemFlags(records, target, { ...target, props: updatedProps(entry, target, data.props) }, data.props, flags);
+    // A stretch (D.3c) as it is and as it would be: one Cast and crew can't read is never written over.
+    if (target.type === 'availability') {
+      if (stretchOf(target) === null) flags.push({ kind: 'invalid', field: 'data', problem: 'unreadable' });
+      else stretchFlags(updatedProps(entry, target, data.props), flags);
+    }
     if (target.type === 'shot' && data.props.has('shoot_day_id') && !same(data.props.get('shoot_day_id'), target.props.shoot_day_id)) {
       const status = data.props.has('status') ? data.props.get('status') : shotFields(target.props).status;
       if (offDayStatus(records, target.props.shoot_day_id, data.props.get('shoot_day_id'), status)) flags.push({ kind: 'cant_apply', why: 'not_need' });
@@ -1150,6 +1183,15 @@ export function proposedChange(
           flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
           return none();
         }
+      }
+      return { flags, writes, createdId: null };
+    }
+    if (target.type === 'availability') {
+      // As Cast and crew's Remove (removeStretch): a trash op, for a stretch it shows; one it can't read it can't remove.
+      const writes = stretchOf(target) === null ? [] : removeStretch(records, target.id);
+      if (writes.length === 0) {
+        flags.push({ kind: 'invalid', field: 'data', problem: 'unreadable' });
+        return none();
       }
       return { flags, writes, createdId: null };
     }
@@ -1381,13 +1423,15 @@ function loopsBack(records: Records, start: Suggestion, first: string): boolean 
  * screen keeps it out of Apply the rest from the start rather than at its turn. Under a department's row (D.3), whether
  * the record would be its own. Exported for tests.
  */
-export function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow): SuggestionFlag[] {
+export function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow, createId?: string | null): SuggestionFlag[] {
   const flags: SuggestionFlag[] = [];
   const entry = scopeType(row, targetType);
   if (!entry) return [{ kind: 'outside_scope', what: 'type', name: cleanText(targetType, MAX_WORD) || '?' }];
   if (!entry.kinds.includes('create')) return [{ kind: 'outside_scope', what: 'kind', name: 'create' }];
   if (data.type !== targetType) flags.push({ kind: 'invalid', field: 'type', problem: 'type' });
-  checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId);
+  // A copy's create naming a record the project holds brings that one back, never one made in the copy (D.3c).
+  const madeInCopy = !(typeof createId === 'string' && recordOf(records, createId) !== null);
+  checkFields(entry, data.props, records, null, flags, null, true, null, data.parentId, madeInCopy);
   // A department's own record (D.3), as the create would make it.
   if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
     flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(targetType, MAX_WORD) || '?' });
@@ -1485,7 +1529,7 @@ export function reviewSuggestion(
         slate,
         mode,
       );
-    } else if (own.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, own, row));
+    } else if (own.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, own, row, fromCopy ? suggestion.targetId : undefined));
   }
   // A copy's item in the Trash is restored from the Trash first (D.4d): the copy never sends taking one out.
   const all = [...flags, ...proposed.flags].map((f): SuggestionFlag => (fromCopy && f.kind === 'trashed' && f.what === 'target' ? { ...f, restoreFirst: true } : f));
