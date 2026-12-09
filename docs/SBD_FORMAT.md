@@ -2694,8 +2694,7 @@ D.3d (Kevin's answers of Dec 8) adds a department's own note on a frame, `note` 
 - the assistant reads a note as any typed text: through the shared filter (src/core/model/assistantView.ts), with no
   phone number or email in it unless the project's "Let the assistant read contact details" is on;
 - a note counts toward that department's approval basis as `working` and `done` do (3.15 already reads it); a note
-  typed before an approval turns that department's approval "Changed since approval", never another's;
-- History shows that a department's note changed, never its text, as for a call sheet's notes.
+  typed after an approval turns that department's approval "Changed since approval", never another's.
 
 Later rows, each with Kevin's answer first where it changes the format: its own
 notes on a frame (D.3d), its board and its items, files in its folder (D.7).
