@@ -2506,6 +2506,16 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   field the row allows only on the create of a record made in the copy, which the copy held because it made it (a
   stretch's `note`); so a change from a copy never sets a prop the copy didn't hold (a test pins it field by field).
 - The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in".
+- Review (D.5a; departments decisions 6, 7 and 9, Nov 16): the Suggestions tile shows each copy's file as one group,
+  named by its copy (its departments, from the project's `copies` entry), "sent as" the copy's claim, with how many
+  changes it brought, how many came in outside the scope and how many are decided. The group reads "Changes to
+  review" while any of its changes is pending and "Changes applied" with the date of the last decision once none is,
+  and the department's name in the sidebar carries the same mark. Words are Apply and Reject; "Approved" stays for
+  scenes. A change whose target is in the project's Trash ("In the Trash since") offers Restore and apply: one op
+  group that brings the record back as the Trash's own restore does (with what went to the Trash with it) and then
+  writes the change, only when the restore is a department row's own as the copy held it. Nothing is stored for
+  any of this: it is read from the suggestions and the `copies` entry. Applying on import for a trusted copy waits
+  for Kevin's answer on where trust is recorded (a copy can be proved by its key, a person can't).
 
 Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
 which every version keeps. A version before D.4d reads such a suggestion's `scope` as outside the scope and never
