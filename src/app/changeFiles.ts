@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { list, t, tn } from '../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../core/model/department';
-import { cleanText } from '../core/model/suggestion';
+import { cleanText, COPY_SOURCE } from '../core/model/suggestion';
 import { copyBringInChanges, copyHolds, createIdsOf, heldSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
 import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
@@ -12,6 +12,7 @@ import { ask } from './ask';
 import { isTauriApp } from './fileAccess';
 import { clearNotice, noticeStore, showInfo, showNotice, type NoticeAction } from './notice';
 import { projectStore } from './projectStore';
+import { importGroupId } from '../features/suggestions/importGroup';
 import { openSuggestions } from '../features/suggestions/suggestionsFocus';
 
 // Change files in (7.1, docs/SBD_FORMAT.md "Change files"): Import changes…, a `.sbdchanges` dropped on the window, and
@@ -246,8 +247,12 @@ export async function bringInSource(source: ChangeFileSource, appMade?: Readonly
       // A copy's file (D.4d): a step when it wrote anything, with Review when it made suggestions.
       const { broughtIn } = outcome;
       const made = broughtIn.changes.find((change) => change.kind === 'create');
-      const fileId = made?.kind === 'create' ? made.record.props?.change_file_id : undefined;
-      showInfo(words, { step: broughtIn.changes.length > 0, action: typeof fileId === 'string' ? reviewAction(opened, fileId) : null });
+      const props = made?.kind === 'create' ? made.record.props : undefined;
+      const fileId = props?.change_file_id;
+      const copyId = props?.copy_id;
+      // Its group is keyed by its copy and its file together (D.5a review, M1).
+      const groupId = typeof fileId === 'string' && typeof copyId === 'string' ? importGroupId({ source: COPY_SOURCE, copyId, changeFileId: fileId }, '') : null;
+      showInfo(words, { step: broughtIn.changes.length > 0, action: groupId !== null ? reviewAction(opened, groupId) : null });
     } else if (outcome.kind === 'added') {
       // The import's change file, as the records it made name it.
       const made = outcome.broughtIn.changes[0];

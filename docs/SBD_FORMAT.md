@@ -2506,6 +2506,19 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   field the row allows only on the create of a record made in the copy, which the copy held because it made it (a
   stretch's `note`); so a change from a copy never sets a prop the copy didn't hold (a test pins it field by field).
 - The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in".
+- Review (D.5a; departments decisions 6, 7 and 9, Nov 16): the Suggestions tile shows each copy's file as one group,
+  named by its copy (its departments, from the project's `copies` entry), "sent as" the copy's claim, with how many
+  changes it brought, how many came in outside the scope and how many are decided. The group reads "Changes to
+  review" while any of its changes is pending, and once none is, "Changes applied" with the date of the last decision
+  (or "Changes rejected" when every one was rejected); a department in the sidebar's Departments list carries the
+  mark while changes under it are pending. A group is keyed by its source, its copy and its file's id, so one copy's
+  file can't be shown under another's name. Words are Apply and Reject; "Approved" stays for
+  scenes. A change whose target is in the project's Trash ("In the Trash since") offers Restore and apply: one op
+  group that brings the record back as the Trash's own restore does (with what went to the Trash with it) and then
+  writes the change, only when every record the restore brings back is a department row's own as the copy held it
+  (since the copy was made, as the bring-in reads it), and only if what was shown is still what would be written. A revoked copy's pending changes keep Apply and Reject but are never offered Restore and apply. Nothing is stored for
+  any of this: it is read from the suggestions and the `copies` entry. Applying on import for a trusted copy waits
+  for Kevin's answer on where trust is recorded (a copy can be proved by its key, a person can't).
 
 Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
 which every version keeps. A version before D.4d reads such a suggestion's `scope` as outside the scope and never

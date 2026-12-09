@@ -10,6 +10,7 @@ import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { COPY_SOURCE, reviewFlagWords, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
+import { ReviewMarkGlyph } from '../../ui/glyphs';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { useLocale } from '../../ui/useLocale';
 import { LineText } from '../history/LineText';
@@ -17,7 +18,22 @@ import type { Line, Part } from '../history/summary';
 import { markImportRead } from '../notifications/notificationsStore';
 import { openShootDay } from '../schedule/shownDay';
 import { selectionStore } from '../storyboard/selection';
-import { applyNotice, applyOutcome, applyRest, rejectOne, rejectRest, runNotice } from './decide';
+import { useListedCopies } from './copiesListed';
+import {
+  copyGroupCounts,
+  copyGroupCountsLine,
+  copyGroupDepartments,
+  copyGroupHeading,
+  copyGroupSentAs,
+  copyGroupStatus,
+  copyGroupStatusLine,
+  DECIDED_SHOWN,
+  decidedCopyGroups,
+  type ListedCopies,
+} from './copyGroups';
+import { applyNotice, applyOutcome, applyRest, rejectOne, rejectRest, restoreApplyOutcome, runNotice } from './decide';
+import { readHeld, restoreApplyCopy, restoreApplyOffer, restoredIds, type HeldRead, type RestoreApply } from './restoreApply';
+import { AFTER_DECISION, focusAfterDecision, focusWhenOfferLands, shownOffer } from './decisionFocus';
 import {
   authorName,
   copyName,
@@ -29,6 +45,7 @@ import {
   groupListName,
   groupReviews,
   headline,
+  importGroupId,
   openGroupName,
   plain,
   reorderPlaces,
@@ -95,21 +112,28 @@ function show(target: ShowTarget): void {
   else openShootDay(workspaceStore.getState().active, target.dayId);
 }
 
-/** A department copy's import (D.4d), by its copy: its names are the copy's claim, so it is never named by them. */
-const copyOf = (group: SuggestionGroup): string | null => (group.source === COPY_SOURCE && group.departments !== undefined && group.departments.length > 0 ? copyName(group.departments) : null);
+/**
+ * A department copy's import (D.4d), by its copy: its names are the copy's claim, so it is never named by them. Its
+ * departments are the copy's as the project's own list of copies has them (D.5a), read through `listed`.
+ */
+const copyOf = (group: SuggestionGroup, listed: ListedCopies): string | null => {
+  if (group.source !== COPY_SOURCE) return null;
+  const departments = copyGroupDepartments(group, listed);
+  return departments.length > 0 ? copyName(departments) : null;
+};
 
 /** Who a group is from, as text: its copy, its authors' names, else its source. */
-const groupFrom = (group: SuggestionGroup): string => copyOf(group) ?? fromWords(group.authors, group.source);
+const groupFrom = (group: SuggestionGroup, listed: ListedCopies): string => copyOf(group, listed) ?? fromWords(group.authors, group.source);
 
 /** The group's heading: its copy; its authors and its source both; or the source alone when the file names no one. */
-const groupHeading = (group: SuggestionGroup): string => {
-  const copy = copyOf(group);
-  if (copy !== null) return t('review.groupFrom', { from: copy });
+const groupHeading = (group: SuggestionGroup, listed: ListedCopies): string => {
+  // A copy's file by its copy alone (D.5a): the names it carries are only its claim, shown as "sent as".
+  if (group.source === COPY_SOURCE) return copyGroupHeading(copyGroupDepartments(group, listed));
   return group.authors.length > 0 ? t('review.groupFromVia', { from: list(group.authors), source: sourceWord(group.source) }) : t('review.groupFrom', { from: sourceWord(group.source) });
 };
 
 /** The import a decided suggestion came in with: its change file, else itself (suggestionGroups's ids). */
-const importOf = (suggestion: Suggestion): string => suggestion.changeFileId ?? suggestion.id;
+const importOf = (suggestion: Suggestion): string => importGroupId(suggestion, suggestion.id);
 
 export function SuggestionsTile() {
   const project = useProject((s) => s.project);
@@ -130,6 +154,12 @@ function Review() {
   const projectId = project?.projectId ?? '';
   const groups = suggestionGroups(records, projectId);
   const waiting = groups.filter((group) => group.pending.length > 0);
+  // A copy's file stays shown once decided (D.5a), collapsed below the ones to review: the newest few, then Show older.
+  const decidedCopies = decidedCopyGroups(records, projectId);
+  const [decidedShown, setDecidedShown] = useState(DECIDED_SHOWN);
+  const shownDecided = decidedCopies.slice(0, decidedShown).flatMap((id) => groups.filter((group) => group.id === id));
+  const shownGroups = [...waiting, ...shownDecided];
+  const listed = useListedCopies();
   const [chosen, setChosen] = useState<string | null>(null);
   const [filter, setFilter] = useState<LogFilter>('all');
   // The log narrowed to one import: a notification for an import with nothing left to review opens its rows here.
@@ -173,11 +203,6 @@ function Review() {
     if (askedFirst !== undefined) void markImportRead(askedFirst);
   }, [asked, projectId, askedFirst]);
 
-  useEffect(() => {
-    if (focusAsk === null) return;
-    const root = tileRef.current;
-    (root?.querySelector<HTMLElement>('[data-suggestion-detail] [data-review-apply]') ?? root?.querySelector<HTMLElement>('[data-review-empty]'))?.focus();
-  }, [focusAsk]);
   const focusAfter = () => {
     setFocusAsk((last) => (last ?? 0) + 1);
   };
@@ -188,6 +213,51 @@ function Review() {
   // Only the open group is reviewed, once per records object (review.ts).
   const reviews = openGroup ? groupReviews(records, projectId, openGroup, slate) : new Map<string, SuggestionReview>();
   const selected = selectedId === null ? null : (reviews.get(selectedId) ?? null);
+  // Restore and apply (D.5a), for the one suggestion shown: what its copy held is read from History (readHeld) after each
+  // edit, only while that suggestion could be one, and the offer is shown only from a read made for these records.
+  const file = project?.file ?? null;
+  const restoreCopy = selected === null ? null : restoreApplyCopy(records, selected.suggestion.id);
+  const [heldRead, setHeldRead] = useState<{ records: Records; copyId: string; suggestionId: string; read: HeldRead } | null>(null);
+  useEffect(() => {
+    if (file === null || restoreCopy === null || selectedId === null) return;
+    let current = true;
+    readHeld(file, restoreCopy)
+      .then((read) => {
+        if (current) setHeldRead({ records, copyId: restoreCopy, suggestionId: selectedId, read });
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [file, restoreCopy, records, selectedId]);
+  const shownHeld = heldRead !== null && heldRead.records === records && heldRead.copyId === restoreCopy && heldRead.suggestionId === selectedId ? heldRead.read : null;
+  const freshOffer = selected === null || shownHeld === null ? null : restoreApplyOffer(records, projectId, selected.suggestion.id, shownHeld.since, slate);
+  // While a new read is on its way (L2), the last offer shown for this suggestion stays, not pressable: no flicker, and
+  // focus put on it stays put.
+  const previousOffer =
+    shownHeld === null && heldRead !== null && heldRead.copyId === restoreCopy
+      ? { offer: restoreApplyOffer(heldRead.records, projectId, heldRead.suggestionId, heldRead.read.since, slate), suggestionId: heldRead.suggestionId }
+      : null;
+  const { offer, pending: offerPending } = shownOffer(freshOffer, previousOffer, selectedId);
+
+  // Focus after a decision, once React has drawn it; then once more if Restore and apply lands after it went to Apply.
+  const focusPut = useRef<{ ask: number; on: string | null } | null>(null);
+  const offerLanded = freshOffer !== null;
+  useEffect(() => {
+    if (focusAsk === null) return;
+    const put = focusPut.current;
+    const root = tileRef.current;
+    if (put?.ask !== focusAsk) {
+      focusPut.current = { ask: focusAsk, on: focusAfterDecision(root) };
+      return;
+    }
+    if (!offerLanded || root === null) return;
+    const state = {
+      querySelector: (selector: string) => root.querySelector<HTMLElement>(selector),
+      focusedOn: (selector: string) => document.activeElement !== null && document.activeElement === root.querySelector(selector),
+    };
+    if (focusWhenOfferLands(state, put.ask, focusAsk, put.on)) focusPut.current = { ask: focusAsk, on: AFTER_DECISION[0] };
+  }, [focusAsk, offerLanded]);
 
   /** The next action: where a stopped run got to is no longer news. */
   const acted = () => {
@@ -231,6 +301,39 @@ function Review() {
       busy.current = false;
       setDeciding(false);
     }
+  };
+
+  /** Restore and apply (D.5a): the record back from the Trash with what went with it, then the change, in one step. */
+  const restoreApply = async (id: string, group: SuggestionGroup, targetType: string) => {
+    // What the person was shown when they pressed: at its turn, anything else writes nothing (L1).
+    if (busy.current || freshOffer === null || shownHeld === null || freshOffer.review.suggestion.id !== id) return;
+    const shown = { held: shownHeld, ids: restoredIds(freshOffer.restore), trashedAt: freshOffer.trashedAt };
+    busy.current = true;
+    acted();
+    setDeciding(true);
+    try {
+      const outcome = await restoreApplyOutcome(id, shown);
+      if (outcome.kind === 'done') {
+        showInfo(t('review.restoredApplied'), { step: true });
+        moveOn(id, group);
+      } else {
+        const said = applyNotice(outcome, targetType);
+        if (said !== null) showInfo(said);
+      }
+    } finally {
+      busy.current = false;
+      setDeciding(false);
+    }
+  };
+
+  /** A copy's file with nothing left to review: its rows in the log, focus on the log's line naming it. */
+  const showInLog = (group: SuggestionGroup) => {
+    acted();
+    setLogGroup(group.id);
+    setFilter('all');
+    requestAnimationFrame(() => {
+      tileRef.current?.querySelector<HTMLElement>('[data-review-log-group]')?.focus();
+    });
   };
 
   const runRest = async (group: SuggestionGroup, how: 'apply' | 'reject') => {
@@ -320,32 +423,50 @@ function Review() {
             {run ? t(run.how === 'apply' ? 'review.applying' : 'review.rejecting', { done: formatNumber(run.passed, 0), total: formatNumber(run.total, 0) }) : stoppedAt ? stoppedWords(stoppedAt) : null}
           </p>
         )}
-        {waiting.length === 0 ? (
+        {waiting.length === 0 && (
           <p data-review-empty="" tabIndex={-1} className="p-3 text-[13px] text-text-muted">
             {t('review.nothingToReview')}
           </p>
-        ) : (
-          waiting.map((group) => (
-            <GroupView
-              key={group.id}
-              group={group}
-              records={records}
-              open={group === openGroup}
-              reviews={group === openGroup ? reviews : null}
-              selected={group === openGroup ? selected : null}
-              running={running}
-              shown={pendingShown}
-              onShowMore={() => {
-                setPendingShown((n) => n + WINDOW);
+        )}
+        {shownGroups.map((group) => (
+          <GroupView
+            key={group.id}
+            group={group}
+            records={records}
+            listed={listed}
+            open={group === openGroup}
+            reviews={group === openGroup ? reviews : null}
+            selected={group === openGroup ? selected : null}
+            offer={group === openGroup ? offer : null}
+            offerPending={offerPending}
+            running={running}
+            shown={pendingShown}
+            onShowMore={() => {
+              setPendingShown((n) => n + WINDOW);
+            }}
+            onChoose={(id, keyboard) => {
+              choose(id, group);
+              if (keyboard) focusAfter();
+            }}
+            onDecide={(id, how, targetType) => void decide(id, how, group, targetType)}
+            onRestoreApply={(id, targetType) => void restoreApply(id, group, targetType)}
+            onRest={(how) => void runRest(group, how)}
+            onShowLog={() => {
+              showInLog(group);
+            }}
+          />
+        ))}
+        {decidedCopies.length > decidedShown && (
+          <div className="border-b border-border p-3">
+            <Button
+              data-review-show-older=""
+              onClick={() => {
+                setDecidedShown((n) => n + DECIDED_SHOWN);
               }}
-              onChoose={(id, keyboard) => {
-                choose(id, group);
-                if (keyboard) focusAfter();
-              }}
-              onDecide={(id, how, targetType) => void decide(id, how, group, targetType)}
-              onRest={(how) => void runRest(group, how)}
-            />
-          ))
+            >
+              {t('review.showOlder')}
+            </Button>
+          </div>
         )}
       </section>
       <section aria-labelledby={logHeading} className="flex flex-col">
@@ -366,7 +487,7 @@ function Review() {
           {logOf && (
             <div className="flex w-full flex-wrap items-center gap-2">
               <p data-review-log-group={logOf.id} tabIndex={-1} className="min-w-0 flex-1 text-[13px]">
-                <bdi className="wrap-anywhere">{t('review.logOfGroup', { from: groupFrom(logOf) })}</bdi>
+                <bdi className="wrap-anywhere">{t('review.logOfGroup', { from: groupFrom(logOf, listed) })}</bdi>
               </p>
               <Button
                 onClick={() => {
@@ -406,9 +527,15 @@ function Review() {
 interface GroupViewProps {
   group: SuggestionGroup;
   records: Records;
+  /** The project's copies by id (D.5a): what names a copy's file. */
+  listed: ListedCopies;
   open: boolean;
   reviews: ReadonlyMap<string, SuggestionReview> | null;
   selected: SuggestionReview | null;
+  /** Restore and apply for the suggestion shown, when offered (D.5a). */
+  offer: RestoreApply | null;
+  /** The offer shown is the last one, a new read on its way: shown, not pressable. */
+  offerPending: boolean;
   running: boolean;
   /** How many of its pending rows are drawn (a window: Show more draws the next). */
   shown: number;
@@ -416,13 +543,21 @@ interface GroupViewProps {
   /** `keyboard`: chosen with Enter, so focus goes on to its Apply. */
   onChoose: (id: string, keyboard: boolean) => void;
   onDecide: (id: string, how: 'apply' | 'reject', targetType: string) => void;
+  onRestoreApply: (id: string, targetType: string) => void;
   onRest: (how: 'apply' | 'reject') => void;
+  /** A copy's file with nothing pending: its rows in the log. */
+  onShowLog: () => void;
 }
 
-function GroupView({ group, records, open, reviews, selected, running, shown, onShowMore, onChoose, onDecide, onRest }: GroupViewProps) {
+function GroupView({ group, records, listed, open, reviews, selected, offer, offerPending, running, shown, onShowMore, onChoose, onDecide, onRestoreApply, onRest, onShowLog }: GroupViewProps) {
   const headingId = useId();
   const restHintId = useId();
-  const from = groupFrom(group);
+  const from = groupFrom(group, listed);
+  // A copy's file (D.5a): what it brought, how much is decided, and where it stands, all read from its suggestions.
+  const isCopy = group.source === COPY_SOURCE;
+  const counts = isCopy ? copyGroupCounts(records, group) : null;
+  const status = counts ? copyGroupStatus(counts) : null;
+  const sentAs = isCopy ? copyGroupSentAs(group) : null;
   const rest = reviews ? restToApply(group, reviews) : [];
   // The window, stretched to the one shown when a decision moved past it.
   const selectedAt = selected ? group.pending.indexOf(selected.suggestion.id) : -1;
@@ -430,13 +565,38 @@ function GroupView({ group, records, open, reviews, selected, running, shown, on
   return (
     <section data-suggestion-group={group.id} aria-labelledby={headingId} className="border-b border-border">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
-        <h3 id={headingId} className="min-w-0 flex-1 text-[13px] font-bold">
-          <bdi className="wrap-anywhere">{groupHeading(group)}</bdi>
-          <span className="block text-[11px] font-normal">
-            <LineText line={groupLine(group)} />
-          </span>
-        </h3>
-        {open ? (
+        <div className="min-w-0 flex-1">
+          <h3 id={headingId} className="text-[13px] font-bold">
+            <bdi className="wrap-anywhere">{groupHeading(group, listed)}</bdi>
+            {sentAs !== null && (
+              <span data-copy-sent-as="" className="block text-[11px] font-normal">
+                <bdi className="wrap-anywhere">{sentAs}</bdi>
+              </span>
+            )}
+            <span className="block text-[11px] font-normal">
+              <LineText line={groupLine(group)} />
+            </span>
+          </h3>
+          {counts && (
+            <p data-copy-counts="" className="text-[11px]">
+              <LineText line={copyGroupCountsLine(counts)} />
+            </p>
+          )}
+          {status && (
+            // A shape and the words, never colour alone (DESIGN.md): a dot in a ring while any change waits, a tick after.
+            <p data-copy-status={status.kind} className="sb-label mt-1 flex items-center gap-1.5">
+              <ReviewMarkGlyph state={status.kind} />
+              <span>
+                <LineText line={copyGroupStatusLine(status)} />
+              </span>
+            </p>
+          )}
+        </div>
+        {group.pending.length === 0 ? (
+          <Button data-copy-show-log="" aria-label={t('review.showInLogOf', { from })} onClick={onShowLog}>
+            {t('review.showInLog')}
+          </Button>
+        ) : open ? (
           <>
             {/* aria-disabled, never disabled: focus stays on the button pressed while its run goes. */}
             <Button
@@ -524,7 +684,7 @@ function GroupView({ group, records, open, reviews, selected, running, shown, on
               <Button onClick={onShowMore}>{t('review.showMore')}</Button>
             </div>
           )}
-          {selected && <Detail key={selected.suggestion.id} review={selected} records={records} running={running} onDecide={onDecide} />}
+          {selected && <Detail key={selected.suggestion.id} review={selected} offer={offer} offerPending={offerPending} records={records} running={running} onDecide={onDecide} onRestoreApply={onRestoreApply} />}
         </>
       )}
     </section>
@@ -551,12 +711,28 @@ function Values({ rows }: { rows: readonly { label: string; parts: readonly { he
   );
 }
 
-function Detail({ review, records, running, onDecide }: { review: SuggestionReview; records: Records; running: boolean; onDecide: (id: string, how: 'apply' | 'reject', targetType: string) => void }) {
+interface DetailProps {
+  review: SuggestionReview;
+  /** Restore and apply, when offered (D.5a). */
+  offer: RestoreApply | null;
+  /** The offer shown is the last one, a new read on its way: shown, not pressable. */
+  offerPending: boolean;
+  records: Records;
+  running: boolean;
+  onDecide: (id: string, how: 'apply' | 'reject', targetType: string) => void;
+  onRestoreApply: (id: string, targetType: string) => void;
+}
+
+function Detail({ review, offer, offerPending, records, running, onDecide, onRestoreApply }: DetailProps) {
   const { suggestion } = review;
   const reasonId = useId();
   const target = showTarget(records, suggestion);
+  // With Restore and apply offered, its own words say the item is in the Trash; the rest are the change's flags as they
+  // would be with the record back (changed since, say), which a person sees before choosing it.
+  const inTrash = offer ? t('review.inTrashSince', { when: localDateTime(new Date(offer.trashedAt)) }) : null;
+  const shownFlags = offer ? [...review.flags.filter((flag) => flag.kind !== 'trashed'), ...offer.review.flags] : review.flags;
   // Each line once: a scene waiting on two new characters has a flag for each, in the same words (7.11 round 2).
-  const flags = [...new Set(review.flags.map((flag) => reviewFlagWords(flag, suggestion.targetType)).filter((words) => words !== ''))];
+  const flags = [...new Set(shownFlags.map((flag) => reviewFlagWords(flag, suggestion.targetType)).filter((words) => words !== ''))];
   const blocked = !review.canApply;
   const suggestedAt = suggestion.suggestedAt ? localDateTime(new Date(suggestion.suggestedAt)) : '';
   const places = reorderPlaces(records, suggestion);
@@ -578,7 +754,7 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
       )}
       {suggestion.data?.kind === 'update' && (
         <Values
-          rows={updateRows(records, review).map((row) => ({
+          rows={updateRows(records, offer?.review ?? review).map((row) => ({
             label: row.label,
             // A breakdown list (7.7) by the lines it adds (and any it takes off), then the list as it is now.
             parts: row.lines
@@ -618,6 +794,11 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
         />
       )}
       {takes !== null && <p className="text-[13px]">{takes}</p>}
+      {inTrash !== null && (
+        <p data-review-in-trash="" className="text-[13px]">
+          {inTrash}
+        </p>
+      )}
       {flags.length > 0 && (
         <ul aria-label={t('review.flags')} className="flex flex-col gap-1">
           {flags.map((words, i) => (
@@ -629,9 +810,21 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
         </ul>
       )}
       <div className="flex flex-wrap items-center gap-2">
+        {offer && (
+          <Button
+            data-review-restore-apply=""
+            variant="primary"
+            aria-disabled={running || offerPending ? 'true' : undefined}
+            onClick={() => {
+              if (!running && !offerPending) onRestoreApply(suggestion.id, suggestion.targetType);
+            }}
+          >
+            {t('review.restoreApply')}
+          </Button>
+        )}
         <Button
           data-review-apply=""
-          variant="primary"
+          variant={offer ? 'secondary' : 'primary'}
           aria-disabled={blocked || running ? 'true' : undefined}
           aria-describedby={blocked ? reasonId : undefined}
           onClick={() => {
@@ -661,7 +854,7 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
       </div>
       {blocked && (
         <p id={reasonId} className="text-[12px] text-text-muted">
-          {t('review.cantApplyWhy', { why: flags[0] ?? t('review.cantApplyAny') })}
+          {t('review.cantApplyWhy', { why: (offer ? t('review.restoreApplyFirst') : flags[0]) ?? t('review.cantApplyAny') })}
         </p>
       )}
     </div>
