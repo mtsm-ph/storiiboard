@@ -18,14 +18,24 @@ import { bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
 // guard statement copyStillHolds): never from the file, its sender or its authors, which are the copy's claim.
 //
 // An op two of the copy's departments own in parts (a frame's entries for Wardrobe and Art, a day's gear lines of Camera
-// and Grip) is split, one suggestion a department, each with only its part; what none of them owns is kept under the
-// copy's first department, where its row flags it and it is never applied. A change already in the project (its copy
+// and Grip) is split, one suggestion a department, each with only its part; what none of them owns is kept with the scope
+// `outside` (OUTSIDE_SCOPE), which no row reads, so it is flagged and never applied, whatever the project's records say
+// later (a record moved into one of the copy's departments since can't make it applicable). A change already in the project (its copy
 // and group) is skipped, whatever its status; one the copy has undone since is marked withdrawn, and one sent again is
 // unmarked, in the same group. Nothing from the file keys a plain object: groups and ids go in Maps, and every object
 // built here is built key by key as data.
 
 type Records = Readonly<Record<string, SbdRecord>>;
 type JsonObject = { [key: string]: JsonValue };
+
+/**
+ * The scope of an op none of the copy's departments owned when it came in (D.4d review, H1): any scope but a department's
+ * row is outside the scope for a copy's suggestion (scopeRowFor), so it is never applied, now or later.
+ */
+export const OUTSIDE_SCOPE = 'outside';
+
+/** A record id a copy's create may name: a lowercase UUID, as the reader checks a file's id and as every record has. */
+export const RECORD_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** At most this many suggestions come in from one file: past it the copy has sent too much at once (D.6 sends less). */
 export const MAX_COPY_SUGGESTIONS = 2000;
@@ -239,7 +249,7 @@ function dataOf(props: JsonObject, before: JsonObject | null, hasBefore: boolean
 function suggestionProps(
   op: SignedOp,
   data: JsonValue,
-  department: Department,
+  department: Department | null,
   change: { group: string; at: string; author: string },
   file: SignedChangeFile,
   afterSuggestion: string | null,
@@ -258,7 +268,7 @@ function suggestionProps(
   define(props, 'data', data);
   define(props, 'status', 'pending');
   define(props, 'source', COPY_SOURCE);
-  define(props, 'scope', `${DEPARTMENT_ROW_PREFIX}${department}`);
+  define(props, 'scope', department === null ? OUTSIDE_SCOPE : `${DEPARTMENT_ROW_PREFIX}${department}`);
   define(props, 'copy_id', file.copyId);
   define(props, 'copy_group', change.group);
   define(props, 'change_file_id', file.id);
@@ -295,7 +305,6 @@ const hasMark = (record: SbdRecord): boolean => record.props.withdrawn_at !== un
  */
 export function copyBringInChanges(records: Records, projectId: string, file: SignedChangeFile, departments: readonly Department[]): CopyBroughtIn {
   const ordered = DEPARTMENTS.filter((d) => departments.includes(d));
-  const first = ordered[0];
   const empty = file.changes.length === 0 && (file.undone ?? []).length === 0;
   const none = (refusal?: ChangeFileRefusal): CopyBroughtIn => ({
     changes: [],
@@ -307,7 +316,8 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
     empty,
     ...(refusal ? { refusal } : {}),
   });
-  if (first === undefined) return none({ kind: 'copies_unreadable' });
+  // A copy listed with no department this version knows can't be read under any row.
+  if (ordered.length === 0) return none({ kind: 'copies_unreadable' });
   const { byGroup, creates } = copySuggestions(records, projectId, file.copyId);
   const splitter = new Splitter(records, ordered, creates);
   const keys = Object.values(records)
@@ -333,16 +343,18 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
     }
     for (const op of change.ops) {
       const targetId = op.target.id;
+      // A create makes a record under the copy's id: only one shaped as every record's id is (M1), else the file is refused.
+      if (op.kind === 'create' && !(typeof targetId === 'string' && RECORD_UUID.test(targetId))) return none({ kind: 'bad_field', at: { in: 'change', position: position + 1 } });
       const waitsOn = op.kind !== 'create' && typeof targetId === 'string' ? (creates.get(targetId)?.suggestionId ?? null) : null;
       for (const part of splitter.parts(op)) {
-        const department = part.department ?? first;
+        const { department } = part;
         const props = suggestionProps(op, part.data, department, change, file, waitsOn);
         if (props === null) return none({ kind: 'bad_field', at: { in: 'change', position: position + 1 } });
         if (made.length >= MAX_COPY_SUGGESTIONS) return none({ kind: 'too_many_copy' });
         const id = crypto.randomUUID();
         key = (key === null ? null : keyAfter(key)) ?? keyAfterKeys(key === null ? keys : [...keys, key]);
         made.push({ kind: 'create', record: { id, type: 'suggestion', parentId: projectId, sortKey: key, props } });
-        under.add(department);
+        if (department !== null) under.add(department);
         // A later change to what this one makes waits for it.
         if (op.kind === 'create' && typeof targetId === 'string') {
           const data = part.data;

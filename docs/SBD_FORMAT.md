@@ -2468,8 +2468,10 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   version 1 cleans names, shown as the copy's claim: "sent as Robin Vale"); `status` `pending`.
 - `scope` is the department whose row owns the op, among the copy's departments as the project lists them. An op that
   two of them own in parts (a frame's entries for Wardrobe and Art; a day's gear list adding Camera's and Grip's lines)
-  is split into one suggestion per department, each with only its part. An op that none of them owns is kept under the
-  copy's first department and flagged outside the scope, never applied. Nothing else writes `source` `copy`: a version
+  is split into one suggestion per department, each with only its part. An op that none of them owns, and the part of a split
+  op that none of them owns, is kept with `scope` `outside`: flagged outside the scope and never applied, whatever
+  the record's department reads later. The review names its copy by that copy's other suggestions, never by the file.
+  A `create` whose `target.id` isn't a lowercase UUID refuses the file whole. Nothing else writes `source` `copy`: a version
   1 file can never set `source` or `scope` (7.1, 7.11).
 - A change already in the project (a suggestion with the same `copy_id` and `copy_group` exists, whatever its status)
   is skipped, so a send that repeats earlier changes costs nothing. Undoing a bring-in removes its suggestions, so the
@@ -2612,8 +2614,8 @@ is kept as it is and never read.
 
 The one scope table (src/core/model/suggestionScope.ts, departments decision 5, Nov 16) gains a row per department
 beside the assistant's and the script revision's, so the words a person reads ("What Wardrobe can change") and the
-rule a change is checked by are one list. D.3a adds the rows and their words only: nothing in a file names a department
-row yet, so the file format doesn't change. D.4's signed change file will be the one way a change reaches a row.
+rule a change is checked by are one list. D.3a added the rows and their words; D.4's signed change file is the one way a change
+reaches a row, read under it since D.4d (`source` `copy`).
 
 A department's row (`department:<id>`, as `wardrobe` or `grip-electric`), each record checked as it is before the
 change and as it would be after it, so nothing can be moved into or out of a department by the change itself:

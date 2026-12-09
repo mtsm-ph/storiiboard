@@ -119,6 +119,38 @@ describe('a copy’s change file, brought in by hand (D.4d)', () => {
     expect(outcomeWords(first)).toBe('Se incorporaron 2 cambios de la copia de Vestuario.');
   });
 
+  it('says a file holding only steps undone in the copy, none brought in here, adds nothing (review L3)', async () => {
+    await projectStore.getState().open(project);
+    const outcome = await bringInBytes(project, await signedFile([], { undone: [group(5)] }));
+    expect(outcomeWords(outcome)).toBe('Nothing to bring in from the Wardrobe copy: the steps it undid were never brought in here.');
+    expect(suggestions()).toHaveLength(0);
+    setLocale('es');
+    expect(outcomeWords(outcome)).toBe('No hay nada que incorporar de la copia de Vestuario: los pasos que deshizo nunca se incorporaron aquí.');
+  });
+
+  it('says a copy revoked after the check in the queue was revoked, and leaves the save as it was (review L1)', async () => {
+    await projectStore.getState().open(project);
+    const file = await signedFile([rename(1, 'Wool coat', 'Pea coat')]);
+    const tx = project.file.tx.bind(project.file);
+    const revoked = { format: 1, copies: [{ copy_id: COPY_ID, departments: ['wardrobe'], made_at: at, made_by: null, key: KEY, revoked_at: at, made: true }] };
+    // The copy is revoked just before the bring-in's own transaction: only the guard in it can refuse it.
+    const spy = vi.spyOn(project.file, 'tx').mockImplementation(async (statements, options) => {
+      if (statements.some((statement) => statement.sql.includes('SELECT ?, NULL'))) {
+        await tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copies'", params: [JSON.stringify(revoked)] }]);
+      }
+      return tx(statements, options);
+    });
+    try {
+      const outcome = await bringInBytes(project, file);
+      expect(outcomeWords(outcome)).toBe('This change file is from the Wardrobe copy made on Dec 9, 2026, which was revoked. Nothing was brought in.');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(suggestions()).toHaveLength(0);
+    expect(projectStore.getState().saveFailed).toBeNull();
+    expect(projectStore.getState().error).toBeNull();
+  });
+
   it('refuses a file signed under another key, with its words, and writes nothing', async () => {
     await projectStore.getState().open(project);
     const text = new TextDecoder().decode(await signedFile([rename(1, 'Wool coat', 'Pea coat')]));

@@ -32,6 +32,12 @@ const PAIR_COPY = '7a2d1e3f-9b5c-4d4e-8f30-2b1cad9e8f70';
 const OTHER_COPY = '8b3e2f40-ac6d-4e5f-9041-3c2dbeaf9081';
 const UNMADE_COPY = '9c4f3051-bd7e-4f60-a152-4d3ecfb0a192';
 const CREW_KEY = keyOf(4);
+// Records' ids as the app makes them: a copy's create may name only such an id (D.4d review, M1).
+const F1 = '0f1a0000-0000-4000-8000-000000000001';
+const COAT = '0c0a7000-0000-4000-8000-000000000002';
+const BOOTS = '0b007500-0000-4000-8000-000000000003';
+const LAMP = '01a30000-0000-4000-8000-000000000004';
+const SCARF = '05ca7f00-0000-4000-8000-000000000005';
 const CREW_COPY = 'ad5f4162-ce8f-4071-b263-5e4fd0c1b2a3';
 
 const entry = (copyId: string, key: string, departments: string[], more: Record<string, unknown> = {}) => ({
@@ -111,14 +117,14 @@ beforeEach(async () => {
   const make = (id: string, type: SbdRecord['type'], parentId: string, props: Props, sortKey = 'a') => ({ kind: 'create' as const, record: { id, type, parentId, sortKey, props } });
   await apply(project.file, [
     make('sc1', 'scene', projectId, { number: '1', name: 'DECK' }),
-    make('f1', 'shot', 'sc1', { number: '1A', status: 'need', department_status: { wardrobe: { priority: true } } }),
-    make('coat', 'gear_item', projectId, { name: 'Pea coat', department: 'wardrobe', quantity: 2, source: 'owned' }, 'b'),
-    make('boots', 'gear_item', projectId, { name: 'Boots', department: 'wardrobe', quantity: 1, source: 'owned' }, 'c'),
+    make(F1, 'shot', 'sc1', { number: '1A', status: 'need', department_status: { wardrobe: { priority: true } } }),
+    make(COAT, 'gear_item', projectId, { name: 'Pea coat', department: 'wardrobe', quantity: 2, source: 'owned' }, 'b'),
+    make(BOOTS, 'gear_item', projectId, { name: 'Boots', department: 'wardrobe', quantity: 1, source: 'owned' }, 'c'),
     make('cam', 'gear_item', projectId, { name: 'Alexa Mini', department: 'camera', kind: 'camera_body', camera_letter: 'A', quantity: 1, source: 'owned' }, 'd'),
-    make('lamp', 'gear_item', projectId, { name: 'Lamp', department: 'art', quantity: 1, source: 'owned' }, 'e'),
+    make(LAMP, 'gear_item', projectId, { name: 'Lamp', department: 'art', quantity: 1, source: 'owned' }, 'e'),
     make('lens2', 'gear_item', projectId, { name: 'Prime 50', department: 'camera', quantity: 1, source: 'owned' }, 'f'),
     make('stand', 'gear_item', projectId, { name: 'C-stand', department: 'grip-electric', quantity: 4, source: 'owned' }, 'g'),
-    make('day1', 'shoot_day', projectId, { date: '2026-12-10', gear_ids: ['cam', 'coat'] }),
+    make('day1', 'shoot_day', projectId, { date: '2026-12-10', gear_ids: ['cam', COAT] }),
     make('dp', 'person', projectId, { name: 'Mara Reed', role: 'dp', departments: ['camera'] }),
   ]);
   await project.file.tx([{ sql: "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES ('m-copies', ?, '{}', 't', 't')", params: [COPIES_META_KEY] }]);
@@ -139,7 +145,7 @@ async function everything(): Promise<string> {
 }
 
 async function bring(file: Uint8Array) {
-  return bringInAnyChangeFile(project.file, projectId, file, { author: 'Kevin' });
+  return bringInAnyChangeFile(project.file, projectId, file, { author: 'Robin Vale' });
 }
 
 const review = async (id: string) => reviewSuggestion(await records(), projectId, id);
@@ -148,9 +154,9 @@ const flagsOf = async (id: string): Promise<SuggestionFlag[]> => (await review(i
 describe('a copy’s file brought in', () => {
   it('makes one pending suggestion an op, every prop as the format says, in one op group that one undo takes back', async () => {
     const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [
-      change(1, [status('f1', { wardrobe: { working: true } }, { wardrobe: { working: false } })]),
-      change(2, [gearCreate('scarf', 'Scarf'), gearRename('coat', 'Wool coat', 'Pea coat')]),
-      change(3, [{ kind: 'trash', target: { id: 'boots', type: 'gear_item', label: 'Boots', updated_at: at } }]),
+      change(1, [status(F1, { wardrobe: { working: true } }, { wardrobe: { working: false } })]),
+      change(2, [gearCreate(SCARF, 'Scarf'), gearRename(COAT, 'Wool coat', 'Pea coat')]),
+      change(3, [{ kind: 'trash', target: { id: BOOTS, type: 'gear_item', label: 'Boots', updated_at: at } }]),
     ]);
     const groupsBefore = (await log(project.file)).length;
     const done = await bring(file);
@@ -158,15 +164,15 @@ describe('a copy’s file brought in', () => {
     expect((await log(project.file)).length).toBe(groupsBefore + 1);
     const made = await suggestions();
     expect(made.map((s) => [s.props.kind, s.props.target_id])).toEqual([
-      ['update', 'f1'],
-      ['create', 'scarf'],
-      ['update', 'coat'],
-      ['trash', 'boots'],
+      ['update', F1],
+      ['create', SCARF],
+      ['update', COAT],
+      ['trash', BOOTS],
     ]);
     expect(made[0]?.parentId).toBe(projectId);
     expect(made[0]?.props).toEqual({
       kind: 'update',
-      target_id: 'f1',
+      target_id: F1,
       target_type: 'shot',
       target_label: 'SC 01 · 1A',
       target_updated_at: at,
@@ -189,7 +195,7 @@ describe('a copy’s file brought in', () => {
   });
 
   it('adds nothing for the same file again ("Already brought in"); after an undo it comes in again', async () => {
-    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]);
+    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]);
     await bring(file);
     const before = await everything();
     expect(await bring(file)).toMatchObject({ ok: true, broughtIn: { added: 0, already: 1, changes: [] } });
@@ -205,30 +211,34 @@ describe('a copy’s file brought in', () => {
   });
 
   it('applies through the edits a person makes: the frame’s own tick, and the gear made under the copy’s id', async () => {
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [status('f1', { wardrobe: { done: true } }, { wardrobe: { done: false } }), gearCreate('scarf', 'Scarf')])]));
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [status(F1, { wardrobe: { done: true } }, { wardrobe: { done: false } }), gearCreate(SCARF, 'Scarf')])]));
     for (const s of await suggestions()) expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(true);
     const now = await records();
     // Priority stays, as a tick in the Inspector leaves it.
-    expect(now.f1?.props.department_status).toEqual({ wardrobe: { priority: true, done: true } });
-    expect(now.scarf).toMatchObject({ type: 'gear_item', parentId: projectId, trashedAt: null, props: { name: 'Scarf', department: 'wardrobe', quantity: 1, source: 'owned' } });
+    expect(now[F1]?.props.department_status).toEqual({ wardrobe: { priority: true, done: true } });
+    expect(now[SCARF]).toMatchObject({ type: 'gear_item', parentId: projectId, trashedAt: null, props: { name: 'Scarf', department: 'wardrobe', quantity: 1, source: 'owned' } });
     const create = (await suggestions())[1];
-    expect(create?.props).toMatchObject({ status: 'approved', created_id: 'scarf' });
+    expect(create?.props).toMatchObject({ status: 'approved', created_id: SCARF });
   });
 });
 
 describe('what a copy’s change may touch: the project’s own list of copies, never the file', () => {
   it('reads a change named as the DP’s under the copy’s departments’ rows alone', async () => {
-    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('cam', 'Alexa', 'Alexa Mini')], 'Mara Reed')], { sender: { name: 'Mara Reed', personId: 'dp' } });
+    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat'), gearRename('cam', 'Alexa', 'Alexa Mini')], 'Mara Reed')], {
+      sender: { name: 'Mara Reed', personId: 'dp' },
+    });
     await bring(file);
-    const [only] = await suggestions();
-    expect(only?.props).toMatchObject({ scope: 'department:wardrobe', author: { name: 'Mara Reed', role: '' } });
-    expect(only?.props.author).not.toHaveProperty('person_id');
-    expect(await flagsOf(only?.id ?? '')).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'gear_item' });
-    expect((await review(only?.id ?? ''))?.canApply).toBe(false);
+    const [own, camera] = await suggestions();
+    expect(own?.props).toMatchObject({ scope: 'department:wardrobe', author: { name: 'Mara Reed', role: '' } });
+    expect(own?.props.author).not.toHaveProperty('person_id');
+    // Camera's body is no department of the copy's: outside, whoever it was sent as.
+    expect(camera?.props.scope).toBe('outside');
+    expect(await flagsOf(camera?.id ?? '')).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'scope' });
+    expect((await review(camera?.id ?? ''))?.canApply).toBe(false);
   });
 
   it('refuses a copy revoked between the file’s check and the write, writing nothing', async () => {
-    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]);
+    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]);
     const read = await readSignedChangeFile(file, projectId, await copiesOf(project.file));
     if (!read.ok) throw new Error('The file was refused.');
     await setCopies(entry(WARDROBE_COPY, WARDROBE_KEY, ['wardrobe'], { revoked_at: '2026-12-09T10:00:00.000Z' }));
@@ -241,7 +251,7 @@ describe('what a copy’s change may touch: the project’s own list of copies, 
   });
 
   it('refuses the write in its own transaction when the copy is revoked after the last read (copyStillHolds)', async () => {
-    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]);
+    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]);
     const read = await readSignedChangeFile(file, projectId, await copiesOf(project.file));
     if (!read.ok) throw new Error('The file was refused.');
     const held = copyHolds(await copiesOf(project.file), WARDROBE_COPY);
@@ -266,7 +276,7 @@ describe('what a copy’s change may touch: the project’s own list of copies, 
   it('refuses a copy this project doesn’t list, or one never made', async () => {
     const before = await everything();
     for (const copyId of [UNMADE_COPY, '0a1b2c3d-0000-4000-8000-000000000000']) {
-      const file = await signed(copyId, OTHER_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]);
+      const file = await signed(copyId, OTHER_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]);
       expect(await bring(file), copyId).toEqual({ version: 2, ok: false, refusal: { kind: 'other_copy' } });
     }
     expect(await everything()).toBe(before);
@@ -275,34 +285,34 @@ describe('what a copy’s change may touch: the project’s own list of copies, 
 
 describe('an op two of the copy’s departments own in parts', () => {
   it('splits a frame’s entries one suggestion a department, each with only its part', async () => {
-    await bring(await signed(PAIR_COPY, PAIR_KEY, [change(1, [status('f1', { wardrobe: { done: true }, art: { working: true } }, { wardrobe: { done: false }, art: { working: false } })])]));
+    await bring(await signed(PAIR_COPY, PAIR_KEY, [change(1, [status(F1, { wardrobe: { done: true }, art: { working: true } }, { wardrobe: { done: false }, art: { working: false } })])]));
     const made = await suggestions();
     expect(made.map((s) => [s.props.scope, s.props.data])).toEqual([
       ['department:art', { props: { department_status: { art: { working: true } } }, before: { department_status: { art: { working: false } } } }],
       ['department:wardrobe', { props: { department_status: { wardrobe: { done: true } } }, before: { department_status: { wardrobe: { done: false } } } }],
     ]);
     for (const s of made) expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(true);
-    expect((await records()).f1?.props.department_status).toEqual({ wardrobe: { priority: true, done: true }, art: { working: true } });
+    expect((await records())[F1]?.props.department_status).toEqual({ wardrobe: { priority: true, done: true }, art: { working: true } });
   });
 
   it('splits a day’s gear list by whose lines changed', async () => {
     const day: Op = {
       kind: 'update',
       target: { id: 'day1', type: 'shoot_day', label: '2026-12-10', updated_at: at },
-      data: { props: { gear_ids: ['cam', 'coat', 'boots', 'lamp'] }, before: { gear_ids: ['cam', 'coat'] } },
+      data: { props: { gear_ids: ['cam', COAT, BOOTS, LAMP] }, before: { gear_ids: ['cam', COAT] } },
     };
     await bring(await signed(PAIR_COPY, PAIR_KEY, [change(1, [day])]));
     const made = await suggestions();
     expect(made.map((s) => [s.props.scope, s.props.data])).toEqual([
-      ['department:art', { props: { gear_ids: ['cam', 'coat', 'lamp'] }, before: { gear_ids: ['cam', 'coat'] } }],
-      ['department:wardrobe', { props: { gear_ids: ['cam', 'coat', 'boots'] }, before: { gear_ids: ['cam', 'coat'] } }],
+      ['department:art', { props: { gear_ids: ['cam', COAT, LAMP] }, before: { gear_ids: ['cam', COAT] } }],
+      ['department:wardrobe', { props: { gear_ids: ['cam', COAT, BOOTS] }, before: { gear_ids: ['cam', COAT] } }],
     ]);
     const [art] = made;
     expect((await applySuggestion(project.file, projectId, art?.id ?? '')).applied).toBe(true);
-    expect((await records()).day1?.props.gear_ids).toEqual(['cam', 'coat', 'lamp']);
+    expect((await records()).day1?.props.gear_ids).toEqual(['cam', COAT, LAMP]);
   });
 
-  it('keeps an op none of them owns under the copy’s first department, flagged outside the scope', async () => {
+  it('keeps an op none of them owns with the scope `outside`, flagged outside the scope', async () => {
     const day: Op = {
       kind: 'update',
       target: { id: 'day1', type: 'shoot_day', label: '2026-12-10', updated_at: at },
@@ -310,10 +320,98 @@ describe('an op two of the copy’s departments own in parts', () => {
     };
     await bring(await signed(PAIR_COPY, PAIR_KEY, [change(1, [gearRename('cam', 'Alexa', 'Alexa Mini'), day])]));
     const made = await suggestions();
-    expect(made.map((s) => s.props.scope)).toEqual(['department:art', 'department:art']);
-    expect(await flagsOf(made[0]?.id ?? '')).toEqual([{ kind: 'outside_scope', what: 'record', name: 'gear_item' }]);
-    expect(await flagsOf(made[1]?.id ?? '')).toEqual([{ kind: 'outside_scope', what: 'field', name: 'call_time' }]);
-    for (const s of made) expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(false);
+    expect(made.map((s) => s.props.scope)).toEqual(['outside', 'outside']);
+    for (const s of made) {
+      expect(await flagsOf(s.id)).toEqual([{ kind: 'outside_scope', what: 'field', name: 'scope' }]);
+      expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(false);
+    }
+  });
+});
+
+describe('an op outside the copy’s departments stays outside, whatever its record becomes (review H1)', () => {
+  /** Camera's body moved into Wardrobe after the bring-in, by the producer. */
+  const moveCamToWardrobe = () => apply(project.file, [{ kind: 'update', id: 'cam', set: { department: 'wardrobe' } }], { author: 'Robin Vale' });
+
+  const neverApplies = async (id: string) => {
+    expect((await review(id))?.canApply).toBe(false);
+    expect(await flagsOf(id)).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'scope' });
+    expect((await applySuggestion(project.file, projectId, id)).applied).toBe(false);
+  };
+
+  it('never applies a Wardrobe copy’s trash of Camera’s body', async () => {
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [{ kind: 'trash', target: { id: 'cam', type: 'gear_item', label: 'Alexa Mini', updated_at: at } }])]));
+    const [trash] = await suggestions();
+    expect(trash?.props.scope).toBe('outside');
+    await moveCamToWardrobe();
+    await neverApplies(trash?.id ?? '');
+    expect((await records()).cam?.trashedAt).toBeNull();
+  });
+
+  it('never applies a Wardrobe copy’s update of Camera’s body’s notes, owner and day rate', async () => {
+    const op: Op = {
+      kind: 'update',
+      target: { id: 'cam', type: 'gear_item', label: 'Alexa Mini', updated_at: at },
+      data: { props: { notes: 'Ours now', owner: 'Robin Vale', day_rate: 1 }, before: {} },
+    };
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [op])]));
+    const [update] = await suggestions();
+    await moveCamToWardrobe();
+    await neverApplies(update?.id ?? '');
+    expect((await records()).cam?.props).not.toHaveProperty('notes');
+  });
+
+  it('never applies the rest of a split day list: the lines of no department of the copy', async () => {
+    const day: Op = {
+      kind: 'update',
+      target: { id: 'day1', type: 'shoot_day', label: '2026-12-10', updated_at: at },
+      data: { props: { gear_ids: [COAT, BOOTS] }, before: { gear_ids: ['cam', COAT] } },
+    };
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [day])]));
+    const made = await suggestions();
+    expect(made.map((s) => [s.props.scope, s.props.data])).toEqual([
+      ['department:wardrobe', { props: { gear_ids: ['cam', COAT, BOOTS] }, before: { gear_ids: ['cam', COAT] } }],
+      ['outside', { props: { gear_ids: [COAT] }, before: { gear_ids: ['cam', COAT] } }],
+    ]);
+    await moveCamToWardrobe();
+    await neverApplies(made[1]?.id ?? '');
+    expect((await records()).day1?.props.gear_ids).toEqual(['cam', COAT]);
+  });
+});
+
+describe('a create’s id (review M1)', () => {
+  for (const id of ['__proto__', 'constructor', 'hello world']) {
+    it(`refuses a file whose create names ${JSON.stringify(id)}, whole, writing nothing`, async () => {
+      const before = await everything();
+      expect(await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')]), change(2, [gearCreate(id, 'Scarf')])]))).toEqual({
+        version: 2,
+        ok: false,
+        refusal: { kind: 'bad_field', at: { in: 'change', position: 2 } },
+      });
+      expect(await everything()).toBe(before);
+    });
+  }
+
+  it('never makes a record under such an id from a suggestion already stored, however it got there', async () => {
+    for (const [n, id] of ['__proto__', 'hello world'].entries()) {
+      const suggestionId = `5a990000-0000-4000-8000-00000000000${String(n)}`;
+      const props: Props = {
+        kind: 'create',
+        target_id: id,
+        target_type: 'gear_item',
+        target_label: 'Scarf',
+        status: 'pending',
+        source: 'copy',
+        scope: 'department:wardrobe',
+        copy_id: WARDROBE_COPY,
+        copy_group: group(9),
+        change_file_id: fileId(9),
+        author: { name: 'Robin Vale', role: '' },
+        data: { type: 'gear_item', parent_id: projectId, after_id: null, props: { name: 'Scarf', department: 'wardrobe' } },
+      };
+      await apply(project.file, [{ kind: 'create', record: { id: suggestionId, type: 'suggestion', parentId: projectId, sortKey: 'z', props } }]);
+      expect(await flagsOf(suggestionId), id).toContainEqual({ kind: 'invalid', field: 'target_id', problem: 'type' });
+      expect((await applySuggestion(project.file, projectId, suggestionId)).applied, id).toBe(false);
+    }
   });
 });
 
@@ -323,7 +421,7 @@ describe('a day’s gear list split between Camera and Grip', () => {
   const day: Op = {
     kind: 'update',
     target: { id: 'day1', type: 'shoot_day', label: '2026-12-10', updated_at: at },
-    data: { props: { gear_ids: ['coat', 'lens2', 'stand'] }, before: { gear_ids: ['cam', 'coat'] } },
+    data: { props: { gear_ids: [COAT, 'lens2', 'stand'] }, before: { gear_ids: ['cam', COAT] } },
   };
 
   for (const order of [
@@ -340,14 +438,14 @@ describe('a day’s gear list split between Camera and Grip', () => {
         expect((await applySuggestion(project.file, projectId, part?.id ?? '')).applied, scope).toBe(true);
       }
       const lines = (await records()).day1?.props.gear_ids;
-      expect(Array.isArray(lines) ? [...lines].sort() : lines).toEqual(['coat', 'lens2', 'stand']);
+      expect(Array.isArray(lines) ? [...lines].sort() : lines).toEqual([COAT, 'lens2', 'stand']);
     });
   }
 
   it('reads a part already in the list as changed since, writing only its decision', async () => {
     await bring(await signed(CREW_COPY, CREW_KEY, [change(1, [day])]));
     const [camera] = await suggestions();
-    await apply(project.file, [{ kind: 'update', id: 'day1', set: { gear_ids: ['coat', 'lens2'] } }]);
+    await apply(project.file, [{ kind: 'update', id: 'day1', set: { gear_ids: [COAT, 'lens2'] } }]);
     const read = await review(camera?.id ?? '');
     expect(read?.flags.map((flag) => flag.kind)).toEqual(['changed_since', 'no_change']);
     expect(read?.writes).toEqual([]);
@@ -356,8 +454,8 @@ describe('a day’s gear list split between Camera and Grip', () => {
 
 describe('withdrawn in the copy', () => {
   it('marks a pending suggestion withdrawn: Apply closed, Reject open; another copy’s same group untouched', async () => {
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]));
-    await bring(await signed(OTHER_COPY, OTHER_KEY, [change(1, [gearRename('boots', 'Tall boots', 'Boots')])], { id: fileId(2) }));
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]));
+    await bring(await signed(OTHER_COPY, OTHER_KEY, [change(1, [gearRename(BOOTS, 'Tall boots', 'Boots')])], { id: fileId(2) }));
     const [mine, other] = await suggestions();
     const done = await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [], { id: fileId(3), undone: [group(1)] }));
     expect(done).toMatchObject({ ok: true, broughtIn: { added: 0, withdrawn: 1 } });
@@ -367,17 +465,17 @@ describe('withdrawn in the copy', () => {
     expect(await flagsOf(mine?.id ?? '')).toContainEqual({ kind: 'withdrawn', applied: false });
     expect((await review(mine?.id ?? ''))?.canApply).toBe(false);
     expect(await applySuggestion(project.file, projectId, mine?.id ?? '')).toMatchObject({ applied: false });
-    expect(rejectSuggestionChanges(await records(), mine?.id ?? '', { by: 'Kevin' })).not.toBeNull();
+    expect(rejectSuggestionChanges(await records(), mine?.id ?? '', { by: 'Robin Vale' })).not.toBeNull();
     expect((await review(other?.id ?? ''))?.canApply).toBe(true);
     expect(reviewFlagWords({ kind: 'withdrawn', applied: false })).toBe('Withdrawn in the copy: the copy took this change back. Reject it.');
   });
 
   it('says an applied one was taken back in the copy, and undoes nothing', async () => {
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]));
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]));
     const [mine] = await suggestions();
     expect((await applySuggestion(project.file, projectId, mine?.id ?? '')).applied).toBe(true);
     await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [], { id: fileId(2), undone: [group(1)] }));
-    expect((await records()).coat?.props.name).toBe('Wool coat');
+    expect((await records())[COAT]?.props.name).toBe('Wool coat');
     expect(await flagsOf(mine?.id ?? '')).toContainEqual({ kind: 'withdrawn', applied: true });
     expect(reviewFlagWords({ kind: 'withdrawn', applied: true })).toBe(
       'Withdrawn in the copy after it was applied: the project keeps it. To take it back, use History or the Trash.',
@@ -387,7 +485,7 @@ describe('withdrawn in the copy', () => {
   });
 
   it('takes the mark off a group sent again (a redo in the copy), in the bring-in’s own group', async () => {
-    const sent = change(1, [gearRename('coat', 'Wool coat', 'Pea coat')]);
+    const sent = change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')]);
     await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [sent]));
     await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [], { id: fileId(2), undone: [group(1)] }));
     const groups = (await log(project.file)).length;
@@ -401,7 +499,7 @@ describe('withdrawn in the copy', () => {
 
 describe('a create under the copy’s id', () => {
   it('can’t be applied when the project already has that id live, nor when another kind of item has it', async () => {
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate('coat', 'Coat again'), gearCreate('f1', 'Not a frame')])]));
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate(COAT, 'Coat again'), gearCreate(F1, 'Not a frame')])]));
     const [live, other] = await suggestions();
     expect(await flagsOf(live?.id ?? '')).toEqual([{ kind: 'cant_apply', why: 'already_there' }]);
     expect(reviewFlagWords({ kind: 'cant_apply', why: 'already_there' })).toBe('Can’t be applied: the project already has it; its later changes come as their own suggestions.');
@@ -410,22 +508,22 @@ describe('a create under the copy’s id', () => {
   });
 
   it('restores one of the same kind from the Trash and writes the create’s fields, in one op group', async () => {
-    await apply(project.file, [{ kind: 'trash', id: 'boots' }]);
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate('boots', 'Rain boots')])]));
+    await apply(project.file, [{ kind: 'trash', id: BOOTS }]);
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate(BOOTS, 'Rain boots')])]));
     const [made] = await suggestions();
     const groups = (await log(project.file)).length;
     expect((await applySuggestion(project.file, projectId, made?.id ?? '')).applied).toBe(true);
     expect((await log(project.file)).length).toBe(groups + 1);
-    expect((await records()).boots).toMatchObject({ trashedAt: null, props: { name: 'Rain boots', department: 'wardrobe' } });
+    expect((await records())[BOOTS]).toMatchObject({ trashedAt: null, props: { name: 'Rain boots', department: 'wardrobe' } });
     // Another department's item in the Trash is never taken out as this one's.
-    await apply(project.file, [{ kind: 'trash', id: 'lamp' }]);
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(2, [gearCreate('lamp', 'Lamp')])], { id: fileId(2) }));
+    await apply(project.file, [{ kind: 'trash', id: LAMP }]);
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(2, [gearCreate(LAMP, 'Lamp')])], { id: fileId(2) }));
     const lamp = (await suggestions()).at(-1);
     expect(await flagsOf(lamp?.id ?? '')).toEqual([{ kind: 'outside_scope', what: 'record', name: 'gear_item' }]);
   });
 
   it('makes a later change to the record it makes wait for it', async () => {
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate('scarf', 'Scarf')]), change(2, [gearRename('scarf', 'Wool scarf', 'Scarf')])]));
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearCreate(SCARF, 'Scarf')]), change(2, [gearRename(SCARF, 'Wool scarf', 'Scarf')])]));
     const [create, rename] = await suggestions();
     expect(rename?.props.after_suggestion).toBe(create?.id);
     expect(await flagsOf(rename?.id ?? '')).toEqual([{ kind: 'waiting_create', on: create?.id }]);
@@ -433,12 +531,12 @@ describe('a create under the copy’s id', () => {
     expect((await applySuggestion(project.file, projectId, rename?.id ?? '')).applied).toBe(false);
     expect((await applySuggestion(project.file, projectId, create?.id ?? '')).applied).toBe(true);
     expect((await applySuggestion(project.file, projectId, rename?.id ?? '')).applied).toBe(true);
-    expect((await records()).scarf?.props.name).toBe('Wool scarf');
+    expect((await records())[SCARF]?.props.name).toBe('Wool scarf');
   });
 
   it('says an item in the Trash is restored from the Trash first', async () => {
-    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]));
-    await apply(project.file, [{ kind: 'trash', id: 'coat' }]);
+    await bring(await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]));
+    await apply(project.file, [{ kind: 'trash', id: COAT }]);
     const [mine] = await suggestions();
     const flags = await flagsOf(mine?.id ?? '');
     expect(flags).toContainEqual({ kind: 'trashed', what: 'target', restoreFirst: true });
@@ -449,7 +547,7 @@ describe('a create under the copy’s id', () => {
 describe('bounds', () => {
   it('refuses a file whose new changes would make more than 2,000 suggestions, whole', async () => {
     // 1,001 changes of one op each, every op split in two: 2,002 suggestions.
-    const many = Array.from({ length: 1001 }, (_, i) => change(i + 1, [status('f1', { wardrobe: { done: i % 2 === 0 }, art: { working: i % 2 === 0 } })]));
+    const many = Array.from({ length: 1001 }, (_, i) => change(i + 1, [status(F1, { wardrobe: { done: i % 2 === 0 }, art: { working: i % 2 === 0 } })]));
     expect(MAX_COPY_SUGGESTIONS).toBe(2000);
     const before = await everything();
     expect(await bring(await signed(PAIR_COPY, PAIR_KEY, many))).toEqual({ version: 2, ok: false, refusal: { kind: 'too_many_copy' } });
@@ -457,7 +555,7 @@ describe('bounds', () => {
   });
 
   it('refuses a file Web Crypto fails to check (a rejected promise), never throwing, and writes nothing', async () => {
-    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]);
+    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]);
     const verify = vi.spyOn(crypto.subtle, 'verify').mockRejectedValue(new Error('No HMAC here.'));
     try {
       const before = await everything();
@@ -479,7 +577,7 @@ describe('version 1, as before', () => {
         project_id: projectId,
         created_by: 'mcp',
         people: [{ id: 'r1', name: 'Robin Vale', role: 'dp' }],
-        suggestions: [{ id, kind: 'trash', target: { id: 'coat', type: 'gear_item', label: 'Pea coat' }, author: 'r1', data: {} }],
+        suggestions: [{ id, kind: 'trash', target: { id: COAT, type: 'gear_item', label: 'Pea coat' }, author: 'r1', data: {} }],
       }),
     );
 
@@ -505,7 +603,7 @@ describe('version 1, as before', () => {
   });
 
   it('is refused by the folder’s reader, which reads version 1 alone', async () => {
-    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename('coat', 'Wool coat', 'Pea coat')])]);
+    const file = await signed(WARDROBE_COPY, WARDROBE_KEY, [change(1, [gearRename(COAT, 'Wool coat', 'Pea coat')])]);
     expect(readChangeFile(file, projectId)).toEqual({ ok: false, refusal: { kind: 'newer_version' } });
   });
 });

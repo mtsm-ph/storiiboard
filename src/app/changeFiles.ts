@@ -140,6 +140,8 @@ export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?:
 async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<BringInOutcome> {
   // Set inside the build, at its turn (cast, so the compiler doesn't narrow it to this first value).
   let outcome = { kind: 'not_written' } as BringInOutcome;
+  const { saveFailed, error } = projectStore.getState();
+  const saved = { saveFailed, error };
   const written = await projectStore.getState().applyWith(async (records) => {
     if (projectStore.getState().project !== opened) return { changes: [] };
     const held = copyHolds(await copiesOf(opened.file), file.copyId);
@@ -155,8 +157,25 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
     return { changes: broughtIn.changes, alsoWrite: [copyStillHolds(file.copyId)] };
   });
   // Written, or nothing to write: either way what it found is said. Refused by the store (it said why): nothing.
-  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) return { kind: 'not_written' };
+  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) return refusedByGuard(opened, file.copyId, saved);
   return outcome;
+}
+
+/**
+ * A copy's write the store refused (D.4d review, L1): when the copy no longer holds (revoked, or no longer listed and made,
+ * after the check in the queue), it was the guard (copyStillHolds) that refused it, not a failed save, so the store's
+ * save and error lines go back as they were and the refusal is said in words. Anything else is the store's own failure.
+ */
+async function refusedByGuard(opened: Project, copyId: string, saved: { saveFailed: string | null; error: string | null }): Promise<BringInOutcome> {
+  let held: ReturnType<typeof copyHolds>;
+  try {
+    held = copyHolds(await copiesOf(opened.file), copyId);
+  } catch {
+    return { kind: 'not_written' };
+  }
+  if (held.ok) return { kind: 'not_written' };
+  if (projectStore.getState().project === opened) projectStore.setState(saved);
+  return { kind: 'refused', refusal: held.refusal };
 }
 
 /** "Wardrobe", "Wardrobe and Art": a copy by its departments, as the app joins a list. */
@@ -170,7 +189,9 @@ function copyWords(broughtIn: CopyBroughtIn): string {
   if (broughtIn.withdrawn > 0) parts.push(tn('changes.copy.withdrawn', broughtIn.withdrawn, { copy }));
   if (broughtIn.sentAgain > 0) parts.push(tn('changes.copy.sentAgain', broughtIn.sentAgain, { copy }));
   if (parts.length > 0) return parts.join(' ');
-  return broughtIn.empty ? t('changes.copy.empty', { copy }) : t('changes.copy.already', { copy });
+  if (broughtIn.already > 0) return t('changes.copy.already', { copy });
+  // Holding no changes, or only steps undone in the copy that never came in here: nothing to bring in or mark.
+  return broughtIn.empty ? t('changes.copy.empty', { copy }) : t('changes.copy.nothingNew', { copy });
 }
 
 /** The status line for one file's outcome; `file` names it (the folder's files), as text. Null when there's nothing to say. */

@@ -810,6 +810,9 @@ function liveSibling(records: Records, parentId: string, id: string | null, exce
   return records[parentId]?.type === 'project' ? record.type === 'scene' : record.type === 'shot' || record.type === 'note';
 }
 
+/** A record's id as the app makes one: a lowercase UUID. */
+const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
  * What the project holds under a copy's create's id (D.4d), as flags: nothing (null, the record is made), a live record
  * (`already_there`: its later changes come as their own suggestions), another kind of item (`id_taken`), or the same
@@ -817,7 +820,8 @@ function liveSibling(records: Records, parentId: string, id: string | null, exce
  * is, so a create can't take another department's item out of the Trash and make it its own.
  */
 function idHeld(records: Records, proposal: Proposal, row: ScopeRow, entry: ScopeType, flags: SuggestionFlag[]): SbdRecord | null {
-  if (proposal.createId === null || proposal.createId === undefined) {
+  // Only an id shaped as every record's is (a lowercase UUID): never `__proto__`, never words (D.4d review, M1).
+  if (proposal.createId === null || proposal.createId === undefined || !RECORD_ID.test(proposal.createId)) {
     flags.push({ kind: 'invalid', field: 'target_id', problem: 'type' });
     return null;
   }
@@ -836,6 +840,8 @@ function idHeld(records: Records, proposal: Proposal, row: ScopeRow, entry: Scop
  * One in the Trash (`restore`) is taken out of it, and the create's fields written on it, in the same group.
  */
 function departmentCreate(records: Records, projectId: string, type: string, set: Record<string, JsonValue>, id: string, restore: SbdRecord | null): Omit<ProposedChange, 'flags'> {
+  // idHeld flags any other id first; this keeps a record from ever being made under one.
+  if (!RECORD_ID.test(id)) throw new Error('A department’s record is made only under a record’s id.');
   if (restore) {
     const update: Change[] = Object.keys(set).length > 0 ? [{ kind: 'update', id: restore.id, set }] : [];
     return { writes: [{ kind: 'restore', id: restore.id }, ...update], createdId: restore.id };

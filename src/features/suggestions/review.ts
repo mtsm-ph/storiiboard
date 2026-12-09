@@ -50,6 +50,27 @@ function copyDepartment(suggestion: Suggestion): Department | null {
   return isDepartment(department) ? department : null;
 }
 
+/**
+ * The departments a copy's suggestions are under (D.4d), by its id, in the call sheet's order: what the project's own list
+ * gave them at bring-in, never a word from the file. Kept per records object.
+ */
+export function copyDepartmentsOf(records: Records, copyId: string | null): Department[] {
+  if (copyId === null) return [];
+  const found = keptFor(records, 'suggestions.copyDepartments', () => {
+    const byCopy = new Map<string, Set<Department>>();
+    for (const record of recordsOfType(records, 'suggestion')) {
+      const suggestion = suggestionOf(record);
+      const department = copyDepartment(suggestion);
+      if (department === null || suggestion.copyId === null) continue;
+      const found = byCopy.get(suggestion.copyId) ?? new Set<Department>();
+      found.add(department);
+      byCopy.set(suggestion.copyId, found);
+    }
+    return byCopy;
+  }).get(copyId);
+  return found === undefined ? [] : DEPARTMENTS.filter((d) => found.has(d));
+}
+
 /** A copy by its departments (D.4d), as the app joins a list: "the Wardrobe and Art copy". */
 export const copyName = (departments: readonly Department[]): string => t('review.copyName', { copy: list(departments.map((d) => DEPARTMENT_LABELS[d])) });
 
@@ -87,6 +108,14 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
       if (name !== '' && !group.authors.includes(name)) group.authors.push(name);
       if (record.createdAt !== '' && (group.broughtInAt === '' || record.createdAt < group.broughtInAt)) group.broughtInAt = record.createdAt;
       if (record.sortKey > (last.get(id) ?? '')) last.set(id, record.sortKey);
+    }
+    // A copy's import whose every change is outside its rows is named by its copy's other suggestions (D.4d review, H1).
+    for (const group of groups.values()) {
+      if (group.source !== COPY_SOURCE || (group.departments ?? []).length > 0) continue;
+      const first = group.ids[0];
+      const record = first === undefined ? undefined : records[first];
+      const departments = record ? copyDepartmentsOf(records, suggestionOf(record).copyId) : [];
+      if (departments.length > 0) group.departments = departments;
     }
     // Newest import first: a later bring-in places its suggestions after every earlier one's.
     const lastOf = (group: SuggestionGroup) => last.get(group.id) ?? '';
@@ -509,10 +538,13 @@ export function authorName(suggestion: Suggestion): string {
  * Where a copy's suggestion came from (D.4d), as the detail says it: its copy, and the name it was sent under, which is
  * the copy's claim only ("From the Wardrobe copy, sent as Robin Vale"). Null for any other suggestion.
  */
-export function copySentAs(suggestion: Suggestion): string | null {
+export function copySentAs(records: Records, suggestion: Suggestion): string | null {
+  if (suggestion.source !== COPY_SOURCE) return null;
+  // One outside every row (scope `outside`) is named by the departments its copy's other suggestions are under.
   const department = copyDepartment(suggestion);
-  if (department === null) return null;
-  const copy = list([DEPARTMENT_LABELS[department]]);
+  const departments = department !== null ? [department] : copyDepartmentsOf(records, suggestion.copyId);
+  if (departments.length === 0) return t('review.groupFrom', { from: sourceWord(COPY_SOURCE) });
+  const copy = list(departments.map((d) => DEPARTMENT_LABELS[d]));
   // `local` is the copy's op log's word for no name (nobody signed in there), so it reads as none.
   const name = suggestion.author.name === 'local' ? '' : suggestion.author.name;
   return name === '' ? t('review.groupFromCopy', { copy }) : t('review.sentAs', { copy, name });

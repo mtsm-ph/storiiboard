@@ -567,7 +567,7 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
         <LineText line={headline(records, suggestion)} />
       </h4>
       <p className="font-mono text-[11px]">
-        <bdi className="font-sans wrap-anywhere">{copySentAs(suggestion) ?? t('review.suggestedBy', { name: authorName(suggestion) })}</bdi>
+        <bdi className="font-sans wrap-anywhere">{copySentAs(records, suggestion) ?? t('review.suggestedBy', { name: authorName(suggestion) })}</bdi>
         {suggestedAt !== '' && ` · ${suggestedAt}`}
       </p>
       {suggestion.note !== '' && (

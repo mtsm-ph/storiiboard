@@ -2033,6 +2033,10 @@ function copyLine(ops: readonly LoggedOp[]): Line | null {
   }
   if (made === 0 && marked === 0) return null;
   const copy = list(DEPARTMENTS.filter((d) => under.has(d)).map((d) => DEPARTMENT_LABELS[d]));
+  // Only changes outside every department's row (scope `outside`): named as a department's copy.
+  if (copy === '') {
+    return made > 0 ? line(pluralKey('history.copyBroughtInAny', made), {}, { count: made }) : line(pluralKey('history.copyWithdrawnAny', marked), {}, { count: marked });
+  }
   return made > 0 ? line(pluralKey('history.copyBroughtIn', made), {}, { count: made, copy }) : line(pluralKey('history.copyWithdrawn', marked), {}, { count: marked, copy });
 }
 
