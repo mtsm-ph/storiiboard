@@ -1421,7 +1421,9 @@ records as they are and shows nothing of them.
 - Where they go: Project data and Full archive (JSON) carry every `availability` record as every record is carried; as
   Project data, a removed stretch and the stretches of a person in the Trash are left out with the Trash (trashed, or
   under a trashed record). No other export (call sheet PDF, shot list CSV, storyboard PDF, plans, decks) writes them,
-  and no change-file suggestion may touch them (they aren't on the list in "What a suggestion may touch").
+  and no version 1 change file's suggestion may touch them (they aren't on the list in "What a suggestion may touch").
+  From D.3c a department's copy carries its own people's stretches, dates only, and may send changes to them (What a
+  department may change).
 
 ## Trash
 
@@ -2569,7 +2571,11 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
   kept script (7.7: the script file itself is never in a department's copy), Assets' PDFs and links, or a kind a later
   version adds.
-- Never: suggestions, availability, comments, designs.
+- Never: suggestions, comments, designs.
+- Availability (D.3c, Kevin Dec 8): the `availability` records of the copy's own people (a live person whose
+  `departments` holds one of the copy's departments, for a cast or client copy one whose `role` is `cast` or `client`),
+  with their dates only: `from`, `to` and `state`. A stretch's `note` never goes into a copy (it can be private), and
+  nobody else's stretches go.
 - A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
   copy's departments' entries.
 
@@ -2662,7 +2668,23 @@ The plan layer row: a department's row gains the plan items of its own layers in
   - an item with no layer.
 - The assistant's and the script revision's rows are unchanged.
 
-Later rows, each with Kevin's answer first where it changes the format: its people's availability (D.3c), its own
+D.3c (Kevin's answers of Dec 8) adds the availability row. Every department's row, and the cast and client rows (which
+hold availability only), may create, update and trash the `availability` stretches of its own people, as D.1 picks
+them, with each stretch checked as it is before the change and as it would be after it:
+- its person must be one of the copy's own people as the copy held them: in the project when the copy was made, with
+  the department (or role) then, and with no step since that changed their `departments` or `role`, trashed or
+  removed them;
+- `from`, `to` and `state` as Cast and crew takes them (real dates, `to` on or after `from`, at most 366 days apart,
+  `state` `unavailable`);
+- a stretch made in the copy comes back whole: its create carries its `note` too, as typed in the copy, checked as
+  Cast and crew checks a note;
+- a stretch the copy held (made before the copy) never takes a `note` from the copy, since the copy never held its
+  note: an update naming `note` is outside the scope;
+- never moved to another person (its parent is checked before and after).
+Availability isn't one of the Trash's kinds: a copy's trash of a stretch is a `trash` op as a removal in Cast and crew
+is.
+
+Later rows, each with Kevin's answer first where it changes the format: its own
 notes on a frame (D.3d), its board and its items, files in its folder (D.7).
 
 ## A copy's key and the project's copies (D.4)
