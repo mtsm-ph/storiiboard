@@ -727,7 +727,7 @@ unreadable value reads as not set, as every prop does.
     app never writes past them (third review round): a typed field, a nudge, a drag or resize, a paste, a run of walls
     or a placement that would leave a wall, door, window, icon, camera, light, flag, diffusion frame, north, sun path,
     mark, underlay or measure (6.9) past them is
-    refused whole and writes nothing (one check, `unreadableAfter` in src/features/birdseye/plan/planItems.ts); a
+    refused whole and writes nothing (one check, `unreadableAfter` in src/core/ops/planEdits.ts); a
     typed field says it isn't a length.
   - `points` (6.2 and 6.3): a path's points (never a wall's), each `{ "x", "y" }` in metres. `height_m` (6.2 and 6.3):
     metres. `name` (6.2 and 6.3): text. `wall_id`, `along_m` and

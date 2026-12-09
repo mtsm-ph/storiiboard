@@ -75,6 +75,7 @@ import type { Props, SbdRecord } from '../../../core/model/record';
 import { sceneSetups, setupLabel } from '../../../core/model/setup';
 import { sceneFields, sceneLabel } from '../../../core/model/storyboard';
 import type { Change } from '../../../core/ops/ops';
+import { unreadableAfter } from '../../../core/ops/planEdits';
 import { keyBetween } from '../../../core/ops/order';
 import { pasted } from '../../../ui/canvas/placement';
 import type { GridSnap } from '../../../ui/canvas/scale';
@@ -846,33 +847,9 @@ export function runRoomId(records: Records, sceneId: string): string | null {
   return sceneRoomId(records, scene);
 }
 
-/** The kinds of plan item an edit here writes: each must still read (shownFields) once the edit is written. */
-const WRITTEN_KINDS: readonly string[] = ['wall', 'door', 'window', 'icon', 'camera', 'light', 'flag', 'diffusion', 'north', 'sun', 'mark', 'underlay', 'measure'];
-
-/**
- * Whether these changes would leave a wall, door, window, icon or camera unreadable (6.3 review, M5): past the plan's
- * reach or size (PLAN_REACH, PLAN_MAX_SIZE in src/core/model/plan.ts), where the reader keeps it unseen, so it would
- * vanish from the plan. The one check every write path here makes (typed fields, nudges, drags, pastes, runs of walls,
- * placements): refused, nothing is written.
- */
-export function unreadableAfter(records: Records, changes: readonly Change[]): boolean {
-  const after = new Map<string, Props>();
-  const made: Props[] = [];
-  for (const change of changes) {
-    if (change.kind === 'create') {
-      if (change.record.type !== 'plan_item') continue;
-      const props = change.record.props ?? {};
-      if (change.record.id === undefined) made.push(props);
-      else after.set(change.record.id, props);
-    } else if (change.kind === 'update') {
-      const before = after.get(change.id) ?? (records[change.id]?.type === 'plan_item' ? records[change.id]?.props : undefined);
-      if (before === undefined) continue;
-      const gone = new Set(change.unset ?? []);
-      after.set(change.id, Object.fromEntries(Object.entries({ ...before, ...change.set }).filter(([name]) => !gone.has(name))));
-    }
-  }
-  return [...after.values(), ...made].some((props) => typeof props.kind === 'string' && WRITTEN_KINDS.includes(props.kind) && shownFields(props) === null);
-}
+// The one check every plan write makes, and the Trash of plan items, live in src/core/ops/planEdits.ts (D.3b), where a
+// department's change applied reads them too; re-exported here, where the canvas has always found them.
+export { trashPlanItemsChanges, unreadableAfter } from '../../../core/ops/planEdits';
 
 /** The changes, or none when they would leave an item unreadable. */
 const readableOnly = (records: Records, changes: Change[]): Change[] => (unreadableAfter(records, changes) ? [] : changes);
@@ -1226,21 +1203,6 @@ function nudgeUpdates(records: Records, ids: readonly string[], dx: number, dy: 
     const g = toCanvasGeometry(live.fields);
     return geometryUpdates(records, [{ id, ...g, x: g.x + dx, y: g.y + dy }], undefined, view);
   });
-}
-
-/**
- * The items to the Trash, in one group: a wall with the doors and windows in it, a camera with its later positions
- * (6.7), so a restore brings them back; an icon on its own.
- */
-export function trashPlanItemsChanges(records: Records, ids: readonly string[]): Change[] {
-  const going = new Set<string>();
-  for (const id of ids) {
-    if (!liveBoxed(records, id) && !liveOpening(records, id)) continue;
-    going.add(id);
-    if (liveItem(records, id)) for (const o of openingsOf(records, id)) going.add(o.record.id);
-    if (records[id]?.props.kind === 'camera') for (const mark of cameraMarks(records, id)) going.add(mark.id);
-  }
-  return [...going].map((id): Change => ({ kind: 'trash', id }));
 }
 
 const bySortKey = (a: SbdRecord, b: SbdRecord) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0);

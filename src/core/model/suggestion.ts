@@ -6,6 +6,7 @@ import { frameTickChange } from '../ops/departmentStatusEdits';
 import { gearListChange, newGearItem } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
 import { keyAfterKeys } from '../ops/order';
+import { placePlanItemChange, trashPlanItemsChanges, unreadableAfter } from '../ops/planEdits';
 import { liveNamed, namedRecordCreate, sceneCharactersChange } from '../ops/revisionEdits';
 import {
   addNoteChanges,
@@ -702,6 +703,16 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
       // for them, which keeps at the end what a person can't see (a character in the Trash, one gone).
       const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
       steps.push((now) => sceneCharactersChange(now, target.id, wanted));
+    } else if (field === 'shot_ids' && target.type === 'plan_item') {
+      // A camera's frames (D.3b), as the Frames tile links them: the frames suggested, in their order, then what the stored
+      // list keeps that a person can't see (a frame in the Trash, one gone), so a restore still finds its camera.
+      const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
+      const unseen = (Array.isArray(stored) ? stored : []).filter((id) => !liveOf(records, id, 'shot') && !wanted.includes(id as string));
+      const list = [...wanted, ...unseen];
+      if (!same(list, stored ?? [])) {
+        if (list.length > 0) define(set, field, list);
+        else if (stored !== undefined) unset.push(field);
+      }
     } else if (rule.listOf !== undefined) {
       // Every other list in the rows is a gear list (7.0 round 3): a new one needs the edit a person makes for it, which
       // keeps what they can't see, never a whole list written over.
@@ -839,7 +850,15 @@ function idHeld(records: Records, proposal: Proposal, row: ScopeRow, entry: Scop
  * the create's fields set on it, a `department` record after the project's others as its screen makes one; under `id`.
  * One in the Trash (`restore`) is taken out of it, and the create's fields written on it, in the same group.
  */
-function departmentCreate(records: Records, projectId: string, type: string, set: Record<string, JsonValue>, id: string, restore: SbdRecord | null): Omit<ProposedChange, 'flags'> {
+function departmentCreate(
+  records: Records,
+  projectId: string,
+  type: string,
+  set: Record<string, JsonValue>,
+  id: string,
+  restore: SbdRecord | null,
+  parentId: string | null,
+): Omit<ProposedChange, 'flags'> {
   // idHeld flags any other id first; this keeps a record from ever being made under one.
   if (!RECORD_ID.test(id)) throw new Error('A department’s record is made only under a record’s id.');
   if (restore) {
@@ -850,6 +869,8 @@ function departmentCreate(records: Records, projectId: string, type: string, set
     const made = newGearItem(records, projectId, id);
     return { writes: [{ ...made, record: { ...made.record, props: { ...made.record.props, ...set } } }], createdId: id };
   }
+  // A plan item (D.3b) placed in its setup's plan as the Library places one, at the front.
+  if (type === 'plan_item' && parentId !== null) return { writes: [placePlanItemChange(records, parentId, id, set)], createdId: id };
   // No department's row makes any other type; one that would needs its own edit here first.
   if (type !== 'department') throw new Error(`No edit makes a ${type} for a department.`);
   // Past an odd imported key, after the last readable one (6.23), in the Trash too, as departmentAssistantChange keys one.
@@ -924,7 +945,13 @@ export function proposedChange(
     if (!parent || !open(flags)) return none();
     if (row.department !== undefined || proposal.createId !== undefined) {
       if (mode === 'flags') return flagsOnly();
-      return { flags, ...departmentCreate(records, projectId, proposal.targetType, createdProps(entry, data.props), proposal.createId ?? crypto.randomUUID(), restore) };
+      const made = departmentCreate(records, projectId, proposal.targetType, createdProps(entry, data.props), proposal.createId ?? crypto.randomUUID(), restore, parent.id);
+      // A plan item is never written unreadable (D.3b), as no write of the plan host is (unreadableAfter).
+      if (proposal.targetType === 'plan_item' && unreadableAfter(records, made.writes)) {
+        flags.push({ kind: 'invalid', field: 'data', problem: 'range' });
+        return none();
+      }
+      return { flags, ...made };
     }
     const afterGone = data.afterId !== null && !liveSibling(records, parent.id, data.afterId, null);
     if (afterGone) flags.push({ kind: 'gone', what: 'after' });
@@ -993,6 +1020,11 @@ export function proposedChange(
     if (changed.length > 0) flags.push({ kind: 'changed_since', fields: changed });
     if (!open(flags) || mode === 'flags') return none();
     const writes = foldEdits(records, isSheet ? sheetSteps(data.props, target.id) : updateSteps(entry, data.props, records, target, data.before));
+    // A plan item is never written unreadable (D.3b), as no write of the plan host is (unreadableAfter).
+    if (target.type === 'plan_item' && unreadableAfter(records, writes)) {
+      flags.push({ kind: 'invalid', field: 'data', problem: 'range' });
+      return none();
+    }
     if (writes.length === 0) flags.push({ kind: 'no_change' });
     return { flags, writes, createdId: null };
   }
@@ -1001,6 +1033,16 @@ export function proposedChange(
 
   if (data.kind === 'trash') {
     if (mode === 'flags') return flagsOnly();
+    if (target.type === 'plan_item') {
+      // As the plan's Delete (D.3b): a wall with its doors and windows, a camera with its later positions. One the plan
+      // can't read can't be picked there, so it isn't trashed here either.
+      const writes = trashPlanItemsChanges(records, [target.id]);
+      if (writes.length === 0) {
+        flags.push({ kind: 'invalid', field: 'data', problem: 'unreadable' });
+        return none();
+      }
+      return { flags, writes, createdId: null };
+    }
     const writes = target.type === 'shot' ? trashShot(records, projectId, target.id, slate) : target.type === 'scene' ? trashScene(records, target.id) : [{ kind: 'trash' as const, id: target.id }];
     return { flags, writes, createdId: null };
   }

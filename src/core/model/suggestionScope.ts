@@ -4,10 +4,13 @@ import { CAMERA_LETTERS, frameLens, freeLetters, isFocal, isSensorSize, isSqueez
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { departmentRecord } from './departmentSettings';
 import { GEAR_SOURCES, MAX_QUANTITY, MAX_WATTS } from './gear';
-import type { JsonValue, RecordType, SbdRecord } from './record';
+import { PLAN_ITEM_KINDS, PLAN_MAX_SIZE, PLAN_REACH, planFields } from './plan';
+import { itemLayer } from './planBlocking';
+import { LAYER_DEPARTMENT } from './planLayers';
+import type { JsonValue, Props, RecordType, SbdRecord } from './record';
 import { recordsOfType } from './recordIndex';
 import { dayPeopleIds } from './schedule';
-import { isClockTime } from './shootDay';
+import { isClockTime, isDayDate } from './shootDay';
 import { SHOT_STATUSES } from './shotStatus';
 import { DAY_NIGHT, HEIGHTS, INT_EXT, isSceneNumber, MOVES, SHOT_SIZES, SUPPORTS, T_STOPS, sceneFields } from './storyboard';
 
@@ -734,6 +737,131 @@ const ofDepartment = (_records: Records, record: OwnedRecord, department: Depart
 const ownDepartmentRecord = (records: Records, record: OwnedRecord, department: Department): boolean =>
   record.props.department === department && (record.id !== null || record.parentId === null || departmentRecord(records, record.parentId, department) === null);
 
+// The plan layer row (D.3b, Kevin's answers of Dec 8): a department's plan items, those of its own layers
+// (LAYER_DEPARTMENT: camera; lighting and grip, both grip and electric's; set and art, art's; sound; production) in a
+// setup's plan. Never the room (a `room` plan: walls, doors, windows, set pieces, underlay and north, no department's),
+// blocking (a `blocking` plan: cast marks and moves; cast's and client's rows hold no plan item), the plans themselves,
+// or an item with no layer (an underlay, an icon outside every group). Checked as the item is and as it would be, so a
+// change never moves an item into or out of a layer (an icon changed into another group) or into another plan.
+
+/** The highest a height reads, metres: a plan's largest size (plan.ts's storedHeight). */
+const MOST_HEIGHT = 1000;
+/** Most points a stored path holds (none is written yet: 6.7's paths are worked out). */
+const MOST_POINTS = 500;
+
+/** Not taken off: a finite number `ok` takes; null refused. */
+const planNumber = (label: MessageKey, ok: (value: number) => boolean, nullable = false): ScopeField => numberIn(label, ok, nullable);
+
+/** true or false, or null to take it off; with `only`, the one value the host stores (the other reads as absent). */
+function flag(label: MessageKey, only?: boolean): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => (value === null ? null : typeof value !== 'boolean' ? 'type' : only !== undefined && value !== only ? 'choice' : null);
+  return { label, check: shape, shape, stored: { kind: 'short' }, takesOff: isNull };
+}
+
+/** Text matching a rule, at most `max` characters; null takes it off. */
+function shaped(label: MessageKey, max: number, ok: (value: string) => boolean): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null => (value === null ? null : typeof value !== 'string' ? 'type' : value.length > max ? 'too_long' : ok(value) ? null : 'choice');
+  return { label, check: shape, shape, stored: { kind: 'text', max }, takesOff: isNull };
+}
+
+/** A path's points (6.2), each `{ x, y }` in metres within the plan's reach; null takes them off. */
+const pointsShape = (value: JsonValue): ValueProblem | null => {
+  if (value === null) return null;
+  if (!Array.isArray(value)) return 'type';
+  if (value.length > MOST_POINTS) return 'too_many';
+  for (const point of value) {
+    if (!isObject(point) || Object.keys(point).some((key) => key !== 'x' && key !== 'y')) return 'type';
+    for (const v of [point.x, point.y]) if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > PLAN_REACH) return 'range';
+  }
+  return null;
+};
+const planPoints: ScopeField = { label: 'suggestionScope.field.points', check: pointsShape, shape: pointsShape, stored: { kind: 'short' }, takesOff: isNull };
+
+/** A mark's `order`: a key as order.ts makes them (plan.ts's ORDER_KEY), base-62 digits never ending in "0". */
+const ORDER_KEY = /^[0-9A-Za-z]*[1-9A-Za-z]$/;
+/** An id as a record's: letters, digits, `-` and `_`. */
+const ID_TEXT = /^[A-Za-z0-9_-]+$/;
+/** An icon's id as the kit names one: its folder and file name (`set-art/sofa`); one the library lacks still reads. */
+const ICON_ID = /^[a-z0-9-]+\/[a-z0-9-]+$/;
+
+/**
+ * A plan item's fields (D.3b): every prop D.1's table sends with a plan item, each checked as the plan host's own edits
+ * keep it (src/core/model/plan.ts's readers and bounds: PLAN_REACH, PLAN_MAX_SIZE, heights to 1 000 m, a beam to 360°,
+ * watts as gear's), an id by the live record of the type it names. Apply also refuses what would leave the item
+ * unreadable, as every write of the host does (unreadableAfter, src/core/ops/planEdits.ts).
+ */
+function planItemFields(): Readonly<Record<string, ScopeField>> {
+  const reach = (n: number) => Math.abs(n) <= PLAN_REACH;
+  const size = (n: number) => n > 0 && n <= PLAN_MAX_SIZE;
+  const height = (n: number) => n > 0 && n <= MOST_HEIGHT;
+  return {
+    kind: choice('history.field.kind', PLAN_ITEM_KINDS, false),
+    x: planNumber('history.field.position', reach),
+    y: planNumber('history.field.position', reach),
+    width: planNumber('history.field.openingWidth', size),
+    height: planNumber('history.field.depth', size),
+    rotation: planNumber('history.field.rotation', (n) => n >= 0 && n < 360, true),
+    locked: flag('suggestionScope.field.locked'),
+    name: text('history.field.name', SHORT_TEXT, true, STORED_TEXT),
+    height_m: planNumber('history.field.wallHeight', height, true),
+    icon: shaped('suggestionScope.field.icon', MAX_ID, (v) => ICON_ID.test(v)),
+    points: planPoints,
+    from: idOf('history.field.connectorStart', 'plan_item', true),
+    to: idOf('history.field.connectorEnd', 'plan_item', true),
+    wall_id: idOf('history.field.wall', 'plan_item', true),
+    along_m: planNumber('history.field.alongWall', (n) => n >= 0 && n <= PLAN_REACH, true),
+    width_m: planNumber('history.field.openingWidth', size, true),
+    hinge: choice('history.field.hinge', ['start', 'end'], true),
+    swing: choice('history.field.swing', ['left', 'right'], true),
+    sill_height_m: planNumber('history.field.sillHeight', height, true),
+    top_height_m: planNumber('history.field.topHeight', height, true),
+    body_id: idOf('history.field.cameraBody', 'gear_item', true),
+    shot_ids: idsOf('history.field.cameraFrames', 'shot', 'shot_ids', true),
+    shown_shot_id: idOf('history.field.shownFrame', 'shot', true),
+    lens_mm: { label: 'history.field.lensMm', check: lensShape, shape: lensShape, stored: { kind: 'short' }, takesOff: isNull },
+    lens_id: idOf('history.field.lensId', 'gear_item', true),
+    on_side: flag('history.field.onSide', true),
+    stop_at_walls: flag('history.field.stopAtWalls', false),
+    gear_id: idOf('history.field.planGear', 'gear_item', true),
+    watts: planNumber('history.field.watts', (n) => n > 0 && n <= MAX_WATTS, true),
+    beam_deg: planNumber('history.field.beam', (n) => n > 0 && n <= 360, true),
+    time: shaped('history.field.sunTime', SHORT_VALUE, isClockTime),
+    own_date: shaped('history.field.ownDate', SHORT_VALUE, isDayDate),
+    at_photo: flag('history.field.atPhoto'),
+    character_id: idOf('history.field.markCharacter', 'character', true),
+    camera_id: idOf('history.field.markCamera', 'plan_item', true),
+    order: shaped('suggestionScope.field.order', MAX_ID, (v) => ORDER_KEY.test(v)),
+    media_id: idOf('history.field.mediaId', 'media', true),
+    scaled: flag('suggestionScope.field.scaled'),
+    scale_m: planNumber('suggestionScope.field.scaleM', (n) => n > 0 && n <= PLAN_REACH, true),
+    own_latitude: planNumber('history.field.ownLatitude', (n) => Math.abs(n) <= 90, true),
+    own_longitude: planNumber('history.field.ownLongitude', (n) => Math.abs(n) <= 180, true),
+    // Read only by History: an id in shape, whatever it names now (the item copied may be in the Trash or gone).
+    copied_from: shaped('suggestionScope.field.copiedFrom', MAX_ID, (v) => ID_TEXT.test(v)),
+  };
+}
+
+/**
+ * The department whose plan item this is (D.3b): its layer's (LAYER_DEPARTMENT; a mark's by its camera link, as the plan
+ * reads it), only in a setup's plan and only for a department with a plan layer row (never cast's or client's). Null
+ * for an item in the room or the blocking, one with no layer, or one under anything but a setup's plan. As stored, or
+ * as a change would leave it.
+ */
+export function planItemDepartment(records: Records, record: OwnedRecord): Department | null {
+  const plan = record.parentId !== null && Object.hasOwn(records, record.parentId) ? records[record.parentId] : undefined;
+  if (plan?.type !== 'plan' || planFields(plan.props)?.kind !== 'setup') return null;
+  const props: Props = record.props;
+  const layer = itemLayer(records, { id: record.id ?? '', type: 'plan_item', parentId: record.parentId, sortKey: '', props, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' });
+  const department = layer === null ? null : LAYER_DEPARTMENT[layer];
+  return department === null || department === 'cast' || department === 'client' ? null : department;
+}
+
+/** A plan item of the department's own layers in a setup's plan (D.3b). */
+const ownPlanItem = (records: Records, record: OwnedRecord, department: Department): boolean => planItemDepartment(records, record) === department;
+
+/** Whether a department has a plan layer of its own that its row reaches (D.3b): never cast or client. */
+const hasPlanLayer = (department: Department): boolean => department !== 'cast' && department !== 'client' && Object.values(LAYER_DEPARTMENT).includes(department);
+
 /** A department's row (D.3): the same for every department, read by `department`. */
 export function departmentRow(department: Department): ScopeRow {
   return {
@@ -771,6 +899,19 @@ export function departmentRow(department: Department): ScopeRow {
         limit: 'suggestionScope.limit.ownGearLines',
         fields: { gear_ids: ownGearLines(department) },
       },
+      // D.3b: its plan items, for a department with a layer of its own.
+      ...(hasPlanLayer(department)
+        ? {
+            plan_item: {
+              label: 'suggestionScope.type.planItem',
+              kinds: ['create', 'update', 'trash'],
+              parents: ['plan'],
+              owns: ownPlanItem,
+              limit: 'suggestionScope.limit.ownLayers',
+              fields: planItemFields(),
+            } satisfies ScopeType,
+          }
+        : {}),
     },
   };
 }

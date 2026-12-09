@@ -60,6 +60,20 @@ export interface CopyListed {
   revoked_at: string | null;
   /** False when listed, true once the copy's file is made: a run that failed or was cancelled leaves it false. */
   made: boolean;
+  /**
+   * "Leave out contact details" and "Leave out dialogue and action" as chosen (D.3b): a change from the copy is held to
+   * them. Absent in a copy listed before D.3b, which reads as on (copySwitchesOf).
+   */
+  leave_out_contacts?: boolean;
+  leave_out_text?: boolean;
+}
+
+/**
+ * A listed copy's switches as the project recorded them (D.3b): each off only where stored as `false`; absent (a copy
+ * listed before D.3b) or anything else reads as on, the most a change from it is held to.
+ */
+export function copySwitchesOf(entry: Readonly<Record<string, unknown>>): { leaveOutContacts: boolean; leaveOutText: boolean } {
+  return { leaveOutContacts: entry.leave_out_contacts !== false, leaveOutText: entry.leave_out_text !== false };
 }
 
 type JsonObject = { [key: string]: unknown };

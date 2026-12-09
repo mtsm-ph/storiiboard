@@ -107,7 +107,7 @@ describe('a copy’s key', () => {
     const { meta } = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Kevin', now: at });
     const [entry, ...more] = await listed(project.file);
     expect(more).toEqual([]);
-    expect(entry).toEqual({ copy_id: meta.copy_id, departments: ['wardrobe'], made_at: at().toISOString(), made_by: 'mara', key: entry?.key, revoked_at: null, made: true });
+    expect(entry).toEqual({ copy_id: meta.copy_id, departments: ['wardrobe'], made_at: at().toISOString(), made_by: 'mara', key: entry?.key, revoked_at: null, made: true, leave_out_contacts: false, leave_out_text: false });
     const key = String(entry?.key);
     expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(isCopyKey(key)).toBe(true);
