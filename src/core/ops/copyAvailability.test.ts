@@ -7,10 +7,10 @@ import { proposedChange, reviewFlagWords, reviewSuggestion } from '../model/sugg
 import { departmentRow } from '../model/suggestionScope';
 import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
-import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
+import { writeSignedChangeFile, type SignedBody, type SignedChangeFile } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
-import { bringInAnyChangeFile, heldSince } from './copyBringIn';
-import { apply, emptyTrash, loadRecords, log, undo } from './ops';
+import { bringInAnyChangeFile, copyBringInChanges, createIdsOf, heldSince } from './copyBringIn';
+import { apply, emptyTrash, loadRecords, log, restoreTo, undo } from './ops';
 import { applySuggestion } from './suggestions';
 
 // The availability row (D.3c; docs/SBD_FORMAT.md, "What a department may change (D.3)"): a copy's changes to its own
@@ -318,7 +318,47 @@ describe('a create naming a stretch the project no longer holds', () => {
     expect([...asked.logged].sort()).toEqual([HELD_UNDONE, HELD_GUS].sort());
     expect((await heldSince(project.file, madeAt, [HELD_UNDONE])).logged).toEqual(new Set([HELD_UNDONE]));
     // Nothing asked, nothing read: the held stretch's own id isn't in it.
-    expect((await heldSince(project.file, madeAt)).logged.size).toBe(0);
+    expect((await heldSince(project.file, madeAt, [])).logged.size).toBe(0);
+    // Review 3: of those asked, the ones a step wrote at or before the copy was made.
+    expect([...asked.before].sort()).toEqual([HELD_UNDONE, HELD_GUS].sort());
+  });
+
+  it('is outside after a History restore to before a held stretch and back, though the copy brought it back (review 3)', async () => {
+    const [first] = await log(project.file);
+    // Removed in the project, then brought back by the copy (a restore: this copy's applied create names it).
+    await apply(project.file, removeStretch(await records(), HELD_UNDONE));
+    const [back] = await bring(WARDROBE_COPY, WARDROBE_KEY, [add(HELD_UNDONE, 'kit', away('2026-12-30', '2026-12-30'))]);
+    expect(back?.props.scope).toBe('department:wardrobe');
+    expect((await applySuggestion(project.file, projectId, back?.id ?? '')).applied).toBe(true);
+    const [newest] = (await log(project.file)).slice(-1);
+    // Restore to before the stretch was made, then to after: History makes it again, a new write since the copy.
+    await restoreTo(project.file, first?.id ?? null);
+    expect((await records())[HELD_UNDONE]).toBeUndefined();
+    await restoreTo(project.file, newest?.id ?? null);
+    expect((await records())[HELD_UNDONE]?.trashedAt).toBeNull();
+    const since = await heldSince(project.file, madeAt, [HELD_UNDONE]);
+    expect(since.made.has(HELD_UNDONE)).toBe(true);
+    expect(since.before.has(HELD_UNDONE)).toBe(true);
+    // Removed, then brought back with a note: outside, and the project keeps its own.
+    await apply(project.file, removeStretch(await records(), HELD_UNDONE));
+    await outside(WARDROBE_COPY, WARDROBE_KEY, add(HELD_UNDONE, 'kit', away('2026-12-30', '2026-12-30', 'Overwritten')));
+    expect((await records())[HELD_UNDONE]?.props.note).toBe('');
+    // And the splitter itself, with the stretch read as gone (where only madeInCopy decides): made again since the copy
+    // and named by this copy's applied create, yet written before the copy was made, so never made in it.
+    const gone = Object.fromEntries(Object.entries(await records()).filter(([id]) => id !== HELD_UNDONE));
+    const op = add(HELD_UNDONE, 'kit', away('2026-12-30', '2026-12-30', 'Overwritten'));
+    const body: SignedChangeFile = {
+      id: '8e0f3c52-5a0e-4c47-9a7e-0000000000ff',
+      projectId,
+      copyId: WARDROBE_COPY,
+      departments: ['wardrobe'],
+      createdAt: at,
+      sender: { name: 'Robin Vale', personId: null },
+      changes: [{ group: group(999), at, author: 'Robin Vale', ops: [{ ...op, data: op.data ?? null }] }],
+    };
+    const built = copyBringInChanges(gone, projectId, body, ['wardrobe'], await heldSince(project.file, madeAt, createIdsOf(body)));
+    const made = built.changes.flatMap((c) => (c.kind === 'create' ? [c.record.props] : []));
+    expect(made.map((props) => props?.scope)).toEqual(['outside']);
   });
 
   it('is outside when the project made the stretch since and took it away again', async () => {

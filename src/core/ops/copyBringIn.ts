@@ -146,6 +146,11 @@ export interface HeldSince {
   holders: ReadonlySet<string>;
   /** Every stretch any step ever wrote, and every record whose writes Empty Trash erased (its type unknown), by id. */
   logged: ReadonlySet<string>;
+  /**
+   * Of `createIds`, those some step at or before the copy was made wrote (D.3c review 3, L1): in the project before the
+   * copy, so never made in it, even if a History restore makes the record again since.
+   */
+  before: ReadonlySet<string>;
   unknown: boolean;
 }
 
@@ -153,7 +158,7 @@ export interface HeldSince {
 export type GearSince = HeldSince;
 
 /** What heldSince reads when the copy's time can't be read: nothing is anyone's own. */
-export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), logged: new Set(), unknown: true };
+export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), logged: new Set(), before: new Set(), unknown: true };
 export const GEAR_UNKNOWN = HELD_UNKNOWN;
 
 /** How many ids one read of `logged` asks about at most. */
@@ -173,7 +178,7 @@ const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'pers
  * before the copy. `logged` is read only for `createIds`, the ids a change file's creates name (D.3c review 2): what a
  * create asks is all it is read for, so a bring-in never scans the whole log for it.
  */
-export async function heldSince(file: ProjectFile, madeAt: string | null, createIds: readonly string[] = []): Promise<HeldSince> {
+export async function heldSince(file: ProjectFile, madeAt: string | null, createIds: readonly string[]): Promise<HeldSince> {
   if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return HELD_UNKNOWN;
   const changed = (path: string) => `json_extract(o.before, '${path}') IS NOT json_extract(o.after, '${path}')`;
   const rows = await file.query(
@@ -216,6 +221,7 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
   }
   // Every stretch the log ever wrote, before the copy or since, and every record Empty Trash erased (D.3c review, H1).
   const logged = new Set<string>();
+  const before = new Set<string>();
   const asked = [...new Set(createIds)];
   // In slices, so no statement holds more values than any SQLite build takes.
   for (let at = 0; at < asked.length; at += LOGGED_SLICE) {
@@ -228,12 +234,22 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
     )) {
       logged.add(String(row.id));
     }
+    for (const row of await file.query(
+      `SELECT DISTINCT o.record_id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id
+        WHERE o.record_id IN (${slice.map(() => '?').join(', ')}) AND g.timestamp <= ?`,
+      [...slice, new Date(madeAt).toISOString()],
+    )) {
+      before.add(String(row.id));
+    }
   }
-  return { made, moved, touched, cameras, holders, logged, unknown: false };
+  return { made, moved, touched, cameras, holders, logged, before, unknown: false };
 }
 
-/** The name D.4d gave it, when it read gear alone: the same read, plan items included. */
-export const gearSince = heldSince;
+/**
+ * The name D.4d gave it, when it read gear alone: the same read, plan items included. It asks about no create's id: a
+ * gear item's or a plan item's create never reads `logged` or `before` (only a stretch's does), so none is needed.
+ */
+export const gearSince = (file: ProjectFile, madeAt: string | null): Promise<HeldSince> => heldSince(file, madeAt, []);
 
 /**
  * A create of this copy still pending in the project, or made earlier in this bring-in: by the id it makes. Its
@@ -311,6 +327,8 @@ class Splitter {
    */
   private madeInCopy(id: JsonValue | undefined): boolean {
     if (typeof id !== 'string') return false;
+    // Never one any step wrote at or before the copy was made (review 3): a History restore can make a held one again.
+    if (this.since.before.has(id)) return false;
     if (this.copyMade.has(id) && this.since.made.has(id)) return true;
     return !this.since.unknown && recordOf(this.records, id) === null && !this.since.logged.has(id) && !this.since.touched.has(id) && !this.since.made.has(id);
   }
