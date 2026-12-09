@@ -11,6 +11,8 @@ import { LayoutMenu } from './docking/LayoutMenu';
 import { UndoRedoButtons } from './UndoRedoButtons';
 import { openExportDialog } from '../../features/export/exportStore';
 import { importChanges } from '../changeFiles';
+import { useCopyView } from '../../features/department/copyOpen';
+import { sendMyChanges } from '../../features/department/sendChanges';
 import type { Workspace } from './workspaces';
 import { t } from '../../core/i18n';
 
@@ -27,6 +29,9 @@ interface TopBarProps {
 export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
   const state = useProject((s) => (s.project ? projectStateOf(s.records[s.project.projectId]?.props) : null));
   const open = useProject((s) => s.project !== null);
+  // A department's copy on screen (D.2): Send my changes… is its own, so it shows only there (D.4c).
+  const current = useProject((s) => s.project);
+  const inCopy = useCopyView((v) => v.state.kind === 'copy' && v.project !== null && v.project === current);
   const mac = isMac();
   return (
     <header className="flex h-topbar shrink-0 items-center border-b border-border-top">
@@ -111,7 +116,7 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
                 </MenuItem>
               </MenuGroup>
               {/* Suggestions brought in from a change file (7.1): they wait for a person to apply each one. A department's
-                  copy goes out from beside it (D.1): its changes come back the same way, later. */}
+                  copy goes out from beside it (D.1), and in a copy its work goes back from here (D.4c). */}
               <MenuGroup>
                 <MenuItem
                   disabled={!open}
@@ -131,6 +136,16 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
                 >
                   {t('topBar.importChanges')}
                 </MenuItem>
+                {inCopy && (
+                  <MenuItem
+                    onClick={() => {
+                      close();
+                      void sendMyChanges();
+                    }}
+                  >
+                    {t('topBar.sendChanges')}
+                  </MenuItem>
+                )}
               </MenuGroup>
               {/* A project's state, never the Trash: archiving moves it from Recent to Archived and off the switcher. */}
               <MenuGroup>

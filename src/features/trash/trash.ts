@@ -469,8 +469,10 @@ export function rowsGone(records: Records, rows: readonly TrashItem[]): number {
 /**
  * The Empty Trash confirm, the same in the Trash tile and Settings → Storage. `hidden` counts items the Trash tile's
  * filters hide, since it empties them too. `unknown`: some slate numbers from before schema 5 couldn't be recovered.
+ * `inCopy`: the project open is a department's copy (D.4c): what Empty Trash deletes is erased from its History too, so
+ * the changes made to it can no longer be sent back. Said before it's too late.
  */
-export function emptyTrashMessage(records: Records, count: number, hidden = 0, unknown = false, logos = 0): string {
+export function emptyTrashMessage(records: Records, count: number, hidden = 0, unknown = false, logos = 0, inCopy = false): string {
   const items = tn('count.items', count);
   const listed = hidden > 0 ? t('trash.itemsHidden', { items, hidden }) : items;
   // Old company logos aren't listed, so they're named: they go too.
@@ -482,5 +484,6 @@ export function emptyTrashMessage(records: Records, count: number, hidden = 0, u
     t('trash.emptyConfirm', { what }),
     t('trash.emptyCantUndo'),
     ...(unknown && locked ? [t('trash.emptyLettersUnknown')] : []),
+    ...(inCopy ? [t('trash.emptyInCopy')] : []),
   ].join(' ');
 }

@@ -1,5 +1,6 @@
-import { t } from '../i18n';
+import { formatDate, list, t } from '../i18n';
 import type { JsonValue, Props } from '../model/record';
+import { DEPARTMENT_LABELS, type Department } from '../model/department';
 import { cleanText, KNOWN_PROPS, SUGGESTION_BOUNDS } from '../model/suggestion';
 
 // The reader of a change file (7.1, docs/SBD_FORMAT.md "Change files", Importing): bytes in, a checked file or a refusal
@@ -31,14 +32,29 @@ export const MAX_KEY = 100;
 export const MAX_SUGGESTION_BYTES = 256 * 1024;
 
 /** The format's own fields of the file, the only names a refusal ever says: never a key the file itself wrote. */
-export type ChangeFileField = 'version' | 'id' | 'project_id' | 'project_name' | 'created_by' | 'created_at' | 'people' | 'suggestions';
+export type ChangeFileField =
+  | 'version'
+  | 'id'
+  | 'project_id'
+  | 'project_name'
+  | 'created_by'
+  | 'created_at'
+  | 'people'
+  | 'suggestions'
+  // Version 2's own (D.4, src/core/storage/signedChangeFile.ts).
+  | 'copy_id'
+  | 'body'
+  | 'sender'
+  | 'changes'
+  // D.4c: the copy's groups undone since it was made.
+  | 'undone';
 const FILE_FIELDS: ReadonlySet<string> = new Set<ChangeFileField>(['version', 'id', 'project_id', 'project_name', 'created_by', 'created_at', 'people', 'suggestions']);
 
 /**
  * Where in the file a refused field is (7.1 round 2): a field of the file by the format's name (null for one the format
  * doesn't name), or a suggestion or a person by its position, counted from 1. Never by the file's own key text.
  */
-export type ChangeFileAt = { in: 'file'; field: ChangeFileField | null } | { in: 'suggestion' | 'person'; position: number };
+export type ChangeFileAt = { in: 'file'; field: ChangeFileField | null } | { in: 'suggestion' | 'person' | 'change'; position: number };
 
 /** Why a file was refused whole. */
 export type ChangeFileRefusal =
@@ -49,12 +65,26 @@ export type ChangeFileRefusal =
   | { kind: 'not_change_file' }
   | { kind: 'newer_version' }
   | { kind: 'other_project'; projectName: string }
-  | { kind: 'too_many'; what: 'suggestions' | 'people' }
+  /** Version 2 adds `changes` (op groups) and `ops` (edits in all). */
+  | { kind: 'too_many'; what: 'suggestions' | 'people' | 'changes' | 'ops' }
   | { kind: 'too_long'; at: ChangeFileAt }
   | { kind: 'bad_field'; at: ChangeFileAt }
   | { kind: 'suggestion_too_large'; position: number }
   /** Its `id` is a group of suggestions this app made in the project (a revised script's, 7.11 round 3). */
-  | { kind: 'own_group' };
+  | { kind: 'own_group' }
+  // Version 2, a department copy's changes (D.4, signedChangeFile.ts):
+  /** Its copy isn't in this project's list of copies. */
+  | { kind: 'other_copy' }
+  /** Its copy was revoked: the copy's departments and when it was made, from this project's own list. */
+  | { kind: 'revoked'; departments: readonly Department[]; madeAt: string | null }
+  /** Its signature doesn't check out, or isn't one, or its body's ids aren't the header's. */
+  | { kind: 'tampered' }
+  /** This project's list of its copies can't be read. */
+  | { kind: 'copies_unreadable' }
+  /** One of its op groups appears twice: the change by its position, counted from 1. */
+  | { kind: 'repeated_group'; position: number }
+  /** One edit of a change is larger than 256 KB: the change and the edit by their positions, counted from 1. */
+  | { kind: 'op_too_large'; position: number; op: number };
 
 const fileField = (field: ChangeFileField): ChangeFileAt => ({ in: 'file', field });
 const inSuggestion = (index: number): ChangeFileAt => ({ in: 'suggestion', position: index + 1 });
@@ -94,7 +124,7 @@ const MAPPED: ReadonlySet<string> = new Set(['id', 'kind', 'target', 'author', '
 /** A target's fields mapped onto the record's target_* props; any other is kept as `target_<name>`. */
 const TARGET_MAPPED: Readonly<Record<string, string>> = { id: 'target_id', type: 'target_type', label: 'target_label', updated_at: 'target_updated_at' };
 
-const refuse = (refusal: ChangeFileRefusal): ChangeFileRead => ({ ok: false, refusal });
+const refuse = (refusal: ChangeFileRefusal): { ok: false; refusal: ChangeFileRefusal } => ({ ok: false, refusal });
 
 /** A key set as data, never assigned: `__proto__` and `constructor` are plain keys here, reaching no prototype. */
 const define = (target: Props, key: string, value: JsonValue): void => {
@@ -105,7 +135,7 @@ const define = (target: Props, key: string, value: JsonValue): void => {
  * Whether the text nests arrays and objects deeper than `max`, read before it's parsed, so a file of a million `[`
  * never reaches JSON.parse's own recursion. Brackets inside strings don't count.
  */
-function nestsDeeper(text: string, max: number): boolean {
+export function nestsDeeper(text: string, max: number): boolean {
   let depth = 0;
   let inString = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -157,8 +187,14 @@ const overSize = (value: JsonValue): boolean => {
   return text.length * 3 > MAX_SUGGESTION_BYTES && new TextEncoder().encode(text).byteLength > MAX_SUGGESTION_BYTES;
 };
 
-/** Reads a change file for the project `projectId`: the suggestions it would bring in, or why it can't be. */
-export function readChangeFile(bytes: Uint8Array, projectId: string): ChangeFileRead {
+/** A change file's first checks, shared by every version: its object and its version, or why it can't be read. */
+export type ChangeFileOpened = { ok: true; parsed: { [key: string]: JsonValue }; version: number } | { ok: false; refusal: ChangeFileRefusal };
+
+/**
+ * The checks every version's reader starts with, in order: the size, UTF-8, the depth, JSON, `format`, and a `version`
+ * that is a whole number from 1. Which versions a reader takes is its own to say.
+ */
+export function openChangeFile(bytes: Uint8Array): ChangeFileOpened {
   if (bytes.byteLength > MAX_CHANGE_FILE_BYTES) return refuse({ kind: 'too_large' });
   let text: string;
   try {
@@ -177,6 +213,14 @@ export function readChangeFile(bytes: Uint8Array, projectId: string): ChangeFile
   if (!isObject(parsed) || parsed.format !== CHANGE_FILE_FORMAT) return refuse({ kind: 'not_change_file' });
   const { version } = parsed;
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) return refuse({ kind: 'bad_field', at: fileField('version') });
+  return { ok: true, parsed, version };
+}
+
+/** Reads a change file for the project `projectId`: the suggestions it would bring in, or why it can't be. */
+export function readChangeFile(bytes: Uint8Array, projectId: string): ChangeFileRead {
+  const opened = openChangeFile(bytes);
+  if (!opened.ok) return opened;
+  const { parsed, version } = opened;
   if (version > CHANGE_FILE_VERSION) return refuse({ kind: 'newer_version' });
   const fileId = parsed.id;
   if (typeof fileId !== 'string' || !UUID.test(fileId)) return refuse({ kind: 'bad_field', at: fileField('id') });
@@ -295,8 +339,12 @@ export function readChangeFile(bytes: Uint8Array, projectId: string): ChangeFile
 }
 
 /** Where a refused field is, in words: a suggestion or a person by its position. */
-const atWords = (at: { in: 'suggestion' | 'person'; position: number }): string =>
-  at.in === 'suggestion' ? t('changes.at.suggestion', { n: at.position }) : t('changes.at.person', { n: at.position });
+const atWords = (at: { in: 'suggestion' | 'person' | 'change'; position: number }): string =>
+  at.in === 'suggestion'
+    ? t('changes.at.suggestion', { n: at.position })
+    : at.in === 'change'
+      ? t('changes.at.change', { n: at.position })
+      : t('changes.at.person', { n: at.position });
 
 /** What a refusal says, in the app's language. A name from the file is shown as text; a field only by position. */
 export function refusalWords(refusal: ChangeFileRefusal): string {
@@ -316,7 +364,17 @@ export function refusalWords(refusal: ChangeFileRefusal): string {
     case 'other_project':
       return refusal.projectName === '' ? t('changes.refused.otherProject') : t('changes.refused.otherProjectNamed', { name: refusal.projectName });
     case 'too_many':
-      return refusal.what === 'suggestions' ? t('changes.refused.tooManySuggestions') : t('changes.refused.tooManyPeople');
+      switch (refusal.what) {
+        case 'suggestions':
+          return t('changes.refused.tooManySuggestions');
+        case 'people':
+          return t('changes.refused.tooManyPeople');
+        case 'changes':
+          return t('changes.refused.tooManyChanges');
+        case 'ops':
+          return t('changes.refused.tooManyOps');
+      }
+      break;
     case 'too_long':
       if (refusal.at.in !== 'file') return t('changes.refused.tooLongAt', { at: atWords(refusal.at) });
       return refusal.at.field === null ? t('changes.refused.tooLongField') : t('changes.refused.tooLong', { field: refusal.at.field });
@@ -327,5 +385,22 @@ export function refusalWords(refusal: ChangeFileRefusal): string {
       return t('changes.refused.suggestionTooLarge', { n: refusal.position });
     case 'own_group':
       return t('changes.refused.ownGroup');
+    case 'other_copy':
+      return t('changes.refused.otherCopy');
+    case 'revoked': {
+      const departments = list(refusal.departments.map((d) => DEPARTMENT_LABELS[d]));
+      const made = refusal.madeAt === null ? null : new Date(refusal.madeAt);
+      return made === null || Number.isNaN(made.getTime())
+        ? t('changes.refused.revoked', { departments })
+        : t('changes.refused.revokedMade', { departments, date: formatDate(made, { dateStyle: 'medium' }) });
+    }
+    case 'tampered':
+      return t('changes.refused.tampered');
+    case 'copies_unreadable':
+      return t('changes.refused.copiesUnreadable');
+    case 'repeated_group':
+      return t('changes.refused.repeatedGroup', { n: refusal.position });
+    case 'op_too_large':
+      return t('changes.refused.opTooLarge', { n: refusal.position, op: refusal.op });
   }
 }

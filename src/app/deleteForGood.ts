@@ -2,6 +2,7 @@ import type { StoreApi } from 'zustand';
 import { picturesShownInTrash, trashedRoots, type PicturePointer } from '../core/ops/ops';
 import { connectorsAttachedToAny } from '../features/moodboards/connectorFields';
 import { emptyTrashMessage, oldCompanyLogos, rowsGone, trashItems } from '../features/trash/trash';
+import { copyStore } from '../features/department/copyOpen';
 import { forGood, type ForGood } from './forGood';
 import type { ProjectState } from './projectStore';
 import { tn } from '../core/i18n';
@@ -12,6 +13,12 @@ import { tn } from '../core/i18n';
 
 /** Asks the person, given the confirm's text; true only for the action itself. */
 export type Ask = (text: string) => Promise<boolean>;
+
+/** Whether the project open is a department's copy (D.2): its Empty Trash erases changes it could still send (D.4c). */
+const inCopy = (project: unknown): boolean => {
+  const view = copyStore.getState();
+  return view.state.kind === 'copy' && view.project === project;
+};
 
 /** Empty Trash after a confirm. `hidden` counts the Trash tile's rows its filters hide, which go too. */
 export function emptyTrashConfirmed(
@@ -29,7 +36,7 @@ export function emptyTrashConfirmed(
   const confirmed = new Set(trashedRoots(Object.values(records)).filter((id) => !shown.has(id)));
   return forGood(
     running,
-    () => ask(emptyTrashMessage(records, rows.length, hidden, slateUnknown, oldCompanyLogos(records, project.projectId))),
+    () => ask(emptyTrashMessage(records, rows.length, hidden, slateUnknown, oldCompanyLogos(records, project.projectId), inCopy(project))),
     () => store.getState().project === project,
     async () => {
       const done = await store.getState().emptyTrash(confirmed, (all, purged) =>

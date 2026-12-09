@@ -1737,6 +1737,20 @@ export async function opsOfGroups(file: ProjectFile, groupIds: readonly string[]
   return rows.map(loggedOp);
 }
 
+/**
+ * Each record's first write in the log, one per record (ops_by_record): what it was before the log first touched it (its
+ * `before`, null for one the log made) and what that write made of it. A department's copy reads who owned a record when
+ * the copy was made from it (D.4c, src/core/model/copyChanges.ts). Empty Trash leaves a purged record's writes with
+ * neither, as it leaves them everywhere.
+ */
+export async function firstOps(file: ProjectFile): Promise<LoggedOp[]> {
+  const rows = await file.query(
+    `SELECT ${LOGGED_COLUMNS} FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE o.seq = (SELECT min(x.seq) FROM ops x WHERE x.record_id = o.record_id) ORDER BY o.seq`,
+  );
+  return rows.map(loggedOp);
+}
+
 /** Every write to one record, oldest first (ops_by_record): an item's own history. */
 export function opsOfRecord(file: ProjectFile, recordId: string): Promise<LoggedOp[]> {
   return opsOfRecords(file, [recordId]);

@@ -389,7 +389,8 @@
   - A revised script (7.11, Dec 7; src/features/script/revision.ts): importing into a project that keeps a script
     shows "N changed, N new, N dropped" first, then writes them as suggestions (`source: app`, `scope:
     script_revision`, never from a change file) in one op group with the new kept script; only what the script itself
-    changed since the kept one, on scenes that are the script's (docs/SBD_FORMAT.md, 7.11). A dropped scene is a
+    changed since the kept one, on scenes that are the script's (docs/SBD_FORMAT.md, 7.11; a revision's update claims
+    its scene only while the scene keeps the number it saw, `data.at`, Dec 8). A dropped scene is a
     suggested trash; History restores the board as it was in one step.
 - 3D set (Phase 10): react-three-fiber blockout built from the bird's-eye plan; look through any camera.
   - Export glTF (.glb) with cameras and KHR_lights_punctual lights.
@@ -487,6 +488,15 @@
   issued sheets, and says "No phone numbers or emails" only when none go (Kevin, Dec 8). The gate: a test reads the
   copy's raw bytes (UTF-8, UTF-16LE, after VACUUM INTO) and finds no marker of anything left out. The window says "left
   out" and "refused when changes come back", never "locked". The `copy` meta entry: docs/SBD_FORMAT.md.
+- D.3a (Dec 8): a row per department in the one scope table (`DEPARTMENT_ROWS`, src/core/model/suggestionScope.ts):
+  a frame's own Working on it and Done, its `department` record's assistant switch, its own gear (camera bodies and
+  lenses in the camera row only), its own lines on a day's gear list; never the project or people. The assistant's and
+  the script revision's rows are pinned field by field (suggestionScopePin.test.ts).
+- D.4a to D.4c (Dec 8): each copy has a key (`copy_key`; the project lists its copies in `copies`, meta rows, never an
+  op; Project data drops both); a copy's change file is version 2, signed with HMAC-SHA256, read by
+  src/core/storage/signedChangeFile.ts (refused whole at the first failing check, writing nothing); "Send my changes…"
+  in a copy (src/core/model/copyChanges.ts) sends its steps in effect since Copy made, kept to its rows, with what stays
+  counted in words. D.4d brings them in for review.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
@@ -584,6 +594,9 @@
 - Ask before adding a dependency or changing the .sbd schema or the MCP tools.
 - Update the status in docs/PLAN.md at the end of each PR.
 - A doc says a thing is built only once it is merged (Kevin, Dec 8): never ahead of the merge.
+- Vitest runs through `npm test` or `npm run test:unit -- <paths>`, never `npx vitest` (Dec 8): started from a path
+  with a lowercase drive (`c:\…`), Vitest on Windows loads its runner twice and every file fails; scripts/vitest.mjs
+  starts it with an uppercase drive.
 - Who does what (Kevin, Nov 9; models Nov 13): the main session plans each milestone, writes the briefs, diagnoses
   what a builder can't fix, judges review findings, does all of git (commits, PRs, merges), runs the CI checkpoints,
   keeps CLAUDE.md, PLAN.md and HANDOFF.md and writes Kevin's reports. The builder (.claude/agents/builder.md) writes

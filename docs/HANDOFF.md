@@ -27,6 +27,15 @@ who is asking, the partly written file and the Mac encoder. Still his:
   on a drive with neither an exclusive rename nor hard links (exFAT on a Mac) a new project from data uses a checked
   rename (a microsecond window, as changes.rs); `list_suggestions` names availability's and a board item's fields
   where it said "unknown fields".
+- **The tile accent (#281) cuts tile titles** (English and Spanish; `e2e/spanish.spec.ts:91` red on dec08-f): its
+  palette button took the title's 24 px. Every fix the tests allow changes the look: (1, recommended) widen the default
+  narrow columns (Storyboard 248/824/336 to about 276/782/350, Setup the same, Production 400/680/336 to 400/664/352);
+  (2) "01/" in every title bar; (3) the palette only on hover or focus. Unblocks: merging #281.
+- **GitHub had no Mac for the installer job twice** (dec08-c's rerun, dec08-f: "not acquired by Runner … capacity
+  constraints"). Each is rerun; twice for the same cause, so his.
+- **Departments by file, more readings (Dec 8, D.4):** Empty Trash in a copy says to send first and a send counts
+  emptied edits; more than 2,000 changes in a copy is refused until a "sent through" marker (a format addition: his
+  yes); `undone` lists only steps that touched the rows.
 - **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty).
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
@@ -375,7 +384,46 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 8, evening: D.2, the Mac tests, D.1's follow-up and whole-or-none merged)
+### Next session: start here (Dec 8, late night: D.4a to D.4c and the Vitest fix merged on dec08-g)
+
+**`checkpoint/dec08-g`** (run 48159869275; v2 + #322 + #323, carrying #320 and #321): every job green. Linux 757, Mac
+WebKit 754, nothing failed or flaky; Rust 556 (Windows) and 569 (Mac); both launch checks passed strictly. The Mac
+installer was first not given a Mac by GitHub (third time today) and passed on its rerun.
+- **Merged:** #320 (D.4a, a key per copy), #321 (D.4b, reading a signed change file), #322 (D.4c, Send my changes…),
+  #323 (Vitest on Windows with an uppercase drive letter). `v2` = dec08-g's tree plus docs (#324).
+- dec08-f's Mac red `e2e/windowTab.spec.ts:35` passed here without #281, so it is the tile accent's (with
+  `e2e/spanish.spec.ts:91` and `e2e/tileAccent.spec.ts:118`).
+
+**Open PRs:** #281 (tile accent): waits for Kevin's choice on its titles (Only Kevin).
+
+**Next:** D.4d (bring a copy's changes in for review), brief from `private/D4D_NOTES.md`, SBD_FORMAT.md first and a
+break-it review; then D.5. Vitest: `npm test` or `npm run test:unit -- <paths>`, never `npx vitest`.
+
+### Earlier: start here (Dec 8, night: 7.11's data.at and D.3a merged; D.4a to D.4c and the Vitest fix open)
+
+**`checkpoint/dec08-e`** (run 48119319871; v2 + #317 + #318): every job green, both installers and both launch checks
+passed. Linux 756, Mac WebKit 752; one flaky, first time: `e2e/setups.spec.ts:330` "a deleted setup in the Trash, found
+with the type filter" (Mac WebKit; no PR in it touched setups or the Trash). **Merged:** #317 (7.11's `data.at`), #318
+(D.3a, department rows). `v2` = dec08-e's tree exactly.
+
+**`checkpoint/dec08-f`** (v2 + #281 + #320 + #321): Linux end to end red at `e2e/spanish.spec.ts:91` (the tile accent's
+titles, Only Kevin); the Mac installer was never given a Mac (cancelled; GitHub's capacity). #320 and #321 touch no tile
+chrome.
+
+**`checkpoint/dec08-g`** (v2 + #322 + #323; #322 carries #320 and #321): pushed; checked locally (tsc, eslint, Vitest
+4,903, mcp 194, Rust 556).
+
+**Open PRs**
+- **#320 D.4a** (a key per copy; `copy_key` and `copies` meta rows), **#321 D.4b** (reading a signed change file,
+  version 2), **#322 D.4c** (Send my changes…; a small Rust change): stacked; each with its break-it reviews done
+  (D.4c three). Merge on dec08-g if green (D.4c changes Rust: both installers and launch checks).
+- **#323** (Vitest on Windows with an uppercase drive letter: the "failed to find the runner" crash, cause traced).
+- **#281** (tile accent): waits for Kevin's choice (Only Kevin).
+
+**Next:** dec08-g; then D.4d (bring a copy's changes in for review), brief from `private/D4D_NOTES.md`; D.5 after.
+Vitest: run `npm test` or `npm run test:unit -- <paths>`, never `npx vitest`.
+
+### Earlier: start here (Dec 8, evening: D.2, the Mac tests, D.1's follow-up and whole-or-none merged)
 
 Kevin's Dec 8 note sets the order and the rules (answers 1 to 8; the work in order 1 to 8).
 
