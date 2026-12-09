@@ -165,10 +165,11 @@ export interface ProjectState {
   takeLost: (project: Project) => Promise<LostEdits>;
   /**
    * Work that rewrites the open project's records outside an edit (D.6b: a copy taking an update), in the queue with the
-   * edits; then every record, the stacks and the slate numbers are read again. Resolves to what `run` resolved to, or null
+   * edits; then every record, the stacks and the slate numbers are read again. `run` says whether it wrote anything: only
+   * then is the Saved sign's time set (a take refused in words wrote nothing). Resolves to what `run` resolved to, or null
    * when the project was switched or closed first, or is read-only. A failure is thrown to the caller, which says it.
    */
-  rewrite: <T>(run: (project: Project) => Promise<T>) => Promise<{ value: T } | null>;
+  rewrite: <T>(run: (project: Project) => Promise<{ value: T; wrote: boolean }>) => Promise<{ value: T } | null>;
 }
 
 /** Said when an edit is tried in an update not yet taken (`error.updateReadOnly`). */
@@ -549,14 +550,14 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           }
         });
       },
-      rewrite: <T>(run: (project: Project) => Promise<T>) => {
+      rewrite: <T>(run: (project: Project) => Promise<{ value: T; wrote: boolean }>) => {
         const madeIn = get().project;
         return enqueue(async (): Promise<{ value: T } | null> => {
           const { project } = get();
           if (!project || project !== madeIn || get().readOnly !== null) return null;
-          let value: T;
+          let done: { value: T; wrote: boolean };
           try {
-            value = await commit(() => run(project));
+            done = await commit(() => run(project));
           } catch (error) {
             if (error instanceof Error && error.message === CHANGED_ON_DISK) set({ changedOnDisk: true });
             throw error;
@@ -565,8 +566,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
           const stacks = await history(project.file);
           const slateNumbers = await newSlateNumbers(project).catch(() => get().slateNumbers);
-          if (get().project === project) set({ records, slateNumbers, ...stacks, savedAt: new Date().toISOString(), saveFailed: null, error: null });
-          return { value };
+          if (get().project === project) set({ records, slateNumbers, ...stacks, ...(done.wrote ? { savedAt: new Date().toISOString(), saveFailed: null } : {}), error: null });
+          return { value: done.value };
         });
       },
       emptyTrash: async (only, alsoPurge) => {

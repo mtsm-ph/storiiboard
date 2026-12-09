@@ -10,9 +10,9 @@ import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
-import { listedCopies } from '../../core/storage/departmentCopy';
+import { isTwinFile, listedCopies } from '../../core/storage/departmentCopy';
 import { fileName } from '../../core/storage/paths';
-import { isTwin } from '../../core/storage/settings';
+
 import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
 import { confirmRevoke, CopiesList, type CopiesShown } from './CopiesList';
@@ -128,7 +128,7 @@ export function DepartmentCopyDialog() {
   const save = async (update?: CopyRow) => {
     if (busy.current || (none && update === undefined)) return;
     // Never from a twin of the project (D.6b): its list of updates may be older than the project's.
-    if (update !== undefined && isTwin(project.file.path)) return;
+    if (update !== undefined && isTwinFile(project.file.path)) return;
     busy.current = true;
     setFailed(null);
     setRunning(t('export.choosing'));
@@ -302,7 +302,7 @@ export function DepartmentCopyDialog() {
         records={records}
         projectId={project.projectId}
         disabled={running !== null}
-        updateOff={isTwin(project.file.path) ? t('departmentCopy.updateOffTwin') : null}
+        updateOff={isTwinFile(project.file.path) ? t('departmentCopy.updateOffTwin') : null}
         onUpdate={(row) => void save(row)}
         onRevoke={(row) => void revoke(row)}
       />

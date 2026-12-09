@@ -4781,6 +4781,8 @@ export const en = {
   // Taking an update in a department's copy (D.6b)
   'history.tookUpdate': 'Took update {n}',
   'history.tookAnUpdate': 'Took an update',
+  'error.copyUpdateTwin': 'This project was opened from a backup, a named version or a Full archive, so it makes no update: its list of updates may be older than the project’s.',
+  'history.versionBeforeUpdate': 'From before this copy took its update: it can’t be opened.',
   'error.beforeUpdateTaken': 'History can’t go back before this copy took its update.',
   'error.updateReadOnly': 'This is update {n} of your copy: open your copy and take it with Take update….',
   'changes.refused.unknownUpdate': 'This change file was sent from update {n} of the copy, which this project has no record of, so nothing was brought in.',
@@ -4826,6 +4828,9 @@ export const en = {
   'updateReview.why.not_own': 'It’s no longer your department’s in the update.',
   'updateReview.why.parent': 'What it sits under is gone in the update, or isn’t your department’s.',
   'updateReview.why.exists': 'The update already has it.',
+  'updateReview.why.moved': 'You both moved it: it stays where the update has it.',
+  'updateReview.why.made_trashed': 'You added it and deleted it in one step.',
+  'updateReview.why.retyped': 'You changed what kind of item it is.',
   'updateReview.kind.create': 'You added it.',
   'updateReview.kind.update': 'You changed it.',
   'updateReview.kind.trash': 'You deleted it.',

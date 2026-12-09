@@ -7,7 +7,7 @@ import { DEPARTMENT_STATE_LABELS } from '../../core/model/departmentStatus';
 import type { JsonValue, SbdRecord } from '../../core/model/record';
 import { sceneLabel } from '../../core/model/storyboard';
 import { lookChanges, PLACE, STATUS, TRASH } from '../../core/model/takeUpdate';
-import { isLook, lookOp, type UpdateLookOp, type UpdateLookWhy, type UpdateMark } from '../../core/model/updateMarks';
+import { isLook, LOOK_WHYS, lookOp, type UpdateLookOp, type UpdateLookWhy, type UpdateMark } from '../../core/model/updateMarks';
 import { liveMarks } from '../../core/storage/updateState';
 import { Button } from '../../ui/Button';
 import { InAppWindow } from '../../ui/InAppWindow';
@@ -28,6 +28,9 @@ const WHY: Readonly<Record<UpdateLookWhy, () => string>> = {
   not_own: () => t('updateReview.why.not_own'),
   parent: () => t('updateReview.why.parent'),
   exists: () => t('updateReview.why.exists'),
+  moved: () => t('updateReview.why.moved'),
+  made_trashed: () => t('updateReview.why.made_trashed'),
+  retyped: () => t('updateReview.why.retyped'),
 };
 
 /** What the copy did, in words. */
@@ -157,10 +160,10 @@ function UpdateReview() {
             </h3>
             <ul aria-labelledby="update-review-looks" className="flex flex-col gap-2">
               {looks.map((mark) => {
-                const op = lookOp(mark.theirs);
+                const op = mark.theirs === undefined ? null : lookOp(mark.theirs);
                 const what = recordName(records, mark.record_id, op?.type, op?.after);
                 const writable = op !== null && lookChanges(records, mark.record_id, op) !== null;
-                const why: UpdateLookWhy = mark.part === 'trashed' || mark.part === 'not_own' || mark.part === 'parent' || mark.part === 'exists' ? mark.part : 'gone';
+                const why: UpdateLookWhy = LOOK_WHYS.find((w) => w === mark.part) ?? 'gone';
                 return (
                   <li key={`${mark.record_id}:${mark.part ?? ''}:${mark.group}`} className="flex flex-col gap-1 border-[1.5px] border-text p-2" data-update-look={mark.record_id}>
                     <p className="font-semibold">{what}</p>

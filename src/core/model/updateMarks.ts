@@ -24,8 +24,8 @@ export const MAX_UPDATE_MARKS = 2000;
 export const MAX_UPDATE_MARKS_LENGTH = 32 * 1024 * 1024;
 
 /** Why a change wasn't written against the update. */
-export type UpdateLookWhy = 'gone' | 'trashed' | 'not_own' | 'parent' | 'exists';
-const LOOK_WHYS: readonly UpdateLookWhy[] = ['gone', 'trashed', 'not_own', 'parent', 'exists'];
+export type UpdateLookWhy = 'gone' | 'trashed' | 'not_own' | 'parent' | 'exists' | 'moved' | 'made_trashed' | 'retyped';
+export const LOOK_WHYS: readonly UpdateLookWhy[] = ['gone', 'trashed', 'not_own', 'parent', 'exists', 'moved', 'made_trashed', 'retyped'];
 
 /** What the copy did that a look holds: a record made, changed field by field, or put in the Trash. */
 export interface UpdateLookOp {
@@ -45,7 +45,11 @@ export interface UpdateMark {
   record_id: string;
   field: string | null;
   part: string | null;
-  theirs: JsonValue;
+  /**
+   * A mark's: the update's value, null when it held null, and absent when it held none (L6), so Take the director's puts
+   * back exactly that. A look's: what the copy did (UpdateLookOp), always there.
+   */
+  theirs?: JsonValue;
   group: string;
 }
 
@@ -68,11 +72,10 @@ function markOf(value: unknown): UpdateMark | null {
   if (!isCopyId(record_id) || !isCopyId(group)) return null;
   if (!(field === null || (typeof field === 'string' && field.length > 0 && field.length <= 100))) return null;
   if (!(part === null || (typeof part === 'string' && part.length > 0 && part.length <= 200))) return null;
-  if (theirs === undefined) return null;
   if (field === null) {
-    if (typeof part !== 'string' || !(LOOK_WHYS as readonly string[]).includes(part) || lookOp(theirs) === null) return null;
+    if (typeof part !== 'string' || !(LOOK_WHYS as readonly string[]).includes(part) || theirs === undefined || lookOp(theirs) === null) return null;
   }
-  return { record_id, field, part, theirs, group };
+  return { record_id, field, part, ...(theirs === undefined ? {} : { theirs }), group };
 }
 
 /** The stored row, read: every entry in shape, at most MAX_UPDATE_MARKS; none for no row or one that can't be read. */

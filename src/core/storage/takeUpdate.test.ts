@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdirSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
 import { copyEntry, type CopyEntry } from '../model/copyEntry';
 import type { CopyChoice } from '../model/departmentCopy';
@@ -7,11 +8,12 @@ import { copyHolds } from '../ops/copyBringIn';
 import { bringInAnyChangeFile } from '../ops/copyBringIn';
 import { apply, BEFORE_UPDATE_TAKEN, history, loadRecords, log, opsBeforeUpdate, redo, restoreTo, undo, UPDATE_TAKEN, type Change } from '../ops/ops';
 import { applySuggestion } from '../ops/suggestions';
-import { copiesOf, COPY_META_KEY, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
+import { copiesOf, COPY_META_KEY, COPY_UPDATE_TWIN, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile } from './driver';
 import { nodeDriver } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
-import { copyChangeFile } from './sendChanges';
+import { copyChangeFile, readCopyChanges } from './sendChanges';
+import { rememberTwin } from './settings';
 import { readSignedChangeFile, writeSignedChangeFile } from './signedChangeFile';
 import { takeUpdate, type TakeResult } from './takeUpdate';
 import { liveMarks, marksStatement, storedMarks, untakenUpdate, updateFields } from './updateState';
@@ -26,7 +28,7 @@ import { theirsChange } from '../../features/department/takeUpdate';
 const at = () => new Date('2026-12-09T10:00:00.000Z');
 const WARDROBE: CopyChoice = { departments: ['wardrobe'], leaveOutContacts: false, leaveOutText: false };
 const ROBIN = { author: 'Robin Vale' };
-const KEVIN = { author: 'Kevin' };
+const ROBIN_PROJECT = { author: 'Robin Vale' };
 const STRETCH = '0b1c0000-0000-4000-8000-0000000000f1';
 const NEW_GEAR = '0b1c0000-0000-4000-8000-0000000000f2';
 
@@ -48,7 +50,7 @@ beforeEach(async () => {
   folder = makeTestFolder();
   project = await createProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
   const p = project.projectId;
-  await apply(project.file, [{ kind: 'update', id: p, set: { title: 'Harbor Lights' } }], KEVIN);
+  await apply(project.file, [{ kind: 'update', id: p, set: { title: 'Harbor Lights' } }], ROBIN_PROJECT);
   await apply(
     project.file,
     [
@@ -64,10 +66,10 @@ beforeEach(async () => {
       create('day1', 'shoot_day', p, { date: '2026-12-10', gear_ids: ['cam', 'boots'] }),
       create('robin', 'person', p, { name: 'Robin Vale', departments: ['wardrobe'], phone: '555-0101' }),
     ],
-    KEVIN,
+    ROBIN_PROJECT,
   );
   const path = folder.path('Harbor Lights Wardrobe copy.sbd');
-  const written = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: 'robin', author: 'Kevin', now: at });
+  const written = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: 'robin', author: 'Robin Vale', now: at });
   copyId = written.meta.copy_id;
   copy = await openProject(path, { driver: nodeDriver, backups: false, now: at });
   const [row] = await copy.file.query('SELECT value FROM meta WHERE key = ?', [COPY_META_KEY]);
@@ -97,7 +99,7 @@ async function send() {
 
 /** The project brings a sent file in; its suggestions' ids. */
 async function bringIn(text: string): Promise<string[]> {
-  const done = await bringInAnyChangeFile(project.file, project.projectId, new TextEncoder().encode(text), KEVIN);
+  const done = await bringInAnyChangeFile(project.file, project.projectId, new TextEncoder().encode(text), ROBIN_PROJECT);
   if (!done.ok) throw new Error(`Refused: ${done.refusal.kind}`);
   return Object.values(await recordsOf(project.file))
     .filter((r) => r.type === 'suggestion' && r.props.status === 'pending')
@@ -108,7 +110,7 @@ async function bringIn(text: string): Promise<string[]> {
 async function writeUpdate(): Promise<string> {
   updates += 1;
   const path = folder.path(`Harbor Lights Wardrobe update ${String(updates)}.sbd`);
-  await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Kevin', now: at });
+  await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at });
   return path;
 }
 
@@ -154,11 +156,11 @@ describe('Take update… refuses, writing nothing', () => {
     const art = await writeDepartmentCopy(nodeDriver, folder.path('Art copy.sbd'), project.file, {
       choice: { departments: ['art'], leaveOutContacts: false, leaveOutText: false },
       madeBy: null,
-      author: 'Kevin',
+      author: 'Robin Vale',
       now: at,
     });
     const artUpdate = folder.path('Art update.sbd');
-    await writeCopyUpdate(nodeDriver, artUpdate, project.file, { copyId: art.meta.copy_id, madeBy: null, author: 'Kevin', now: at });
+    await writeCopyUpdate(nodeDriver, artUpdate, project.file, { copyId: art.meta.copy_id, madeBy: null, author: 'Robin Vale', now: at });
     expect(await take(artUpdate)).toEqual({ ok: false, refusal: 'other_copy' });
     // Not an update: the Art copy itself.
     expect(await take(folder.path('Art copy.sbd'))).toEqual({ ok: false, refusal: 'not_update' });
@@ -218,7 +220,7 @@ describe('the copy’s unsent work, replayed on top', () => {
 
   it('marks a field the director also changed, keeps the copy’s value, and sends it as changed since', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Wet coats' } } } }], ROBIN);
-    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], KEVIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], ROBIN_PROJECT);
     const done = await taken(await writeUpdate());
     expect(done).toMatchObject({ replayed: 1, directorChanged: 1 });
     expect(status(await record('f1'))).toEqual({ wardrobe: { note: 'Wet coats' } });
@@ -238,7 +240,7 @@ describe('the copy’s unsent work, replayed on top', () => {
 
   it('Take the director’s writes the update’s value as a step, and the mark goes', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Wet coats' } } } }], ROBIN);
-    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], KEVIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], ROBIN_PROJECT);
     await taken(await writeUpdate());
     const records = await recordsOf(copy.file);
     const [mark] = (await liveMarks(copy.file, records)).marks;
@@ -255,7 +257,7 @@ describe('the copy’s unsent work, replayed on top', () => {
 
   it('takes a mark off when its replay is undone, or its field no longer holds the copy’s value', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Wet coats' } } } }], ROBIN);
-    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], KEVIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], ROBIN_PROJECT);
     await taken(await writeUpdate());
     expect((await liveMarks(copy.file, await recordsOf(copy.file))).marks).toHaveLength(1);
     await undo(copy.file, ROBIN);
@@ -270,7 +272,7 @@ describe('the copy’s unsent work, replayed on top', () => {
 
   it('lays a gear list’s own adds and removes on the update’s list, never the whole field', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'day1', set: { gear_ids: ['cam', 'coat'] } }], ROBIN);
-    await apply(project.file, [{ kind: 'update', id: 'day1', set: { gear_ids: ['cam', 'boots', 'lamp'] } }], KEVIN);
+    await apply(project.file, [{ kind: 'update', id: 'day1', set: { gear_ids: ['cam', 'boots', 'lamp'] } }], ROBIN_PROJECT);
     const done = await taken(await writeUpdate());
     expect(done).toMatchObject({ replayed: 1, directorChanged: 0 });
     expect((await record('day1'))?.props.gear_ids).toEqual(['cam', 'lamp', 'coat']);
@@ -278,7 +280,7 @@ describe('the copy’s unsent work, replayed on top', () => {
 
   it('compares a frame’s own entry sub-field by sub-field', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true, note: 'Wet' } } } }], ROBIN);
-    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { done: true } } } }], KEVIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { done: true } } } }], ROBIN_PROJECT);
     const done = await taken(await writeUpdate());
     expect(done).toMatchObject({ replayed: 1, directorChanged: 0 });
     expect(status(await record('f1'))).toEqual({ wardrobe: { done: true, working: true, note: 'Wet' } });
@@ -287,8 +289,8 @@ describe('the copy’s unsent work, replayed on top', () => {
   it('lists a change whose own gear is gone in the update, or no longer Wardrobe’s, to look at, and writes it nowhere', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 3 } }], ROBIN);
     await apply(copy.file, [{ kind: 'update', id: 'boots', set: { quantity: 6 } }], ROBIN);
-    await apply(project.file, [{ kind: 'trash', id: 'coat' }], KEVIN);
-    await apply(project.file, [{ kind: 'update', id: 'boots', set: { department: 'art' } }], KEVIN);
+    await apply(project.file, [{ kind: 'trash', id: 'coat' }], ROBIN_PROJECT);
+    await apply(project.file, [{ kind: 'update', id: 'boots', set: { department: 'art' } }], ROBIN_PROJECT);
     const done = await taken(await writeUpdate());
     expect(done).toMatchObject({ replayed: 0, needLook: 2 });
     const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
@@ -317,7 +319,7 @@ describe('the copy’s unsent work, replayed on top', () => {
   it('keeps a stretch’s note made in the copy, which D.1 never sends (M2)', async () => {
     await apply(copy.file, [create(STRETCH, 'availability', 'robin', { from: '2026-12-20', to: '2026-12-21', state: 'unavailable', note: 'Fitting' })], ROBIN);
     const [suggestion] = await bringIn((await send()).text);
-    expect((await applySuggestion(project.file, project.projectId, String(suggestion), KEVIN)).applied).toBe(true);
+    expect((await applySuggestion(project.file, project.projectId, String(suggestion), ROBIN_PROJECT)).applied).toBe(true);
     await taken(await writeUpdate());
     expect((await record(STRETCH))?.props).toEqual({ from: '2026-12-20', to: '2026-12-21', state: 'unavailable', note: 'Fitting' });
   });
@@ -396,7 +398,7 @@ describe('History after an update', () => {
   it('keeps no value the update withholds: a phone left out is nowhere in the copy, and can’t come back (N5)', async () => {
     expect((await record('robin'))?.props.phone).toBe('555-0101');
     // Robin is off the call sheet now: the update leaves the phone out.
-    await apply(project.file, [{ kind: 'update', id: 'robin', set: { contact_on_sheet: false } }], KEVIN);
+    await apply(project.file, [{ kind: 'update', id: 'robin', set: { contact_on_sheet: false } }], ROBIN_PROJECT);
     await taken(await writeUpdate());
     expect((await record('robin'))?.props.phone).toBeUndefined();
     expect(await everything(copy.file)).not.toContain('555-0101');
@@ -422,7 +424,7 @@ describe('an update opened by itself', () => {
 describe('the project’s side (D.6b)', () => {
   it('judges what the sender held from the update’s time, and refuses an update it has no record of', async () => {
     // Gear made in the project after the copy and before the update: Wardrobe's in the update, so the copy's own.
-    await apply(project.file, [create(NEW_GEAR, 'gear_item', project.projectId, { name: 'Oilskin', department: 'wardrobe', quantity: 1 }, 'g5')], KEVIN);
+    await apply(project.file, [create(NEW_GEAR, 'gear_item', project.projectId, { name: 'Oilskin', department: 'wardrobe', quantity: 1 }, 'g5')], ROBIN_PROJECT);
     await taken(await writeUpdate());
     await apply(copy.file, [{ kind: 'update', id: NEW_GEAR, set: { quantity: 2 } }], ROBIN);
     const { text, file } = await send();
@@ -443,7 +445,7 @@ describe('the project’s side (D.6b)', () => {
       { id: crypto.randomUUID(), projectId: project.projectId, projectName: 'Harbor Lights', copyId, createdAt: at().toISOString(), sender: { name: 'Robin Vale' }, changes: [], undone: [], update: 7 },
       listedKey,
     );
-    const refused = await bringInAnyChangeFile(project.file, project.projectId, new TextEncoder().encode(forged), KEVIN);
+    const refused = await bringInAnyChangeFile(project.file, project.projectId, new TextEncoder().encode(forged), ROBIN_PROJECT);
     expect(refused).toMatchObject({ ok: false, refusal: { kind: 'unknown_update', update: 7 } });
   });
 
@@ -457,6 +459,138 @@ describe('the project’s side (D.6b)', () => {
       );
       const read = await readSignedChangeFile(new TextEncoder().encode(text), project.projectId, await copiesOf(project.file));
       expect(read, String(update)).toMatchObject({ ok: false, refusal: { kind: 'bad_field', at: { in: 'file', field: 'update' } } });
+    }
+  });
+});
+
+describe('break-it findings (D.6b review)', () => {
+  it('H1: two unsent renames against the director’s rename leave one live mark, sent with the value before the update', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat A' } }], ROBIN);
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat B' } }], ROBIN);
+    const second = await newestEdit(copy.file);
+    await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Coat P' } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    expect((await record('coat'))?.props.name).toBe('Coat B');
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.field, m.theirs])).toEqual([['coat', 'name', 'Coat P']]);
+    const { file } = await send();
+    const change = file.changes.find((c) => c.group === second);
+    const before = (change?.ops[0]?.data as { before: Record<string, unknown> } | null)?.before;
+    expect(before?.name).toBe('Pea coat');
+    expect(before?.name).not.toBe('Coat P');
+  });
+
+  it('H2: carries a field mark to the next take while its original is replayed again, and drops it once taken in', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Wet coats' } } } }], ROBIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { note: 'Dry coats' } } } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    expect((await liveMarks(copy.file, await recordsOf(copy.file))).marks).toHaveLength(1);
+    await taken(await writeUpdate());
+    const carried = (await liveMarks(copy.file, await recordsOf(copy.file))).marks;
+    expect(carried.map((m) => [m.record_id, m.part, m.theirs])).toEqual([['f1', 'wardrobe.note', 'Dry coats']]);
+    // The project takes it in: the next update's `taken_through` names it, and the mark goes.
+    await bringIn((await send()).text);
+    await taken(await writeUpdate());
+    expect((await liveMarks(copy.file, await recordsOf(copy.file))).marks).toEqual([]);
+  });
+
+  it('M1: lists a move both sides made, never writing it nor marking a place', async () => {
+    await apply(copy.file, [{ kind: 'move', id: 'n1', parentId: 'sc2', sortKey: 'm' }], ROBIN);
+    await apply(project.file, [{ kind: 'move', id: 'n1', parentId: 'sc1', sortKey: 'zz' }], ROBIN_PROJECT);
+    const done = await taken(await writeUpdate());
+    expect(done).toMatchObject({ needLook: 1, directorChanged: 0 });
+    expect(await record('n1')).toMatchObject({ parentId: 'sc1', sortKey: 'zz' });
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.field, m.part])).toEqual([['n1', null, 'moved']]);
+    expect(Object.keys((await record('n1'))?.props ?? {})).not.toContain('@place');
+  });
+
+  it('M2: lays a frame’s own gear adds and removes on the update’s list, and marks the clash', async () => {
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { gear_ids: ['cam'] } }], ROBIN_PROJECT);
+    // A fresh copy holding the frame's list.
+    await copy.close();
+    const path = folder.path('Harbor Lights Wardrobe copy 2.sbd');
+    const written = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: 'robin', author: 'Robin Vale', now: at });
+    copyId = written.meta.copy_id;
+    copy = await openProject(path, { driver: nodeDriver, backups: false, now: at });
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { gear_ids: ['cam', 'coat'] } }], ROBIN);
+    await apply(project.file, [{ kind: 'update', id: 'f1', set: { gear_ids: ['lamp'] } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    expect((await record('f1'))?.props.gear_ids).toEqual(['lamp', 'coat']);
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.field, m.theirs])).toEqual([['f1', 'gear_ids', ['lamp']]]);
+  });
+
+  it('M3: replays what D.4c never sent of a change the project has as a fresh step, so it arrives (the lamp’s count)', async () => {
+    // One step: Wardrobe's tick (sent) and another department's lamp's count (stays in the copy).
+    await apply(
+      copy.file,
+      [
+        { kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } },
+        { kind: 'update', id: 'lamp', set: { quantity: 5 } },
+      ],
+      ROBIN,
+    );
+    const original = await newestEdit(copy.file);
+    await bringIn((await send()).text);
+    // The project makes the lamp Wardrobe's: the update holds it as the copy's own.
+    await apply(project.file, [{ kind: 'update', id: 'lamp', set: { department: 'wardrobe' } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    const replay = (await log(copy.file)).at(-1);
+    expect(replay?.targetGroupId).toBeNull();
+    const { text, file } = await send();
+    expect(file.changes.map((c) => c.group)).toEqual([replay?.id]);
+    expect(file.changes.map((c) => c.group)).not.toContain(original);
+    await bringIn(text);
+    const arrived = Object.values(await recordsOf(project.file)).find((r) => r.type === 'suggestion' && r.props.target_id === 'lamp');
+    expect(arrived?.props).toMatchObject({ scope: 'department:wardrobe', data: { props: { quantity: 5 } } });
+  });
+
+  it('M4: an undone replay that carried nothing the rows send withdraws nothing', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { priority: true } } } }], ROBIN);
+    await taken(await writeUpdate());
+    expect(status(await record('f1'))).toEqual({ wardrobe: { priority: true } });
+    await undo(copy.file, ROBIN);
+    const read = await readCopyChanges(copy.file, await recordsOf(copy.file), entry);
+    expect(read.undone).toEqual([]);
+  });
+
+  it('L1: lists a record made and deleted in one step', async () => {
+    const id = '0b1c0000-0000-4000-8000-0000000000f3';
+    await apply(copy.file, [create(id, 'note', 'sc1', { text: 'Gone again' }, 'd'), { kind: 'trash', id }], ROBIN);
+    const done = await taken(await writeUpdate());
+    expect(done).toMatchObject({ replayed: 0, needLook: 1 });
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.part])).toEqual([[id, 'made_trashed']]);
+  });
+
+  it('L2: finds `sent_through` among the groups undone since the start too', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } }], ROBIN);
+    await apply(copy.file, [{ kind: 'update', id: 'f2', set: { department_status: { wardrobe: { working: true } } } }], ROBIN);
+    await bringIn((await send()).text);
+    await undo(copy.file, ROBIN);
+    const done = await taken(await writeUpdate());
+    expect(done).toMatchObject({ replayed: 0, taken: true });
+  });
+
+  it('M5: Update copy… refuses a project in a Backups folder, or one this computer opened as a twin', async () => {
+    mkdirSync(folder.path('Backups'), { recursive: true });
+    const backup = await createProject(folder.path('Backups/Harbor Lights 2026-12-09 10-00.sbd'), { driver: nodeDriver, backups: false });
+    try {
+      await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), backup.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_UPDATE_TWIN);
+    } finally {
+      await backup.close();
+    }
+    const kept = new Map<string, string>();
+    const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) };
+    rememberTwin(project.file.path, storage);
+    vi.stubGlobal('localStorage', storage);
+    try {
+      const before = (await copiesOf(project.file)).kind === 'list' ? JSON.stringify(await copiesOf(project.file)) : '';
+      await expect(writeUpdate()).rejects.toThrow(COPY_UPDATE_TWIN);
+      expect(JSON.stringify(await copiesOf(project.file))).toBe(before);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

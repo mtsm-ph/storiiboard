@@ -63,6 +63,8 @@ export function HistoryTile() {
   // Clean up old pictures changes neither the records nor undo, but older steps then read "(picture removed)".
   const deletedForGood = useProject((s) => s.deletedForGood);
   const restoring = useProject((s) => s.restoring);
+  // An update not yet taken is read-only (D.6b): no version is named in it.
+  const readOnly = useProject((s) => s.readOnly !== null);
   // Bring back what was undone running (item 7): busy like a restore, so a large one shows that it's working.
   const [bringing, setBringing] = useState(false);
   const opening = useOpeningVersion();
@@ -214,12 +216,12 @@ export function HistoryTile() {
       );
   };
 
-  const putBack = async (recordId: string, field: FieldChange): Promise<boolean> => {
+  const putBack = async (recordId: string, field: FieldChange, seq: number): Promise<boolean> => {
     if (projectStore.getState().restoring || !gate.take('item', projectStore.getState().records)) return false;
     let changed = false;
     try {
       // A value the item can't take now (a focal length outside its lens's range) is refused, never saved.
-      const step = await putBackStep(projectStore.getState().applyWith, recordId, field);
+      const step = await putBackStep(projectStore.getState().applyWith, recordId, field, { file: project.file, seq });
       if (step.problem !== null) showInfo(step.problem);
       changed = step.changed;
       return step.done;
@@ -336,7 +338,7 @@ export function HistoryTile() {
               }}
             />
           </div>
-          <Button disabled={!versionNamed || !loaded?.newest || saving} onClick={saveVersion}>
+          <Button disabled={!versionNamed || !loaded?.newest || saving || readOnly} onClick={saveVersion}>
             {t('historyTile.nameVersion')}
           </Button>
         </div>
@@ -356,16 +358,23 @@ export function HistoryTile() {
                     />
                   </p>
                 </div>
-                <Button
-                  aria-label={t('history.openVersionLabel', { name: version.name })}
-                  // Not disabled, which would drop focus from the button pressed: it stays, and takes no clicks.
-                  aria-disabled={opening !== null || undefined}
-                  onClick={() => {
-                    void openVersion(version);
-                  }}
-                >
-                  {t('historyTile.openVersion')}
-                </Button>
+                {loaded.barredVersions.has(version.id) ? (
+                  // A point before the copy took its latest update (D.6b): Restore can't reach it, so neither can a copy.
+                  <p className="text-[11px]" data-version-before-update="">
+                    {t('history.versionBeforeUpdate')}
+                  </p>
+                ) : (
+                  <Button
+                    aria-label={t('history.openVersionLabel', { name: version.name })}
+                    // Not disabled, which would drop focus from the button pressed: it stays, and takes no clicks.
+                    aria-disabled={opening !== null || undefined}
+                    onClick={() => {
+                      void openVersion(version);
+                    }}
+                  >
+                    {t('historyTile.openVersion')}
+                  </Button>
+                )}
                 <Button
                   variant="warning"
                   aria-label={t('history.deleteVersionLabel', { name: version.name })}

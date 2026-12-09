@@ -4766,6 +4766,8 @@ export const es: Messages = {
   // Tomar una actualización en la copia de un departamento (D.6b)
   'history.tookUpdate': 'Se tomó la actualización {n}',
   'history.tookAnUpdate': 'Se tomó una actualización',
+  'error.copyUpdateTwin': 'Este proyecto se abrió desde un respaldo, una versión con nombre o un Archivo completo, así que no hace actualizaciones: su lista de actualizaciones puede ser más antigua que la del proyecto.',
+  'history.versionBeforeUpdate': 'De antes de que esta copia tomara su actualización: no se puede abrir.',
   'error.beforeUpdateTaken': 'El historial no puede volver a antes de que esta copia tomara su actualización.',
   'error.updateReadOnly': 'Esta es la actualización {n} de tu copia: abre tu copia y tómala con Tomar actualización….',
   'changes.refused.unknownUpdate': 'Este archivo de cambios se envió desde la actualización {n} de la copia, de la que este proyecto no tiene registro, así que no se incorporó nada.',
@@ -4811,6 +4813,9 @@ export const es: Messages = {
   'updateReview.why.not_own': 'En la actualización ya no es de tu departamento.',
   'updateReview.why.parent': 'Aquello bajo lo que está ya no existe en la actualización, o no es de tu departamento.',
   'updateReview.why.exists': 'La actualización ya lo tiene.',
+  'updateReview.why.moved': 'Los dos lo movieron: queda donde lo tiene la actualización.',
+  'updateReview.why.made_trashed': 'Lo agregaste y lo borraste en un mismo paso.',
+  'updateReview.why.retyped': 'Cambiaste el tipo de elemento.',
   'updateReview.kind.create': 'Lo agregaste.',
   'updateReview.kind.update': 'Lo cambiaste.',
   'updateReview.kind.trash': 'Lo borraste.',

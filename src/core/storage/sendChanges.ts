@@ -8,6 +8,7 @@ import { MAX_CHANGE_FILE_BYTES, MAX_KEY, MAX_TEXT, nestsDeeper } from './changeF
 import type { ProjectFile } from './driver';
 import { MAX_BODY_DEPTH, MAX_CHANGES, MAX_OP_BYTES, MAX_OPS, signedBodyText, signedFileText, writeSignedChangeFile, type SignedBody } from './signedChangeFile';
 import { liveMarks, logGroups, markPart, partOn, updateFields } from './updateState';
+import { same } from '../model/takeUpdate';
 
 // Send my changes… (D.4c; docs/SBD_FORMAT.md, "Version 2: a department copy's changes", its last paragraph): the copy's
 // work since "Copy made" as a change file of version 2, signed under the copy's own key. Reads the key and the log, makes
@@ -80,8 +81,9 @@ async function withMarkedBefores(file: ProjectFile, records: Readonly<Record<str
   const { marks } = await liveMarks(file, records);
   const fields = marks.filter((mark) => mark.field !== null);
   if (fields.length === 0) return changes;
-  const groups = new Map((await logGroups(file)).map((g) => [g.id, g]));
-  // Each mark by the change it is sent in: its replay's original.
+  const log = await logGroups(file);
+  const groups = new Map(log.map((g) => [g.id, g]));
+  // Each mark by the change it is sent in: its (last) replay's original.
   const byChange = new Map<string, typeof fields>();
   for (const mark of fields) {
     const original = groups.get(mark.group)?.targetGroupId;
@@ -89,8 +91,20 @@ async function withMarkedBefores(file: ProjectFile, records: Readonly<Record<str
     byChange.set(original, [...(byChange.get(original) ?? []), mark]);
   }
   if (byChange.size === 0) return changes;
+  // The value before the update (H1): the first linked replay since the start that wrote the marked part names the copy's
+  // own step before the update; that step's first write of the record holds it, even when later replays wrote it again.
+  const start = startAt(log);
+  const replays = log.filter((g) => g.seq > start && g.kind === 'edit' && g.targetGroupId !== null);
+  const replayOps = await opsOfGroups(file, replays.map((g) => g.id));
+  const firstOriginal = new Map<string, string>();
+  for (const mark of fields) {
+    const part = markPart(mark);
+    const op = replayOps.find((o) => o.recordId === mark.record_id && !same(partOn(o.before, part), partOn(o.after, part)));
+    const original = op ? groups.get(op.groupId)?.targetGroupId : null;
+    if (original) firstOriginal.set(`${mark.record_id}\u0000${part}`, original);
+  }
   const firstBefore = new Map<string, SbdRecord | null>();
-  for (const op of await opsOfGroups(file, [...byChange.keys()])) {
+  for (const op of await opsOfGroups(file, [...new Set(firstOriginal.values())])) {
     const key = `${op.groupId}\u0000${op.recordId}`;
     if (!firstBefore.has(key)) firstBefore.set(key, op.before);
   }
@@ -102,7 +116,8 @@ async function withMarkedBefores(file: ProjectFile, records: Readonly<Record<str
       if (op.kind !== 'update' || mine.length === 0 || !isObject(op.data) || !isObject(op.data.before)) return op;
       const before: { [key: string]: JsonValue } = { ...op.data.before };
       for (const mark of mine) {
-        const was = firstBefore.get(`${change.group}\u0000${mark.record_id}`);
+        const original = firstOriginal.get(`${mark.record_id}\u0000${markPart(mark)}`);
+        const was = original === undefined ? undefined : firstBefore.get(`${original}\u0000${mark.record_id}`);
         if (was === undefined || !Object.hasOwn(before, mark.field ?? '')) continue;
         const value = partOn(was, markPart(mark));
         if (mark.field === 'department_status' && mark.part !== null) {

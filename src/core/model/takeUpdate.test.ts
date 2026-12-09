@@ -15,7 +15,7 @@ const rec = (id: string, type: SbdRecord['type'], parentId: string | null, props
   sortKey: id,
   props,
   trashedAt: trashed ? '2026-12-09T09:00:00.000Z' : null,
-  trashedBy: trashed ? 'Kevin' : null,
+  trashedBy: trashed ? 'Robin Vale' : null,
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
 });
@@ -69,7 +69,7 @@ describe('a change that needs a look', () => {
       theirs: { kind: 'update', type: 'note', parent_id: 'sc1', sort_key: 'n1', parts: ['text'], after: { text: 'Bring dry towels' }, before: { text: 'Bring towels' } },
       group: 'g1',
     };
-    const op = lookOp(mark.theirs);
+    const op = lookOp(mark.theirs ?? null);
     if (!op) throw new Error('No op.');
     expect(lookChanges(byId(project, scene, note), 'n1', op)).toEqual([{ kind: 'update', id: 'n1', set: { text: 'Bring dry towels' } }]);
     expect(lookChanges(byId(project, scene), 'n1', op)).toBeNull();
@@ -114,5 +114,32 @@ describe('the marks row', () => {
     expect(readUpdateMarks(raw)).toEqual([good, good]);
     expect(readUpdateMarks('{')).toEqual([]);
     expect(readUpdateMarks(JSON.stringify(Array.from({ length: 2100 }, () => good)))).toHaveLength(2000);
+  });
+});
+
+describe('break-it findings (D.6b review)', () => {
+  it('L1: lists a type change to look at, and writes it anyway as the type and the copy’s fields', () => {
+    const retyped = { ...note, type: 'shot' as const, props: { text: 'Bring towels', number: '1C' } };
+    const done = plan(byId(project, scene, retyped), byId(project, scene, note), [group('g1', [['n1', note, retyped]])]);
+    expect(done.replays).toEqual([]);
+    expect(done.looks.map((m) => [m.record_id, m.part])).toEqual([['n1', 'retyped']]);
+    const op = lookOp(done.looks[0]?.theirs ?? null);
+    if (!op) throw new Error('No op.');
+    expect(lookChanges(byId(project, scene, note), 'n1', op)).toEqual([
+      { kind: 'retype', id: 'n1', type: 'shot' },
+      { kind: 'update', id: 'n1', set: { number: '1C' } },
+    ]);
+  });
+
+  it('L6: keeps a mark’s update value absent apart from null', () => {
+    const absent: UpdateMark = { record_id: 'f1', field: 'action', part: null, group: 'g1' };
+    const nulled: UpdateMark = { ...absent, theirs: null };
+    expect(readUpdateMarks(JSON.stringify([absent, nulled]))).toEqual([absent, nulled]);
+    expect(Object.hasOwn(readUpdateMarks(JSON.stringify([absent]))[0] ?? {}, 'theirs')).toBe(false);
+    // A field the update holds none of is marked with no `theirs`.
+    const edited = { ...note, props: { text: 'Mine' } };
+    const theirs = { ...note, props: {} };
+    const done = plan(byId(project, scene, edited), byId(project, scene, theirs), [group('g1', [['n1', note, edited]])]);
+    expect(done.marks).toEqual([{ record_id: 'n1', field: 'text', part: null, group: done.replays[0]?.id }]);
   });
 });

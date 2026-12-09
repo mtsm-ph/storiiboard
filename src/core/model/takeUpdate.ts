@@ -33,6 +33,8 @@ export interface Touch {
 export interface TouchedGroup {
   /** The id it is sent by (a replay by its original's). */
   name: string;
+  /** Its first place in the log, when read (L2: `sent_through` is placed by it). */
+  seq?: number;
   touches: ReadonlyMap<string, Touch>;
 }
 
@@ -46,6 +48,11 @@ export interface TakePlanInput {
   groups: readonly TouchedGroup[];
   /** The update's `taken_through`: the newest change the project has. */
   sentThrough: string | null;
+  /**
+   * Where `sentThrough` sits in the log (L2), read by the storage side among every group since the copy's latest start,
+   * undone ones too: a group at or before it is taken. Null: the log doesn't hold it. Absent: placed among `groups` by name.
+   */
+  sentSeq?: number | null;
   /** What D.4c sends now, by change name (only the changes up to `sentThrough` are read). */
   sent: ReadonlyMap<string, CopyChange>;
   /** Every record the copy made itself (its first write in the whole log made it). */
@@ -57,9 +64,15 @@ export interface TakePlanInput {
 export interface TakePlan {
   /** The records as the rewrite leaves them, before any replay. */
   records: Map<string, SbdRecord>;
-  replays: { id: string; original: string; changes: Change[] }[];
+  /**
+   * Each replay: its group id, and the original it is linked to (sent under), or null for one replaying what D.4c never
+   * sent of a change the project already has (M3): a fresh step, sent under its own id, so its parts can still arrive.
+   */
+  replays: { id: string; original: string | null; changes: Change[] }[];
   marks: UpdateMark[];
   looks: UpdateMark[];
+  /** Each part a replay wrote, by replay, its original's name and record (H2: a mark carried to the next take). */
+  written: { replay: string; name: string; record: string; part: string }[];
   /** Whether `sentThrough` named a change this copy's log holds. */
   sentFound: boolean;
 }
@@ -82,6 +95,8 @@ export const PLACE = '@place';
 export const TRASH = '@trash';
 export const GEAR = 'gear_ids';
 export const STATUS = 'department_status';
+/** A record's type changed (L1): a look's part, never written but by Write mine anyway. */
+export const TYPE = '@type';
 const statusPart = (department: string, key: string): string => `${STATUS}:${department}.${key}`;
 
 /** A department_status part's department and key, or null for another part. */
@@ -238,6 +253,7 @@ class Planner {
     let props: Props = { ...now.props };
     for (const part of parts) {
       if (part === PLACE || part === TRASH) continue;
+      if (part === TYPE) continue;
       const status = statusPartOf(part);
       if (status) {
         const all = isObject(propOf(props, STATUS)) ? { ...(propOf(props, STATUS) as { [key: string]: JsonValue }) } : {};
@@ -248,8 +264,8 @@ class Planner {
         props = setProp(props, STATUS, all);
         continue;
       }
-      if (part === GEAR && now.type === 'shoot_day') {
-        // The copy's own adds and removes, laid on the update's list: never the whole field.
+      if (part === GEAR && (now.type === 'shoot_day' || now.type === 'shot')) {
+        // The copy's own adds and removes, laid on the update's list, a day's or a frame's (M2): never the whole field.
         const list = (v: JsonValue | undefined): JsonValue[] => (Array.isArray(v) ? v : []);
         const was = list(before ? propOf(before.props, GEAR) : undefined);
         const mine = list(propOf(after.props, GEAR));
@@ -308,7 +324,7 @@ function lookOf(kind: UpdateLookOp['kind'], before: SbdRecord | null, after: Sbd
   const pick = (record: SbdRecord | null): { [key: string]: JsonValue } => {
     const out: { [key: string]: JsonValue } = {};
     if (!record) return out;
-    const keys = kind === 'create' ? Object.keys(record.props) : [...new Set(parts.map((part) => statusPartOf(part) ? STATUS : part))].filter((p) => p !== PLACE && p !== TRASH);
+    const keys = kind === 'create' ? Object.keys(record.props) : [...new Set(parts.map((part) => (statusPartOf(part) ? STATUS : part)))].filter((p) => p !== PLACE && p !== TRASH && p !== TYPE);
     for (const key of keys) {
       const value = propOf(record.props, key);
       if (value !== undefined) Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
@@ -333,12 +349,18 @@ export function planTake(input: TakePlanInput): TakePlan {
   }
   const records = new Map(Object.entries(planner.w));
   const sentAt = input.sentThrough === null ? -1 : input.groups.findIndex((g) => g.name === input.sentThrough);
+  // At or before `sent_through`: by its place in the log when the storage side read it (L2), else by its name here.
+  const isTaken = (index: number, group: TouchedGroup): boolean =>
+    input.sentSeq === undefined ? index <= sentAt : input.sentSeq !== null && group.seq !== undefined && group.seq <= input.sentSeq;
   const replays: TakePlan['replays'] = [];
   const marks: UpdateMark[] = [];
   const looks: UpdateMark[] = [];
+  const written: TakePlan['written'] = [];
+  // This take's marks by record and part (H1): a later replay writing a marked part takes the mark over.
+  const marked = new Map<string, UpdateMark>();
   for (const [index, group] of input.groups.entries()) {
-    const sentGroup = index <= sentAt ? input.sent.get(group.name) : undefined;
-    const taken = index <= sentAt;
+    const taken = isTaken(index, group);
+    const sentGroup = taken ? input.sent.get(group.name) : undefined;
     const id = newId();
     const changes: Change[] = [];
     const groupMarks: UpdateMark[] = [];
@@ -346,27 +368,46 @@ export function planTake(input: TakePlanInput): TakePlan {
       looks.push({ record_id: recordId, field: null, part: why, theirs: op as unknown as JsonValue, group: group.name });
     };
     /** Writes the copy's value of these parts over the record as the update has it, or lists the change to look at. */
-    const writeInto = (recordId: string, before: SbdRecord | null, after: SbdRecord, parts: readonly string[]): void => {
-      const why = planner.why('update', recordId, before, after, parts);
+    const writeInto = (recordId: string, before: SbdRecord | null, after: SbdRecord, asked: readonly string[]): void => {
+      const why = planner.why('update', recordId, before, after, asked);
       if (why !== null) {
-        look(recordId, why, lookOf('update', before, after, parts));
+        look(recordId, why, lookOf('update', before, after, asked));
         return;
       }
       const now = planner.w[recordId];
       if (!now) return;
+      let parts = asked;
+      // A move both sides made (M1): listed to look at, never written, and never a mark (a place isn't a prop).
+      if (parts.includes(PLACE) && !same(partValue(now, PLACE), partValue(before, PLACE)) && !same(partValue(now, PLACE), partValue(after, PLACE))) {
+        look(recordId, 'moved', lookOf('update', before, after, [PLACE]));
+        parts = parts.filter((part) => part !== PLACE);
+      }
       for (const part of parts) {
-        if (part === TRASH || part === GEAR) continue;
+        // A day's gear list is the copy's adds and removes on the update's, never a clash; a frame's is marked (M2).
+        if (part === TRASH || part === PLACE || (part === GEAR && now.type === 'shoot_day')) continue;
+        const key = `${recordId}\u0000${part}`;
+        written.push({ replay: id, name: group.name, record: recordId, part });
+        const already = marked.get(key);
+        if (already) {
+          // A later replay writes a marked part (H1): the mark is checked against what this one writes.
+          already.group = id;
+          continue;
+        }
         const theirs = partValue(now, part);
         // A field the update changed from what the change found: written with the copy's value, and marked.
         if (!same(theirs, partValue(before, part)) && !same(theirs, partValue(after, part))) {
           const status = statusPartOf(part);
           const field = status ? STATUS : part;
-          groupMarks.push({ record_id: recordId, field, part: status ? `${status.department}.${status.key}` : null, theirs: theirs ?? null, group: id });
+          // Absent stays absent (L6): only a value the update holds, null included, is `theirs`.
+          const mark: UpdateMark = { record_id: recordId, field, part: status ? `${status.department}.${status.key}` : null, ...(theirs === undefined ? {} : { theirs }), group: id };
+          marked.set(key, mark);
+          groupMarks.push(mark);
         }
       }
-      const written = writeParts(now, after, parts, planner.merged(now, after, parts, before));
-      for (const change of written) planner.apply(change);
-      changes.push(...written);
+      if (parts.length === 0) return;
+      const writes = writeParts(now, after, parts, planner.merged(now, after, parts, before));
+      for (const change of writes) planner.apply(change);
+      changes.push(...writes);
     };
     for (const [recordId, { before, after }] of group.touches) {
       if (after === null) {
@@ -382,9 +423,12 @@ export function planTake(input: TakePlanInput): TakePlan {
         continue;
       }
       if (before === null) {
-        // Made and in the Trash by the group's end: nothing a person would see.
-        if (after.trashedAt !== null) continue;
         const sent = taken ? sentParts(sentGroup, recordId) : null;
+        // Made and put in the Trash in one step (L1): listed to look at, never dropped unseen.
+        if (after.trashedAt !== null) {
+          if (!sent?.created) look(recordId, 'made_trashed', lookOf('create', null, after, [TRASH]));
+          continue;
+        }
         if (sent?.created) {
           // Its create went; what of it the create didn't carry stays the copy's, laid on the update's record.
           const rest = Object.keys(after.props).filter((key) => !sent.created?.has(key));
@@ -407,7 +451,11 @@ export function planTake(input: TakePlanInput): TakePlan {
         planner.apply(change);
         continue;
       }
-      if (before.type !== after.type) continue;
+      if (before.type !== after.type) {
+        // A type changed (L1): no department's change, never written over the update, listed to look at.
+        look(recordId, 'retyped', lookOf('update', before, after, [TYPE, ...partsOf({ ...before, type: after.type }, after)]));
+        continue;
+      }
       const all = partsOf(before, after);
       const sent = taken ? sentParts(sentGroup, recordId).parts : new Set<string>();
       // A gear list sent whole went line by line: every line of it is the project's to decide.
@@ -417,11 +465,13 @@ export function planTake(input: TakePlanInput): TakePlan {
     }
 
     if (changes.length > 0) {
-      replays.push({ id, original: group.name, changes });
+      // Linked to its original only when the project doesn't have it yet (M3).
+      replays.push({ id, original: taken ? null : group.name, changes });
       marks.push(...groupMarks);
     }
   }
-  return { records, replays, marks, looks, sentFound: sentAt >= 0 };
+  const sentFound = input.sentSeq === undefined ? sentAt >= 0 : input.sentSeq !== null;
+  return { records, replays, marks, looks, written, sentFound };
 }
 
 /** The changes that write a look's op anyway, over the record as it is now, or null when it can't be written. */
@@ -432,10 +482,20 @@ export function lookChanges(records: Records, recordId: string, op: UpdateLookOp
   if (op.kind === 'create') {
     if (!liveParent) return null;
     // An id the project holds already: the copy's fields laid on it, as an edit.
-    if (now) return now.type === op.type ? writeParts(now, after, Object.keys(op.after), { ...now.props, ...op.after }) : null;
-    return [{ kind: 'create', record: { id: recordId, type: after.type, parentId: after.parentId, sortKey: after.sortKey, props: { ...op.after } } }];
+    if (now) return now.type === op.type && !op.parts.includes(TRASH) ? writeParts(now, after, Object.keys(op.after), { ...now.props, ...op.after }) : null;
+    const made: Change = { kind: 'create', record: { id: recordId, type: after.type, parentId: after.parentId, sortKey: after.sortKey, props: { ...op.after } } };
+    // Made and put in the Trash in one step: both again.
+    return op.parts.includes(TRASH) ? [made, { kind: 'trash', id: recordId }] : [made];
   }
-  if (!now || now.type !== op.type) return null;
+  if (!now) return null;
+  if (op.parts.includes(TYPE)) {
+    // A type changed: the type, then the copy's fields over the record as it is now.
+    const retyped: SbdRecord = { ...now, type: op.type as RecordType };
+    const parts = op.parts.filter((part) => part !== TYPE && part !== PLACE && part !== TRASH);
+    const planner = new Planner({ copy: records, update: records, departments: [], groups: [], sentThrough: null, sent: new Map(), madeHere: new Set() });
+    return [{ kind: 'retype', id: recordId, type: op.type as RecordType }, ...writeParts(retyped, after, parts, planner.merged(retyped, after, parts, { ...after, props: op.before }))];
+  }
+  if (now.type !== op.type) return null;
   if (op.kind === 'trash') return now.trashedAt === null && now.type !== 'project' ? [{ kind: 'trash', id: recordId }] : null;
   if (op.parts.includes(PLACE) && !liveParent) return null;
   const before: SbdRecord = { ...after, props: op.before };

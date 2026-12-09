@@ -2783,7 +2783,7 @@ after a design review (Dec 9).
   on (`on_update`, 0 for the copy as first made): the same or an older one is "already taken". Taking an update clears the redo
   stack.
 - An update file not yet taken (its entry has `update` and its log no `update_taken` group) opened by itself opens
-  read-only, saying "This is update N of your copy:
+  read-only and is never written: no migration, no `app_version`, no named version, saying "This is update N of your copy:
   open your copy and take it with Take update…", so a holder never works in two files of one copy.
 - The copy's own `copy` entry gains `on_update` (the update it is on, absent for 0) and `sent_through` (the update's
   `taken_through`; a later update's replaces it even when it is older, and one this copy's log doesn't hold reads as
@@ -2796,9 +2796,11 @@ after a design review (Dec 9).
   keep the copy's values: props D.1's table never sends of a record the copy made itself (a stretch's note), and the
   fields an unsent op wrote, which the replay below writes; a listed op's values are kept in its `update_marks` entry
   (never on the record, which may be gone or in the Trash) until the person writes them anyway or drops them.
-- Then each unsent change is replayed, oldest first, each as a new op group linked to the change's original group
-  (`target_group_id`, as a redo is): a send names the original, once, and an undo of the replay in the copy is the
-  project's withdrawal of the original.
+- Then each unsent change is replayed, oldest first, each as a new op group. A replay of a group after `sent_through`
+  is linked to its original (`target_group_id`, as a redo is): a send names the original, once, and an undo of the
+  replay is the project's withdrawal of it when the replay carried something a send would carry. A replay of the parts
+  of a group at or before `sent_through` that D.4c didn't send is a group of its own, sent under its own id, so
+  anything in it that has become sendable reaches the project. A move both sides made is listed, never marked.
   Unsent: every op of a group after `sent_through`, and every op of a group up to it that D.4c would not have sent (a
   note card, a frame's action: what stayed in the copy is never overwritten unseen). Against the update:
   - a field that still reads as its `before` is written; a field the update changed is written with the copy's value
@@ -2813,7 +2815,9 @@ after a design review (Dec 9).
   its reason, `theirs` what the copy did (kind, type, parent, place, the props before and after) and `group` the
   original change; a field mark's `group` is the replay's own group. Keep mine takes the mark off; Take the
   director's writes the update's value as an op and takes the mark off; a mark goes when its group is undone or its
-  field no longer holds the copy's value. A send carries a marked field with the `before` it had before the update,
+  field no longer holds the copy's value; a later replay that writes a marked part moves the mark to itself, and a
+  mark still undecided at the next update is carried into it while its change is unsent and the field holds the copy's
+  value. A send carries a marked field with the `before` it had before the update,
   so the project shows "Changed since", both values side by side.
 - The window says how many changes were replayed, how many need a look, how many fields the director also changed,
   and that changes the project took in but hasn't decided leave the copy until it applies them (Kevin may choose to

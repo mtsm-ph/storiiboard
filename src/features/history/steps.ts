@@ -33,6 +33,8 @@ export interface Steps {
    */
   startSeq: number;
   barredThrough: number;
+  /** Named versions at a point before the latest update taken (D.6b): never opened, as Restore never goes there. */
+  barredVersions: ReadonlySet<string>;
 }
 
 /** The newest `count` steps, each with its line, and the named versions with theirs; a plan's lengths in `unit`. */
@@ -71,6 +73,7 @@ export async function loadSteps(file: ProjectFile, count: number, unit?: PlanUni
     undone: undoneFacts(groups),
     startSeq,
     barredThrough,
+    barredVersions: new Set(versions.filter((v) => (byId.get(v.opGroupId)?.seq ?? 0) < startSeq).map((v) => v.id)),
   };
 }
 

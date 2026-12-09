@@ -1,7 +1,7 @@
 import type { StoreApi } from 'zustand';
 import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { showNotice } from '../../app/notice';
-import type { ProjectState } from '../../app/projectStore';
+import { UPDATE_READ_ONLY, type ProjectState } from '../../app/projectStore';
 import { CHANGED_ON_DISK } from '../../core/storage/driver';
 import { deleteVersion, nameVersion } from '../../core/storage/versions';
 
@@ -15,10 +15,18 @@ function failed(store: StoreApi<ProjectState>, error: unknown): false {
   return false;
 }
 
+/** An update not yet taken is read-only (D.6b): said, and nothing written. */
+function readOnly(store: StoreApi<ProjectState>): boolean {
+  const state = store.getState().readOnly;
+  if (state === null) return false;
+  showNotice(new Error(UPDATE_READ_ONLY.replace('{n}', String(state.update))));
+  return true;
+}
+
 /** Names the step `opGroupId`. Resolves to whether it was written. */
 export async function nameThisPoint(store: StoreApi<ProjectState>, name: string, opGroupId: string): Promise<boolean> {
   const project = store.getState().project;
-  if (!project) return false;
+  if (!project || readOnly(store)) return false;
   try {
     await nameVersion(project.file, { name, opGroupId, createdBy: editAuthor(profileStore.getState()) });
     // Pictures the new version's point shows aren't History's alone any more: Settings → Storage counts again.
@@ -32,7 +40,7 @@ export async function nameThisPoint(store: StoreApi<ProjectState>, name: string,
 /** Deletes a named version (after its confirm). Resolves to whether it was deleted. */
 export async function removeNamedVersion(store: StoreApi<ProjectState>, id: string): Promise<boolean> {
   const project = store.getState().project;
-  if (!project) return false;
+  if (!project || readOnly(store)) return false;
   try {
     await deleteVersion(project.file, id);
     // Pictures only that version kept are History's alone now: Settings → Storage counts them again.

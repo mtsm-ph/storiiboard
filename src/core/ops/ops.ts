@@ -2326,8 +2326,11 @@ export async function opsBeforeUpdate(file: ProjectFile): Promise<number> {
 /** One replayed change (D.6b): its own new group id, the original it is linked to, and the changes it writes. */
 export interface ReplayGroup {
   id: string;
-  /** The copy's op group the replay is linked to (`target_group_id`, as a redo is): what a send names it by. */
-  original: string;
+  /**
+   * The copy's op group the replay is linked to (`target_group_id`, as a redo is): what a send names it by. Null for a
+   * fresh step (M3: what D.4c never sent of a change the project already has), sent under its own id.
+   */
+  original: string | null;
   changes: readonly Change[];
 }
 

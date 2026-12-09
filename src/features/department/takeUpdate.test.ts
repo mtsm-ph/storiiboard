@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../../core/i18n';
-import type { Props, SbdRecord } from '../../core/model/record';
+import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import type { UpdateMark } from '../../core/model/updateMarks';
 import { apply, log, type OpGroup } from '../../core/ops/ops';
 import { writeCopyUpdate, writeDepartmentCopy } from '../../core/storage/departmentCopy';
@@ -14,7 +15,10 @@ import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { clearNotice, noticeStore } from '../../app/notice';
 import { createProjectStore } from '../../app/projectStore';
 import { CopiesList } from '../export/CopiesList';
+import { putBackStep } from '../history/putBack';
 import { loadSteps } from '../history/steps';
+import { nameThisPoint } from '../history/versionWrites';
+import { listVersions } from '../../core/storage/versions';
 import { describeGroup } from '../history/summary';
 import { refusalWords, takenWords, theirsChange } from './takeUpdate';
 
@@ -43,11 +47,11 @@ beforeEach(async () => {
   const written = await writeDepartmentCopy(nodeDriver, folder.path('Copy.sbd'), project.file, {
     choice: { departments: ['wardrobe'], leaveOutContacts: false, leaveOutText: false },
     madeBy: 'robin',
-    author: 'Kevin',
+    author: 'Robin Vale',
     now: at,
   });
   copyId = written.meta.copy_id;
-  await writeCopyUpdate(nodeDriver, folder.path('Update 1.sbd'), project.file, { copyId, madeBy: null, author: 'Kevin', now: at });
+  await writeCopyUpdate(nodeDriver, folder.path('Update 1.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at });
 });
 
 afterEach(async () => {
@@ -67,7 +71,7 @@ describe('an update not yet taken, opened by itself', () => {
       expect((await log(update.file)).length).toBe(steps);
       expect(store.getState().records.f1?.props.title).toBeUndefined();
       expect(noticeStore.getState().message).toBe('This is update 1 of your copy: open your copy and take it with Take update….');
-      expect(await store.getState().rewrite(() => Promise.resolve(1))).toBeNull();
+      expect(await store.getState().rewrite(() => Promise.resolve({ value: 1, wrote: true }))).toBeNull();
     } finally {
       await store.getState().close();
     }
@@ -79,7 +83,10 @@ describe('an update not yet taken, opened by itself', () => {
     const update = await nodeDriver.open(folder.path('Update 1.sbd'));
     await store.getState().open(copy);
     try {
-      const done = await store.getState().rewrite((open) => takeUpdate(open.file, update, { author: 'Robin Vale' }));
+      const done = await store.getState().rewrite(async (open) => {
+        const taken = await takeUpdate(open.file, update, { author: 'Robin Vale' });
+        return { value: taken, wrote: taken.ok };
+      });
       expect(done?.value).toMatchObject({ ok: true });
       expect(store.getState().readOnly).toBeNull();
       expect(store.getState().canRedo).toBe(false);
@@ -126,15 +133,17 @@ describe('History', () => {
 describe('Take the director’s', () => {
   it('puts the update’s value back as an edit: a prop, or a frame’s own sub-field', () => {
     const records = { f1: { id: 'f1', type: 'shot', parentId: 'sc1', sortKey: 'a', props: { action: 'Mine', department_status: { wardrobe: { note: 'Wet', working: true } } }, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' } as SbdRecord };
-    const mark = (field: string, part: string | null, theirs: UpdateMark['theirs']): UpdateMark => ({ record_id: 'f1', field, part, theirs, group: 'g1' });
+    const mark = (field: string, part: string | null, theirs?: JsonValue): UpdateMark => ({ record_id: 'f1', field, part, ...(theirs === undefined ? {} : { theirs }), group: 'g1' });
     expect(theirsChange(records, mark('action', null, 'Theirs'))).toEqual({ kind: 'update', id: 'f1', set: { action: 'Theirs' } });
-    expect(theirsChange(records, mark('action', null, null))).toEqual({ kind: 'update', id: 'f1', unset: ['action'] });
+    // Absent stays absent, null stays null (L6).
+    expect(theirsChange(records, mark('action', null))).toEqual({ kind: 'update', id: 'f1', unset: ['action'] });
+    expect(theirsChange(records, mark('action', null, null))).toEqual({ kind: 'update', id: 'f1', set: { action: null } });
     expect(theirsChange(records, mark('department_status', 'wardrobe.note', 'Dry'))).toEqual({
       kind: 'update',
       id: 'f1',
       set: { department_status: { wardrobe: { note: 'Dry', working: true } } },
     });
-    expect(theirsChange(records, mark('department_status', 'wardrobe.note', null))).toEqual({ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } });
+    expect(theirsChange(records, mark('department_status', 'wardrobe.note'))).toEqual({ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } });
   });
 });
 
@@ -154,5 +163,77 @@ describe('Update copy… in a twin of the project', () => {
     );
     expect(html).toContain('Update copy… is off here.');
     expect(html).toMatch(/aria-disabled="true"[^>]*>Update copy…/);
+  });
+});
+
+describe('break-it findings (D.6b review)', () => {
+  it('H3: an update not yet taken opens without a byte written, and names no version', async () => {
+    const path = folder.path('Update 1.sbd');
+    const before = readFileSync(path);
+    const store = createProjectStore();
+    const update = await openProject(path, { driver: nodeDriver, backups: false, now: at });
+    await store.getState().open(update);
+    try {
+      const [made] = await update.file.query("SELECT id FROM op_groups WHERE kind = 'copy_made'");
+      expect(await nameThisPoint(store, 'Before the rain', String(made?.id))).toBe(false);
+      expect(await listVersions(update.file)).toHaveLength(0);
+    } finally {
+      await store.getState().close();
+    }
+    expect(readFileSync(path).equals(before)).toBe(true);
+  });
+
+  it('L3: a rewrite that wrote nothing (a take refused in words) leaves the Saved sign as it was', async () => {
+    const store = createProjectStore();
+    const copy = await openProject(folder.path('Copy.sbd'), { driver: nodeDriver, backups: false, now: at });
+    await store.getState().open(copy);
+    try {
+      store.setState({ savedAt: '2026-12-09T09:00:00.000Z' });
+      const take = async () => {
+        const update = await nodeDriver.open(folder.path('Update 1.sbd'));
+        try {
+          return await store.getState().rewrite(async (open) => {
+            const taken = await takeUpdate(open.file, update, { author: 'Robin Vale' });
+            return { value: taken, wrote: taken.ok };
+          });
+        } finally {
+          await update.close();
+        }
+      };
+      expect((await take())?.value).toMatchObject({ ok: true });
+      const saved = store.getState().savedAt;
+      expect(saved).not.toBe('2026-12-09T09:00:00.000Z');
+      store.setState({ savedAt: '2026-12-09T09:30:00.000Z' });
+      expect((await take())?.value).toEqual({ ok: false, refusal: 'already' });
+      expect(store.getState().savedAt).toBe('2026-12-09T09:30:00.000Z');
+      expect(store.getState().saveFailed).toBeNull();
+    } finally {
+      await store.getState().close();
+    }
+  });
+
+  it('L4: Put back refuses, in the edit itself, an old value from a write before the latest update; L5: such a version isn’t opened', async () => {
+    const store = createProjectStore();
+    const copy = await openProject(folder.path('Copy.sbd'), { driver: nodeDriver, backups: false, now: at });
+    await store.getState().open(copy);
+    try {
+      await store.getState().apply([{ kind: 'update', id: 'f1', set: { title: 'Wide' } }]);
+      const [edit] = await copy.file.query("SELECT o.seq AS seq, g.id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE g.kind = 'edit' ORDER BY o.seq DESC LIMIT 1");
+      await nameThisPoint(store, 'Before the update', String(edit?.id));
+      const update = await nodeDriver.open(folder.path('Update 1.sbd'));
+      await store.getState().rewrite(async (open) => {
+        const taken = await takeUpdate(open.file, update, { author: 'Robin Vale' });
+        return { value: taken, wrote: taken.ok };
+      });
+      await update.close();
+      const step = await putBackStep(store.getState().applyWith, 'f1', { prop: 'title', before: undefined, after: 'Wide' }, { file: copy.file, seq: Number(edit?.seq) });
+      expect(step).toEqual({ done: true, changed: false, problem: 'History can’t go back before this copy took its update.' });
+      expect(store.getState().records.f1?.props.title).toBe('Wide');
+      const steps = await loadSteps(copy.file, 100);
+      expect(steps.versions).toHaveLength(1);
+      expect([...steps.barredVersions]).toEqual([steps.versions[0]?.id]);
+    } finally {
+      await store.getState().close();
+    }
   });
 });

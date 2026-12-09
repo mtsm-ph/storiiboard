@@ -1,4 +1,4 @@
-import { groupsInEffect, type CopyChange } from '../model/copyChanges';
+import { groupsInEffectAt, sentName, startAt, type CopyChange } from '../model/copyChanges';
 import { copyEntry, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { SbdRecord } from '../model/record';
@@ -9,7 +9,7 @@ import type { ProjectFile, Statement } from './driver';
 import { setMeta } from './migrate';
 import { missingFileRows } from './projectJson';
 import { fittingChanges, readCopyChanges } from './sendChanges';
-import { logGroups, marksStatement, storedCopyEntry, storedMarks, updateFieldsOf } from './updateState';
+import { liveMarks, logGroups, markPart, marksStatement, storedCopyEntry, storedMarks, updateFieldsOf } from './updateState';
 
 // Take update… in a department's copy (D.6b; docs/SBD_FORMAT.md, "Taking an update: the copy's side"). The open copy takes
 // an update file its project wrote (D.6a): checked first, refused whole with its own words and nothing written, unless it is
@@ -124,9 +124,16 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
 
   // The copy's groups in effect since its latest start, each with what it touched, and what D.4c would send of them now.
   const groups = await logGroups(copy);
-  const inEffect = groupsInEffect(groups);
+  const inEffect = groupsInEffectAt(groups);
   const touches = touchesOf(await opsOfGroups(copy, inEffect.map((g) => g.applied)));
-  const touched: TouchedGroup[] = inEffect.map((g) => ({ name: g.id, touches: touches.get(g.applied) ?? new Map() }));
+  const touched: TouchedGroup[] = inEffect.map((g) => ({ name: g.id, seq: g.seq, touches: touches.get(g.applied) ?? new Map() }));
+  // Where `sent_through` sits (L2): among every group since the latest start, undone ones too, by the name each is sent
+  // under; one the log doesn't hold is none, so everything since the start is unsent again.
+  const start = startAt(groups);
+  const sentSeq =
+    checked.takenThrough === null
+      ? null
+      : (groups.filter((g) => g.seq > start && (g.kind === 'edit' || g.kind === 'restore' || g.kind === 'bring_back') && sentName(g) === checked.takenThrough).map((g) => g.seq)[0] ?? null);
   const read = await readCopyChanges(copy, copyRecords, checked.entry);
   const sent = new Map<string, CopyChange>(fittingChanges(read.changes).changes.map((change) => [change.group, change]));
   const madeHere = new Set((await firstOps(copy)).filter((op) => op.before === null && op.after !== null).map((op) => op.recordId));
@@ -137,12 +144,29 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
     departments: checked.entry.departments,
     groups: touched,
     sentThrough: checked.takenThrough,
+    sentSeq,
     sent,
     madeHere,
   });
-  // Marks a newer update leaves replace the older ones; changes still to look at from before stay until decided.
+  // Changes still to look at from before stay until decided. A field mark goes on (H2) when its replay's original is
+  // replayed again, linked (so still after `taken_through`), and the field still holds the copy's value: moved to the last
+  // replay in this take that writes it, unless this take marks that field itself.
+  const live = (await liveMarks(copy, copyRecords)).marks;
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const linked = new Set(plan.replays.filter((r) => r.original !== null).map((r) => r.id));
+  const carried: UpdateMark[] = [];
+  for (const mark of live) {
+    if (mark.field === null) continue;
+    const old = byId.get(mark.group);
+    const name = old ? sentName(old) : mark.group;
+    const part = markPart(mark);
+    const again = plan.written.some((w) => w.name === name && linked.has(w.replay) && w.record === mark.record_id && w.part === part);
+    const last = plan.written.filter((w) => w.record === mark.record_id && w.part === part).at(-1);
+    if (!again || !last || plan.marks.some((m) => m.record_id === mark.record_id && markPart(m) === part)) continue;
+    carried.push({ ...mark, group: last.replay });
+  }
   const kept = (await storedMarks(copy)).filter((mark) => mark.field === null);
-  const marks: UpdateMark[] = [...kept, ...plan.looks, ...plan.marks];
+  const marks: UpdateMark[] = [...kept, ...plan.looks, ...carried, ...plan.marks];
   if (marks.length > MAX_UPDATE_MARKS) return { ok: false, refusal: 'too_many' };
 
   // The rewrite: records the update doesn't hold go, every other written as the update has it (outside the log).

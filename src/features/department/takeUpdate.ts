@@ -86,7 +86,10 @@ export async function takeUpdateFromFile(): Promise<void> {
     }
     let result: Awaited<ReturnType<typeof takeUpdate>> | null = null;
     try {
-      const run = await projectStore.getState().rewrite((open) => takeUpdate(open.file, update, { author: editAuthor(profileStore.getState()) }));
+      const run = await projectStore.getState().rewrite(async (open) => {
+        const taken = await takeUpdate(open.file, update, { author: editAuthor(profileStore.getState()) });
+        return { value: taken, wrote: taken.ok };
+      });
       result = run?.value ?? null;
     } finally {
       await update.close().catch(() => undefined);
@@ -119,6 +122,7 @@ async function without(file: ProjectFile, mark: UpdateMark) {
 export async function dismissMark(mark: UpdateMark): Promise<void> {
   await projectStore.getState().rewrite(async (project) => {
     await project.file.tx([await without(project.file, mark)]);
+    return { value: null, wrote: true };
   });
   updateReviewStore.setState((s) => ({ read: s.read + 1 }));
 }
@@ -136,7 +140,8 @@ export function theirsChange(records: Readonly<Record<string, SbdRecord>>, mark:
     entries[status.department] = entry;
     return { kind: 'update', id: record.id, set: { [STATUS]: entries } };
   }
-  return mark.theirs === null ? { kind: 'update', id: record.id, unset: [mark.field] } : { kind: 'update', id: record.id, set: { [mark.field]: mark.theirs } };
+  // Absent stays absent and null stays null (L6): the field as the update held it.
+  return mark.theirs === undefined ? { kind: 'update', id: record.id, unset: [mark.field] } : { kind: 'update', id: record.id, set: { [mark.field]: mark.theirs } };
 }
 
 /**
@@ -151,7 +156,7 @@ export async function decideMark(mark: UpdateMark): Promise<boolean> {
     if (!file) return { changes: [] };
     let changes: Change[] | null;
     if (isLook(mark)) {
-      const op = lookOp(mark.theirs);
+      const op = mark.theirs === undefined ? null : lookOp(mark.theirs);
       changes = op ? lookChanges(records, mark.record_id, op) : null;
     } else {
       const change = theirsChange(records, mark);
