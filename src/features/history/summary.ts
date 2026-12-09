@@ -2,7 +2,7 @@ import { mediaFields } from '../../core/media/store';
 import { departmentName, statusText } from '../../core/model/departmentStatus';
 import { sceneApprovalText } from '../../core/model/sceneApprovals';
 import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
-import { DEPARTMENT_LABELS, isDepartment } from '../../core/model/department';
+import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment } from '../../core/model/department';
 import { GEAR_SOURCE_LABEL, gearIdsOf } from '../../core/model/gear';
 import { focalLabel, GEAR_KIND_LABEL, gearKind, lensFields } from '../../core/model/cameraGear';
 import { modeLabel } from '../../core/model/sensorModes';
@@ -25,13 +25,13 @@ import { CAMERA_ICON, DIFFUSION_ICON, FLAG_ICON, gripFields, iconIdOf, LIGHT_ICO
 import { aFrame, anIcon } from '../birdseye/plan/iconWords';
 import type { JsonValue, Props, SbdRecord } from '../../core/model/record';
 import { SHOT_STATUS_LABELS } from '../../core/model/shotStatus';
-import { APP_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/suggestion';
-import { SCRIPT_REVISION, type SuggestionKind } from '../../core/model/suggestionScope';
+import { APP_SOURCE, COPY_SOURCE, readSuggestion, sharedAuthor } from '../../core/model/suggestion';
+import { DEPARTMENT_ROW_PREFIX, SCRIPT_REVISION, type SuggestionKind } from '../../core/model/suggestionScope';
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
 import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
-import { formatNumber, getLocale, labels, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
+import { formatNumber, getLocale, labels, list, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
 
 // What each step in History says (1.22): one line for an op group, in the board's words ("Added frame 4C", "4A: lens
 // 35 → 50"), worked out from its ops' before and after. A drag that renumbers a scene is one step, "Moved 4B to after
@@ -2014,6 +2014,36 @@ function revisionLine(ops: readonly LoggedOp[]): Line | null {
 }
 
 /**
+ * A department copy's file brought in (D.4d): only pending suggestions made with `source` `copy`, and updates of a copy's
+ * suggestions that set or take off `withdrawn_at` alone. Named by the departments its suggestions are under, in the call
+ * sheet's order: "Brought in 12 changes from the Wardrobe copy". Null for any other step.
+ */
+function copyLine(ops: readonly LoggedOp[]): Line | null {
+  let made = 0;
+  let marked = 0;
+  const under = new Set<string>();
+  for (const op of ops) {
+    const record = op.after ?? op.before;
+    if (record?.type !== 'suggestion' || record.props.source !== COPY_SOURCE) return null;
+    if (op.kind === 'create' && op.after?.props.status === 'pending') made += 1;
+    else if (op.kind === 'update' && op.before && op.after && onlyWithdrawnMark(op.before.props, op.after.props)) marked += 1;
+    else return null;
+    const scope = record.props.scope;
+    if (typeof scope === 'string' && scope.startsWith(DEPARTMENT_ROW_PREFIX)) under.add(scope.slice(DEPARTMENT_ROW_PREFIX.length));
+  }
+  if (made === 0 && marked === 0) return null;
+  const copy = list(DEPARTMENTS.filter((d) => under.has(d)).map((d) => DEPARTMENT_LABELS[d]));
+  return made > 0 ? line(pluralKey('history.copyBroughtIn', made), {}, { count: made, copy }) : line(pluralKey('history.copyWithdrawn', marked), {}, { count: marked, copy });
+}
+
+/** Whether two props differ in `withdrawn_at` alone. */
+function onlyWithdrawnMark(before: Props, after: Props): boolean {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  keys.delete('withdrawn_at');
+  return [...keys].every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]));
+}
+
+/**
  * One line for an edit group, from its ops. `stored` holds the pictures still in the file; `around`, records the step
  * names without writing them (a sketch's frame, a scene's location), as they were then. `unsure`: a record of the
  * project then has since been deleted for good (steps.ts), so a place read from `around` says only what it can prove.
@@ -2031,6 +2061,9 @@ export function describeEdit(
   // A revised script imported (7.11): its suggestions, made by this app, beside the kept script's own op.
   const revised = revisionLine(opsIn);
   if (revised) return revised;
+  // A department copy's changes brought in (D.4d): its suggestions made, and its withdrawn marks set or taken off.
+  const fromCopy = copyLine(opsIn);
+  if (fromCopy) return fromCopy;
   // A change file brought in (7.1): only suggestions made, each pending. Named by its authors' name when they share one,
   // as text, from the records it made.
   if (opsIn.every((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.status === 'pending')) {

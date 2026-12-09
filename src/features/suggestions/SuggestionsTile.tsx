@@ -7,7 +7,7 @@ import { workspaceStore } from '../../app/shell/workspaceStore';
 import { formatNumber, list, t, tn } from '../../core/i18n';
 import type { SbdRecord } from '../../core/model/record';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
-import { reviewFlagWords, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { COPY_SOURCE, reviewFlagWords, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { SegmentedControl } from '../../ui/SegmentedControl';
@@ -20,6 +20,8 @@ import { selectionStore } from '../storyboard/selection';
 import { applyNotice, applyOutcome, applyRest, rejectOne, rejectRest, runNotice } from './decide';
 import {
   authorName,
+  copyName,
+  copySentAs,
   createRows,
   decidedSuggestions,
   fromWords,
@@ -93,12 +95,18 @@ function show(target: ShowTarget): void {
   else openShootDay(workspaceStore.getState().active, target.dayId);
 }
 
-/** Who a group is from, as text: its authors' names, else its source. */
-const groupFrom = (group: SuggestionGroup): string => fromWords(group.authors, group.source);
+/** A department copy's import (D.4d), by its copy: its names are the copy's claim, so it is never named by them. */
+const copyOf = (group: SuggestionGroup): string | null => (group.source === COPY_SOURCE && group.departments !== undefined && group.departments.length > 0 ? copyName(group.departments) : null);
 
-/** The group's heading: its authors and its source both, or the source alone when the file names no one. */
-const groupHeading = (group: SuggestionGroup): string =>
-  group.authors.length > 0 ? t('review.groupFromVia', { from: list(group.authors), source: sourceWord(group.source) }) : t('review.groupFrom', { from: sourceWord(group.source) });
+/** Who a group is from, as text: its copy, its authors' names, else its source. */
+const groupFrom = (group: SuggestionGroup): string => copyOf(group) ?? fromWords(group.authors, group.source);
+
+/** The group's heading: its copy; its authors and its source both; or the source alone when the file names no one. */
+const groupHeading = (group: SuggestionGroup): string => {
+  const copy = copyOf(group);
+  if (copy !== null) return t('review.groupFrom', { from: copy });
+  return group.authors.length > 0 ? t('review.groupFromVia', { from: list(group.authors), source: sourceWord(group.source) }) : t('review.groupFrom', { from: sourceWord(group.source) });
+};
 
 /** The import a decided suggestion came in with: its change file, else itself (suggestionGroups's ids). */
 const importOf = (suggestion: Suggestion): string => suggestion.changeFileId ?? suggestion.id;
@@ -559,7 +567,7 @@ function Detail({ review, records, running, onDecide }: { review: SuggestionRevi
         <LineText line={headline(records, suggestion)} />
       </h4>
       <p className="font-mono text-[11px]">
-        <bdi className="font-sans wrap-anywhere">{t('review.suggestedBy', { name: authorName(suggestion) })}</bdi>
+        <bdi className="font-sans wrap-anywhere">{copySentAs(suggestion) ?? t('review.suggestedBy', { name: authorName(suggestion) })}</bdi>
         {suggestedAt !== '' && ` · ${suggestedAt}`}
       </p>
       {suggestion.note !== '' && (
@@ -687,6 +695,10 @@ function LogRow({ suggestion, records }: { suggestion: Suggestion; records: Reco
           )}
           {when}
         </span>
+        {/* Applied, then undone in its copy (D.4d): the project keeps it; nothing is undone for the person. */}
+        {suggestion.status === 'approved' && suggestion.source === COPY_SOURCE && suggestion.withdrawnAt !== null && (
+          <span className="block text-[12px]">{reviewFlagWords({ kind: 'withdrawn', applied: true })}</span>
+        )}
       </span>
       {target && (
         <Button

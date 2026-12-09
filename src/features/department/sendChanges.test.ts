@@ -46,7 +46,7 @@ describe('Send my changes…', () => {
     expect(sendWords({ kind: 'nothing', ...NONE }, WARDROBE)).toBe('No changes to send since this copy was made.');
     expect(sendWords({ kind: 'nothing', ...NONE, kept: 1 }, WARDROBE)).toBe('No changes to send since this copy was made. 1 edit outside what Wardrobe can change stays in this copy.');
     expect(sendWords({ kind: 'nothing', ...NONE, emptied: 2 }, WARDROBE)).toBe('No changes to send since this copy was made. 2 edits emptied from the Trash can’t be sent.');
-    expect(sendWords({ kind: 'refused', bound: 'too_many' }, WARDROBE)).toBe('Too many changes to send in one file.');
+    expect(sendWords({ kind: 'refused', bound: 'too_many' }, WARDROBE)).toBe('Too many changes to send in one file. Ask for a new copy.');
     expect(sendWords({ kind: 'refused', bound: 'too_large' }, WARDROBE)).toBe('These changes are too large to send in one file.');
     expect(sendWords({ kind: 'ready', text: '', changes: 1, undone: 0, ...NONE }, WARDROBE)).toBeNull();
     setLocale('es');

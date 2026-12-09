@@ -138,7 +138,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'kind target_id target_type target_label target_updated_at status source change_file_id author note data',
       'suggested_at decided_by decided_at created_id after_suggestion scope',
     ],
-    leftOut: [],
+    leftOut: ['copy_id:not_read', 'copy_group:not_read', 'withdrawn_at:not_read'],
   },
   availability: { given: [], leftOut: ['from:not_read to:not_read state:not_read note:not_read'] },
   settings_preset: { given: [], leftOut: ['name:look settings:look'] },

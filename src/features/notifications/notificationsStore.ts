@@ -3,6 +3,7 @@ import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import { projectStore, useProject } from '../../app/projectStore';
 import { editAuthor, useProfile } from '../../app/settings/profileStore';
+import type { Department } from '../../core/model/department';
 import type { SbdRecord } from '../../core/model/record';
 import { suggestionGroups } from '../suggestions/review';
 import { useProjectSelf } from '../../app/settings/projectRole';
@@ -60,6 +61,8 @@ export interface SuggestionNote {
   /** The authors' names from the file, as text; worded with `source` when shown (fromWords). */
   authors: readonly string[];
   source: string;
+  /** A department copy's import (D.4d): the departments it is under, so it is named by its copy. */
+  departments?: readonly Department[];
   /** The place in the log of the step that brought it in. */
   seq: number;
   /** Whether that step did nothing else: a plain bring-in, shown as this notification alone. */
@@ -92,7 +95,9 @@ export function suggestionImports(records: Readonly<Record<string, SbdRecord>>, 
   return suggestionGroups(records, projectId)
     .flatMap((group) => {
       const first = group.ids[0];
-      return first === undefined ? [] : [{ itemId: first, groupId: group.id, count: group.ids.length, authors: group.authors, source: group.source }];
+      if (first === undefined) return [];
+      const departments = group.departments === undefined || group.departments.length === 0 ? {} : { departments: group.departments };
+      return [{ itemId: first, groupId: group.id, count: group.ids.length, authors: group.authors, source: group.source, ...departments }];
     })
     .reverse();
 }

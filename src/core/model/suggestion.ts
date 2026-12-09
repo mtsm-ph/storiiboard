@@ -2,8 +2,10 @@ import { t, type MessageKey } from '../i18n';
 import { breakdownChange } from '../ops/breakdownEdits';
 import { callsheetNoteChange, departmentCallChange, personTimeChange } from '../ops/callsheetEdits';
 import { dayChange, scheduleFrames } from '../ops/dayEdits';
-import { gearListChange } from '../ops/gearEdits';
+import { frameTickChange } from '../ops/departmentStatusEdits';
+import { gearListChange, newGearItem } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
+import { keyAfterKeys } from '../ops/order';
 import { liveNamed, namedRecordCreate, sceneCharactersChange } from '../ops/revisionEdits';
 import {
   addNoteChanges,
@@ -57,8 +59,8 @@ import {
 // flagged "can't be applied", never made by an edit of its own. The engine (src/core/ops/suggestions.ts) adds the
 // suggestion's own update and writes the group.
 //
-// The engine's core, proposedChange, takes a proposal (kind, target, data) and a scope row, so the departments'
-// "changes" body can use it later with rows of its own.
+// The engine's core, proposedChange, takes a proposal (kind, target, data) and a scope row: the departments' changes
+// (D.4d) are read under their own rows by the same engine.
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
@@ -67,6 +69,12 @@ export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 
 /** The source of a suggestion made in this app (7.8, Suggest coverage), beside a change file's `change_file` and the assistant's `mcp`. */
 export const APP_SOURCE = 'app';
+
+/**
+ * The source of a department copy's change, brought in from its signed change file (D.4d). Only the copy's bring-in
+ * (src/core/ops/copyBringIn.ts) writes it: a version 1 file can never set `source` (its reader writes it).
+ */
+export const COPY_SOURCE = 'copy';
 
 /** Who made it, copied from the change file's `people`: never contact details. */
 export interface SuggestionAuthor {
@@ -109,8 +117,16 @@ export interface Suggestion {
   decidedAt: string | null;
   /** For an applied `create`: the record it made. */
   createdId: string | null;
-  /** For a `create` whose parent is another `create` of the same file: that suggestion's id. */
+  /**
+   * For a `create` whose parent is another `create` of the same file: that suggestion's id. For a copy's update or trash
+   * whose target a pending `create` of the same copy makes (D.4d): that create's id.
+   */
   afterSuggestion: string | null;
+  /** A copy's (D.4d): the copy it came from, and the copy's op group it was part of. Null otherwise. */
+  copyId: string | null;
+  copyGroup: string | null;
+  /** A copy's (D.4d): when the copy said it undid that group; null otherwise. */
+  withdrawnAt: string | null;
   /** Null when `data` can't be read for its kind (`dataProblem` names the field). */
   data: SuggestionData | null;
   dataProblem: string | null;
@@ -136,10 +152,20 @@ export type SuggestionFlag =
   | { kind: 'invalid'; field: string; problem: ValueProblem; number?: string; inTrash?: boolean }
   /** The target or the parent is no longer in the project; for `after` alone, it goes at the end instead. */
   | { kind: 'gone'; what: 'target' | 'parent' | 'after' }
-  /** The target or the parent is in the Trash. */
-  | { kind: 'trashed'; what: 'target' | 'parent' }
+  /**
+   * The target or the parent is in the Trash. `restoreFirst` (D.4d): a copy's change, whose words say to restore it from
+   * the Trash first (taking an item out of the Trash in a copy is never sent).
+   */
+  | { kind: 'trashed'; what: 'target' | 'parent'; restoreFirst?: true }
   /** A `create` under another suggestion's new scene, which hasn't been applied yet. */
   | { kind: 'waiting'; on: string }
+  /** A copy's update or trash of what a pending `create` of the same copy makes (D.4d): that create, not applied yet. */
+  | { kind: 'waiting_create'; on: string }
+  /**
+   * A copy's change the copy has since undone (D.4d): pending, Apply stays closed and Reject open; `applied`, it was
+   * applied before the copy took it back, and the project's History or Trash takes it back by hand.
+   */
+  | { kind: 'withdrawn'; applied: boolean }
   /** A `create` or `reorder` placed after what another suggestion of the same file adds, not applied yet (7.0 round 2). */
   | { kind: 'waiting_after'; on: string }
   /** A revised script's scene naming a new character or place another suggestion of its group adds, not applied yet (7.11). */
@@ -157,10 +183,12 @@ export type SuggestionFlag =
 
 /**
  * Why the app can't apply it by hand: a scene before the first live scene on the board (a person adds one after a
- * scene or at the end), a frame on no day onto one while it isn't Need to shoot (the Days tile offers only those, 4.11),
- * or a department's change (D.3), which this version only checks: its edits come with D.4.
+ * scene or at the end), a frame on no day onto one while it isn't Need to shoot (the Days tile offers only those, 4.11).
+ * `no_edit` was D.3's (a department's change checked only, until D.4d applied them): no review raises it now, and its
+ * words stay for a record or a reader that still names it. A copy's create (D.4d) whose id the project holds already:
+ * live (`already_there`), or as another kind of item (`id_taken`).
  */
-export type CantApply = 'scene_first' | 'not_need' | 'no_edit';
+export type CantApply = 'scene_first' | 'not_need' | 'no_edit' | 'already_there' | 'id_taken';
 
 export interface ChangedField {
   field: string;
@@ -228,6 +256,10 @@ export const KNOWN_PROPS: ReadonlySet<string> = new Set([
   'after_suggestion',
   // 7.11: the row a suggestion is read under; only the app sets it, so a change file naming it is refused whole.
   'scope',
+  // D.4d: a department copy's own, set only by its bring-in, so a version 1 file naming one is refused whole as well.
+  'copy_id',
+  'copy_group',
+  'withdrawn_at',
 ]);
 
 const DATA_KEYS: Readonly<Record<SuggestionKind, readonly string[]>> = {
@@ -295,12 +327,16 @@ function readData(
   }
 }
 
-/** A record's `scope` as read: null when absent, `script_revision` only when stored exactly so, else as text or '?'. */
+/**
+ * A record's `scope` as read: null when absent, `script_revision` and a department's row (D.4d, `department:wardrobe`)
+ * only when stored exactly so, else as text or '?': a value that reads as one only once cleaned is never one.
+ */
 function scopeOf(value: JsonValue | undefined): string | null {
   if (value === undefined) return null;
   if (value === SCRIPT_REVISION) return SCRIPT_REVISION;
+  if (typeof value === 'string' && Object.hasOwn(DEPARTMENT_ROWS, value)) return value;
   const text = cleanText(value, MAX_WORD);
-  return text === '' || text === SCRIPT_REVISION ? '?' : text;
+  return text === '' || text === SCRIPT_REVISION || Object.hasOwn(DEPARTMENT_ROWS, text) ? '?' : text;
 }
 
 /** A `suggestion` record as this version reads it: bounded and rebuilt clean. Nothing in the record is changed. */
@@ -331,6 +367,9 @@ export function readSuggestion(record: SbdRecord): Suggestion {
     decidedAt: timeText(props.decided_at),
     createdId: idText(props.created_id),
     afterSuggestion: idText(props.after_suggestion),
+    copyId: idText(props.copy_id),
+    copyGroup: idText(props.copy_group),
+    withdrawnAt: timeText(props.withdrawn_at),
     data: read.data,
     dataProblem: read.problem,
     unknown: [...new Set(unknown)].slice(0, MAX_UNKNOWN).map((name) => cleanText(name, MAX_WORD) || '?'),
@@ -447,6 +486,11 @@ export interface Proposal {
   targetType: string;
   targetUpdatedAt: string | null;
   data: SuggestionData;
+  /**
+   * A department copy's `create` (D.4d): the id the copy gave the record (`target.id`), which Apply makes it with; null
+   * when the copy named none. Undefined for any other proposal, whose record gets a new id.
+   */
+  createId?: string | null;
 }
 
 /** What a proposal would write, its flags, and for a `create` the id of the record it would make. */
@@ -634,6 +678,14 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
     } else if (field === 'shoot_day_id' && target.type === 'shot') {
       const day = off || typeof value !== 'string' ? null : value;
       steps.push((now) => scheduleFrames(now, [target.id], day));
+    } else if (field === 'department_status' && target.type === 'shot' && isObject(value)) {
+      // A department's own Working on it and Done (D.4d), each tick named as the Inspector ticks it (frameTickChange):
+      // every other entry, Priority and what this version can't read stay as they are. Null for a department ticks both off.
+      for (const [department, ticks] of Object.entries(value)) {
+        const own: readonly (typeof OWN_TICKS)[number][] = OWN_TICKS;
+        const named = isObject(ticks) ? own.filter((tick) => Object.hasOwn(ticks, tick)).map((tick) => [tick, ticks[tick] === true] as const) : own.map((tick) => [tick, false] as const);
+        for (const [tick, on] of named) steps.push((now) => frameTickChange(now, target.id, department, tick, on));
+      }
     } else if (field === 'gear_ids') {
       const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
       const storedIds = Array.isArray(stored) ? stored : [];
@@ -759,6 +811,51 @@ function liveSibling(records: Records, parentId: string, id: string | null, exce
 }
 
 /**
+ * What the project holds under a copy's create's id (D.4d), as flags: nothing (null, the record is made), a live record
+ * (`already_there`: its later changes come as their own suggestions), another kind of item (`id_taken`), or the same
+ * kind in the Trash, returned so Apply restores it and writes the create's fields: then it must be the row's own as it
+ * is, so a create can't take another department's item out of the Trash and make it its own.
+ */
+function idHeld(records: Records, proposal: Proposal, row: ScopeRow, entry: ScopeType, flags: SuggestionFlag[]): SbdRecord | null {
+  if (proposal.createId === null || proposal.createId === undefined) {
+    flags.push({ kind: 'invalid', field: 'target_id', problem: 'type' });
+    return null;
+  }
+  const held = recordOf(records, proposal.createId);
+  if (!held) return null;
+  if (held.type !== proposal.targetType) flags.push({ kind: 'cant_apply', why: 'id_taken' });
+  else if (held.trashedAt === null) flags.push({ kind: 'cant_apply', why: 'already_there' });
+  else if (!rowOwns(row, entry, records, held)) flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
+  else return held;
+  return null;
+}
+
+/**
+ * A department's record made as a person makes it (D.4d): gear as the Gear tile's + New makes an item (newGearItem) with
+ * the create's fields set on it, a `department` record after the project's others as its screen makes one; under `id`.
+ * One in the Trash (`restore`) is taken out of it, and the create's fields written on it, in the same group.
+ */
+function departmentCreate(records: Records, projectId: string, type: string, set: Record<string, JsonValue>, id: string, restore: SbdRecord | null): Omit<ProposedChange, 'flags'> {
+  if (restore) {
+    const update: Change[] = Object.keys(set).length > 0 ? [{ kind: 'update', id: restore.id, set }] : [];
+    return { writes: [{ kind: 'restore', id: restore.id }, ...update], createdId: restore.id };
+  }
+  if (type === 'gear_item') {
+    const made = newGearItem(records, projectId, id);
+    return { writes: [{ ...made, record: { ...made.record, props: { ...made.record.props, ...set } } }], createdId: id };
+  }
+  // No department's row makes any other type; one that would needs its own edit here first.
+  if (type !== 'department') throw new Error(`No edit makes a ${type} for a department.`);
+  // Past an odd imported key, after the last readable one (6.23), in the Trash too, as departmentAssistantChange keys one.
+  const sortKey = keyAfterKeys(
+    Object.values(records)
+      .filter((r) => r.type === type && r.parentId === projectId)
+      .map((r) => r.sortKey),
+  );
+  return { writes: [{ kind: 'create', record: { id, type, parentId: projectId, sortKey, props: set } }], createdId: id };
+}
+
+/**
  * How much a review works out (7.6 round 5): `full`, what Apply would write and every flag; `flags`, the flags alone,
  * without the edits (no step per changed field, no copy of the records) and so without `no_change`, which only the
  * edits can tell. A reader that never shows `no_change` (the assistant's own) takes `flags`, so its work never depends
@@ -779,18 +876,8 @@ export function proposedChange(
   slate: SlateNumbers = NO_SLATE_NUMBERS,
   mode: ReviewMode = 'full',
 ): ProposedChange {
-  // A department's row (D.3) is checked only, in either mode: the edits that would apply one come with D.4, so it never
-  // writes, and `no_edit` keeps Apply closed (a review in `flags` mode reads Apply from the flags alone).
-  if (row.department !== undefined) {
-    const checked = changeUnderRow(records, projectId, proposal, row, slate, 'flags');
-    if (checked.flags.every(flagAllowsApply)) checked.flags.push({ kind: 'cant_apply', why: 'no_edit' });
-    return checked;
-  }
-  return changeUnderRow(records, projectId, proposal, row, slate, mode);
-}
-
-/** proposedChange's own work, for any row: what a proposal would write and every flag on it. */
-function changeUnderRow(records: Records, projectId: string, proposal: Proposal, row: ScopeRow, slate: SlateNumbers, mode: ReviewMode): ProposedChange {
+  // A department's row (D.3) writes since D.4d, through the edits a person makes by hand: a frame's own ticks
+  // (frameTickChange), its `department` record, its gear (the Gear tile's) and its lines on a day's list (the Gear picker's).
   const flags: SuggestionFlag[] = [];
   const flagsOnly = (): ProposedChange => ({ flags, writes: [], createdId: null });
   const none = (): ProposedChange => ({ flags, writes: [], createdId: null });
@@ -826,7 +913,13 @@ function changeUnderRow(records: Records, projectId: string, proposal: Proposal,
     // A new character or place (7.11) is its name: one with none is never made nameless (round 2). An empty one is
     // flagged by its field's own check.
     if ((proposal.targetType === 'character' || proposal.targetType === 'location') && !data.props.has('name')) flags.push({ kind: 'invalid', field: 'name', problem: 'empty' });
+    // A copy's create (D.4d) names its record by the copy's id: one the project holds already is never made twice.
+    const restore = proposal.createId === undefined ? null : idHeld(records, proposal, row, entry, flags);
     if (!parent || !open(flags)) return none();
+    if (row.department !== undefined || proposal.createId !== undefined) {
+      if (mode === 'flags') return flagsOnly();
+      return { flags, ...departmentCreate(records, projectId, proposal.targetType, createdProps(entry, data.props), proposal.createId ?? crypto.randomUUID(), restore) };
+    }
     const afterGone = data.afterId !== null && !liveSibling(records, parent.id, data.afterId, null);
     if (afterGone) flags.push({ kind: 'gone', what: 'after' });
     if (mode === 'flags') return flagsOnly();
@@ -941,10 +1034,18 @@ function changeUnderRow(records: Records, projectId: string, proposal: Proposal,
  * (`source` `app`), the script revision's; any other `scope`, or `script_revision` from anywhere else, none (null):
  * flagged outside the scope and never applied. `source` is the one prop a change file can never set (its reader writes
  * it), so no file can reach the revision's row. With no suggestion, the assistant's (7.6's server).
+ *
+ * D.4d: a department copy's (`source` `copy`, which only the copy's bring-in writes) is read under the row of the
+ * department its `scope` names (`department:wardrobe`), one this version knows; any other scope with that source, none
+ * included, is outside the scope. A department's scope from any other source is outside the scope, as before.
  */
 export function scopeRowFor(): ScopeRow;
 export function scopeRowFor(suggestion: Pick<Suggestion, 'scope' | 'source'>): ScopeRow | null;
 export function scopeRowFor(suggestion?: Pick<Suggestion, 'scope' | 'source'>): ScopeRow | null {
+  if (suggestion?.source === COPY_SOURCE) {
+    const { scope } = suggestion;
+    return scope !== null && Object.hasOwn(DEPARTMENT_ROWS, scope) ? (DEPARTMENT_ROWS[scope] ?? null) : null;
+  }
   if (!suggestion || suggestion.scope === null) return ASSISTANT_SCOPE;
   return suggestion.scope === SCRIPT_REVISION && suggestion.source === APP_SOURCE ? SCRIPT_REVISION_SCOPE : null;
 }
@@ -973,6 +1074,37 @@ function madeBy(records: Records, id: string, changeFileId: string | null, revis
   // change file's create can stand in for a revision's character or place.
   if (revision !== undefined && (other.source !== APP_SOURCE || other.scope !== SCRIPT_REVISION || other.data?.kind !== 'create' || other.data.type !== revision)) return undefined;
   return { suggestion: other };
+}
+
+/**
+ * A copy's update of a day's gear list (D.4d), read as the lines it adds and takes off since what the sender saw (its
+ * `before`), laid onto the list as stored now: every other line stays as stored, so two departments' parts of one step
+ * (split at bring-in) each apply, in either order, and one applied first never makes the other refuse. The `before`
+ * read is the stored list with those lines as the sender saw them, so changed since still says when they moved since.
+ * The row's own check then holds every line it touches to the department's own gear, against both. With no `before`, or
+ * a stored list this version can't read, the data is read as it is (the check refuses what it must).
+ */
+function ownLinesNow(records: Records, dayId: string | null, data: Extract<SuggestionData, { kind: 'update' }>): Extract<SuggestionData, { kind: 'update' }> {
+  const wanted = data.props.get('gear_ids');
+  const saw = data.before.get('gear_ids');
+  const day = recordOf(records, dayId);
+  const stored = day?.type === 'shoot_day' ? day.props.gear_ids : undefined;
+  if (!Array.isArray(wanted) || !Array.isArray(saw) || (stored !== undefined && !Array.isArray(stored))) return data;
+  const now: readonly JsonValue[] = Array.isArray(stored) ? stored : [];
+  const added = wanted.filter((id) => !saw.includes(id));
+  const removed = saw.filter((id) => !wanted.includes(id));
+  const touched = [...added, ...removed];
+  const after = [...now.filter((id) => !removed.includes(id)), ...added.filter((id) => !now.includes(id))];
+  const before = [...now.filter((id) => !touched.includes(id) || saw.includes(id)), ...saw.filter((id) => touched.includes(id) && !now.includes(id))];
+  return { ...data, props: new Map<string, JsonValue>([...data.props, ['gear_ids', after]]), before: new Map<string, JsonValue>([...data.before, ['gear_ids', before]]) };
+}
+
+/** A copy's create (D.4d) by its suggestion's id, only from the same copy; undefined for anything else. */
+function copyCreate(records: Records, id: string, copyId: string | null): Suggestion | undefined {
+  const record = recordOf(records, id);
+  if (record?.type !== 'suggestion' || copyId === null) return undefined;
+  const other = keptSuggestion(record);
+  return other.source === COPY_SOURCE && other.copyId === copyId && other.kind === 'create' ? other : undefined;
 }
 
 /**
@@ -1089,8 +1221,7 @@ function loopsBack(records: Records, start: Suggestion, first: string): boolean 
  * A waiting create's own fields (7.2): what proposedChange checks of the create itself, never of its place, so a field it
  * can never be applied with (a size the board doesn't know) is flagged while its place still waits, and the review
  * screen keeps it out of Apply the rest from the start rather than at its turn. Under a department's row (D.3), whether
- * the record would be its own, and `no_edit` as proposedChange gives it. Exported for tests: a department's row isn't
- * reached through reviewSuggestion until D.4.
+ * the record would be its own. Exported for tests.
  */
 export function ownFieldFlags(records: Records, targetType: string, data: Extract<SuggestionData, { kind: 'create' }>, row: ScopeRow): SuggestionFlag[] {
   const flags: SuggestionFlag[] = [];
@@ -1103,7 +1234,6 @@ export function ownFieldFlags(records: Records, targetType: string, data: Extrac
   if (!rowOwns(row, entry, records, { id: null, parentId: data.parentId, props: Object.fromEntries(data.props) })) {
     flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(targetType, MAX_WORD) || '?' });
   }
-  if (row.department !== undefined && flags.every(flagAllowsApply)) flags.push({ kind: 'cant_apply', why: 'no_edit' });
   if (targetType === 'shot' && offDayStatus(records, undefined, data.props.get('shoot_day_id'), data.props.get('status'))) flags.push({ kind: 'cant_apply', why: 'not_need' });
   return flags;
 }
@@ -1129,11 +1259,19 @@ export function reviewSuggestion(
   if (suggestion.kind === null) flags.push({ kind: 'newer', what: 'kind', name: suggestion.kindName || '?' });
   for (const name of suggestion.unknown) flags.push({ kind: 'newer', what: 'field', name });
   if (suggestion.kind !== null && suggestion.data === null) flags.push({ kind: 'invalid', field: suggestion.dataProblem ?? 'data', problem: 'type' });
+  const fromCopy = suggestion.source === COPY_SOURCE;
+  // Undone in the copy since (D.4d): a pending one is never applied; an applied one says the project keeps it.
+  if (fromCopy && suggestion.withdrawnAt !== null && suggestion.status !== 'rejected') flags.push({ kind: 'withdrawn', applied: suggestion.status === 'approved' });
 
   let proposed: ProposedChange = { flags: [], writes: [], createdId: null };
   let { data } = suggestion;
   const row = scopeRowFor(suggestion);
   if (row === null) flags.push({ kind: 'outside_scope', what: 'field', name: 'scope' });
+  if (row !== null && fromCopy && suggestion.afterSuggestion !== null && (data?.kind === 'update' || data?.kind === 'trash')) {
+    // Its target is made by a create of the same copy (D.4d): it waits while that one is pending.
+    const by = copyCreate(records, suggestion.afterSuggestion, suggestion.copyId);
+    if (by?.status === 'pending') flags.push({ kind: 'waiting_create', on: by.id });
+  }
   if (row !== null && suggestion.kind !== null && data !== null) {
     if (data.kind === 'create') {
       const parentBy = suggestion.afterSuggestion;
@@ -1158,6 +1296,8 @@ export function reviewSuggestion(
       } else if (after?.suggestion.status === 'approved' && after.suggestion.createdId !== null) data = { ...data, afterId: after.suggestion.createdId };
       else if (afterId !== null && after?.suggestion.status === 'pending') flags.push({ kind: 'waiting_after', on: afterId });
     }
+    // A copy's lines on a day's gear list (D.4d) are its own adds and removes, read onto the list as stored now.
+    if (fromCopy && data.kind === 'update' && suggestion.targetType === 'shoot_day') data = ownLinesNow(records, suggestion.targetId, data);
     // A revised script's scene (7.11) names its new characters and place by the creates of its group: read as they are now.
     let own = data;
     if (row === SCRIPT_REVISION_SCOPE && suggestion.targetType === 'scene' && (data.kind === 'create' || data.kind === 'update')) {
@@ -1166,19 +1306,30 @@ export function reviewSuggestion(
       if (data.kind === 'create') own = { ...data, props: links.own };
       data = { ...data, props: links.props };
     }
-    const waiting = flags.some((f) => f.kind === 'waiting' || f.kind === 'waiting_after' || f.kind === 'waiting_link' || (f.kind === 'gone' && f.what === 'parent') || f.kind === 'invalid');
+    const waiting = flags.some(
+      (f) => f.kind === 'waiting' || f.kind === 'waiting_after' || f.kind === 'waiting_link' || f.kind === 'waiting_create' || (f.kind === 'gone' && f.what === 'parent') || f.kind === 'invalid',
+    );
     if (!waiting) {
       proposed = proposedChange(
         records,
         projectId,
-        { kind: suggestion.kind, targetId: suggestion.targetId, targetType: suggestion.targetType, targetUpdatedAt: suggestion.targetUpdatedAt, data },
+        {
+          kind: suggestion.kind,
+          targetId: suggestion.targetId,
+          targetType: suggestion.targetType,
+          targetUpdatedAt: suggestion.targetUpdatedAt,
+          data,
+          // A copy's create makes its record under the copy's own id (D.4d).
+          ...(fromCopy && data.kind === 'create' ? { createId: suggestion.targetId } : {}),
+        },
         row,
         slate,
         mode,
       );
     } else if (own.kind === 'create') flags.push(...ownFieldFlags(records, suggestion.targetType, own, row));
   }
-  const all = [...flags, ...proposed.flags];
+  // A copy's item in the Trash is restored from the Trash first (D.4d): the copy never sends taking one out.
+  const all = [...flags, ...proposed.flags].map((f): SuggestionFlag => (fromCopy && f.kind === 'trashed' && f.what === 'target' ? { ...f, restoreFirst: true } : f));
   // A new character or place linked to one the project has (7.11) writes nothing but its decision, as no change does.
   const canApply =
     suggestion.status === 'pending' && open(all) && (mode === 'flags' || proposed.writes.length > 0 || all.some((f) => f.kind === 'no_change' || f.kind === 'existing'));
@@ -1189,6 +1340,8 @@ const CANT_APPLY_WORDS: Readonly<Record<CantApply, MessageKey>> = {
   scene_first: 'suggestion.flag.sceneFirst',
   not_need: 'suggestion.flag.notNeed',
   no_edit: 'suggestion.flag.noEdit',
+  already_there: 'suggestion.flag.alreadyThere',
+  id_taken: 'suggestion.flag.idTaken',
 };
 
 /**
@@ -1264,9 +1417,14 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
     case 'gone':
       return t(flag.what === 'target' ? 'suggestion.flag.goneTarget' : flag.what === 'parent' ? 'suggestion.flag.goneParent' : 'suggestion.flag.goneAfter');
     case 'trashed':
+      if (flag.restoreFirst) return t('suggestion.flag.trashedRestoreFirst');
       return t(flag.what === 'target' ? 'suggestion.flag.trashedTarget' : 'suggestion.flag.trashedParent');
     case 'waiting':
       return t('suggestion.flag.waiting');
+    case 'waiting_create':
+      return t('suggestion.flag.waitingCreate');
+    case 'withdrawn':
+      return t(flag.applied ? 'suggestion.flag.withdrawnApplied' : 'suggestion.flag.withdrawn');
     case 'waiting_link':
       return t('suggestion.flag.waitingLink');
     case 'existing':

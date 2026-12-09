@@ -1,8 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
-import { t, tn } from '../core/i18n';
+import { list, t, tn } from '../core/i18n';
+import { DEPARTMENT_LABELS, type Department } from '../core/model/department';
 import { cleanText } from '../core/model/suggestion';
+import { copyBringInChanges, copyHolds, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
 import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
+import { copiesOf, copyStillHolds } from '../core/storage/departmentCopy';
+import type { SignedChangeFile } from '../core/storage/signedChangeFile';
 import type { Project } from '../core/storage/project';
 import { ask } from './ask';
 import { isTauriApp } from './fileAccess';
@@ -74,6 +78,8 @@ export type BringInOutcome =
   /** A change file with `suggestions: []`. */
   | { kind: 'empty' }
   | { kind: 'refused'; refusal: ChangeFileRefusal }
+  /** A department copy's file (D.4d), brought in: what it made and marked. */
+  | { kind: 'copy'; broughtIn: CopyBroughtIn }
   /** Not written: no project, the project switched meanwhile, or the write refused (the store said why). */
   | { kind: 'not_written' };
 
@@ -113,7 +119,11 @@ async function bringInRead(opened: Project, files: readonly ChangeFile[], skip?:
  * (Import changes…, a drop), so a file whose bring-in was undone comes in again: the person chose it.
  */
 export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?: ReadonlySet<string>): Promise<BringInOutcome> {
-  const read = readChangeFile(bytes, opened.projectId);
+  // Either version, by hand (D.4d): version 1 exactly as before, version 2 a department copy's, checked against this
+  // project's own list of its copies. The folder's pass reads version 1 alone.
+  const any = await readAny(bytes, opened.projectId, () => copiesOf(opened.file));
+  if (any.version === 2) return any.read.ok ? bringInCopy(opened, any.read.file) : { kind: 'refused', refusal: any.read.refusal };
+  const read = any.read;
   if (!read.ok) return { kind: 'refused', refusal: read.refusal };
   // The groups this app made, from the log (7.11 round 3): one undone and redone is still refused. A drop of several
   // files reads them once and hands them in.
@@ -121,11 +131,54 @@ export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?:
   return broughtIn === undefined ? { kind: 'not_written' } : outcomeOf(read.file, broughtIn);
 }
 
+/**
+ * A department copy's file, read and verified already, brought into the open project as one op group in the store's
+ * queue (D.4d). At its turn the project's own list of copies is read again and the copy checked again (listed, made, not
+ * revoked): its departments come from there alone. The guard (copyStillHolds) goes in the same transaction, so a copy
+ * revoked after that read refuses the write whole.
+ */
+async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<BringInOutcome> {
+  // Set inside the build, at its turn (cast, so the compiler doesn't narrow it to this first value).
+  let outcome = { kind: 'not_written' } as BringInOutcome;
+  const written = await projectStore.getState().applyWith(async (records) => {
+    if (projectStore.getState().project !== opened) return { changes: [] };
+    const held = copyHolds(await copiesOf(opened.file), file.copyId);
+    if (!held.ok) {
+      outcome = { kind: 'refused', refusal: held.refusal };
+      return { changes: [] };
+    }
+    // The records as they are now: the read above may have waited.
+    const now = projectStore.getState().project === opened ? projectStore.getState().records : records;
+    const broughtIn = copyBringInChanges(now, opened.projectId, file, held.departments);
+    outcome = broughtIn.refusal ? { kind: 'refused', refusal: broughtIn.refusal } : { kind: 'copy', broughtIn };
+    if (broughtIn.refusal) return { changes: [] };
+    return { changes: broughtIn.changes, alsoWrite: [copyStillHolds(file.copyId)] };
+  });
+  // Written, or nothing to write: either way what it found is said. Refused by the store (it said why): nothing.
+  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) return { kind: 'not_written' };
+  return outcome;
+}
+
+/** "Wardrobe", "Wardrobe and Art": a copy by its departments, as the app joins a list. */
+const copyNamed = (departments: readonly Department[]): string => list(departments.map((d) => DEPARTMENT_LABELS[d]));
+
+/** What a copy's file brought in, in words: made, withdrawn and sent again; already in, or empty, when it did neither. */
+function copyWords(broughtIn: CopyBroughtIn): string {
+  const copy = copyNamed(broughtIn.departments);
+  const parts: string[] = [];
+  if (broughtIn.added > 0) parts.push(tn('changes.copy.broughtIn', broughtIn.added, { copy }));
+  if (broughtIn.withdrawn > 0) parts.push(tn('changes.copy.withdrawn', broughtIn.withdrawn, { copy }));
+  if (broughtIn.sentAgain > 0) parts.push(tn('changes.copy.sentAgain', broughtIn.sentAgain, { copy }));
+  if (parts.length > 0) return parts.join(' ');
+  return broughtIn.empty ? t('changes.copy.empty', { copy }) : t('changes.copy.already', { copy });
+}
+
 /** The status line for one file's outcome; `file` names it (the folder's files), as text. Null when there's nothing to say. */
 export function outcomeWords(outcome: BringInOutcome, file?: string): string | null {
   const named = (message: string) => (file === undefined ? message : t('changes.inFile', { file: cleanText(file, 120), message }));
   if (outcome.kind === 'not_written') return null;
   if (outcome.kind === 'refused') return named(refusalWords(outcome.refusal));
+  if (outcome.kind === 'copy') return named(copyWords(outcome.broughtIn));
   if (outcome.kind === 'empty') return named(t('changes.empty'));
   if (outcome.kind === 'taken') return named(tn('changes.allTaken', outcome.broughtIn.taken));
   const { added, taken, authorName } = outcome.broughtIn;
@@ -161,7 +214,13 @@ export async function bringInSource(source: ChangeFileSource, appMade?: Readonly
     const words = outcomeWords(outcome);
     if (words === null) return;
     if (outcome.kind === 'refused') showNotice(words);
-    else if (outcome.kind === 'added') {
+    else if (outcome.kind === 'copy') {
+      // A copy's file (D.4d): a step when it wrote anything, with Review when it made suggestions.
+      const { broughtIn } = outcome;
+      const made = broughtIn.changes.find((change) => change.kind === 'create');
+      const fileId = made?.kind === 'create' ? made.record.props?.change_file_id : undefined;
+      showInfo(words, { step: broughtIn.changes.length > 0, action: typeof fileId === 'string' ? reviewAction(opened, fileId) : null });
+    } else if (outcome.kind === 'added') {
       // The import's change file, as the records it made name it.
       const made = outcome.broughtIn.changes[0];
       const fileId = made?.kind === 'create' ? made.record.props?.change_file_id : undefined;

@@ -1,0 +1,435 @@
+import type { CopiesRead } from '../model/copyKeys';
+import { DEPARTMENTS, isDepartment, type Department } from '../model/department';
+import type { JsonValue, Props, SbdRecord } from '../model/record';
+import { COPY_SOURCE, KNOWN_PROPS } from '../model/suggestion';
+import { DEPARTMENT_ROW_PREFIX } from '../model/suggestionScope';
+import type { ChangeFileRefusal } from '../storage/changeFile';
+import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
+import type { ProjectFile } from '../storage/driver';
+import { readAnyChangeFile, type AnyChangeFileRead, type SignedChangeFile, type SignedOp } from '../storage/signedChangeFile';
+import { apply, loadRecords, type Change, type OpOptions } from './ops';
+import { keyAfter, keyAfterKeys } from './order';
+import { bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
+
+// A department copy's changes brought in (D.4d; docs/SBD_FORMAT.md, "Bringing one in (D.4d)"): a version 2 change file,
+// read and verified by signedChangeFile.ts, becomes pending `suggestion` records under the project, one an op, in one op
+// group, so one undo takes the whole file back. What each may touch is the row of the department that owns it among the
+// copy's departments, and those come only from the project's own `copies` entry, read again in the write itself (the
+// guard statement copyStillHolds): never from the file, its sender or its authors, which are the copy's claim.
+//
+// An op two of the copy's departments own in parts (a frame's entries for Wardrobe and Art, a day's gear lines of Camera
+// and Grip) is split, one suggestion a department, each with only its part; what none of them owns is kept under the
+// copy's first department, where its row flags it and it is never applied. A change already in the project (its copy
+// and group) is skipped, whatever its status; one the copy has undone since is marked withdrawn, and one sent again is
+// unmarked, in the same group. Nothing from the file keys a plain object: groups and ids go in Maps, and every object
+// built here is built key by key as data.
+
+type Records = Readonly<Record<string, SbdRecord>>;
+type JsonObject = { [key: string]: JsonValue };
+
+/** At most this many suggestions come in from one file: past it the copy has sent too much at once (D.6 sends less). */
+export const MAX_COPY_SUGGESTIONS = 2000;
+
+/** What bringing a copy's file in would write, and what it found. */
+export interface CopyBroughtIn {
+  /** The group's changes; [] when the file adds and marks nothing, so no op is written. */
+  changes: Change[];
+  /** Suggestions it makes. */
+  added: number;
+  /** Changes of the file already in the project (brought in before, whatever became of them): skipped. */
+  already: number;
+  /** Suggestions the copy has undone since, marked withdrawn now. */
+  withdrawn: number;
+  /** Suggestions marked withdrawn that the copy sent again (a redo there), unmarked now. */
+  sentAgain: number;
+  /** The departments its suggestions are under, in the call sheet's order: the copy's own when it makes none. */
+  departments: Department[];
+  /** Whether the file holds neither changes nor undone groups. */
+  empty: boolean;
+  /** Set when the file is refused whole: nothing of it is written. */
+  refusal?: ChangeFileRefusal;
+}
+
+const isObject = (value: JsonValue | undefined): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A key set as data, never assigned: `__proto__` and `constructor` are plain keys here, reaching no prototype. */
+const define = (target: JsonObject, key: string, value: JsonValue): void => {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+};
+
+/** A record by id, never one of Object's own keys. */
+const recordOf = (records: Records, id: JsonValue | undefined): SbdRecord | null =>
+  typeof id === 'string' && Object.hasOwn(records, id) ? (records[id] ?? null) : null;
+
+/** A target's fields as a version 1 file maps them onto the record's props; any other is kept as `target_<name>`. */
+const TARGET_MAPPED = new Map([
+  ['id', 'target_id'],
+  ['type', 'target_type'],
+  ['label', 'target_label'],
+  ['updated_at', 'target_updated_at'],
+]);
+
+/**
+ * Whether the copy's own entry in the project's list holds: listed, made, not revoked, with departments this version
+ * knows. Its departments, from the project's list only, or why the file is refused (as signedChangeFile.ts refuses).
+ */
+export function copyHolds(copies: CopiesRead, copyId: string): { ok: true; departments: Department[] } | { ok: false; refusal: ChangeFileRefusal } {
+  if (copies.kind === 'unreadable') return { ok: false, refusal: { kind: 'copies_unreadable' } };
+  if (copies.kind !== 'list') return { ok: false, refusal: { kind: 'other_copy' } };
+  const entry = copies.copies.find((listed) => listed.copy_id === copyId);
+  if (entry === undefined || entry.made !== true) return { ok: false, refusal: { kind: 'other_copy' } };
+  const departments = Array.isArray(entry.departments) ? entry.departments.filter((d): d is Department => isDepartment(d)) : [];
+  if (departments.length === 0) return { ok: false, refusal: { kind: 'copies_unreadable' } };
+  if (entry.revoked_at !== null && entry.revoked_at !== undefined) {
+    return { ok: false, refusal: { kind: 'revoked', departments, madeAt: typeof entry.made_at === 'string' ? entry.made_at : null } };
+  }
+  return { ok: true, departments };
+}
+
+/** A create of this copy still pending in the project, or made earlier in this bring-in: by the id it makes. */
+interface PendingCreate {
+  suggestionId: string;
+  department: JsonValue | undefined;
+}
+
+/** One suggestion's part of an op: the department whose row it is read under (null: none of the copy's), and its data. */
+interface Part {
+  department: Department | null;
+  data: JsonValue;
+}
+
+/** The department a record's own `department` prop names, when it is one of the copy's. */
+const ownedBy = (value: JsonValue | undefined, departments: readonly Department[]): Department | null =>
+  typeof value === 'string' && isDepartment(value) && departments.includes(value) ? value : null;
+
+class Splitter {
+  constructor(
+    private readonly records: Records,
+    private readonly departments: readonly Department[],
+    private readonly creates: ReadonlyMap<string, PendingCreate>,
+  ) {}
+
+  /** The department a gear item's or a `department` record's id belongs to: in the project, else a pending create's. */
+  private departmentOf(id: JsonValue | undefined): Department | null {
+    const record = recordOf(this.records, id);
+    if (record) return ownedBy(record.props.department, this.departments);
+    const made = typeof id === 'string' ? this.creates.get(id) : undefined;
+    return made ? ownedBy(made.department, this.departments) : null;
+  }
+
+  /** An op's parts: one per department that owns some of it, then what none of them owns. */
+  parts(op: SignedOp): Part[] {
+    const data = op.data ?? {};
+    const type = op.target.type;
+    if (isObject(data) && Object.keys(data).every((key) => key === 'props' || key === 'before') && op.kind === 'update' && isObject(data.props)) {
+      if (type === 'shot' && isObject(data.props.department_status)) return this.statusParts(data.props, isObject(data.before) ? data.before : null);
+      if (type === 'shoot_day' && Array.isArray(data.props.gear_ids)) return this.lineParts(op.target.id, data.props, isObject(data.before) ? data.before : null);
+    }
+    if (type === 'gear_item' || type === 'department') {
+      const department = op.kind === 'create' && isObject(data) && isObject(data.props) ? ownedBy(data.props.department, this.departments) : this.departmentOf(op.target.id);
+      return [{ department, data }];
+    }
+    return [{ department: null, data }];
+  }
+
+  /** A frame's status: each of the copy's departments' entries a part of its own; every other field and entry the rest. */
+  private statusParts(props: JsonObject, before: JsonObject | null): Part[] {
+    const own = new Map<Department, { status: JsonObject; was: JsonObject }>();
+    const rest: { props: JsonObject; before: JsonObject } = { props: {}, before: {} };
+    const restStatus: JsonObject = {};
+    const restWas: JsonObject = {};
+    const status = isObject(props.department_status) ? props.department_status : {};
+    const was = before !== null && isObject(before.department_status) ? before.department_status : null;
+    for (const [key, entry] of Object.entries(status)) {
+      const department = ownedBy(key, this.departments);
+      if (department === null) {
+        define(restStatus, key, entry);
+        if (was !== null && Object.hasOwn(was, key)) define(restWas, key, was[key] ?? null);
+        continue;
+      }
+      const part = own.get(department) ?? { status: {}, was: {} };
+      define(part.status, key, entry);
+      if (was !== null && Object.hasOwn(was, key)) define(part.was, key, was[key] ?? null);
+      own.set(department, part);
+    }
+    if (Object.keys(restStatus).length > 0) {
+      define(rest.props, 'department_status', restStatus);
+      if (was !== null) define(rest.before, 'department_status', restWas);
+    }
+    for (const [field, value] of Object.entries(props)) {
+      if (field === 'department_status') continue;
+      define(rest.props, field, value);
+      if (before !== null && Object.hasOwn(before, field)) define(rest.before, field, before[field] ?? null);
+    }
+    const parts: Part[] = this.inOrder(own).map(([department, part]) => ({
+      department,
+      data: dataOf({ department_status: part.status }, was === null ? null : { department_status: part.was }, before !== null),
+    }));
+    if (Object.keys(rest.props).length > 0) parts.push({ department: null, data: dataOf(rest.props, rest.before, before !== null) });
+    return parts;
+  }
+
+  /**
+   * A day's gear list: each of the copy's departments' added and removed lines a part of its own, read against what the
+   * sender saw (its `before`, else the list as stored now), each part the list as seen with only its own lines changed;
+   * lines of no department of the copy, and every other field, the rest.
+   */
+  private lineParts(dayId: JsonValue | undefined, props: JsonObject, before: JsonObject | null): Part[] {
+    const wanted = Array.isArray(props.gear_ids) ? props.gear_ids : [];
+    const stored = recordOf(this.records, dayId)?.props.gear_ids;
+    const sawValue = before !== null && Array.isArray(before.gear_ids) ? before.gear_ids : Array.isArray(stored) ? stored : [];
+    const saw: readonly JsonValue[] = sawValue;
+    const changed = new Map<Department | null, { added: JsonValue[]; removed: JsonValue[] }>();
+    const lines = (department: Department | null) => {
+      const found = changed.get(department) ?? { added: [], removed: [] };
+      changed.set(department, found);
+      return found;
+    };
+    for (const id of wanted) if (!saw.includes(id)) lines(this.departmentOf(id)).added.push(id);
+    for (const id of saw) if (!wanted.includes(id)) lines(this.departmentOf(id)).removed.push(id);
+    const listFor = (department: Department | null): JsonValue[] => {
+      const own = changed.get(department);
+      return own ? [...saw.filter((id) => !own.removed.includes(id)), ...own.added] : [...saw];
+    };
+    const beforeOf = (): JsonObject | null => {
+      if (before === null || !Object.hasOwn(before, 'gear_ids')) return null;
+      const out: JsonObject = {};
+      define(out, 'gear_ids', before.gear_ids ?? null);
+      return out;
+    };
+    const own = new Map([...changed.keys()].filter((d): d is Department => d !== null).map((d) => [d, d]));
+    const parts: Part[] = this.inOrder(own).map(([department]) => ({ department, data: dataOf({ gear_ids: listFor(department) }, beforeOf(), before !== null) }));
+    const rest: JsonObject = {};
+    const restBefore: JsonObject = {};
+    if (changed.has(null) || parts.length === 0) {
+      define(rest, 'gear_ids', listFor(null));
+      const was = beforeOf();
+      if (was !== null) define(restBefore, 'gear_ids', was.gear_ids ?? null);
+    }
+    for (const [field, value] of Object.entries(props)) {
+      if (field === 'gear_ids') continue;
+      define(rest, field, value);
+      if (before !== null && Object.hasOwn(before, field)) define(restBefore, field, before[field] ?? null);
+    }
+    if (Object.keys(rest).length > 0) parts.push({ department: null, data: dataOf(rest, restBefore, before !== null) });
+    return parts;
+  }
+
+  /** A map's entries in the copy's departments' order. */
+  private inOrder<T>(map: ReadonlyMap<Department, T>): [Department, T][] {
+    return this.departments.flatMap((d): [Department, T][] => {
+      const found = map.get(d);
+      return found === undefined ? [] : [[d, found]];
+    });
+  }
+}
+
+/** An update's data built as data: its props, and its before when the sender gave one. */
+function dataOf(props: JsonObject, before: JsonObject | null, hasBefore: boolean): JsonObject {
+  const data: JsonObject = {};
+  define(data, 'props', props);
+  if (hasBefore) define(data, 'before', before ?? {});
+  return data;
+}
+
+/**
+ * A suggestion's props for one part of an op: its kind, target and data as a version 1 suggestion's of the same kind, and
+ * what only the bring-in sets. Null when the op's target names a field of the suggestion's own (a file can't set one).
+ */
+function suggestionProps(
+  op: SignedOp,
+  data: JsonValue,
+  department: Department,
+  change: { group: string; at: string; author: string },
+  file: SignedChangeFile,
+  afterSuggestion: string | null,
+): Props | null {
+  const props: JsonObject = {};
+  define(props, 'kind', op.kind);
+  for (const [key, value] of Object.entries(op.target)) {
+    const mapped = TARGET_MAPPED.get(key);
+    const prop = mapped ?? `target_${key}`;
+    if (mapped === undefined && KNOWN_PROPS.has(prop)) return null;
+    define(props, prop, value);
+  }
+  define(props, 'author', { name: change.author, role: '' });
+  define(props, 'suggested_at', change.at);
+  // A trash carries no data in the copy's file; a suggestion's trash reads an empty one.
+  define(props, 'data', data);
+  define(props, 'status', 'pending');
+  define(props, 'source', COPY_SOURCE);
+  define(props, 'scope', `${DEPARTMENT_ROW_PREFIX}${department}`);
+  define(props, 'copy_id', file.copyId);
+  define(props, 'copy_group', change.group);
+  define(props, 'change_file_id', file.id);
+  if (afterSuggestion !== null) define(props, 'after_suggestion', afterSuggestion);
+  return props;
+}
+
+/** The project's suggestions from this copy, by the copy's group: brought in before, whatever their status. */
+function copySuggestions(records: Records, projectId: string, copyId: string): { byGroup: Map<string, SbdRecord[]>; creates: Map<string, PendingCreate> } {
+  const byGroup = new Map<string, SbdRecord[]>();
+  const creates = new Map<string, PendingCreate>();
+  for (const record of Object.values(records)) {
+    if (record.type !== 'suggestion' || record.parentId !== projectId) continue;
+    const { props } = record;
+    // Only the bring-in writes `source` `copy`: a version 1 file naming this copy's id can never stand in for its changes.
+    if (props.source !== COPY_SOURCE || props.copy_id !== copyId || typeof props.copy_group !== 'string') continue;
+    const list = byGroup.get(props.copy_group) ?? [];
+    list.push(record);
+    byGroup.set(props.copy_group, list);
+    if (props.kind === 'create' && props.status === 'pending' && typeof props.target_id === 'string') {
+      const data = props.data;
+      creates.set(props.target_id, { suggestionId: record.id, department: isObject(data) && isObject(data.props) ? data.props.department : undefined });
+    }
+  }
+  return { byGroup, creates };
+}
+
+const hasMark = (record: SbdRecord): boolean => record.props.withdrawn_at !== undefined && record.props.withdrawn_at !== null;
+
+/**
+ * Bring-in's change list for a copy's file already read and verified (readSignedChangeFile), under the departments the
+ * project's own `copies` entry lists for it (copyHolds): a create a suggestion, placed after the project's suggestions,
+ * and the withdrawn marks set or taken off. Pure: the caller writes it as one op group, with copyStillHolds beside it.
+ */
+export function copyBringInChanges(records: Records, projectId: string, file: SignedChangeFile, departments: readonly Department[]): CopyBroughtIn {
+  const ordered = DEPARTMENTS.filter((d) => departments.includes(d));
+  const first = ordered[0];
+  const empty = file.changes.length === 0 && (file.undone ?? []).length === 0;
+  const none = (refusal?: ChangeFileRefusal): CopyBroughtIn => ({
+    changes: [],
+    added: 0,
+    already: 0,
+    withdrawn: 0,
+    sentAgain: 0,
+    departments: [...ordered],
+    empty,
+    ...(refusal ? { refusal } : {}),
+  });
+  if (first === undefined) return none({ kind: 'copies_unreadable' });
+  const { byGroup, creates } = copySuggestions(records, projectId, file.copyId);
+  const splitter = new Splitter(records, ordered, creates);
+  const keys = Object.values(records)
+    .filter((record) => record.parentId === projectId && record.type === 'suggestion')
+    .map((record) => record.sortKey);
+  let key: string | null = null;
+  const made: Change[] = [];
+  const marks: Change[] = [];
+  const under = new Set<Department>();
+  let already = 0;
+  let sentAgain = 0;
+  for (const [position, change] of file.changes.entries()) {
+    const known = byGroup.get(change.group);
+    if (known !== undefined) {
+      already += 1;
+      // Sent again (a redo in the copy): its withdrawn mark comes off.
+      for (const record of known) {
+        if (!hasMark(record)) continue;
+        marks.push({ kind: 'update', id: record.id, unset: ['withdrawn_at'] });
+        sentAgain += 1;
+      }
+      continue;
+    }
+    for (const op of change.ops) {
+      const targetId = op.target.id;
+      const waitsOn = op.kind !== 'create' && typeof targetId === 'string' ? (creates.get(targetId)?.suggestionId ?? null) : null;
+      for (const part of splitter.parts(op)) {
+        const department = part.department ?? first;
+        const props = suggestionProps(op, part.data, department, change, file, waitsOn);
+        if (props === null) return none({ kind: 'bad_field', at: { in: 'change', position: position + 1 } });
+        if (made.length >= MAX_COPY_SUGGESTIONS) return none({ kind: 'too_many_copy' });
+        const id = crypto.randomUUID();
+        key = (key === null ? null : keyAfter(key)) ?? keyAfterKeys(key === null ? keys : [...keys, key]);
+        made.push({ kind: 'create', record: { id, type: 'suggestion', parentId: projectId, sortKey: key, props } });
+        under.add(department);
+        // A later change to what this one makes waits for it.
+        if (op.kind === 'create' && typeof targetId === 'string') {
+          const data = part.data;
+          creates.set(targetId, { suggestionId: id, department: isObject(data) && isObject(data.props) ? data.props.department : undefined });
+        }
+      }
+    }
+  }
+  // Undone in the copy since: every suggestion of that group from this copy is marked, once.
+  let withdrawn = 0;
+  for (const group of file.undone ?? []) {
+    for (const record of byGroup.get(group) ?? []) {
+      if (hasMark(record)) continue;
+      marks.push({ kind: 'update', id: record.id, stamp: ['withdrawn_at'] });
+      withdrawn += 1;
+    }
+  }
+  return {
+    changes: [...made, ...marks],
+    added: made.length,
+    already,
+    withdrawn,
+    sentAgain,
+    departments: under.size > 0 ? ordered.filter((d) => under.has(d)) : [...ordered],
+    empty,
+  };
+}
+
+/** Bringing a copy's file into an open file: what it did, or why it was refused (nothing written). */
+export type CopyBringInResult = { ok: true; broughtIn: CopyBroughtIn } | { ok: false; refusal: ChangeFileRefusal };
+
+/**
+ * Brings a copy's file, read and verified already, into an open project file as one op group: `copies` read again, the
+ * copy checked again, and the guard written in the same transaction, so a copy revoked meanwhile refuses it whole. For
+ * tests and a reader of an open file; the app runs copyBringInChanges inside the store's queue.
+ */
+export async function bringInCopyFile(file: ProjectFile, projectId: string, read: SignedChangeFile, options: OpOptions = {}): Promise<CopyBringInResult> {
+  const held = copyHolds(await copiesOf(file), read.copyId);
+  if (!held.ok) return held;
+  const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
+  const broughtIn = copyBringInChanges(records, projectId, read, held.departments);
+  if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
+  if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, { ...options, alsoWrite: [...(options.alsoWrite ?? []), copyStillHolds(read.copyId)] });
+  return { ok: true, broughtIn };
+}
+
+/** A file of either version brought in by hand: version 1 as bringInChangeFile does, version 2 a copy's. */
+export type AnyBringInResult = { version: 1; ok: true; broughtIn: BroughtIn } | { version: 2; ok: true; broughtIn: CopyBroughtIn } | { version: 1 | 2; ok: false; refusal: ChangeFileRefusal };
+
+/**
+ * Reads a change file of either version and brings it into an open project file, as Import changes… does: version 1
+ * exactly as before, version 2 a copy's. Web Crypto failing (a rejected promise) is a refusal, never a throw.
+ */
+export async function bringInAnyChangeFile(file: ProjectFile, projectId: string, bytes: Uint8Array, options: OpOptions = {}): Promise<AnyBringInResult> {
+  const read = await readAny(bytes, projectId, () => copiesOf(file));
+  if (read.version === 2) {
+    if (!read.read.ok) return { version: 2, ok: false, refusal: read.read.refusal };
+    const done = await bringInCopyFile(file, projectId, read.read.file, options);
+    return done.ok ? { version: 2, ok: true, broughtIn: done.broughtIn } : { version: 2, ok: false, refusal: done.refusal };
+  }
+  if (!read.read.ok) return { version: 1, ok: false, refusal: read.read.refusal };
+  const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
+  const broughtIn = bringInChanges(records, projectId, read.read.file, await appGroupsEver(file));
+  if (broughtIn.refusal) return { version: 1, ok: false, refusal: broughtIn.refusal };
+  if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, options);
+  return { version: 1, ok: true, broughtIn };
+}
+
+/**
+ * readAnyChangeFile, with a failure inside Web Crypto (a rejected promise) read as a file that can't be verified, so it
+ * is refused as changed after it was made. A failure to read the project's own list of copies is the project's, and
+ * goes on as it is.
+ */
+export async function readAny(bytes: Uint8Array, projectId: string, copies: () => Promise<CopiesRead>): Promise<AnyChangeFileRead> {
+  const list = { failed: false };
+  const read = async (): Promise<CopiesRead> => {
+    try {
+      return await copies();
+    } catch (error) {
+      list.failed = true;
+      throw error;
+    }
+  };
+  try {
+    return await readAnyChangeFile(bytes, projectId, read);
+  } catch (error) {
+    if (list.failed) throw error;
+    return { version: 2, read: { ok: false, refusal: { kind: 'tampered' } } };
+  }
+}

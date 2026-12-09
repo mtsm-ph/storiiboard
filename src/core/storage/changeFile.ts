@@ -84,7 +84,9 @@ export type ChangeFileRefusal =
   /** One of its op groups appears twice: the change by its position, counted from 1. */
   | { kind: 'repeated_group'; position: number }
   /** One edit of a change is larger than 256 KB: the change and the edit by their positions, counted from 1. */
-  | { kind: 'op_too_large'; position: number; op: number };
+  | { kind: 'op_too_large'; position: number; op: number }
+  /** Bringing it in (D.4d) would make more than 2,000 suggestions: the copy has sent too much at once. */
+  | { kind: 'too_many_copy' };
 
 const fileField = (field: ChangeFileField): ChangeFileAt => ({ in: 'file', field });
 const inSuggestion = (index: number): ChangeFileAt => ({ in: 'suggestion', position: index + 1 });
@@ -402,5 +404,7 @@ export function refusalWords(refusal: ChangeFileRefusal): string {
       return t('changes.refused.repeatedGroup', { n: refusal.position });
     case 'op_too_large':
       return t('changes.refused.opTooLarge', { n: refusal.position, op: refusal.op });
+    case 'too_many_copy':
+      return t('changes.refused.tooManyCopy');
   }
 }

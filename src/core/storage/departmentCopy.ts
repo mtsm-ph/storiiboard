@@ -4,7 +4,7 @@ import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COP
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { loadRecords } from '../ops/ops';
-import type { ProjectFile, SqlDriver } from './driver';
+import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
@@ -303,6 +303,23 @@ export async function markCopyMade(file: ProjectFile, copyId: string, now: Date)
       params: [copyId, now.toISOString(), COPIES_META_KEY, copyId],
     },
   ]);
+}
+
+/**
+ * A statement that fails its transaction unless the project's `copies` row, read as readable() reads it, lists the copy
+ * made (`made` true) and not revoked (D.4d): written in the same transaction as a copy's changes brought in, so a copy
+ * revoked between its file's check and the write refuses the write whole. It inserts nothing when the copy holds; when it
+ * doesn't, its row's `key` is null, which the table refuses (NOT NULL), so the whole transaction rolls back.
+ */
+export function copyStillHolds(copyId: string): Statement {
+  const holds = `EXISTS (SELECT 1 FROM meta WHERE key = ? AND ${readable(
+    `${ENTRY_PATH} IS NOT NULL AND json_type(meta.value, ${ENTRY_PATH} || '.made') = 'true'
+      AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'`,
+  )})`;
+  return {
+    sql: `INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, NULL, '', '', '' WHERE NOT ${holds}`,
+    params: [crypto.randomUUID(), COPIES_META_KEY, copyId, copyId, copyId],
+  };
 }
 
 /**
