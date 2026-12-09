@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { list, t, tn } from '../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../core/model/department';
 import { cleanText } from '../core/model/suggestion';
-import { copyBringInChanges, copyHolds, gearSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
+import { copyBringInChanges, copyHolds, createIdsOf, heldSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
 import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
 import { copiesOf, copyStillHolds } from '../core/storage/departmentCopy';
@@ -149,11 +149,12 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
       outcome = { kind: 'refused', refusal: held.refusal };
       return { changes: [] };
     }
-    // The project's gear since the copy was made, from History: whose it is, as the copy held it.
-    const since = await gearSince(opened.file, held.madeAt);
+    // The project's gear and plan items since the copy was made, from History: whose they are, as the copy held them.
+    const since = await heldSince(opened.file, held.madeAt, createIdsOf(file));
     // The records as they are now: the reads above may have waited.
     const now = projectStore.getState().project === opened ? projectStore.getState().records : records;
-    const broughtIn = copyBringInChanges(now, opened.projectId, file, held.departments, since);
+    // Held to the copy's switches as this project recorded them (D.3b), never as its file says.
+    const broughtIn = copyBringInChanges(now, opened.projectId, file, held.departments, since, held.switches);
     outcome = broughtIn.refusal ? { kind: 'refused', refusal: broughtIn.refusal } : { kind: 'copy', broughtIn };
     if (broughtIn.refusal) return { changes: [] };
     return { changes: broughtIn.changes, alsoWrite: [copyStillHolds(file.copyId)] };

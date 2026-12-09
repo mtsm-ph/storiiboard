@@ -7,7 +7,7 @@ import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
 import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
-import { COPY_DEPARTMENTS, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
+import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
 import { fileName } from '../../core/storage/paths';
 import { Button } from '../../ui/Button';
@@ -216,6 +216,7 @@ export function DepartmentCopyDialog() {
               </>
             )}
             {contents && contents.videosWithoutPath > 0 && <li data-copy-videos="">{t('departmentCopy.videosWithoutPath')}</li>}
+            {contents && <li data-copy-availability="">{copyAvailabilityLine(contents)}</li>}
             <li data-copy-other-departments="">{t('departmentCopy.otherDepartments')}</li>
             {contents && contents.issuedSheets > 0 && <li data-copy-issued="">{t('departmentCopy.issuedAsIssued')}</li>}
             {leaveOutText && <li>{t('departmentCopy.noText')}</li>}

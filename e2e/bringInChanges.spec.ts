@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { COPIES_SEEN_KEY } from '../src/core/storage/settings';
 import { skipOnboarding } from './onboarding';
+import { closeSettings, openSettings } from './settings';
 
 // A copy's changes brought in (D.4d) in the memory build: Harbor Lights with a frame and Mara Vale (wardrobe), its
 // Wardrobe copy saved through Department copy… (D.1) and opened as another computer would (D.2). In the copy Mara ticks
@@ -128,4 +129,205 @@ test('a Wardrobe copy’s tick and new gear come back as suggestions, and Apply 
   await expect(working(page)).toHaveAttribute('aria-checked', 'true');
   await sidebar(page).getByRole('button', { name: /^Production/ }).click();
   await expect(gear(page).getByRole('list', { name: 'Gear' }).getByRole('button').filter({ hasText: 'Rain coat' })).toContainText('Wardrobe');
+});
+
+// D.3b, the plan layer row: Harbor Lights places a camera on SC 01's Setup 1 and makes a Camera copy for Robin Vale. In the
+// copy Robin moves the camera (its X typed in the Selection tile) and sends; Harbor Lights brings the file in, applies the
+// one change from the Camera copy, and its camera has moved.
+const setupsTile = (page: Page) => page.getByRole('region', { name: 'Setups', exact: true });
+const planTile = (page: Page) => page.getByRole('region', { name: 'Set plan', exact: true });
+const selectionTile = (page: Page) => page.getByRole('region', { name: 'Selection', exact: true });
+const canvas = (page: Page) => planTile(page).locator('[data-canvas]');
+const selection = async (page: Page): Promise<string[]> => JSON.parse((await canvas(page).getAttribute('data-selection')) ?? '[]') as string[];
+interface PlanCamera {
+  id: string;
+  kind: string;
+  centre: { x: number; y: number };
+}
+const cameras = async (page: Page): Promise<PlanCamera[]> =>
+  (JSON.parse((await planTile(page).locator('[data-plan-data]').getAttribute('data-plan-data')) ?? '[]') as PlanCamera[]).filter((item) => item.kind === 'camera');
+const CAMERA_COPY_NAME = 'Harbor Lights Camera copy';
+
+/** Where a world point (canvas units: cm) is on screen, from the view the canvas reports. */
+async function onScreen(page: Page, x: number, y: number) {
+  const box = await canvas(page).boundingBox();
+  if (!box) throw new Error('no canvas');
+  const attr = async (name: string) => Number(await canvas(page).getAttribute(name));
+  const zoom = await attr('data-zoom');
+  return { x: box.x + box.width / 2 + (x - (await attr('data-cx'))) * zoom, y: box.y + box.height / 2 + (y - (await attr('data-cy'))) * zoom };
+}
+
+test('a Camera copy’s camera moved on a setup’s plan comes back as a suggestion, and Apply moves the project’s camera', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/?files=memory');
+  await page.evaluate(() => {
+    window.localStorage.clear();
+  });
+  await page.reload();
+  page.once('dialog', (dialog) => void dialog.accept('Harbor Lights'));
+  await page.getByRole('button', { name: 'New project…' }).click();
+  await skipOnboarding(page);
+  await page.getByRole('region', { name: 'Scenes', exact: true }).getByRole('button', { name: '+ New scene' }).click();
+  await board(page).getByRole('button', { name: '+ Frame in SC 01' }).click();
+  await expect(board(page).locator('[data-shot-id]')).toHaveCount(1);
+  const app = await openSettings(page, 'App');
+  await app.getByRole('combobox', { name: 'Plan units' }).selectOption({ label: 'Meters' });
+  await closeSettings(page, 'apply');
+
+  // A camera on SC 01's Setup 1, placed with the C tool.
+  await sidebar(page).getByRole('button', { name: /^Setup/ }).click();
+  await setupsTile(page).getByRole('button', { name: 'Add setup to SC 01' }).click();
+  await planTile(page).getByRole('button', { name: 'New room' }).click();
+  await expect(canvas(page)).toBeVisible();
+  await canvas(page).focus();
+  await page.keyboard.press('c');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await cameras(page)).length).toBe(1);
+  const [placed] = await cameras(page);
+  if (!placed) throw new Error('no camera placed');
+
+  // The Camera copy, made for Robin.
+  await sidebar(page).getByRole('button', { name: /^Production/ }).click();
+  await addPerson(page, 'Robin Vale', 'Camera');
+  await projectMenu(page).click();
+  await page.getByRole('button', { name: 'Department copy…', exact: true }).click();
+  await copyWindow(page).getByRole('switch', { name: 'Camera' }).click();
+  page.once('dialog', (dialog) => void dialog.accept(CAMERA_COPY_NAME));
+  await copyWindow(page).getByRole('button', { name: 'Save copy…' }).click();
+  await expect(page.getByRole('status').filter({ hasText: `Exported a copy for Camera to “${CAMERA_COPY_NAME}.sbd”.` })).toBeVisible();
+
+  // As another computer opens it: Robin picks himself, then moves the camera to X 3 m.
+  await page.evaluate((key) => {
+    window.localStorage.removeItem(key);
+  }, COPIES_SEEN_KEY);
+  await openByName(page, CAMERA_COPY_NAME);
+  const sheet = page.getByRole('alertdialog', { name: 'About this copy' });
+  await sheet.getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Robin Vale', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await sidebar(page).getByRole('button', { name: /^Setup/ }).click();
+  await setupsTile(page).locator('[data-setup-select]').first().click();
+  await expect.poll(async () => (await cameras(page)).map((c) => c.id)).toEqual([placed.id]);
+  const at = await onScreen(page, placed.centre.x * 100, placed.centre.y * 100);
+  await page.mouse.click(at.x, at.y);
+  await expect.poll(() => selection(page)).toEqual([placed.id]);
+  const x = selectionTile(page).getByRole('textbox', { name: 'X', exact: true });
+  await x.fill('3');
+  await x.press('Enter');
+  await expect.poll(async () => (await cameras(page))[0]?.centre.x).toBeCloseTo(3, 4);
+
+  // Send my changes…: the one move.
+  await projectMenu(page).click();
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Send my changes…', exact: true }).click();
+  const download = await downloaded;
+  await expect(page.getByRole('status').filter({ hasText: `1 change saved to send, in “${download.suggestedFilename()}”.` })).toBeVisible();
+  const buffer = Buffer.from(readFileSync(await download.path()));
+
+  // Harbor Lights brings it in under Camera's row and applies it: its camera has moved.
+  await openByName(page, 'Harbor Lights');
+  const chooser = page.waitForEvent('filechooser');
+  await projectMenu(page).click();
+  await page.getByRole('button', { name: 'Import changes…', exact: true }).click();
+  await (await chooser).setFiles({ name: download.suggestedFilename(), mimeType: 'application/json', buffer });
+  await expect(notice(page)).toContainText('Brought in 1 change from the Camera copy.');
+  await notice(page).getByRole('button', { name: 'Review', exact: true }).click();
+  const rows = tile(page).getByRole('list', { name: /Suggestions from the Camera copy/ }).getByRole('button');
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(detail(page)).toContainText('From the Camera copy');
+  await detail(page).getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(notice(page)).toContainText('Applied the suggestion.');
+  await expect(rows).toHaveCount(0);
+  await sidebar(page).getByRole('button', { name: /^Setup/ }).click();
+  await setupsTile(page).locator('[data-setup-select]').first().click();
+  await expect.poll(async () => (await cameras(page))[0]?.centre.x).toBeCloseTo(3, 4);
+  await expect.poll(async () => (await cameras(page))[0]?.centre.y).toBeCloseTo(placed.centre.y, 4);
+});
+
+// D.3c, the availability row: Harbor Lights makes a Wardrobe copy for Robin Vale (wardrobe). In the copy Robin marks
+// dates unavailable in Cast and crew, with a note, and sends; Harbor Lights brings the file in, applies the one change
+// from the Wardrobe copy, and the dates, note included, show in its Cast and crew.
+const WARDROBE_DATES_NAME = 'Harbor Lights Wardrobe dates';
+const unavailableOf = (page: Page) => people(page).locator('[data-person-editor]').getByRole('group', { name: 'Unavailable' });
+const openPerson = async (page: Page, name: string) => {
+  await people(page).getByRole('list', { name: 'Cast and crew' }).getByRole('button').filter({ hasText: name }).click();
+  await expect(people(page).locator('[data-person-editor]').getByRole('heading', { name })).toBeVisible();
+};
+
+test('a Wardrobe copy’s unavailable dates for its own person come back as a suggestion, and Apply shows them in Cast and crew', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/?files=memory');
+  await page.evaluate(() => {
+    window.localStorage.clear();
+  });
+  await page.reload();
+  page.once('dialog', (dialog) => void dialog.accept('Harbor Lights'));
+  await page.getByRole('button', { name: 'New project…' }).click();
+  await skipOnboarding(page);
+
+  // The Wardrobe copy, made for Robin.
+  await sidebar(page).getByRole('button', { name: /^Production/ }).click();
+  await addPerson(page, 'Robin Vale', 'Wardrobe');
+  await expect(unavailableOf(page)).toContainText('No dates marked unavailable.');
+  await projectMenu(page).click();
+  await page.getByRole('button', { name: 'Department copy…', exact: true }).click();
+  await copyWindow(page).getByRole('switch', { name: 'Wardrobe' }).click();
+  // The window says what of its people's dates goes (D.3c review, L5): none yet, and never notes or other people's.
+  await expect(copyWindow(page).locator('[data-copy-availability]')).toHaveText('Unavailable dates: none of its own people’s. Notes, and other people’s dates, are left out');
+  page.once('dialog', (dialog) => void dialog.accept(WARDROBE_DATES_NAME));
+  await copyWindow(page).getByRole('button', { name: 'Save copy…' }).click();
+  await expect(page.getByRole('status').filter({ hasText: `Exported a copy for Wardrobe to “${WARDROBE_DATES_NAME}.sbd”.` })).toBeVisible();
+
+  // As another computer opens it: Robin picks himself and marks Dec 14 to 16 unavailable.
+  await page.evaluate((key) => {
+    window.localStorage.removeItem(key);
+  }, COPIES_SEEN_KEY);
+  await openByName(page, WARDROBE_DATES_NAME);
+  const sheet = page.getByRole('alertdialog', { name: 'About this copy' });
+  await sheet.getByRole('list', { name: 'Who are you?' }).getByRole('button', { name: 'Robin Vale', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await sidebar(page).getByRole('button', { name: /^Production/ }).click();
+  await openPerson(page, 'Robin Vale');
+  await unavailableOf(page).getByRole('button', { name: 'Add dates…' }).click();
+  await unavailableOf(page).getByLabel('From').fill('2026-12-14');
+  await unavailableOf(page).getByLabel('To').fill('2026-12-16');
+  // Cast and crew's note takes at most 10,000 characters, the limit a copy's note is held to (L4).
+  await expect(unavailableOf(page).getByLabel('Note')).toHaveAttribute('maxlength', '10000');
+  await unavailableOf(page).getByLabel('Note').fill('Fitting in town');
+  await unavailableOf(page).getByRole('button', { name: 'Add dates', exact: true }).click();
+  await expect(unavailableOf(page).locator('[data-stretch]')).toContainText('Dec 14 – Dec 16, 2026');
+
+  // Send my changes…: the one stretch.
+  await projectMenu(page).click();
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Send my changes…', exact: true }).click();
+  const download = await downloaded;
+  await expect(page.getByRole('status').filter({ hasText: `1 change saved to send, in “${download.suggestedFilename()}”.` })).toBeVisible();
+  const buffer = Buffer.from(readFileSync(await download.path()));
+
+  // Harbor Lights brings it in under Wardrobe's row and applies it.
+  await openByName(page, 'Harbor Lights');
+  const chooser = page.waitForEvent('filechooser');
+  await projectMenu(page).click();
+  await page.getByRole('button', { name: 'Import changes…', exact: true }).click();
+  await (await chooser).setFiles({ name: download.suggestedFilename(), mimeType: 'application/json', buffer });
+  await expect(notice(page)).toContainText('Brought in 1 change from the Wardrobe copy.');
+  await notice(page).getByRole('button', { name: 'Review', exact: true }).click();
+  const rows = tile(page).getByRole('list', { name: /Suggestions from the Wardrobe copy/ }).getByRole('button');
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(detail(page)).toContainText('From the Wardrobe copy');
+  await detail(page).getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(notice(page)).toContainText('Applied the suggestion.');
+  await expect(rows).toHaveCount(0);
+
+  // The dates, and the note typed in the copy, are the project's.
+  await sidebar(page).getByRole('button', { name: /^Production/ }).click();
+  await openPerson(page, 'Robin Vale');
+  const stretch = unavailableOf(page).locator('[data-stretch]');
+  await expect(stretch).toHaveCount(1);
+  await expect(stretch).toContainText('Dec 14 – Dec 16, 2026');
+  await expect(stretch).toContainText('Fitting in town');
 });

@@ -268,6 +268,29 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     expect([...found(again), ...found(again, SWITCH_MARKERS)]).toEqual([]);
   });
 
+  it('holds its own people’s unavailable dates without their notes, and nobody else’s dates (D.3c)', async () => {
+    // A note's text, and another department's person's dates (unique in the file), as markers.
+    const AWAY = { note: 'MARKER-STRETCH-NOTE', otherDates: '2031-03-17', otherTo: '2031-03-19' } as const;
+    const stretch = (id: string, parentId: string, from: string, to: string, note: string) =>
+      ({ kind: 'create', record: { id, type: 'availability', parentId, sortKey: 'a', props: { from, to, state: 'unavailable', note } } }) as Parameters<typeof apply>[1][number];
+    await apply(project.file, [stretch('away-mara', 'mara', '2029-06-11', '2029-06-12', AWAY.note), stretch('away-teo', 'teo', AWAY.otherDates, AWAY.otherTo, 'Wedding')], { author: 'Kevin', now: at });
+    const copyPath = folder.path('Harbor Lights Wardrobe dates.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+    await project.close();
+    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), AWAY)).toEqual(Object.values(AWAY));
+    const copy = readFileSync(copyPath);
+    expect(found(copy, AWAY)).toEqual([]);
+    // Mara's own dates are there, so the copy isn't empty of them by mistake.
+    expect(copy.includes(Buffer.from('2029-06-11', 'utf8'))).toBe(true);
+    const vacuumed = folder.path('dates vacuumed.sbd');
+    const db = new DatabaseSync(copyPath);
+    db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    db.close();
+    const again = readFileSync(vacuumed);
+    expect(found(again, AWAY)).toEqual([]);
+    expect(again.includes(Buffer.from('2029-06-11', 'utf8'))).toBe(true);
+  });
+
   it('keeps the dialogue and action when the switch is off, and still leaves out every other marker', async () => {
     const copyPath = folder.path('With text.sbd');
     await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: { ...WARDROBE, leaveOutText: false }, madeBy: null, author: 'Kevin', now: at });

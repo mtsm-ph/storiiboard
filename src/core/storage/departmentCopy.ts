@@ -1,5 +1,5 @@
 import { version as appVersion } from '../../../package.json';
-import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
+import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
@@ -60,6 +60,9 @@ export interface CopyMeta {
   project_id: string;
   /** The project's newest op group when the copy was made, or null for a project with no History. */
   made_from_step: string | null;
+  /** "Leave out contact details" and "Leave out dialogue and action" as chosen (D.3b), also in the project's `copies` entry. */
+  leave_out_contacts: boolean;
+  leave_out_text: boolean;
 }
 
 export interface CopyRun {
@@ -149,6 +152,8 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
     copy_id: crypto.randomUUID(),
     project_id: projectId,
     made_from_step: step !== null && isCopyId(step) ? step : null,
+    leave_out_contacts: run.choice.leaveOutContacts,
+    leave_out_text: run.choice.leaveOutText,
   };
   // Every field is in shape by now, so this only fails on a bug (a department this version doesn't know, say): its own line.
   if (!copyEntry(meta)) throw new Error(COPY_ENTRY_CHECK_FAILED);
@@ -352,7 +357,19 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
   const { data, key, meta, contents } = await departmentCopyData(file, run);
   run.signal?.throwIfAborted();
   const now = (run.now ?? (() => new Date()))();
-  const listed: CopyListed = { copy_id: meta.copy_id, departments: [...meta.departments], made_at: meta.made_at, made_by: meta.made_by, key, revoked_at: null, made: false };
+  // The switches go into the project's own entry too (D.3b): a change from the copy is held to this record of them, never
+  // to the copy's file, which its holder can edit.
+  const listed: CopyListed = {
+    copy_id: meta.copy_id,
+    departments: [...meta.departments],
+    made_at: meta.made_at,
+    made_by: meta.made_by,
+    key,
+    revoked_at: null,
+    made: false,
+    leave_out_contacts: meta.leave_out_contacts,
+    leave_out_text: meta.leave_out_text,
+  };
   await listCopy(file, listed, now);
   run.signal?.throwIfAborted();
   const report = await importProjectJson(driver, path, data, now, { copyKey: true });
@@ -365,7 +382,7 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
  * copyEntry (src/core/model/copyEntry.ts, D.2), the one reader, so the entry is checked and bounded the same way
  * everywhere.
  */
-export async function readCopyMeta(file: ProjectFile): Promise<CopyMeta | null> {
+export async function readCopyMeta(file: ProjectFile): Promise<CopyEntry | null> {
   // At most one character past the bound, so an entry too long to be one is refused without reading it whole.
   const [row] = await file.query(`SELECT substr(value, 1, ${String(MAX_COPY_ENTRY_LENGTH + 1)}) AS value FROM meta WHERE key = ?`, [COPY_META_KEY]);
   return row && typeof row.value === 'string' ? copyEntry(row.value) : null;

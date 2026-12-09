@@ -38,6 +38,12 @@ export interface CopyEntry {
   copy_id: string;
   project_id: string;
   made_from_step: string | null;
+  /**
+   * The switches as chosen (D.3b), when the entry holds them as true or false; absent in a copy made before D.3b. Only
+   * said: a change coming back is held to the project's record of them (`copies`), never to this.
+   */
+  leave_out_contacts?: boolean;
+  leave_out_text?: boolean;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -76,7 +82,7 @@ export function copyEntry(meta: unknown): CopyEntry | null {
     }
   }
   if (!isObject(value)) return null;
-  const { format, kind, departments, made_by, made_at, copy_id, project_id, made_from_step } = value;
+  const { format, kind, departments, made_by, made_at, copy_id, project_id, made_from_step, leave_out_contacts, leave_out_text } = value;
   if (format !== COPY_ENTRY_FORMAT) return null;
   if (kind !== 'partial' && kind !== 'complete') return null;
   if (!Array.isArray(departments) || departments.length === 0 || departments.length > DEPARTMENTS.length) return null;
@@ -92,6 +98,8 @@ export function copyEntry(meta: unknown): CopyEntry | null {
     copy_id,
     project_id,
     made_from_step,
+    ...(typeof leave_out_contacts === 'boolean' ? { leave_out_contacts } : {}),
+    ...(typeof leave_out_text === 'boolean' ? { leave_out_text } : {}),
   };
 }
 

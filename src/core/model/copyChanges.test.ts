@@ -161,3 +161,34 @@ describe('what a group sends', () => {
     expect(bounded('😀'.repeat(50), 100)).toBe('😀'.repeat(50));
   });
 });
+
+describe('a department’s plan items (D.3b)', () => {
+  const project = record('p', 'project', null, { title: 'Harbor Lights' });
+  const scene = record('sc1', 'scene', 'p', { number: '1' });
+  const setup = record('st1', 'setup', 'sc1', { name: '' });
+  const setupPlan = record('sp1', 'plan', 'st1', { kind: 'setup', name: '' });
+  const room = record('room', 'plan', 'p', { kind: 'room', name: 'Pier' });
+  const box = { x: 1, y: 1, width: 0.4, height: 0.4, rotation: 0 };
+  const camera = record('cam', 'plan_item', 'sp1', { kind: 'camera', icon: 'camera/sticks', ...box });
+  const sofa = record('sofa', 'plan_item', 'room', { kind: 'icon', icon: 'set-art/sofa', ...box });
+  const records = { p: project, sc1: scene, st1: setup, sp1: setupPlan, room, cam: camera, sofa };
+
+  it('sends a camera moved on a setup’s plan and a light added there, through the rows; never the room’s set piece', () => {
+    const light = record('0a1b0000-0000-4000-8000-0000000000a1', 'plan_item', 'sp1', { kind: 'light', icon: 'lighting/fresnel', ...box });
+    const log = {
+      groups: [group('made', 1, 'copy_made'), group('a', 2, 'edit'), group('b', 3, 'edit'), group('c', 4, 'edit')],
+      ops: [
+        op('a', 1, camera, { ...camera, props: { ...camera.props, x: 2.5 } }),
+        op('b', 2, null, light),
+        op('c', 3, sofa, { ...sofa, props: { ...sofa.props, x: 3 } }),
+      ],
+    };
+    const camerasOwn = copyChanges({ ...records, [light.id]: light }, log, { departments: ['camera'] });
+    expect(camerasOwn.changes.map((c) => c.ops)).toEqual([[{ kind: 'update', target: { id: 'cam', type: 'plan_item', label: '', updated_at: camera.updatedAt }, data: { props: { x: 2.5 }, before: { x: 1 } } }]]);
+    expect(camerasOwn.kept).toBe(2);
+    const grips = copyChanges({ ...records, [light.id]: light }, log, { departments: ['grip-electric'] });
+    expect(grips.changes.map((c) => c.ops.map((o) => [o.kind, idOf(o), o.data?.parent_id]))).toEqual([[['create', light.id, 'sp1']]]);
+    // Art's set piece is the room's: no department's, kept in the copy.
+    expect(copyChanges(records, log, { departments: ['art'] }).changes).toEqual([]);
+  });
+});
