@@ -65,7 +65,7 @@
   another: when a checkpoint is red in one job and a PR in it can't have caused that (it touches nothing the failing
   tests run; Kevin, Nov 20 night), that PR merges, the report says why, and the session checks that `v2` plus the
   held PR is the checkpoint's tree. Every PR's checks also fail when a line it adds names one of three real names, held only as hashes
-  (scripts/addedNames.ts, Kevin Dec 8). A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
+  (scripts/addedNames.ts in .github/workflows/names.yml, on every PR, docs included; Kevin Dec 8). A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
   merge on its own PR checks, as #272 did (Kevin, Dec 6). A PR that changes Rust merges only on a run where both
   installers were built and both launch checks passed (Kevin, Dec 7 night). A test that flakes a second time gets a
   fix, not a rerun.
@@ -505,6 +505,9 @@
   project's record of them; the plan layer row (a department's own layers in a setup's plan, never the room or
   blocking); a copy's own people's availability, dates only, a stretch made in the copy coming back whole
   (`madeInCopyOnly`), cast and client rows availability only.
+- D.3d and D.5a (Dec 9): a department's own `note` on a frame (in the Inspector under one "Department notes" fold); a
+  copy's file reviewed as one group ("Changes to review", then "Changes applied" or "Changes rejected"), with Restore
+  and apply for a target in the Trash. Applying on import for a trusted copy waits for Kevin.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
