@@ -1,15 +1,16 @@
 import { localDateTime } from '../../app/format';
 import { formatNumber, list, pluralKey, tn, t } from '../../core/i18n';
 import { dayCallsheet } from '../../core/model/callsheet';
-import { DEPARTMENT_LABELS, isDepartment } from '../../core/model/department';
+import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from '../../core/model/department';
 import type { JsonValue, SbdRecord } from '../../core/model/record';
 import { keptFor, recordsOfType } from '../../core/model/recordIndex';
 import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
 import { breakdownListOf, sameLine } from '../../core/model/breakdown';
-import { APP_SOURCE, cleanText, keptSuggestion, onlyAddsLines, reviewSuggestion, revisionShownProps, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
-import { SCRIPT_REVISION_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
+import { APP_SOURCE, cleanText, COPY_SOURCE, keptSuggestion, onlyAddsLines, reviewSuggestion, revisionShownProps, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { DEPARTMENT_ROW_PREFIX, DEPARTMENT_ROWS, SCRIPT_REVISION_SCOPE, scopeField, scopeType } from '../../core/model/suggestionScope';
+import { statusText } from '../../core/model/departmentStatus';
 import { boardScene } from '../../core/ops/storyboardEdits';
 import { line, valueText, type Line, type Part } from '../history/summary';
 
@@ -38,7 +39,40 @@ export interface SuggestionGroup {
   ids: string[];
   /** The ones still waiting for a person, in the file's order. */
   pending: string[];
+  /** A department copy's import (D.4d): the departments its suggestions are under, in the call sheet's order. */
+  departments?: Department[];
 }
+
+/** The department a copy's suggestion is under (D.4d), by its scope; null for any other. */
+function copyDepartment(suggestion: Suggestion): Department | null {
+  if (suggestion.source !== COPY_SOURCE || suggestion.scope === null || !suggestion.scope.startsWith(DEPARTMENT_ROW_PREFIX)) return null;
+  const department = suggestion.scope.slice(DEPARTMENT_ROW_PREFIX.length);
+  return isDepartment(department) ? department : null;
+}
+
+/**
+ * The departments a copy's suggestions are under (D.4d), by its id, in the call sheet's order: what the project's own list
+ * gave them at bring-in, never a word from the file. Kept per records object.
+ */
+export function copyDepartmentsOf(records: Records, copyId: string | null): Department[] {
+  if (copyId === null) return [];
+  const found = keptFor(records, 'suggestions.copyDepartments', () => {
+    const byCopy = new Map<string, Set<Department>>();
+    for (const record of recordsOfType(records, 'suggestion')) {
+      const suggestion = suggestionOf(record);
+      const department = copyDepartment(suggestion);
+      if (department === null || suggestion.copyId === null) continue;
+      const found = byCopy.get(suggestion.copyId) ?? new Set<Department>();
+      found.add(department);
+      byCopy.set(suggestion.copyId, found);
+    }
+    return byCopy;
+  }).get(copyId);
+  return found === undefined ? [] : DEPARTMENTS.filter((d) => found.has(d));
+}
+
+/** A copy by its departments (D.4d), as the app joins a list: "the Wardrobe and Art copy". */
+export const copyName = (departments: readonly Department[]): string => t('review.copyName', { copy: list(departments.map((d) => DEPARTMENT_LABELS[d])) });
 
 const bySortKey = (a: SbdRecord, b: SbdRecord): number => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -65,12 +99,23 @@ export function suggestionGroups(records: Records, projectId: string): readonly 
         group = { id, source: suggestion.source, authors: [], broughtInAt: record.createdAt, ids: [], pending: [] };
         groups.set(id, group);
       }
+      const department = copyDepartment(suggestion);
+      const under = group.departments ?? [];
+      if (department !== null && !under.includes(department)) group.departments = DEPARTMENTS.filter((d) => d === department || under.includes(d));
       group.ids.push(record.id);
       if (suggestion.status === 'pending') group.pending.push(record.id);
       const name = shownAuthor(suggestion);
       if (name !== '' && !group.authors.includes(name)) group.authors.push(name);
       if (record.createdAt !== '' && (group.broughtInAt === '' || record.createdAt < group.broughtInAt)) group.broughtInAt = record.createdAt;
       if (record.sortKey > (last.get(id) ?? '')) last.set(id, record.sortKey);
+    }
+    // A copy's import whose every change is outside its rows is named by its copy's other suggestions (D.4d review, H1).
+    for (const group of groups.values()) {
+      if (group.source !== COPY_SOURCE || (group.departments ?? []).length > 0) continue;
+      const first = group.ids[0];
+      const record = first === undefined ? undefined : records[first];
+      const departments = record ? copyDepartmentsOf(records, suggestionOf(record).copyId) : [];
+      if (departments.length > 0) group.departments = departments;
     }
     // Newest import first: a later bring-in places its suggestions after every earlier one's.
     const lastOf = (group: SuggestionGroup) => last.get(group.id) ?? '';
@@ -275,6 +320,8 @@ export function headline(records: Records, suggestion: Suggestion): Line {
     return line(data.type === 'character' ? 'review.what.createCharacter' : 'review.what.createLocation', { name });
   }
   const key = Object.hasOwn(CREATE_WORD, data.type) ? CREATE_WORD[data.type] : undefined;
+  // A department copy's new gear or settings (D.4d) by the name its copy gave it, as text.
+  if (!key && suggestion.source === COPY_SOURCE && suggestion.targetLabel !== '') return line('review.what.createItem', { label: suggestion.targetLabel });
   if (!key) return line('review.what.createItem', { label: cleanText(data.type, 40) || t('history.suggestion.anItem') });
   const where = data.type === 'scene' ? sceneWhere(records, data.afterId) : wherePlace(records, suggestion, data.parentId, data.afterId);
   return line(key, { where: join(where) });
@@ -323,6 +370,14 @@ export function fieldValue(records: Records, field: string, value: JsonValue | u
   if (field === 'gear_ids' && Array.isArray(value)) {
     const names = value.map((id) => (typeof id === 'string' ? cleanText(recordOf(records, id)?.props.name, 200) : '') || t('history.aGearItem'));
     return cut(names.join(', '));
+  }
+  if (field === 'department_status' && isObject(value)) {
+    // A frame's ticks (D.4d), by department: "Wardrobe: Working on it", as History says them.
+    return cut(
+      Object.entries(value)
+        .map(([department, entry]) => `${isDepartment(department) ? DEPARTMENT_LABELS[department] : cleanText(department, 40)}: ${statusText(entry)}`)
+        .join('; '),
+    );
   }
   if (field === 'department_calls' && isObject(value)) {
     return mono(
@@ -376,12 +431,16 @@ function toAdd(records: Records, id: string): string | null {
 
 /** A field's name as a heading: the scope row's (History's words, which run in a sentence), with a capital; else as text. */
 export function fieldLabel(targetType: string, field: string): string {
-  // The script revision's row (7.11) holds every field of the assistant's, under the same names.
-  const entry = scopeType(SCRIPT_REVISION_SCOPE, targetType);
-  const rule = entry ? scopeField(entry, field) : null;
-  if (!rule) return cleanText(field, 40) || '?';
-  const name = t(rule.label);
-  return name.charAt(0).toUpperCase() + name.slice(1);
+  // The script revision's row (7.11) holds every field of the assistant's, under the same names; then the departments'
+  // rows (D.4d), whose fields a field of the same name names alike.
+  for (const row of [SCRIPT_REVISION_SCOPE, ...Object.values(DEPARTMENT_ROWS)]) {
+    const entry = scopeType(row, targetType);
+    const rule = entry ? scopeField(entry, field) : null;
+    if (!rule) continue;
+    const name = t(rule.label);
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  }
+  return cleanText(field, 40) || '?';
 }
 
 /** One field of an update: its value now and the suggested one; then too when it changed since. */
@@ -466,7 +525,8 @@ export function reorderPlaces(records: Records, suggestion: Suggestion): { from:
  * as this app; `local`, the op log's word for no name, which the first builds of 7.8 stored there, reads as none too.
  */
 function shownAuthor(suggestion: Suggestion): string {
-  return suggestion.source === APP_SOURCE && suggestion.author.name === 'local' ? '' : suggestion.author.name;
+  // A department copy's (D.4d) carries its own log's author, `local` there too when nobody signed in.
+  return (suggestion.source === APP_SOURCE || suggestion.source === COPY_SOURCE) && suggestion.author.name === 'local' ? '' : suggestion.author.name;
 }
 
 /** Who suggested it, as text: the author's name, else the source's word. */
@@ -474,9 +534,25 @@ export function authorName(suggestion: Suggestion): string {
   return shownAuthor(suggestion) || sourceWord(suggestion.source);
 }
 
-/** The source's word: the assistant's, this app's (Suggest coverage, 7.8), or a change file's. */
+/**
+ * Where a copy's suggestion came from (D.4d), as the detail says it: its copy, and the name it was sent under, which is
+ * the copy's claim only ("From the Wardrobe copy, sent as Robin Vale"). Null for any other suggestion.
+ */
+export function copySentAs(records: Records, suggestion: Suggestion): string | null {
+  if (suggestion.source !== COPY_SOURCE) return null;
+  // One outside every row (scope `outside`) is named by the departments its copy's other suggestions are under.
+  const department = copyDepartment(suggestion);
+  const departments = department !== null ? [department] : copyDepartmentsOf(records, suggestion.copyId);
+  if (departments.length === 0) return t('review.groupFrom', { from: sourceWord(COPY_SOURCE) });
+  const copy = list(departments.map((d) => DEPARTMENT_LABELS[d]));
+  // `local` is the copy's op log's word for no name (nobody signed in there), so it reads as none.
+  const name = suggestion.author.name === 'local' ? '' : suggestion.author.name;
+  return name === '' ? t('review.groupFromCopy', { copy }) : t('review.sentAs', { copy, name });
+}
+
+/** The source's word: the assistant's, this app's (Suggest coverage, 7.8), a department copy's (D.4d), or a change file's. */
 export const sourceWord = (source: string): string =>
-  t(source === 'mcp' ? 'review.source.assistant' : source === APP_SOURCE ? 'review.source.app' : 'review.source.changeFile');
+  t(source === 'mcp' ? 'review.source.assistant' : source === APP_SOURCE ? 'review.source.app' : source === COPY_SOURCE ? 'review.source.copy' : 'review.source.changeFile');
 
 /** Who an import is from, as text, made when shown (so a language switch rewords it): its authors' names, else its source. */
 export const fromWords = (authors: readonly string[], source: string): string => (authors.length > 0 ? list(authors) : sourceWord(source));

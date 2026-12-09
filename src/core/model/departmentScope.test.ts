@@ -287,34 +287,60 @@ describe('a department’s lines on a day’s gear list', () => {
   });
 });
 
-describe('checked only, until D.4', () => {
-  it('never writes, and says so, for every kind a row allows', () => {
-    const proposals = [
-      update('shot', 'f1', { department_status: { wardrobe: { done: true } } }),
-      update('gear_item', 'coat', { name: 'Coat' }, { name: 'Pea coat' }),
-      create('gear_item', { department: 'wardrobe', name: 'Scarf' }),
-      trash('gear_item', 'coat'),
-      create('department', { department: 'wardrobe', assistant_may_read: false }),
-      update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'boots'] }, { gear_ids: ['cam', 'coat'] }),
-    ];
-    for (const proposal of proposals) {
+// D.4d replaced D.3a's "checked only, until D.4" (the brief names it): a department's row writes, through the edits a
+// person makes by hand, and only a copy's suggestion (`source` `copy`) is read under one.
+describe('applied since D.4d', () => {
+  it('writes, with no extra flag, for every kind a row allows: each by the edit a person makes by hand', () => {
+    const writes = (proposal: Proposal) => {
       const proposed = proposedChange(harbor(), 'p', proposal, WARDROBE);
-      expect(proposed.writes, proposal.targetType).toEqual([]);
-      expect(proposed.flags, proposal.targetType).toEqual([{ kind: 'cant_apply', why: 'no_edit' }]);
-    }
-    // A refused one keeps its own flags, without the extra one.
-    expect(proposedChange(harbor(), 'p', trash('gear_item', 'cam'), WARDROBE).flags).toEqual([outsideRecord('gear_item')]);
+      expect(proposed.flags, proposal.targetType).not.toContainEqual(NO_EDIT);
+      expect(proposed.flags, proposal.targetType).toEqual([]);
+      return proposed;
+    };
+    // The frame's own Done, as the Inspector ticks it: camera's entry and Wardrobe's Priority stay.
+    expect(writes(update('shot', 'f1', { department_status: { wardrobe: { done: true } } })).writes).toEqual([
+      { kind: 'update', id: 'f1', set: { department_status: { camera: { priority: true, done: true }, wardrobe: { priority: true, done: true } } } },
+    ]);
+    expect(writes(update('gear_item', 'coat', { name: 'Coat' }, { name: 'Pea coat' })).writes).toEqual([{ kind: 'update', id: 'coat', set: { name: 'Coat' } }]);
+    // A new item as the Gear tile's + New makes one, with the create's fields.
+    const scarf = writes(create('gear_item', { department: 'wardrobe', name: 'Scarf' }));
+    expect(scarf.writes).toEqual([
+      { kind: 'create', record: { id: scarf.createdId, type: 'gear_item', parentId: 'p', sortKey: expect.any(String) as string, props: { name: 'Scarf', quantity: 1, source: 'owned', department: 'wardrobe' } } },
+    ]);
+    expect(writes(trash('gear_item', 'coat')).writes).toEqual([{ kind: 'trash', id: 'coat' }]);
+    const settings = writes(create('department', { department: 'wardrobe', assistant_may_read: false }));
+    expect(settings.writes).toEqual([
+      { kind: 'create', record: { id: settings.createdId, type: 'department', parentId: 'p', sortKey: expect.any(String) as string, props: { department: 'wardrobe', assistant_may_read: false } } },
+    ]);
+    // Its own line on the day, as the Gear picker adds it: Camera's line stays.
+    expect(writes(update('shoot_day', 'day1', { gear_ids: ['cam', 'coat', 'boots'] }, { gear_ids: ['cam', 'coat'] })).writes).toEqual([
+      { kind: 'update', id: 'day1', set: { gear_ids: ['cam', 'coat', 'boots'] } },
+    ]);
+    // A refused one keeps its own flags, and writes nothing.
+    const refused = proposedChange(harbor(), 'p', trash('gear_item', 'cam'), WARDROBE);
+    expect(refused.flags).toEqual([outsideRecord('gear_item')]);
+    expect(refused.writes).toEqual([]);
   });
 
-  it('says so in flags mode too, so a review never reads Apply as open', () => {
+  it('ticks both off for a department given null, and reads a tick already so as no change', () => {
+    const done = harbor(record('f2', 'shot', 'sc1', { number: '1B', department_status: { wardrobe: { working: true, done: true }, art: { done: true } } }));
+    expect(proposedChange(done, 'p', update('shot', 'f2', { department_status: { wardrobe: null } }), WARDROBE).writes).toEqual([
+      { kind: 'update', id: 'f2', set: { department_status: { art: { done: true } } } },
+    ]);
+    const same = proposedChange(done, 'p', update('shot', 'f2', { department_status: { wardrobe: { done: true } } }, { department_status: { wardrobe: { done: true } } }), WARDROBE);
+    expect(same.writes).toEqual([]);
+    expect(same.flags).toEqual([{ kind: 'no_change' }]);
+  });
+
+  it('reads Apply as open in flags mode too', () => {
     const flags = proposedChange(harbor(), 'p', update('gear_item', 'coat', { name: 'Coat' }, { name: 'Pea coat' }), WARDROBE, NO_SLATE_NUMBERS, 'flags').flags;
-    expect(flags).toEqual([NO_EDIT]);
+    expect(flags).toEqual([]);
     expect(proposedChange(harbor(), 'p', trash('gear_item', 'cam'), WARDROBE, NO_SLATE_NUMBERS, 'flags').flags).toEqual([outsideRecord('gear_item')]);
   });
 
   it('checks a waiting create as its own too: another department’s gear is outside the row', () => {
     const data = (props: Props) => ({ kind: 'create' as const, type: 'gear_item', parentId: 'p', afterId: null, props: new Map(Object.entries(props)) });
-    expect(ownFieldFlags(harbor(), 'gear_item', data({ department: 'wardrobe', name: 'Scarf' }), WARDROBE)).toEqual([NO_EDIT]);
+    expect(ownFieldFlags(harbor(), 'gear_item', data({ department: 'wardrobe', name: 'Scarf' }), WARDROBE)).toEqual([]);
     expect(ownFieldFlags(harbor(), 'gear_item', data({ name: 'Scarf' }), WARDROBE)).toEqual([outsideRecord('gear_item')]);
     expect(ownFieldFlags(harbor(), 'gear_item', data({ department: 'camera', name: 'Lens' }), WARDROBE)).toEqual([
       { kind: 'invalid', field: 'department', problem: 'not_own' },
@@ -322,29 +348,53 @@ describe('checked only, until D.4', () => {
     ]);
   });
 
-  it('reads no suggestion under a department’s row: its scope is outside the scope', () => {
+  const gearUpdate = (source: string, scope: string) =>
+    record('s1', 'suggestion', 'p', {
+      status: 'pending',
+      source,
+      scope,
+      change_file_id: 'g1',
+      author: { name: 'Mara', role: '' },
+      suggested_at: at,
+      note: '',
+      kind: 'update',
+      target_id: 'coat',
+      target_type: 'gear_item',
+      target_label: 'Pea coat',
+      target_updated_at: at,
+      data: { props: { name: 'Coat' }, before: { name: 'Pea coat' } },
+    });
+
+  it('reads a copy’s suggestion under its department’s row, and Apply writes it', () => {
+    expect(scopeRowFor({ scope: 'department:wardrobe', source: 'copy' })).toBe(DEPARTMENT_ROWS['department:wardrobe']);
+    const review = reviewSuggestion(harbor(gearUpdate('copy', 'department:wardrobe')), 'p', 's1');
+    expect(review?.flags).toEqual([]);
+    expect(review?.canApply).toBe(true);
+    expect(review?.writes).toEqual([{ kind: 'update', id: 'coat', set: { name: 'Coat' } }]);
+    // Under another department's row, the same item isn't its own.
+    const camera = reviewSuggestion(harbor(gearUpdate('copy', 'department:camera')), 'p', 's1');
+    expect(camera?.flags).toEqual([outsideRecord('gear_item')]);
+    expect(camera?.canApply).toBe(false);
+  });
+
+  it('reads a department’s scope from any other source as outside the scope, never applied', () => {
     for (const source of ['change_file', 'app', 'mcp']) {
-      const suggestion = record('s1', 'suggestion', 'p', {
-        status: 'pending',
-        source,
-        scope: 'department:wardrobe',
-        change_file_id: 'g1',
-        author: { name: 'Mara', role: '' },
-        suggested_at: at,
-        note: '',
-        kind: 'update',
-        target_id: 'coat',
-        target_type: 'gear_item',
-        target_label: 'Pea coat',
-        target_updated_at: at,
-        data: { props: { name: 'Coat' }, before: { name: 'Pea coat' } },
-      });
-      const records = harbor(suggestion);
-      expect(scopeRowFor({ scope: 'department:wardrobe', source })).toBeNull();
-      const review = reviewSuggestion(records, 'p', 's1');
+      expect(scopeRowFor({ scope: 'department:wardrobe', source }), source).toBeNull();
+      const review = reviewSuggestion(harbor(gearUpdate(source, 'department:wardrobe')), 'p', 's1');
       expect(review?.flags, source).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'scope' });
       expect(review?.canApply, source).toBe(false);
+      expect(review?.writes, source).toEqual([]);
     }
+  });
+
+  it('reads a copy’s suggestion with no department’s scope, or one only lookalike, as outside the scope', () => {
+    for (const scope of ['department:nope', 'assistant', 'script_revision', 'department:ward​robe', 'department:Wardrobe']) {
+      const review = reviewSuggestion(harbor(gearUpdate('copy', scope)), 'p', 's1');
+      expect(review?.flags, scope).toContainEqual({ kind: 'outside_scope', what: 'field', name: 'scope' });
+      expect(review?.canApply, scope).toBe(false);
+    }
+    // With no scope at all, a copy's suggestion is never read under the assistant's row.
+    expect(scopeRowFor({ scope: null, source: 'copy' })).toBeNull();
   });
 });
 

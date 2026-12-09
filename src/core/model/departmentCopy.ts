@@ -350,6 +350,10 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
         'decided_at',
         'created_id',
         'after_suggestion',
+        // D.4d: a copy's own marks on the suggestions it sent back; no suggestion goes in a copy.
+        'copy_id',
+        'copy_group',
+        'withdrawn_at',
       ].map((p) => [p, 'left_out' as const]),
     ),
   },
