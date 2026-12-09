@@ -1,0 +1,32 @@
+name: Names
+
+# No forbidden name in a line a pull request adds (scripts/addedNames.ts, Kevin Dec 8): on every pull request, docs
+# included, which is why it isn't a step of ci.yml (that workflow skips changes to docs alone).
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  names:
+    name: Added lines name no one
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Every branch's history, so the check finds where the pull request left its base branch.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The base branch's name goes through the environment, never into the script's text.
+      - name: Check the added lines for a forbidden name
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node scripts/addedNames.ts "origin/$BASE_REF"
