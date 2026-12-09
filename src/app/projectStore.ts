@@ -12,6 +12,7 @@ import { isCopyGuardFailure } from '../core/storage/departmentCopy';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
+import { untakenUpdate } from '../core/storage/updateState';
 import { clearStepNotice, showNotice, showOpenNote } from './notice';
 import { broughtOutLine } from '../features/trash/broughtOutLine';
 import { editAuthor, profileStore } from './settings/profileStore';
@@ -95,6 +96,12 @@ export interface ProjectState {
    */
   backupAt: string | null;
   /**
+   * An update of a department's copy not yet taken, opened by itself (D.6b): its number, and the project is read-only, so
+   * a holder never works in two files of one copy. Every edit, undo and restore is refused with words that say to take it
+   * in the copy with Take update…, and nothing else is written to it (Seen, read marks). Null for any other project.
+   */
+  readOnly: { update: number } | null;
+  /**
    * Shows `project` in place of the one open, which then closes. `flush: false` when the new one is the reopen after a
    * sync replaced the file (reopenChangedProject says so): the old connection's queued hand backup isn't made.
    * `mend: false` when the person chose Open anyway on a file another computer holds: the open writes nothing of its
@@ -156,7 +163,16 @@ export interface ProjectState {
    * made before then, so none is missed; the count starts again after.
    */
   takeLost: (project: Project) => Promise<LostEdits>;
+  /**
+   * Work that rewrites the open project's records outside an edit (D.6b: a copy taking an update), in the queue with the
+   * edits; then every record, the stacks and the slate numbers are read again. Resolves to what `run` resolved to, or null
+   * when the project was switched or closed first, or is read-only. A failure is thrown to the caller, which says it.
+   */
+  rewrite: <T>(run: (project: Project) => Promise<T>) => Promise<{ value: T } | null>;
 }
+
+/** Said when an edit is tried in an update not yet taken (`error.updateReadOnly`). */
+export const UPDATE_READ_ONLY = 'This is update {n} of your copy: open your copy and take it with Take update….';
 
 /** What takeLost hands over. */
 export interface LostEdits {
@@ -258,6 +274,12 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           if (counted) droppedFrom(madeIn, project);
           return false;
         }
+        // An update not yet taken is read-only (D.6b): said, and nothing written.
+        const readOnly = get().readOnly;
+        if (readOnly !== null) {
+          showNotice(new Error(UPDATE_READ_ONLY.replace('{n}', String(readOnly.update))));
+          return false;
+        }
         try {
           const touched = await run(project);
           // A group was committed (null or empty: nothing was written). Recorded before the merge's reads, since the
@@ -349,9 +371,10 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       savedAt: null,
       saveFailed: null,
       backupAt: null,
+      readOnly: null,
       open: (project, options) =>
         enqueue(async () => {
-          let loaded: Pick<ProjectState, 'records' | 'slateNumbers' | 'slateUnknown' | 'seen' | 'canUndo' | 'canRedo' | 'savedAt'>;
+          let loaded: Pick<ProjectState, 'records' | 'slateNumbers' | 'slateUnknown' | 'seen' | 'canUndo' | 'canRedo' | 'savedAt' | 'readOnly'>;
           let read = 0;
           try {
             const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
@@ -364,6 +387,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
               seen: await loadSeen(project.file),
               ...(await history(project.file)),
               savedAt: await lastOpTime(project.file),
+              readOnly: await untakenUpdate(project.file).then((update) => (update === null ? null : { update })),
             };
             // History's undo outline starts settled (item 7): a run from before the project was opened never shows.
             await settleUndone(project.file);
@@ -409,7 +433,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             await releaseImageUrls(before.file);
           }
           // An earlier open's sentence is let go where every open starts (openFiles.ts), not here.
-          if (options?.mend !== false) await mendShownPictures(project);
+          if (options?.mend !== false && loaded.readOnly === null) await mendShownPictures(project);
         }),
       close: (options) =>
         enqueue(async () => {
@@ -431,6 +455,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
               savedAt: null,
               saveFailed: null,
               backupAt: null,
+              readOnly: null,
               project: null,
               records: {},
               slateNumbers: NO_SLATE_NUMBERS,
@@ -487,7 +512,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         const madeIn = get().project;
         return enqueue(async () => {
           const { project, seen, records } = get();
-          if (!project || project !== madeIn) return;
+          if (!project || project !== madeIn || get().readOnly !== null) return;
           // A live frame only: one trashed, emptied or undone away while this waited its turn gets no rows.
           const shot = records[shotId];
           if (shot?.type !== 'shot' || shot.trashedAt !== null) return;
@@ -513,7 +538,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         const madeIn = get().project;
         return enqueue(async () => {
           const { project } = get();
-          if (!project || project !== madeIn || statements.length === 0) return false;
+          if (!project || project !== madeIn || statements.length === 0 || get().readOnly !== null) return false;
           try {
             await project.file.tx(statements);
             return true;
@@ -522,6 +547,26 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             if (error instanceof Error && error.message === CHANGED_ON_DISK) set({ changedOnDisk: true });
             return false;
           }
+        });
+      },
+      rewrite: <T>(run: (project: Project) => Promise<T>) => {
+        const madeIn = get().project;
+        return enqueue(async (): Promise<{ value: T } | null> => {
+          const { project } = get();
+          if (!project || project !== madeIn || get().readOnly !== null) return null;
+          let value: T;
+          try {
+            value = await commit(() => run(project));
+          } catch (error) {
+            if (error instanceof Error && error.message === CHANGED_ON_DISK) set({ changedOnDisk: true });
+            throw error;
+          }
+          // Everything read again: the records were rewritten outside an edit, so no merge can tell what changed.
+          const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+          const stacks = await history(project.file);
+          const slateNumbers = await newSlateNumbers(project).catch(() => get().slateNumbers);
+          if (get().project === project) set({ records, slateNumbers, ...stacks, savedAt: new Date().toISOString(), saveFailed: null, error: null });
+          return { value };
         });
       },
       emptyTrash: async (only, alsoPurge) => {

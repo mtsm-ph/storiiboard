@@ -404,6 +404,7 @@ export function HistoryTile() {
             places={places}
             unit={unit}
             busy={restoring}
+            barredThrough={loaded?.barredThrough ?? 0}
             problem={(recordId, field) => putBackProblem(records, recordId, field)}
             onPutBack={putBack}
           />
@@ -439,7 +440,9 @@ export function HistoryTile() {
                 // The restore this step was current just before: its mark stays for good; its link waits while that
                 // restore's own outline and button show, the button being the way back then.
                 const markOf = loaded.undone.marks.get(group.id);
-                const goBack = markOf !== undefined && run?.restore !== markOf && group.kind !== 'empty_trash';
+                // Never to a step before the copy's latest update taken (D.6b): the update rewrote what came before it.
+                const reachable = group.seq >= loaded.startSeq;
+                const goBack = markOf !== undefined && run?.restore !== markOf && group.kind !== 'empty_trash' && reachable;
                 return (
                   <li
                     key={group.id}
@@ -497,7 +500,7 @@ export function HistoryTile() {
                       )}
                     </div>
                     {/* The newest step is how the project is now: nothing to go back to. */}
-                    {index > 0 && group.kind !== 'empty_trash' && (
+                    {index > 0 && group.kind !== 'empty_trash' && reachable && (
                       <Button
                         aria-label={t('history.restoreToLabel', { step: lineText(line) })}
                         // Not disabled, which would drop focus from the button pressed: it stays, and takes no clicks.

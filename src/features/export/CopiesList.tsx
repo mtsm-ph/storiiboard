@@ -20,6 +20,7 @@ export function CopiesList({
   records,
   projectId,
   disabled,
+  updateOff = null,
   onUpdate,
   onRevoke,
 }: {
@@ -27,6 +28,8 @@ export function CopiesList({
   records: Readonly<Record<string, SbdRecord>>;
   projectId: string;
   disabled: boolean;
+  /** Why Update copy… is off here (D.6b: a twin of the project), or null. Said once, and the button takes no press. */
+  updateOff?: string | null;
   onUpdate: (row: CopyRow) => void;
   onRevoke: (row: CopyRow) => void;
 }) {
@@ -35,6 +38,11 @@ export function CopiesList({
       <h3 id="department-copy-copies" className="sb-label">
         {t('departmentCopy.copies')}
       </h3>
+      {updateOff !== null && (
+        <p id="department-copy-update-off" className="text-[12px]" data-copy-update-off="">
+          {updateOff}
+        </p>
+      )}
       {rows === null ? null : rows === 'unreadable' ? (
         <p className="text-[13px]">{t('departmentCopy.copiesUnreadable')}</p>
       ) : rows.length === 0 ? (
@@ -70,9 +78,15 @@ export function CopiesList({
                   )}
                 </span>
                 {isUpdatable(row) && (
-                  <Button aria-describedby={described} disabled={disabled} onClick={() => {
-                      onUpdate(row);
-                    }}>
+                  <Button
+                    aria-describedby={updateOff !== null ? `${described} department-copy-update-off` : described}
+                    disabled={disabled}
+                    // Off in a twin (D.6b), but still reachable, so its reason is read with it.
+                    aria-disabled={updateOff !== null || undefined}
+                    onClick={() => {
+                      if (updateOff === null) onUpdate(row);
+                    }}
+                  >
                     {t('departmentCopy.update')}
                   </Button>
                 )}

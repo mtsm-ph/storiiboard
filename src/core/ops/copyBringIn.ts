@@ -1,4 +1,5 @@
 import { copySwitchesOf, type CopiesRead } from '../model/copyKeys';
+import { updatesOf, updateTimesOf } from '../model/copyUpdate';
 import { DEPARTMENTS, isDepartment, type Department } from '../model/department';
 import { BOTH_SWITCHES_ON, copySendsProp, type CopySwitches } from '../model/departmentCopy';
 import type { JsonValue, Props, SbdRecord } from '../model/record';
@@ -101,6 +102,7 @@ const TARGET_MAPPED = new Map([
 export function copyHolds(
   copies: CopiesRead,
   copyId: string,
+  update = 0,
 ): { ok: true; departments: Department[]; madeAt: string | null; switches: CopySwitches } | { ok: false; refusal: ChangeFileRefusal } {
   if (copies.kind === 'unreadable') return { ok: false, refusal: { kind: 'copies_unreadable' } };
   if (copies.kind !== 'list') return { ok: false, refusal: { kind: 'other_copy' } };
@@ -111,6 +113,14 @@ export function copyHolds(
   const madeAt = typeof entry.made_at === 'string' ? entry.made_at : null;
   if (entry.revoked_at !== null && entry.revoked_at !== undefined) {
     return { ok: false, refusal: { kind: 'revoked', departments, madeAt } };
+  }
+  // Sent from an update (D.6b): what the sender held is judged from that update's time (`update_times[update-1]`), and an
+  // update the project has no record of (past its count, or with no time) is refused whole.
+  if (update > 0) {
+    const times = updateTimesOf(entry.update_times);
+    const at = times?.[update - 1];
+    if (update > updatesOf(entry.updates) || at === undefined || Number.isNaN(Date.parse(at))) return { ok: false, refusal: { kind: 'unknown_update', update } };
+    return { ok: true, departments, madeAt: at, switches: copySwitchesOf(entry) };
   }
   // The switches from the project's own entry (D.3b): one listed before them reads as both on.
   return { ok: true, departments, madeAt, switches: copySwitchesOf(entry) };
@@ -744,7 +754,7 @@ export type CopyBringInResult = { ok: true; broughtIn: CopyBroughtIn } | { ok: f
  * tests and a reader of an open file; the app runs copyBringInChanges inside the store's queue.
  */
 export async function bringInCopyFile(file: ProjectFile, projectId: string, read: SignedChangeFile, options: OpOptions = {}): Promise<CopyBringInResult> {
-  const held = copyHolds(await copiesOf(file), read.copyId);
+  const held = copyHolds(await copiesOf(file), read.copyId, read.update);
   if (!held.ok) return held;
   const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
   const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt, createIdsOf(read)), held.switches);

@@ -2794,8 +2794,8 @@ after a design review (Dec 9).
   value the update withholds is added to History or the Trash; restoring an old value from a step before the latest
   `update_taken` is barred, as Restore to a point is. Every record becomes the update's, with two exceptions that
   keep the copy's values: props D.1's table never sends of a record the copy made itself (a stretch's note), and the
-  fields an unsent op wrote, which keep the copy's values until the replay below writes them or the person decides a
-  listed op.
+  fields an unsent op wrote, which the replay below writes; a listed op's values are kept in its `update_marks` entry
+  (never on the record, which may be gone or in the Trash) until the person writes them anyway or drops them.
 - Then each unsent change is replayed, oldest first, each as a new op group linked to the change's original group
   (`target_group_id`, as a redo is): a send names the original, once, and an undo of the replay in the copy is the
   project's withdrawal of the original.
@@ -2809,7 +2809,9 @@ after a design review (Dec 9).
     update doesn't hold it as the department's own, its parent is gone or not the department's (a stretch's person, a
     plan item's plan or setup, a door's wall), or a create's id is already in the update.
 - Marks live in the copy's `meta` as `update_marks`, a JSON list of `{record_id, field, part, theirs, group}` (`part`
-  a sub-field or null; at most 2,000; read bounded and rebuilt clean). Keep mine takes the mark off; Take the
+  a sub-field or null; at most 2,000; read bounded and rebuilt clean). A "needs a look" entry has `field` null, `part`
+  its reason, `theirs` what the copy did (kind, type, parent, place, the props before and after) and `group` the
+  original change; a field mark's `group` is the replay's own group. Keep mine takes the mark off; Take the
   director's writes the update's value as an op and takes the mark off; a mark goes when its group is undone or its
   field no longer holds the copy's value. A send carries a marked field with the `before` it had before the update,
   so the project shows "Changed since", both values side by side.
@@ -2823,7 +2825,9 @@ after a design review (Dec 9).
   reads "at the latest update taken". The project judges what the sender held from `update_times[update-1]`, and
   refuses an `update` above its entry's `updates` or with no time.
 - Until Kevin answers on a project's identity, Update copy… is off in a project opened as a backup, a named version
-  or a Full archive twin, so a twin's older count can't write a stale update.
+  or a Full archive twin, so a twin's older count can't write a stale update: the app remembers such paths on this
+  computer (a setting, never in a project), so a twin moved or opened on another computer isn't recognised.
+- An update made at another schema version is refused rather than migrated; a copy can't take its own file.
 - Additive: `update_taken` is a group kind an older version shows as "a step" with nothing to undo; the new `copy`
   fields and `update_marks` are meta rows an older version keeps and never reads; a body's `update` is read only from
   D.6b.
