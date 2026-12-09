@@ -4662,6 +4662,7 @@ export const es: Messages = {
   'changes.copy.sentAgain.one': '{count} cambio que la copia de {copy} volvió a enviar ya no está retirado.',
   'changes.copy.sentAgain.other': '{count} cambios que la copia de {copy} volvió a enviar ya no están retirados.',
   'changes.copy.already': 'Ya estaba incorporado: todos los cambios de este archivo de la copia de {copy} ya están en el proyecto.',
+  'changes.copy.notWritten': 'No se incorporó nada de este archivo.',
   'changes.copy.empty': 'Este archivo de cambios de la copia de {copy} no tiene cambios.',
   'changes.copy.nothingNew': 'No hay nada que incorporar de la copia de {copy}: los pasos que deshizo nunca se incorporaron aquí.',
   'history.copyBroughtInAny.one': 'Se incorporó {count} cambio de la copia de un departamento',

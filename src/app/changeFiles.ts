@@ -80,6 +80,8 @@ export type BringInOutcome =
   | { kind: 'refused'; refusal: ChangeFileRefusal }
   /** A department copy's file (D.4d), brought in: what it made and marked. */
   | { kind: 'copy'; broughtIn: CopyBroughtIn }
+  /** A copy's write refused at its commit while its copy still reads as holding (D.4d review 3): said in general words. */
+  | { kind: 'copy_unwritten' }
   /** Not written: no project, the project switched meanwhile, or the write refused (the store said why). */
   | { kind: 'not_written' };
 
@@ -167,13 +169,16 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
  * never a failed save (isCopyGuardFailure), so the refusal is said here in words. Anything else is the store's own.
  */
 async function refusedByGuard(opened: Project, copyId: string): Promise<BringInOutcome> {
+  // A project switched to meanwhile hears nothing of it.
+  if (projectStore.getState().project !== opened) return { kind: 'not_written' };
   let held: ReturnType<typeof copyHolds>;
   try {
     held = copyHolds(await copiesOf(opened.file), copyId);
   } catch {
-    return { kind: 'not_written' };
+    return { kind: 'copy_unwritten' };
   }
-  if (held.ok) return { kind: 'not_written' };
+  // The copy still holds: why the write was refused can't be told, but it is never left unsaid.
+  if (held.ok) return { kind: 'copy_unwritten' };
   return { kind: 'refused', refusal: held.refusal };
 }
 
@@ -200,6 +205,7 @@ export function outcomeWords(outcome: BringInOutcome, file?: string): string | n
   if (outcome.kind === 'not_written') return null;
   if (outcome.kind === 'refused') return named(refusalWords(outcome.refusal));
   if (outcome.kind === 'copy') return named(copyWords(outcome.broughtIn));
+  if (outcome.kind === 'copy_unwritten') return named(t('changes.copy.notWritten'));
   if (outcome.kind === 'empty') return named(t('changes.empty'));
   if (outcome.kind === 'taken') return named(tn('changes.allTaken', outcome.broughtIn.taken));
   const { added, taken, authorName } = outcome.broughtIn;
@@ -234,7 +240,7 @@ export async function bringInSource(source: ChangeFileSource, appMade?: Readonly
     const outcome = await bringInBytes(opened, await source.bytes(), appMade);
     const words = outcomeWords(outcome);
     if (words === null) return;
-    if (outcome.kind === 'refused') showNotice(words);
+    if (outcome.kind === 'refused' || outcome.kind === 'copy_unwritten') showNotice(words);
     else if (outcome.kind === 'copy') {
       // A copy's file (D.4d): a step when it wrote anything, with Review when it made suggestions.
       const { broughtIn } = outcome;

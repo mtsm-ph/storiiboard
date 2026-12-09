@@ -4,7 +4,7 @@ import { COPIES_META_KEY } from '../model/copyKeys';
 import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { reviewFlagWords, reviewSuggestion, type SuggestionFlag } from '../model/suggestion';
 import { readChangeFile } from '../storage/changeFile';
-import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
+import { copiesOf, copyStillHolds, listCopy, markCopyMade } from '../storage/departmentCopy';
 import type { ProjectFile } from '../storage/driver';
 import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
@@ -448,6 +448,51 @@ describe('gear the department’s own only as the copy held it (review 2, H1)', 
     await undo(project.file);
     expect((await records())[COAT]?.props.department).toBe('wardrobe');
     expect(await broughtIn([notes(COAT)])).toEqual([['outside', false]]);
+  });
+});
+
+describe('a step after a copy, on a clock that runs slow (review 3)', () => {
+  it('stamps a step made after the copy was listed after its made_at, so a forged change to gear moved since stays outside', async () => {
+    const CLOCK_COPY = 'be6a5273-df90-4182-8374-6f50e1d2c3b4';
+    const CLOCK_KEY = keyOf(5);
+    // The copy is listed by a computer whose clock is ten minutes ahead of the project's last step.
+    const made = new Date(Date.parse(madeAt) + 10 * 60_000);
+    await listCopy(project.file, { copy_id: CLOCK_COPY, departments: ['wardrobe'], made_at: made.toISOString(), made_by: null, key: CLOCK_KEY, revoked_at: null, made: false }, made);
+    await markCopyMade(project.file, CLOCK_COPY, made);
+    // Then cam goes to Wardrobe, on a clock five minutes behind the copy's made_at.
+    await apply(project.file, [{ kind: 'update', id: 'cam', set: { department: 'wardrobe' } }], { author: 'Robin Vale', now: () => new Date(made.getTime() - 5 * 60_000) });
+    const [moved] = (await log(project.file)).slice(-1);
+    expect(Date.parse(moved?.timestamp ?? '')).toBeGreaterThan(made.getTime());
+    const op: Op = { kind: 'update', target: { id: 'cam', type: 'gear_item', label: 'Alexa Mini', updated_at: at }, data: { props: { notes: 'Ours now' }, before: {} } };
+    await bring(await signed(CLOCK_COPY, CLOCK_KEY, [change(1, [op])]));
+    const [forged] = await suggestions();
+    expect(forged?.props.scope).toBe('outside');
+    expect((await review(forged?.id ?? ''))?.canApply).toBe(false);
+  });
+});
+
+describe('a stored copy’s create of another department’s item in the Trash (review 3, low 1)', () => {
+  it('flags it as not the department’s own and never applies it', async () => {
+    await apply(project.file, [{ kind: 'trash', id: LAMP }]);
+    const suggestionId = '5a990000-0000-4000-8000-00000000000a';
+    const props: Props = {
+      kind: 'create',
+      target_id: LAMP,
+      target_type: 'gear_item',
+      target_label: 'Lamp',
+      status: 'pending',
+      source: 'copy',
+      scope: 'department:wardrobe',
+      copy_id: WARDROBE_COPY,
+      copy_group: group(9),
+      change_file_id: fileId(9),
+      author: { name: 'Robin Vale', role: '' },
+      data: { type: 'gear_item', parent_id: projectId, after_id: null, props: { name: 'Lamp', department: 'wardrobe' } },
+    };
+    await apply(project.file, [{ kind: 'create', record: { id: suggestionId, type: 'suggestion', parentId: projectId, sortKey: 'z', props } }]);
+    expect(await flagsOf(suggestionId)).toEqual([{ kind: 'outside_scope', what: 'record', name: 'gear_item' }]);
+    expect((await applySuggestion(project.file, projectId, suggestionId)).applied).toBe(false);
+    expect((await records())[LAMP]?.trashedAt).not.toBeNull();
   });
 });
 

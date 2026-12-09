@@ -4677,6 +4677,7 @@ export const en = {
   'changes.copy.sentAgain.one': '{count} change the {copy} copy sent again is no longer withdrawn.',
   'changes.copy.sentAgain.other': '{count} changes the {copy} copy sent again are no longer withdrawn.',
   'changes.copy.already': 'Already brought in: every change in this file from the {copy} copy is in the project.',
+  'changes.copy.notWritten': 'Nothing was brought in from this file.',
   'changes.copy.empty': 'This change file from the {copy} copy holds no changes.',
   'changes.copy.nothingNew': 'Nothing to bring in from the {copy} copy: the steps it undid were never brought in here.',
   'history.copyBroughtInAny.one': 'Brought in {count} change from a department’s copy',

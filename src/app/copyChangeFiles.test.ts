@@ -169,6 +169,35 @@ describe('a copy’s change file, brought in by hand (D.4d)', () => {
     expect(projectStore.getState().error).toBe('disk I/O error');
   });
 
+  it('says nothing was brought in when the guard refused but the copy reads as holding again (review 3, low 2)', async () => {
+    await projectStore.getState().open(project);
+    const file = await signedFile([rename(1, 'Wool coat', 'Pea coat')]);
+    const tx = project.file.tx.bind(project.file);
+    const [row] = await project.file.query("SELECT value FROM meta WHERE key = 'copies'");
+    const holding = String(row?.value);
+    const revoked = JSON.stringify({ format: 1, copies: [{ copy_id: COPY_ID, departments: ['wardrobe'], made_at: at, made_by: null, key: KEY, revoked_at: at, made: true }] });
+    // Revoked only for the bring-in's own transaction, then holding again before the second read.
+    const spy = vi.spyOn(project.file, 'tx').mockImplementation(async (statements, options) => {
+      if (!statements.some((statement) => statement.sql.includes('SELECT ?, NULL'))) return tx(statements, options);
+      await tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copies'", params: [revoked] }]);
+      try {
+        await tx(statements, options);
+      } finally {
+        await tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copies'", params: [holding] }]);
+      }
+    });
+    try {
+      const outcome = await bringInBytes(project, file);
+      expect(outcome).toEqual({ kind: 'copy_unwritten' });
+      expect(outcomeWords(outcome)).toBe('Nothing was brought in from this file.');
+      setLocale('es');
+      expect(outcomeWords(outcome)).toBe('No se incorporó nada de este archivo.');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(suggestions()).toHaveLength(0);
+  });
+
   it('says a copy revoked after the check in the queue was revoked, and leaves the save as it was (review L1)', async () => {
     await projectStore.getState().open(project);
     const file = await signedFile([rename(1, 'Wool coat', 'Pea coat')]);

@@ -1,3 +1,4 @@
+import { COPIES_META_KEY } from '../model/copyKeys';
 import { COMPANY_LOGO_ROLE } from '../model/company';
 import { isRecordType, type Props, type RecordType, type SbdRecord } from '../model/record';
 import { forgetSeenStatement } from '../storage/seen';
@@ -230,6 +231,10 @@ const stepClocks = new WeakMap<ProjectFile, Promise<{ last: number }>>();
  * another computer's clock ran ahead: times keep rising from the newest one, a millisecond a step, until the clock
  * passes them. Nothing already in the log is rewritten.
  *
+ * D.4d review 3: a step is also later than every department copy's `made_at` the project lists (`copies`), read with the
+ * newest step and raised when a copy is listed (stepAfter), so a computer whose clock runs slow never stamps a step made
+ * after a copy before it: History says what changed since a copy was made (gearSince in src/core/ops/copyBringIn.ts).
+ *
  * The newest time is read once per open file (one read of op_groups' timestamps, which have no index: a scan of that
  * one column, once), then kept here as groups are written. The store starts the read as the project opens
  * (startStepClock), so no edit waits on a long History's scan; a step that comes before it has finished awaits it, and
@@ -257,12 +262,42 @@ async function stepTime(file: ProjectFile, now: () => Date): Promise<string> {
   return new Date(at).toISOString();
 }
 
+/**
+ * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), as one JSON array of texts, read in the same
+ * statement as the newest step's time. Nested CASEs, so no JSON function runs on text that isn't JSON (it would throw):
+ * an entry this version can't read (not text, not JSON, another format, `copies` not a list) adds nothing.
+ */
+const COPIES_MADE_AT = `(SELECT json_group_array(json_extract(e.value, '$.made_at'))
+    FROM meta, json_each(CASE WHEN typeof(meta.value) = 'text' AND json_valid(meta.value) THEN
+      (CASE WHEN json_type(meta.value) = 'object' AND json_extract(meta.value, '$.format') IS 1 AND json_type(meta.value, '$.copies') = 'array'
+        THEN meta.value ELSE '{"copies":[]}' END) ELSE '{"copies":[]}' END, '$.copies') AS e
+    WHERE meta.key = '${COPIES_META_KEY}' AND e.type = 'object' AND json_type(e.value, '$.made_at') = 'text')`;
+
+/** The newest of the texts that read as times; -Infinity for none. */
+function newestTime(texts: readonly unknown[]): number {
+  let newest = Number.NEGATIVE_INFINITY;
+  for (const text of texts) {
+    const at = typeof text === 'string' ? Date.parse(text) : Number.NaN;
+    if (!Number.isNaN(at) && at > newest) newest = at;
+  }
+  return newest;
+}
+
 function readStepClock(file: ProjectFile): Promise<{ last: number }> {
   let reading = stepClocks.get(file);
   if (!reading) {
-    reading = file.query('SELECT max(timestamp) AS last FROM op_groups').then(([row]) => {
+    // The newest step's time and every department copy's `made_at` in one statement (D.4d review 3): a step is later
+    // than a copy listed before it, whatever this computer's clock says, so History tells what changed since a copy.
+    reading = file.query(`SELECT max(timestamp) AS last, ${COPIES_MADE_AT} AS made FROM op_groups`).then(([row]) => {
       const last = typeof row?.last === 'string' ? Date.parse(row.last) : Number.NaN;
-      return { last: Number.isNaN(last) ? Number.NEGATIVE_INFINITY : last };
+      let made: unknown[] = [];
+      try {
+        const parsed: unknown = typeof row?.made === 'string' ? JSON.parse(row.made) : [];
+        if (Array.isArray(parsed)) made = parsed;
+      } catch {
+        made = [];
+      }
+      return { last: Math.max(Number.isNaN(last) ? Number.NEGATIVE_INFINITY : last, newestTime(made)) };
     });
     stepClocks.set(file, reading);
     // A read that failed is asked again by the next step, never remembered.
@@ -278,6 +313,18 @@ function readStepClock(file: ProjectFile): Promise<{ last: number }> {
  */
 export function startStepClock(file: ProjectFile): void {
   void readStepClock(file).catch(() => undefined);
+}
+
+/**
+ * A department copy listed in this file (D.4d review 3, src/core/storage/departmentCopy.ts's listCopy): every later step
+ * gets a time after its `made_at`, as the clock read at open would have given it had the copy been listed then.
+ */
+export async function stepAfter(file: ProjectFile, madeAt: string): Promise<void> {
+  const at = Date.parse(madeAt);
+  if (Number.isNaN(at)) return;
+  const clock = await readStepClock(file).catch(() => null);
+  // A read that failed reads the entry itself next time.
+  if (clock) clock.last = Math.max(clock.last, at);
 }
 
 /**

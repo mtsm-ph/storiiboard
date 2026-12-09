@@ -3,7 +3,7 @@ import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
-import { loadRecords } from '../ops/ops';
+import { loadRecords, stepAfter } from '../ops/ops';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
@@ -283,6 +283,8 @@ export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date):
     },
   ]);
   if (!(await isListed(file, entry.copy_id))) throw await refusal(file);
+  // Every later step is stamped after the copy was made, whatever this computer's clock says (D.4d review 3).
+  await stepAfter(file, entry.made_at);
 }
 
 /** Whether the project's `copies` row, read as readable() reads it, lists the copy. */

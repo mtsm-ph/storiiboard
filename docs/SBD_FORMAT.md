@@ -2662,6 +2662,9 @@ record a view shows:
   description says it holds every copy's key). A twin with the same id and the keys (a Full archive imported, Open
   version, Open backup) can take in the copies' files as the project can: whoever holds it already holds every byte,
   and a change only ever arrives for a person to review. A department's copy never carries `copies`, and carries only its own `copy_key`.
+- Every op group's time is strictly later than every listed copy's `made_at` too, as it is later than every earlier
+  group's (D.4d): so a step made after a copy reads as after it, whatever any computer's clock says. An entry that
+  can't be read adds nothing.
 - The assistant (the MCP server) never reads either row.
 - A copy made before D.4 has no `copy_key` and can't send changes: "Ask for a new copy."
 - An older version keeps both rows as they are and never reads them.
