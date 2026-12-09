@@ -1,7 +1,8 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
-import { ALL_WORKSPACES, isCustomWorkspaceId, TILES, workspaceById, type WorkspaceId } from '../workspaces';
+import { ALL_WORKSPACES, DEPARTMENT_WORKSPACES, isCustomWorkspaceId, TILES, workspaceById, type WorkspaceId } from '../workspaces';
 import { loadSettings, saveSettings } from '../../../core/storage/settings';
+import { tileAccentsOf, type TileAccentChoice, type TileAccentId } from '../../../ui/theme/tileAccent';
 import {
   dropTile,
   findStack,
@@ -33,6 +34,12 @@ export const LAYOUTS_KEY = 'storiiboard.layouts.2';
 export interface WorkspaceLayouts {
   current: Layout;
   saved: Layout;
+  /**
+   * Each tile's own colour (src/ui/theme/tileAccent.ts) by tile id, beside the layout rather than in it: a colour is no
+   * layout change to undo or save, and a preset (which carries layouts) never carries it. Absent (or a tile not in it)
+   * is Automatic.
+   */
+  accents?: Readonly<Record<TileId, TileAccentId>>;
 }
 
 interface LayoutChange {
@@ -53,8 +60,10 @@ export interface LayoutState {
   save: (workspace: WorkspaceId) => void;
   resetToSaved: (workspace: WorkspaceId) => void;
   resetToDefault: (workspace: WorkspaceId) => void;
-  /** A new workspace of the person's own (3.6d), current and saved both `layout`. */
-  add: (workspace: WorkspaceId, layout: Layout) => void;
+  /** A new workspace of the person's own (3.6d), current and saved both `layout`, its tiles' colours `accents`. */
+  add: (workspace: WorkspaceId, layout: Layout, accents?: WorkspaceLayouts['accents']) => void;
+  /** A tile's own colour in a workspace, null for Automatic: kept on this computer at once, never a layout undo step. */
+  setAccent: (workspace: WorkspaceId, tile: TileId, choice: TileAccentChoice) => void;
   /** A deleted one's layouts and its layout undo steps go with it. */
   remove: (workspace: WorkspaceId) => void;
   /** A workspace's layouts set whole, current and saved (saved = current when not given), its layout undo steps cleared: a settings preset applied (6.5.8). */
@@ -164,13 +173,60 @@ export const TILES_ADDED: readonly {
  * default replaced, never removed (TILES_ADDED's `previousDefault` did this for one case in 6.0).
  */
 export const PREVIOUS_DEFAULTS: Readonly<Partial<Record<WorkspaceId, readonly (() => Layout)[]>>> = {
+  storyboard: [
+    // Until the tile accent (Dec 8): the boards' 248 and 336 px side columns, too narrow beside the palette button.
+    () => ({
+      root: split(
+        'row',
+        [stack(['scenes']), split('column', [stack(['board']), stack(['player'])], [518, 290]), stack(['inspector'])],
+        [248, 824, 336],
+      ),
+      maximized: null,
+    }),
+  ],
   setup: [
     // 6.0 to 6.8: Setups, Layers and the Library in the left column; the Selection tile alone at the right.
     () => setupLeftColumn([400, 120, 288]),
     // 6.8's review rounds, before the Library moved under the Selection tile in 6.9.
     () => setupLeftColumn([272, 288, 248]),
     () => setupLeftColumn([304, 256, 248]),
+    // 6.9 until the tile accent (Dec 8): the Library under the Selection tile, the side columns 248 and 336 px.
+    () => ({
+      root: split(
+        'row',
+        [
+          split('column', [stack(['setups']), stack(['layers'])], [404, 404]),
+          split('column', [stack(['plan']), stack(['frames'])], [658, 150]),
+          split('column', [stack(['selection']), stack(['library'])], [444, 364]),
+        ],
+        [248, 824, 336],
+      ),
+      maximized: null,
+    }),
   ],
+  production: [
+    // 7.4 until the tile accent (Dec 8): the Checks tile under the call sheet, the right column 336 px. The default
+    // from before the Checks tile is TILES_ADDED's `previousDefault`, which takes the default of today as it is.
+    () => ({
+      root: split(
+        'row',
+        [
+          split('column', [stack(['days']), stack(['calendar'])], [404, 404]),
+          split('column', [stack(['sheet']), stack(['checks'])], [588, 220]),
+          split('column', [stack(['locations']), stack(['gear']), stack(['people'])], [270, 269, 269]),
+        ],
+        [400, 680, 336],
+      ),
+      maximized: null,
+    }),
+  ],
+  // 3.6a until the tile accent (Dec 8): each department's workspace laid out as the Storyboard was, 248 and 336 px.
+  ...Object.fromEntries(
+    DEPARTMENT_WORKSPACES.map((workspace) => [
+      workspace.id,
+      [() => ({ root: split('row', [stack(['scenes']), stack(['department']), stack(['inspector'])], [248, 824, 336]), maximized: null })],
+    ]),
+  ),
 };
 
 /** The Setup workspace's default as it was from 6.0 to 6.8, its left column's three heights as given. */
@@ -185,10 +241,21 @@ function setupLeftColumn(heights: number[]): Layout {
   };
 }
 
+/**
+ * The workspace's default of today in place of `old`, an earlier default never changed. A tile the person left maximized
+ * stays so where the new default still has it: the stack ids are new, so it is found by its open tile.
+ */
+function todaysDefault(workspace: WorkspaceId, old: Layout): Layout {
+  const next = workspaceById(workspace).defaultLayout();
+  const was = old.maximized ? findStack(old, old.maximized) : undefined;
+  const now = was ? stackOf(next, was.active) : undefined;
+  return now ? { ...next, maximized: now.id } : next;
+}
+
 /** The workspace's default of today when `layout` is exactly one of its earlier ones (a default never changed), else `layout`. */
 export function withoutOldDefault(workspace: WorkspaceId, layout: Layout): Layout {
   const old = PREVIOUS_DEFAULTS[workspace] ?? [];
-  return old.some((made) => sameLayout(layout, made())) ? workspaceById(workspace).defaultLayout() : layout;
+  return old.some((made) => sameLayout(layout, made())) ? todaysDefault(workspace, layout) : layout;
 }
 
 const offeredKey = (added: (typeof TILES_ADDED)[number]) => `${added.workspace}:${added.tile}`;
@@ -213,7 +280,7 @@ function giveShare(node: LayoutNode, tile: TileId, share: number, nearId: string
 function withAdded(saved: Layout, added: (typeof TILES_ADDED)[number]): Layout {
   if (tilesIn(saved).includes(added.tile)) return saved;
   // Never changed from the old default: the new one is what the person would have had.
-  if (sameLayout(saved, added.previousDefault())) return workspaceById(added.workspace).defaultLayout();
+  if (sameLayout(saved, added.previousDefault())) return todaysDefault(added.workspace, saved);
   const near = stackOf(saved, added.near);
   let next = near ? dropTile(saved, added.tile, near.id, added.zone) : openTile(saved, added.tile);
   // Split from its neighbour, it would get half that one tile's room; it gets its share of the column instead.
@@ -221,6 +288,12 @@ function withAdded(saved: Layout, added: (typeof TILES_ADDED)[number]): Layout {
   // Dropping a tile clears a maximized stack; one the person left maximized stays so when it still exists.
   if (saved.maximized && findStack(next, saved.maximized)) next = { ...next, maximized: saved.maximized };
   return next;
+}
+
+/** The tiles' colours as an entry keeps them: only when there is one, so an entry without any reads as it always has. */
+function accentsEntry(value: unknown): Pick<WorkspaceLayouts, 'accents'> {
+  const accents = tileAccentsOf(value);
+  return Object.keys(accents).length > 0 ? { accents } : {};
 }
 
 function load(storage: Storage | undefined, settings: Storage | undefined): Partial<Record<WorkspaceId, WorkspaceLayouts>> {
@@ -234,7 +307,7 @@ function load(storage: Storage | undefined, settings: Storage | undefined): Part
   const offered = loadSettings(settings).tilesOffered;
   const due = TILES_ADDED.filter((added) => !offered.includes(offeredKey(added)));
   const entries = ALL_WORKSPACES.map((workspace) => {
-    const entry = saved[workspace.id] as Partial<Record<'current' | 'saved', unknown>> | undefined;
+    const entry = saved[workspace.id] as Partial<Record<'current' | 'saved' | 'accents', unknown>> | undefined;
     // An earlier default kept only because another workspace was written is the default of today (PREVIOUS_DEFAULTS).
     const keptSaved = usable(entry?.saved);
     const keptCurrent = usable(entry?.current);
@@ -247,15 +320,15 @@ function load(storage: Storage | undefined, settings: Storage | undefined): Part
       if (fromSaved) savedLayout = withAdded(savedLayout, added);
       current = fromCurrent ? withAdded(current, added) : savedLayout;
     }
-    return [workspace.id, { current, saved: savedLayout }] as const;
+    return [workspace.id, { current, saved: savedLayout, ...accentsEntry(entry?.accents) }] as const;
   });
   // The person's own workspaces: their layouts as saved, else the layout each was made from.
   const own = loadSettings().customWorkspaces.flatMap((custom) => {
     const made = usable(custom.layout);
     if (!isCustomWorkspaceId(custom.id) || !made) return [];
-    const entry = saved[custom.id] as Partial<Record<'current' | 'saved', unknown>> | undefined;
+    const entry = saved[custom.id] as Partial<Record<'current' | 'saved' | 'accents', unknown>> | undefined;
     const savedLayout = usable(entry?.saved) ?? made;
-    return [[custom.id, { current: usable(entry?.current) ?? savedLayout, saved: savedLayout }] as const];
+    return [[custom.id, { current: usable(entry?.current) ?? savedLayout, saved: savedLayout, ...accentsEntry(entry?.accents) }] as const];
   });
   const layouts: Partial<Record<WorkspaceId, WorkspaceLayouts>> = Object.fromEntries([...entries, ...own]);
   if (due.length > 0) {
@@ -328,8 +401,16 @@ export function createLayoutStore(
       resetToDefault: (workspace) => {
         get().change(workspace, workspaceById(workspace).defaultLayout());
       },
-      add: (workspace, layout) => {
-        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved: layout } } });
+      add: (workspace, layout, accents) => {
+        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved: layout, ...accentsEntry(accents) } } });
+        persist();
+      },
+      setAccent: (workspace, tile, choice) => {
+        const layouts = get().layouts;
+        const entry = layoutsOf(layouts, workspace);
+        const others = Object.fromEntries(Object.entries(entry.accents ?? {}).filter(([id]) => id !== tile));
+        const accents = choice === null ? others : { ...others, [tile]: choice };
+        set({ layouts: { ...layouts, [workspace]: { current: entry.current, saved: entry.saved, ...accentsEntry(accents) } } });
         persist();
       },
       remove: (workspace) => {
@@ -339,7 +420,9 @@ export function createLayoutStore(
         persist();
       },
       put: (workspace, layout, saved = layout) => {
-        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved } }, past: get().past.filter((c) => c.workspace !== workspace) });
+        // The tiles' colours stay: a preset carries layouts, never colours.
+        const accents = accentsEntry(get().layouts[workspace]?.accents);
+        set({ layouts: { ...get().layouts, [workspace]: { current: layout, saved, ...accents } }, past: get().past.filter((c) => c.workspace !== workspace) });
         persist();
       },
     };
