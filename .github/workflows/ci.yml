@@ -27,9 +27,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-        with:
-          # Every branch's history, so the name check below finds where the pull request left its base branch.
-          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -89,13 +86,7 @@ jobs:
           name: mcp-unit-test-report
           path: test-results/mcp-unit.json
           retention-days: 14
-      # No forbidden name in a line the pull request adds (scripts/addedNames.ts): last, so it never keeps a check above
-      # from running. The base branch's name goes through the environment, never into the script's text.
-      - name: Check the added lines for a forbidden name
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: node scripts/addedNames.ts "origin/$BASE_REF"
+      # The forbidden-name check runs in names.yml, on every pull request, docs included.
 
   # Red for a known vulnerability or malware in what Storiiboard ships, and only for that (Kevin, Nov 18): an npm
   # package that isn't dev only, a crate in the Windows or the Mac app's normal tree, and malware anywhere. Dev-only
