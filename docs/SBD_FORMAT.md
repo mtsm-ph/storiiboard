@@ -2739,6 +2739,30 @@ record a view shows:
 - A copy made before D.4 has no `copy_key` and can't send changes: "Ask for a new copy."
 - An older version keeps both rows as they are and never reads them.
 
+### Updates out: the project's side (D.6a)
+
+Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent through" marker.
+
+- The Department copy… window lists the project's copies from `copies`: departments, when made, by whom, and whether
+  revoked. Revoke asks first, then sets the entry's `revoked_at` (an ISO time), in a transaction as listing does;
+  never an op, so undo never un-revokes. A revoked copy's files are refused from then on (D.4b) and it gets no update.
+- Update copy… on a listed, made, unrevoked copy writes an update: a new .sbd made exactly as a copy is (D.1's writer,
+  the departments and the switches the project's entry records, never new ones), with the same `copy_id`, the same
+  `copy_key` and the same project id. Its `copy` entry adds two fields:
+
+  | Field | Type | Notes |
+  |---|---|---|
+  | update | number | 1 for the first update of that copy, then one more each time: the project's entry keeps the count as `updates` (a number, absent for 0) |
+  | taken_through | text or null | The copy's op group id of the newest change the project has brought in from this copy (whatever its status since), as the copy ordered them; null when none |
+
+- `taken_through` is the "sent through" marker: only the project's word moves it, never a send alone, so a lost file
+  still costs nothing. The project reads it from the suggestions it holds from that copy (`copy_id`, `copy_group`),
+  newest in the copy's own order (the order of the file it came in, files in the order brought in).
+- The update file is named `<Project> <Departments> update <N> YYYY-MM-DD HH-mm.sbd`, written whole or not at all
+  (`createWhole`), and checked by the same raw-bytes gate as a copy.
+- Additive: the new fields are in meta rows (`copies` in the project, `copy` in the file); a version before D.6 reads
+  an update as an ordinary copy of the same project and never reads the fields. D.6b takes an update in the copy.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects
