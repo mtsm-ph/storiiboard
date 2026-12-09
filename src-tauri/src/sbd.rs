@@ -7286,13 +7286,13 @@ mod tests {
     #[test]
     fn a_staged_create_puts_nothing_at_the_target_and_finish_gives_it_the_name() {
         let dir = temp_dir("staged-finish");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
         // Beside the target, hidden by its dot, never named .sbd; nothing at the target, and no lock file.
         assert_eq!(staged.parent(), target.parent());
         let name = staged.file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(".Bey County.sbd.partial-"), "{name}");
+        assert!(name.starts_with(".Harbor Lights.sbd.partial-"), "{name}");
         assert!(!name.ends_with(".sbd"));
         assert!(staged.is_file());
         assert!(!target.exists());
@@ -7327,7 +7327,7 @@ mod tests {
     #[test]
     fn a_staged_create_refuses_a_target_that_is_taken() {
         let dir = temp_dir("staged-taken");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         fs::write(&target, b"someone's project").unwrap();
         let files = OpenFiles::default();
         assert_eq!(files.create_staged(&target).unwrap_err(), NAME_TAKEN);
@@ -7342,7 +7342,7 @@ mod tests {
     #[test]
     fn finish_refuses_a_target_that_appeared_meanwhile_and_leaves_that_file_as_it_was() {
         let dir = temp_dir("staged-appeared");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
         let theirs = b"another computer's project".to_vec();
@@ -7377,7 +7377,7 @@ mod tests {
     #[test]
     fn a_staged_name_taken_has_its_own_words() {
         let dir = temp_dir("staged-name-taken");
-        let staged = dir.join(".Bey County.sbd.partial-0123456789abcdef");
+        let staged = dir.join(".Harbor Lights.sbd.partial-0123456789abcdef");
         drop(SbdFile::create_staged(&staged).unwrap());
         assert_eq!(
             SbdFile::create_staged(&staged).err().unwrap(),
@@ -7400,7 +7400,7 @@ mod tests {
     #[test]
     fn closing_a_staged_handle_abandons_it() {
         let dir = temp_dir("staged-close");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
         files.close(handle).unwrap();
@@ -7413,7 +7413,7 @@ mod tests {
     #[test]
     fn finish_waits_for_a_quit_still_closing_the_staged_connection() {
         let dir = temp_dir("staged-quit");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
         let (at_gate, entered) = std::sync::mpsc::channel();
@@ -7498,7 +7498,7 @@ mod tests {
     #[test]
     fn hides_the_staged_file_on_windows_while_written_and_shows_the_project() {
         let dir = temp_dir("staged-hidden");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
         assert!(hidden(&staged));
@@ -7511,7 +7511,7 @@ mod tests {
     #[test]
     fn hides_a_staged_file_again_when_finish_fails_and_it_stays() {
         let dir = temp_dir("staged-hidden-again");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
         // As on a volume that keeps no identity: the staged file can't be removed after a failure.
@@ -7558,8 +7558,8 @@ mod tests {
     #[test]
     fn abandon_removes_only_its_own_staged_file() {
         let dir = temp_dir("staged-abandon");
-        let target = dir.join("Bey County.sbd");
-        let beside = dir.join("Harbor Lights.sbd");
+        let target = dir.join("Harbor Lights.sbd");
+        let beside = dir.join("Harbor Lights v2.sbd");
         fs::write(&beside, b"another project").unwrap();
         let files = OpenFiles::default();
         let (handle, staged) = staged_with_a_row(&files, &target);
@@ -7584,7 +7584,7 @@ mod tests {
     #[test]
     fn abandon_leaves_a_file_that_replaced_the_staged_one() {
         let dir = temp_dir("staged-replaced");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let incoming = dir.join("incoming");
         fs::write(&incoming, b"someone else's file").unwrap();
         let files = OpenFiles::default();
@@ -7604,7 +7604,7 @@ mod tests {
     #[test]
     fn finish_never_gives_the_target_name_to_a_file_that_replaced_the_staged_one() {
         let dir = temp_dir("staged-replaced-finish");
-        let target = dir.join("Bey County.sbd");
+        let target = dir.join("Harbor Lights.sbd");
         let incoming = dir.join("incoming");
         fs::write(&incoming, b"someone else's file").unwrap();
         let files = OpenFiles::default();

@@ -645,7 +645,7 @@ mod project_file {
     #[test]
     fn writes_a_new_project_whole_or_not_at_all() {
         let h = Harness::new("staged");
-        let target = h.path("Bey County.sbd");
+        let target = h.path("Harbor Lights.sbd");
         let made = h
             .call("sbd_create_staged", json!({ "path": target }))
             .unwrap();
@@ -681,7 +681,7 @@ mod project_file {
         );
         h.call("sbd_close", json!({ "handle": opened })).unwrap();
         // Abandoned: nothing at its target, the staged file gone, and its handle no longer staged.
-        let other = h.path("Harbor Lights.sbd");
+        let other = h.path("Harbor Lights v2.sbd");
         let made = h
             .call("sbd_create_staged", json!({ "path": other }))
             .unwrap();
