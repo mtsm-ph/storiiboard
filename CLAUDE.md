@@ -64,7 +64,8 @@
   report, and one that has been flaky in two checkpoints is fixed before the next. One stack's red doesn't hold
   another: when a checkpoint is red in one job and a PR in it can't have caused that (it touches nothing the failing
   tests run; Kevin, Nov 20 night), that PR merges, the report says why, and the session checks that `v2` plus the
-  held PR is the checkpoint's tree. A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
+  held PR is the checkpoint's tree. Every PR's checks also fail when a line it adds names one of three real names, held only as hashes
+  (scripts/addedNames.ts, Kevin Dec 8). A PR that changes only tests no checkpoint job runs (unit tests, mcp tests) may
   merge on its own PR checks, as #272 did (Kevin, Dec 6). A PR that changes Rust merges only on a run where both
   installers were built and both launch checks passed (Kevin, Dec 7 night). A test that flakes a second time gets a
   fix, not a rerun.
@@ -496,7 +497,14 @@
   op; Project data drops both); a copy's change file is version 2, signed with HMAC-SHA256, read by
   src/core/storage/signedChangeFile.ts (refused whole at the first failing check, writing nothing); "Send my changes…"
   in a copy (src/core/model/copyChanges.ts) sends its steps in effect since Copy made, kept to its rows, with what stays
-  counted in words. D.4d brings them in for review.
+  counted in words. D.4d (Dec 9): Import changes… or a drop brings a copy's file in as pending suggestions (`source`
+  `copy`, `scope` `department:<id>` or `outside`), held to the project's own `copies` entry and to what the copy held
+  since it was made (`heldSince`, src/core/ops/copyBringIn.ts); a step's time is always after every listed copy's
+  `made_at`.
+- D.3b and D.3c (Dec 9): a copy's two switches recorded in its entry and the project's list, a change held to the
+  project's record of them; the plan layer row (a department's own layers in a setup's plan, never the room or
+  blocking); a copy's own people's availability, dates only, a stretch made in the copy coming back whole
+  (`madeInCopyOnly`), cast and client rows availability only.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
