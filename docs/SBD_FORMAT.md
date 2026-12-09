@@ -2502,8 +2502,9 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   new copy.
 - Apply writes through the same edits a person makes by hand: a frame's own entry in `department_status` (Working on
   it, Done), the department's `department` record, its gear (create, update, trash), its lines on a day's gear list.
-  Every field a department's row allows is a prop D.1's table sends with that department's own records, so a change
-  from a copy never sets a prop the copy didn't hold (a test pins it field by field).
+  Every field a department's row allows is a prop D.1's table sends with that department's own records, or (D.3c) a
+  field the row allows only on the create of a record made in the copy, which the copy held because it made it (a
+  stretch's `note`); so a change from a copy never sets a prop the copy didn't hold (a test pins it field by field).
 - The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in".
 
 Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
@@ -2573,7 +2574,7 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   version adds.
 - Never: suggestions, comments, designs.
 - Availability (D.3c, Kevin Dec 8): the `availability` records of the copy's own people (a live person whose
-  `departments` holds one of the copy's departments, for a cast or client copy one whose `role` is `cast` or `client`),
+  `departments` holds one of the copy's departments, for a cast copy one whose `role` is `cast`, for a client copy one whose `role` is `client`),
   with their dates only: `from`, `to` and `state`. A stretch's `note` never goes into a copy (it can be private), and
   nobody else's stretches go.
 - A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
@@ -2668,8 +2669,7 @@ The plan layer row: a department's row gains the plan items of its own layers in
   - an item with no layer.
 - The assistant's and the script revision's rows are unchanged.
 
-D.3c (Kevin's answers of Dec 8) adds the availability row. Every department's row, and the cast and client rows (which
-hold availability only), may create, update and trash the `availability` stretches of its own people, as D.1 picks
+D.3c (Kevin's answers of Dec 8) adds the availability row. Every department's row may create, update and trash the `availability` stretches of its own people, as D.1 picks
 them, with each stretch checked as it is before the change and as it would be after it:
 - its person must be one of the copy's own people as the copy held them: in the project when the copy was made, with
   the department (or role) then, and with no step since that changed their `departments` or `role`, trashed or
@@ -2683,6 +2683,8 @@ them, with each stretch checked as it is before the change and as it would be af
 - never moved to another person (its parent is checked before and after).
 Availability isn't one of the Trash's kinds: a copy's trash of a stretch is a `trash` op as a removal in Cast and crew
 is.
+The cast and client rows hold availability only (Kevin, Dec 8): from D.3c they hold none of D.3a's frame ticks,
+department record, gear or day lines.
 
 Later rows, each with Kevin's answer first where it changes the format: its own
 notes on a frame (D.3d), its board and its items, files in its folder (D.7).
