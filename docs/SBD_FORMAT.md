@@ -2732,12 +2732,44 @@ record a view shows:
   description says it holds every copy's key). A twin with the same id and the keys (a Full archive imported, Open
   version, Open backup) can take in the copies' files as the project can: whoever holds it already holds every byte,
   and a change only ever arrives for a person to review. A department's copy never carries `copies`, and carries only its own `copy_key`.
-- Every op group's time is strictly later than every listed copy's `made_at` too, as it is later than every earlier
-  group's (D.4d): so a step made after a copy reads as after it, whatever any computer's clock says. An entry that
+- Every op group's time is strictly later than every listed copy's `made_at` and every time in its `update_times` (D.6a)
+  too, as it is later than every earlier group's (D.4d); a copy's or an update's time is itself never earlier than the
+  newest step: so a step made after a copy reads as after it, whatever any computer's clock says. An entry that
   can't be read adds nothing.
 - The assistant (the MCP server) never reads either row.
 - A copy made before D.4 has no `copy_key` and can't send changes: "Ask for a new copy."
 - An older version keeps both rows as they are and never reads them.
+
+### Updates out: the project's side (D.6a)
+
+Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent through" marker.
+
+- The Department copy… window lists the project's copies from `copies`: departments, when made, by whom, and whether
+  revoked. Revoke asks first, then sets the entry's `revoked_at` (an ISO time), in a transaction as listing does;
+  never an op, so undo never un-revokes. A revoked copy's files are refused from then on (D.4b) and it gets no update.
+- Update copy… on a listed, made, unrevoked copy writes an update: a new .sbd made exactly as a copy is (D.1's writer,
+  the departments and the switches the project's entry records, never new ones), with the same `copy_id`, the same
+  `copy_key` and the same project id. Its `copy` entry adds two fields:
+
+  | Field | Type | Notes |
+  |---|---|---|
+  | update | number | 1 for the first update of that copy, then one more each time: the project's entry keeps the count as `updates` (a number, absent for 0) and each update's time as `update_times` (an array of ISO times, `update_times[N-1]` for update N), reserved in one transaction before the file is written, so a failed or cancelled save leaves a gap in the numbers, never a number used twice |
+  | taken_through | text or null | The copy's op group id of the newest change the project has brought in from this copy (whatever its status since), as the copy ordered them; null when none |
+
+- `taken_through` is the "sent through" marker: only the project's word moves it, never a send alone, so a lost file
+  still costs nothing. The project reads it from the suggestions it holds from that copy (`copy_id`, `copy_group`),
+  newest in the copy's own order (the order of the file it came in, files in the order brought in).
+- The update file is named `<Project> <Departments> update <N> YYYY-MM-DD HH-mm.sbd`, written whole or not at all
+  (`createWhole`), and checked by the same raw-bytes gate as a copy.
+- An update is made only when every department and every field of the copy's entry is one this version knows: a newer
+  version's department or switch is never dropped from an update.
+- Revoking is never undone in the project, but a backup or a named version from before it is a project with the same
+  id whose entry isn't revoked (as for D.4's list): opening one accepts the copy's files again.
+- A copy listed before D.3b reads as both switches on, so its update leaves out what the copy itself may hold; taking it
+  in the copy (D.6b) takes that text out of the copy.
+- Additive: the new fields are in meta rows (`copies` in the project, `copy` in the file); a version before D.6 reads
+  an update as an ordinary copy of the same project and never reads the fields. D.6b takes an update in the copy, and a
+  change file sent from an update will name it, so the project judges what the sender held from that update's time.
 
 ## Project data as JSON (2.9)
 
