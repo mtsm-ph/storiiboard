@@ -2532,6 +2532,8 @@ A row in `meta` with key `copy`, its value a JSON object:
 | copy_id | text | A UUID v4 for this copy: a later update for it (D.6) and a change file from it (D.4) name it |
 | project_id | text | The complete project's project record id (the copy keeps the same id) |
 | made_from_step | text or null | The complete project's newest op group when the copy was made; null for a project with no History |
+| leave_out_contacts | boolean | "Leave out contact details" as chosen (D.3b); absent in a copy made before D.3b |
+| leave_out_text | boolean | "Leave out dialogue and action" as chosen (D.3b); absent in a copy made before D.3b |
 
 Every id in the entry is 1 to 64 letters, digits, `-` or `_`. A project whose own id isn't (only a hand-made Import
 project data file can give it one) can't make a department's copy: the export says so and writes nothing.
@@ -2637,10 +2639,31 @@ Never in any department's row: the project record (so never the project's "Let t
 people (so never a person's "May let the assistant read every department"). The assistant's row and the script
 revision's are unchanged, field by field (a test pins both).
 
-Later rows, each with Kevin's answer first where it changes the format: plan items of the department's layer, its
-board and its items, its people's availability, its own notes on a frame, files in its folder (D.7). A change from a
-copy will also be held to what that copy held (D.1's table and its switches), so nothing a department couldn't see is
-overwritten.
+D.3b (Kevin's answers of Dec 8) adds two things.
+
+The copy's switches are recorded, and a change is held to them:
+- `leave_out_contacts` and `leave_out_text` are booleans: "Leave out contact details" and "Leave out dialogue and
+  action". They are recorded twice: in the copy's own `copy` entry, and in its entry in the project's `copies` list.
+- A change brought in is held to the project's record of them, never to the copy's own entry or to its file. A field the
+  project's copy of D.1's table (`COPY_TYPES`) wouldn't have sent under those switches is outside the scope, flagged
+  and never applied. A copy listed before D.3b has neither switch recorded, so it reads as both on.
+
+The plan layer row: a department's row gains the plan items of its own layers in a setup's plan (a `plan` of kind
+`setup`).
+- Layers map to departments by `LAYER_DEPARTMENT` (src/core/model/planLayers.ts): camera; lighting and grip, both grip
+  and electric; set and art, art's; sound; production.
+- Rows allowed: create, update and trash, with every prop a plan item holds. An item is checked as it is before the
+  change and as it would be after it, so an item never moves into or out of a layer, and never into another plan.
+- Never in a department's row:
+  - the room (a `room` plan, its walls, doors, windows, set pieces, underlay and north), which belongs to no
+    department;
+  - blocking (cast marks and moves), since cast and client rows hold availability only;
+  - the plans themselves;
+  - an item with no layer.
+- The assistant's and the script revision's rows are unchanged.
+
+Later rows, each with Kevin's answer first where it changes the format: its people's availability (D.3c), its own
+notes on a frame (D.3d), its board and its items, files in its folder (D.7).
 
 ## A copy's key and the project's copies (D.4)
 
@@ -2652,7 +2675,7 @@ record a view shows:
 | Key | Where | Value |
 |---|---|---|
 | `copy_key` | the copy | the copy's key, 32 random bytes (`crypto.getRandomValues`) as base64url without padding: 43 characters |
-| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at"}]}`: every copy listed by this project, in the order listed; `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6) |
+| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at", "leave_out_contacts", "leave_out_text"}]}`: every copy listed by this project, in the order listed; the two switches as chosen (D.3b; absent for one listed before, read as both on); `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6) |
 
 - The `copies` entry is written to the project before the copy's file is made, so a copy never exists that its project
   doesn't know; read and written in one transaction, so two copies made at once both stay listed. A copy whose file
