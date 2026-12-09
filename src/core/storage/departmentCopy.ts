@@ -3,8 +3,8 @@ import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
-import { loadRecords } from '../ops/ops';
-import type { ProjectFile, SqlDriver } from './driver';
+import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
+import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
@@ -265,10 +265,15 @@ async function refusal(file: ProjectFile): Promise<Error> {
  * row when there is none. It is not an op: no History step, nothing ⌘Z takes back. A row this version can't read is
  * never written over: the copy is refused (COPIES_UNREADABLE), as it is when the row would grow past its bound
  * (COPIES_FULL). Whether it took is read back by the copy's id.
+ *
+ * Its `made_at` is never before the newest step already in the file (copyListedAt, D.4d review 4), so every step before
+ * the copy reads as before it, and its own gear as its department's when it was made, whatever the clocks say.
  */
 export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date): Promise<void> {
   const at = now.toISOString();
-  const json = JSON.stringify(entry);
+  const asked = Date.parse(entry.made_at);
+  const listed: CopyListed = { ...entry, made_at: await copyListedAt(file, Number.isNaN(asked) ? now : new Date(asked)) };
+  const json = JSON.stringify(listed);
   await file.tx([
     {
       sql: `UPDATE meta SET value = json_insert(value, '$.copies[#]', json(?)), updated_at = ?
@@ -283,6 +288,8 @@ export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date):
     },
   ]);
   if (!(await isListed(file, entry.copy_id))) throw await refusal(file);
+  // Every later step is stamped after the copy was made, whatever this computer's clock says (D.4d review 3).
+  await stepAfter(file, listed.made_at);
 }
 
 /** Whether the project's `copies` row, read as readable() reads it, lists the copy. */
@@ -303,6 +310,33 @@ export async function markCopyMade(file: ProjectFile, copyId: string, now: Date)
       params: [copyId, now.toISOString(), COPIES_META_KEY, copyId],
     },
   ]);
+}
+
+/**
+ * A statement that fails its transaction unless the project's `copies` row, read as readable() reads it, lists the copy
+ * made (`made` true) and not revoked (D.4d): written in the same transaction as a copy's changes brought in, so a copy
+ * revoked between its file's check and the write refuses the write whole. It inserts nothing when the copy holds; when it
+ * doesn't, its row's `key` is null, which the table refuses (NOT NULL), so the whole transaction rolls back.
+ */
+export function copyStillHolds(copyId: string): Statement {
+  return { sql: GUARD_SQL, params: [crypto.randomUUID(), COPIES_META_KEY, copyId, copyId, copyId] };
+}
+
+/**
+ * Whether a write's failure is copyStillHolds refusing it (D.4d review 2, L1-a): the one statement that ever writes a
+ * null `key` into `meta`, so SQLite's own words for it name that column. The store reads it as a refusal, never a failed
+ * save; the bring-in says why in words.
+ */
+export const isCopyGuardFailure = (message: string): boolean => message.includes('NOT NULL constraint failed: meta.key');
+
+const GUARD_SQL = guardSql();
+
+function guardSql(): string {
+  const holds = `EXISTS (SELECT 1 FROM meta WHERE key = ? AND ${readable(
+    `${ENTRY_PATH} IS NOT NULL AND json_type(meta.value, ${ENTRY_PATH} || '.made') = 'true'
+      AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'`,
+  )})`;
+  return `INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, NULL, '', '', '' WHERE NOT ${holds}`;
 }
 
 /**

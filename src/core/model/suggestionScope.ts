@@ -531,8 +531,9 @@ export const SCRIPT_REVISION_SCOPE: ScopeRow = {
 //
 // Later rows join this builder, each with Kevin's answer first where it changes the format: plan items of the
 // department's layer, its board and the board's items, its people's availability, its own notes on a frame, and the
-// files in its folder (D.7). D.4's signed change file is the one way a change will reach a row: until then no suggestion
-// is read under one (suggestion.ts's scopeRowFor), and the engine has no edits for them, so it only checks.
+// files in its folder (D.7). A copy's signed change file (D.4) is the one way a change reaches a row: since D.4d a
+// suggestion brought in from one (`source` `copy`) is read under its department's row (suggestion.ts's scopeRowFor), and
+// Apply writes it through the edits a person makes by hand.
 
 /** A row's id for a department: `department:wardrobe`. */
 export const DEPARTMENT_ROW_PREFIX = 'department:';
@@ -774,7 +775,7 @@ export function departmentRow(department: Department): ScopeRow {
   };
 }
 
-/** Every department's row by its id, in the call sheet's order. Apart from SCOPE_ROWS: no suggestion is read under one yet. */
+/** Every department's row by its id, in the call sheet's order. Apart from SCOPE_ROWS: only a copy's suggestion is read under one (D.4d). */
 export const DEPARTMENT_ROWS: Readonly<Record<string, ScopeRow>> = Object.fromEntries(DEPARTMENTS.map((d) => [`${DEPARTMENT_ROW_PREFIX}${d}`, departmentRow(d)]));
 
 /**
@@ -787,7 +788,7 @@ export function rowOwns(row: ScopeRow, entry: ScopeType, records: Records, recor
 }
 
 /**
- * Every row by id. One table: the departments' rows are DEPARTMENT_ROWS, beside it until D.4 reads a change under one.
+ * Every row by id. One table: the departments' rows are DEPARTMENT_ROWS, beside it, read only for a copy's suggestion (D.4d).
  * The script revision's row (7.11) is chosen by where a suggestion was made, never by a name a record carries, so it
  * isn't listed here.
  */
