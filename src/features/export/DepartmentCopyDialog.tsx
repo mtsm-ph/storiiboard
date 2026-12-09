@@ -6,13 +6,17 @@ import { useProject } from '../../app/projectStore';
 import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
 import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
+import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
+import { listedCopies } from '../../core/storage/departmentCopy';
 import { fileName } from '../../core/storage/paths';
 import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
-import { departmentCopyName, departmentsLabel } from './departmentCopyFormat';
+import { confirmRevoke, CopiesList, type CopiesShown } from './CopiesList';
+import { revokeListed } from './copyRevoke';
+import { copyUpdateName, departmentCopyName, departmentsLabel } from './departmentCopyFormat';
 import { closeExportDialog } from './exportStore';
 import { Modal } from './ExportDialog';
 import { COPY_FORMATS } from './registry';
@@ -57,6 +61,23 @@ export function DepartmentCopyDialog() {
     },
     [],
   );
+  // The project's copies (D.6a), read from its own list when the window opens and again after a revoke.
+  const [copies, setCopies] = useState<CopiesShown>(null);
+  const [copiesRead, setCopiesRead] = useState(0);
+  const file = project?.file ?? null;
+  useEffect(() => {
+    if (file === null) return;
+    let live = true;
+    void listedCopies(file)
+      .catch((): 'unreadable' => 'unreadable')
+      .then((rows) => {
+        // Closed, or another project opened meanwhile: its list is its own.
+        if (live) setCopies(rows);
+      });
+    return () => {
+      live = false;
+    };
+  }, [file, copiesRead]);
   const projectId = project?.projectId ?? null;
   const choice: CopyChoice = useMemo(
     () => ({ departments: COPY_DEPARTMENTS.filter((d) => departments.has(d)), leaveOutContacts, leaveOutText }),
@@ -102,8 +123,9 @@ export function DepartmentCopyDialog() {
     closeExportDialog();
   };
 
-  const save = async () => {
-    if (busy.current || none) return;
+  /** Save copy… for the departments picked, or Update copy… for a listed copy (D.6a): the same Save dialog and writer. */
+  const save = async (update?: CopyRow) => {
+    if (busy.current || (none && update === undefined)) return;
     busy.current = true;
     setFailed(null);
     setRunning(t('export.choosing'));
@@ -112,9 +134,13 @@ export function DepartmentCopyDialog() {
     try {
       const stored = records[project.projectId]?.props.title;
       const title = typeof stored === 'string' ? stored : project.name;
-      const path = await pickNewProjectPath(departmentCopyName(title.trim() === '' ? project.name : title, choice), t('departmentCopy.saveTitle'));
+      const named = title.trim() === '' ? project.name : title;
+      // An update is named by the copy it is for and its number: the project's record of them, never what's picked here.
+      const suggested = update ? copyUpdateName(named, update, update.updates + 1, new Date()) : departmentCopyName(named, choice);
+      const path = await pickNewProjectPath(suggested, t('departmentCopy.saveTitle'));
       if (path === null || controller.signal.aborted) return;
-      setRunning(t('departmentCopy.writing'));
+      const writing = update ? t('departmentCopy.updating') : t('departmentCopy.writing');
+      setRunning(writing);
       // This is me, when it names a live person in the project: who the copy says made it.
       const self = projectSelfStore.getState()[project.projectId] ?? null;
       const person = self ? records[self] : undefined;
@@ -126,11 +152,18 @@ export function DepartmentCopyDialog() {
         scope: { kind: 'project' },
         file: project.file,
         target: { label: fileName(path), write: () => Promise.reject(new Error(t('departmentCopy.noChoice'))) },
-        progress: (_done, _of, doing) => {
-          setRunning(doing ?? t('departmentCopy.writing'));
+        progress: () => {
+          setRunning(writing);
         },
         signal: controller.signal,
-        departmentCopy: { choice, driver: appDriver, path, madeBy, author: editAuthor(profileStore.getState()) },
+        departmentCopy: {
+          choice: update ? updateChoice(update) : choice,
+          driver: appDriver,
+          path,
+          madeBy,
+          author: editAuthor(profileStore.getState()),
+          ...(update ? { update: { copyId: update.copyId } } : {}),
+        },
       });
       closeExportDialog();
       const said = t('export.done', { what, label: fileName(path) });
@@ -139,10 +172,29 @@ export function DepartmentCopyDialog() {
       else showInfo(said);
     } catch (error) {
       if (!controller.signal.aborted) setFailed(t('export.failed', { reason: localizeError(error instanceof Error ? error.message : String(error)) }));
+      // An update reserves its number before its file is written (L2): a failed one still counts, so the list is read
+      // again (L14).
+      if (update) setCopiesRead((n) => n + 1);
     } finally {
       if (stopper.current === controller) stopper.current = null;
       busy.current = false;
       setRunning(null);
+    }
+  };
+
+  /** Revoke (D.6a): asked first, then the project's entry for the copy is marked; never an op, so never undone. */
+  const revoke = async (row: CopyRow) => {
+    if (busy.current) return;
+    busy.current = true;
+    setFailed(null);
+    try {
+      if (!(await confirmRevoke(row))) return;
+      const done = await revokeListed(project.file, row, new Date());
+      setCopiesRead((n) => n + 1);
+      if (done.ok) showInfo(done.said);
+      else setFailed(done.failed);
+    } finally {
+      busy.current = false;
     }
   };
 
@@ -242,6 +294,14 @@ export function DepartmentCopyDialog() {
           {t('departmentCopy.save')}
         </Button>
       </div>
+      <CopiesList
+        rows={copies}
+        records={records}
+        projectId={project.projectId}
+        disabled={running !== null}
+        onUpdate={(row) => void save(row)}
+        onRevoke={(row) => void revoke(row)}
+      />
     </Modal>
   );
 }
