@@ -2771,6 +2771,40 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
   an update as an ordinary copy of the same project and never reads the fields. D.6b takes an update in the copy, and a
   change file sent from an update will name it, so the project judges what the sender held from that update's time.
 
+### Taking an update: the copy's side (D.6b)
+
+Departments decision 9 (Nov 16): "The copy replaces everything outside its own scope with the update's version, then
+replays its unsent op groups on top", never dropping unsent work silently; Kevin's Dec 8 answer on the marker.
+
+- Take update… in a copy's project menu opens an update file and checks, refusing whole with words and writing
+  nothing: it is a department copy's file of version 1 or 2 of the `copy` entry; its `project_id` and `copy_id` are this
+  copy's; its `copy_key` equals this copy's (compared in constant time); its `update` is greater than the update this
+  copy is on (0 for the copy as first made): an older or the same update is refused as already taken.
+- The copy's own `copy` entry gains `update` (the update it is on, absent for 0) and `sent_through` (the update's
+  `taken_through`): the copy's groups up to that one, in the copy's order, are the project's; the rest are unsent.
+- One op group of a new kind, `update_taken` ("Took update 2" in History), turns every record of the copy into the
+  update's: creates, updates and trashes, records the update lacks going to the Trash, its stored files with it as
+  Import project data brings them. Then each unsent group, oldest first, is replayed as an op group of its own, op by
+  op, against what the update brought:
+  - an op whose record is gone in the update, or whose record the update doesn't hold as the department's own, isn't
+    written: it is listed, "needs a look";
+  - an update op writes each field whose value now still reads as its `before`; a field the update changed is written
+    with the copy's value too (the department's work stays on screen), and marked "The director also changed this",
+    keeping the update's value;
+  - a create whose id the update already holds is listed, "needs a look".
+- The marks live in the copy's `meta` as `update_marks`, a JSON list of `{record_id, field, theirs, group}` (never in
+  a project; at most 2,000; read bounded, rebuilt clean, as everything a file brings). Keep mine takes the mark off;
+  Take the director's writes the update's value back as an op and takes the mark off. A send carries a marked field
+  with the `before` it had before the update, so the project shows it as "Changed since", both values side by side.
+- The window says what happened: how many changes were replayed, how many need a look, how many fields the director
+  also changed, and that changes the project took in but hasn't decided show again once it applies them.
+- From then on a send (D.4c) carries the copy's groups after `sent_through` and the `undone` among those up to it, and
+  its body names `update` (absent for 0); ownership "at Copy made" reads "at the update taken". The project judges what
+  the sender held from that update's time (`update_times`), and refuses an `update` it never made.
+- Additive: `update_taken` is a group kind an older version shows as "a step"; the new `copy` entry fields and the
+  `update_marks` row are meta rows an older version keeps and never reads; the change file body's `update` is read
+  only by D.6b and later.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects
