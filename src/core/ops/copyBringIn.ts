@@ -1,14 +1,16 @@
-import type { CopiesRead } from '../model/copyKeys';
+import { copySwitchesOf, type CopiesRead } from '../model/copyKeys';
 import { DEPARTMENTS, isDepartment, type Department } from '../model/department';
+import { BOTH_SWITCHES_ON, copySendsProp, type CopySwitches } from '../model/departmentCopy';
 import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { COPY_SOURCE, KNOWN_PROPS } from '../model/suggestion';
-import { DEPARTMENT_ROW_PREFIX } from '../model/suggestionScope';
+import { DEPARTMENT_ROW_PREFIX, planItemDepartment } from '../model/suggestionScope';
 import type { ChangeFileRefusal } from '../storage/changeFile';
 import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
 import type { ProjectFile } from '../storage/driver';
 import { readAnyChangeFile, type AnyChangeFileRead, type SignedChangeFile, type SignedOp } from '../storage/signedChangeFile';
 import { apply, loadRecords, type Change, type OpOptions } from './ops';
 import { keyAfter, keyAfterKeys } from './order';
+import { trashPlanItemsChanges } from './planEdits';
 import { bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
 
 // A department copy's changes brought in (D.4d; docs/SBD_FORMAT.md, "Bringing one in (D.4d)"): a version 2 change file,
@@ -24,6 +26,11 @@ import { bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
 // and group) is skipped, whatever its status; one the copy has undone since is marked withdrawn, and one sent again is
 // unmarked, in the same group. Nothing from the file keys a plain object: groups and ids go in Maps, and every object
 // built here is built key by key as data.
+//
+// D.3b: a part is also held to the copy's switches as the project's own `copies` entry records them (copyHolds), never as
+// the copy's file says: a field D.1's table wouldn't have sent under them (copySendsProp) puts its part outside. And a
+// plan item of a setup's plan is the department's whose layer it is on (LAYER_DEPARTMENT), as the copy held it: in that
+// layer and that plan when the copy was made, read from History as gear is (heldSince).
 
 type Records = Readonly<Record<string, SbdRecord>>;
 type JsonObject = { [key: string]: JsonValue };
@@ -85,7 +92,10 @@ const TARGET_MAPPED = new Map([
  * Whether the copy's own entry in the project's list holds: listed, made, not revoked, with departments this version
  * knows. Its departments, from the project's list only, or why the file is refused (as signedChangeFile.ts refuses).
  */
-export function copyHolds(copies: CopiesRead, copyId: string): { ok: true; departments: Department[]; madeAt: string | null } | { ok: false; refusal: ChangeFileRefusal } {
+export function copyHolds(
+  copies: CopiesRead,
+  copyId: string,
+): { ok: true; departments: Department[]; madeAt: string | null; switches: CopySwitches } | { ok: false; refusal: ChangeFileRefusal } {
   if (copies.kind === 'unreadable') return { ok: false, refusal: { kind: 'copies_unreadable' } };
   if (copies.kind !== 'list') return { ok: false, refusal: { kind: 'other_copy' } };
   const entry = copies.copies.find((listed) => listed.copy_id === copyId);
@@ -96,54 +106,115 @@ export function copyHolds(copies: CopiesRead, copyId: string): { ok: true; depar
   if (entry.revoked_at !== null && entry.revoked_at !== undefined) {
     return { ok: false, refusal: { kind: 'revoked', departments, madeAt } };
   }
-  return { ok: true, departments, madeAt };
+  // The switches from the project's own entry (D.3b): one listed before them reads as both on.
+  return { ok: true, departments, madeAt, switches: copySwitchesOf(entry) };
 }
 
 /**
- * The project's gear since a copy was made (D.4d review 2, H1), from its History, which is append-only: the items made
- * since (`made`), and those whose department changed since, or that were taken away whole (`moved`), undo, redo and
- * restore steps included. `unknown` when the copy was made can't be read: then no gear reads as any department's
- * own. A copy held another department's gear as view only, so an item moved into its department since is never its own:
- * a change to it would set props the copy never held.
+ * The project's department-owned records since a copy was made (D.4d review 2, H1; plan items D.3b), from its History,
+ * which is append-only: the gear items and plan items made since (`made`), and those moved since (`moved`), undo, redo
+ * and restore steps included: a gear item whose department changed, a plan item whose plan, kind, icon or camera link
+ * changed (what its layer is read from), or either taken away whole. `unknown` when the copy was made can't be read:
+ * then none reads as any department's own. A copy held another department's gear as view only, and another layer's plan
+ * items as no row's, so one moved into its department since is never its own: a change to it would set props the copy
+ * never held.
  */
-export interface GearSince {
+export interface HeldSince {
   made: ReadonlySet<string>;
+  /** Moved since; and (D.3b review, M4) any that was in the Trash when the copy was made: the copy never held it. */
   moved: ReadonlySet<string>;
+  /** Every one any step since touched: one none did is as it was then, so one in the Trash now was in it then (M4). */
+  touched: ReadonlySet<string>;
+  /**
+   * Plan items whose state a mark's layer reads changed since (D.3b review, L1): made, moved, taken away, or in or out of
+   * the Trash. A mark naming one as its camera may have changed layer with it, so it isn't held.
+   */
+  cameras: ReadonlySet<string>;
+  /**
+   * Plans and setups some step since shows in the Trash before it (D.3b round 2), or takes into or out of the Trash
+   * (round 3): which of a setup's plans its view reads may have changed, so no item of any plan of that setup is held.
+   */
+  holders: ReadonlySet<string>;
   unknown: boolean;
 }
 
-/** What gearSince reads when the copy's time can't be read: nothing is anyone's own. */
-export const GEAR_UNKNOWN: GearSince = { made: new Set(), moved: new Set(), unknown: true };
+/** The name D.4d gave it, when it read gear alone. */
+export type GearSince = HeldSince;
+
+/** What heldSince reads when the copy's time can't be read: nothing is anyone's own. */
+export const HELD_UNKNOWN: HeldSince = { made: new Set(), moved: new Set(), touched: new Set(), cameras: new Set(), holders: new Set(), unknown: true };
+export const GEAR_UNKNOWN = HELD_UNKNOWN;
+
+/** The record types whose being a department's own is read as the copy held it. */
+const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item']);
 
 /**
- * Reads the project's History for its gear since `madeAt` (the copies entry's `made_at`): every op of a gear item in a
+ * Reads the project's History since `madeAt` (the copies entry's `made_at`): every op of a gear item or a plan item in a
  * step later than it. A copy is listed no earlier than the newest step before it, and every step after it is stamped
  * strictly later (copyListedAt and stepAfter in src/core/ops/ops.ts, D.4d review 4), so a step at that very time was
  * before the copy.
  */
-export async function gearSince(file: ProjectFile, madeAt: string | null): Promise<GearSince> {
-  if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return GEAR_UNKNOWN;
+export async function heldSince(file: ProjectFile, madeAt: string | null): Promise<HeldSince> {
+  if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return HELD_UNKNOWN;
+  const changed = (path: string) => `json_extract(o.before, '${path}') IS NOT json_extract(o.after, '${path}')`;
   const rows = await file.query(
     `SELECT o.record_id AS id, o.before IS NULL AS fresh, o.after IS NULL AS gone,
-        json_extract(o.before, '$.props.department') IS NOT json_extract(o.after, '$.props.department') AS moved
+        CASE json_extract(coalesce(o.after, o.before), '$.type')
+          WHEN 'gear_item' THEN ${changed('$.props.department')}
+          ELSE (${changed('$.parent_id')} OR ${changed('$.props.kind')} OR ${changed('$.props.icon')} OR ${changed('$.props.camera_id')})
+        END AS moved,
+        json_extract(coalesce(o.after, o.before), '$.type') AS type,
+        ${changed('$.trashed_at')} AS live,
+        json_extract(o.before, '$.trashed_at') IS NOT NULL AS was_trashed
       FROM ops o JOIN op_groups g ON g.id = o.group_id
-      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') = 'gear_item'`,
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN (${[...HELD_TYPES].map((type) => `'${type}'`).join(', ')})
+      ORDER BY o.seq`,
     [new Date(madeAt).toISOString()],
   );
   const made = new Set<string>();
   const moved = new Set<string>();
+  const touched = new Set<string>();
+  const cameras = new Set<string>();
   for (const row of rows) {
     const id = String(row.id);
+    // The first step since says how it was when the copy was made: its `before`. In the Trash then, it was never held.
+    if (!touched.has(id) && Number(row.fresh) !== 1 && Number(row.was_trashed) === 1) moved.add(id);
+    touched.add(id);
     if (Number(row.fresh) === 1) made.add(id);
     else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
+    if (row.type === 'plan_item' && (Number(row.fresh) === 1 || Number(row.gone) === 1 || Number(row.moved) === 1 || Number(row.live) === 1)) cameras.add(id);
   }
-  return { made, moved, unknown: false };
+  const holders = new Set<string>();
+  for (const row of await file.query(
+    `SELECT DISTINCT o.record_id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN ('plan', 'setup')
+        AND (json_extract(o.before, '$.trashed_at') IS NOT NULL OR json_extract(o.before, '$.trashed_at') IS NOT json_extract(o.after, '$.trashed_at'))`,
+    [new Date(madeAt).toISOString()],
+  )) {
+    holders.add(String(row.id));
+  }
+  return { made, moved, touched, cameras, holders, unknown: false };
 }
 
-/** A create of this copy still pending in the project, or made earlier in this bring-in: by the id it makes. */
+/** The name D.4d gave it, when it read gear alone: the same read, plan items included. */
+export const gearSince = heldSince;
+
+/**
+ * A create of this copy still pending in the project, or made earlier in this bring-in: by the id it makes. Its
+ * department: a gear item's or a `department` record's `department` prop, or (D.3b) the department a plan item would be
+ * the own of, as made.
+ */
 interface PendingCreate {
   suggestionId: string;
   department: JsonValue | undefined;
+}
+
+/** A pending create's department as its suggestion's data gives it: the prop, or for a plan item its layer's (D.3b). */
+function createdDepartment(records: Records, type: JsonValue | undefined, data: JsonValue | undefined, id: string | null): JsonValue | undefined {
+  if (!isObject(data) || !isObject(data.props)) return undefined;
+  if (type !== 'plan_item') return data.props.department;
+  const parentId = typeof data.parent_id === 'string' ? data.parent_id : null;
+  return planItemDepartment(records, { id, parentId, props: data.props }) ?? undefined;
 }
 
 /** One suggestion's part of an op: the department whose row it is read under (null: none of the copy's), and its data. */
@@ -161,39 +232,74 @@ class Splitter {
     private readonly records: Records,
     private readonly departments: readonly Department[],
     private readonly creates: ReadonlyMap<string, PendingCreate>,
-    private readonly since: GearSince,
+    private readonly since: HeldSince,
     private readonly copyMade: ReadonlySet<string>,
+    private readonly switches: CopySwitches,
   ) {}
 
   /**
-   * The department a gear item's or a `department` record's id belongs to: in the project, else a pending create's. A
-   * gear item in the project is a department's own only when it was that department's when the copy was made and its
-   * department hasn't changed since (or this copy made it, through a create applied here), as the copy held it.
+   * The department a gear item's, a plan item's or a `department` record's id belongs to: in the project, else a pending
+   * create's. A gear item or a plan item in the project is a department's own only when it was that department's when
+   * the copy was made and hasn't moved since (its department; a plan item's plan, kind, icon or camera link), or this
+   * copy made it, through a create applied here: as the copy held it.
    */
   private departmentOf(id: JsonValue | undefined): Department | null {
     const record = recordOf(this.records, id);
-    if (record?.type === 'gear_item') {
+    if (record?.type === 'gear_item' || record?.type === 'plan_item') {
       if (this.since.unknown || this.since.moved.has(record.id)) return null;
       if (this.since.made.has(record.id) && !this.copyMade.has(record.id)) return null;
+      // In the Trash now and untouched since: in it when the copy was made, so never held (review M4).
+      if (record.trashedAt !== null && !this.since.touched.has(record.id)) return null;
+      // A mark whose camera changed since may have changed layer with it (review L1).
+      const camera = record.props.camera_id;
+      if (record.type === 'plan_item' && typeof camera === 'string' && this.since.cameras.has(camera)) return null;
+      // Its setup, or any plan of its setup, in or out of the Trash at some step since (rounds 2 and 3): not held.
+      if (record.type === 'plan_item' && record.parentId !== null) {
+        const setupId = recordOf(this.records, record.parentId)?.parentId ?? null;
+        const ofSetup = (id: string) => id === record.parentId || (setupId !== null && (id === setupId || (recordOf(this.records, id)?.type === 'plan' && recordOf(this.records, id)?.parentId === setupId)));
+        if ([...this.since.holders].some(ofSetup)) return null;
+      }
     }
+    if (record?.type === 'plan_item') return ownedBy(planItemDepartment(this.records, record), this.departments);
     if (record) return ownedBy(record.props.department, this.departments);
     const made = typeof id === 'string' ? this.creates.get(id) : undefined;
     return made ? ownedBy(made.department, this.departments) : null;
   }
 
-  /** An op's parts: one per department that owns some of it, then what none of them owns. */
+  /**
+   * An op's parts: one per department that owns some of it, then what none of them owns. A part that sets a field the
+   * copy never held under its switches, as the project recorded them (D.3b, copySendsProp), is outside, whole.
+   */
   parts(op: SignedOp): Part[] {
+    return this.ownedParts(op).map((part) => (part.department !== null && !this.held(op.target.type, part.data) ? { department: null, data: part.data } : part));
+  }
+
+  /** Whether every field a part's data sets is one D.1's table sent, under the copy's switches as recorded (D.3b). */
+  private held(type: JsonValue | undefined, data: JsonValue): boolean {
+    if (!isObject(data) || !isObject(data.props)) return true;
+    return Object.keys(data.props).every((field) => typeof type === 'string' && copySendsProp(type, field, this.switches));
+  }
+
+  private ownedParts(op: SignedOp): Part[] {
     const data = op.data ?? {};
     const type = op.target.type;
     if (isObject(data) && Object.keys(data).every((key) => key === 'props' || key === 'before') && op.kind === 'update' && isObject(data.props)) {
       if (type === 'shot' && isObject(data.props.department_status)) return this.statusParts(data.props, isObject(data.before) ? data.before : null);
       if (type === 'shoot_day' && Array.isArray(data.props.gear_ids)) return this.lineParts(op.target.id, data.props, isObject(data.before) ? data.before : null);
     }
-    if (type === 'gear_item' || type === 'department') {
-      // A create of a new id is the department its fields give; one naming a record the project holds (a Bring back of an
-      // item in the Trash) is read as that record, since the copy was made.
+    if (type === 'gear_item' || type === 'department' || type === 'plan_item') {
+      // A create of a new id is the department its fields give (a plan item's: the layer and plan it would be made in);
+      // one naming a record the project holds (a Bring back of an item in the Trash) is read as that record, since the
+      // copy was made.
       const held = recordOf(this.records, op.target.id)?.type === type;
-      const department = op.kind === 'create' && !held && isObject(data) && isObject(data.props) ? ownedBy(data.props.department, this.departments) : this.departmentOf(op.target.id);
+      const made = op.kind === 'create' && !held ? createdDepartment(this.records, type, data, typeof op.target.id === 'string' ? op.target.id : null) : undefined;
+      const department = op.kind === 'create' && !held ? ownedBy(made, this.departments) : this.departmentOf(op.target.id);
+      // A plan item's Trash takes others with it (a wall's doors and windows, a camera's later positions): each must be
+      // this department's own as the copy held it too, or the whole trash is outside (review H1).
+      if (type === 'plan_item' && op.kind === 'trash' && department !== null && typeof op.target.id === 'string') {
+        const swept = trashPlanItemsChanges(this.records, [op.target.id]).flatMap((change) => (change.kind === 'trash' && change.id !== op.target.id ? [change.id] : []));
+        if (swept.some((id) => this.departmentOf(id) !== department)) return [{ department: null, data }];
+      }
       return [{ department, data }];
     }
     return [{ department: null, data }];
@@ -352,8 +458,7 @@ function copySuggestions(
     list.push(record);
     byGroup.set(props.copy_group, list);
     if (props.kind === 'create' && props.status === 'pending' && typeof props.target_id === 'string') {
-      const data = props.data;
-      creates.set(props.target_id, { suggestionId: record.id, department: isObject(data) && isObject(data.props) ? data.props.department : undefined });
+      creates.set(props.target_id, { suggestionId: record.id, department: createdDepartment(records, props.target_type, props.data, props.target_id) });
     }
     if (props.kind === 'create' && props.status === 'approved' && typeof props.created_id === 'string') copyMade.add(props.created_id);
   }
@@ -367,7 +472,14 @@ const hasMark = (record: SbdRecord): boolean => record.props.withdrawn_at !== un
  * project's own `copies` entry lists for it (copyHolds): a create a suggestion, placed after the project's suggestions,
  * and the withdrawn marks set or taken off. Pure: the caller writes it as one op group, with copyStillHolds beside it.
  */
-export function copyBringInChanges(records: Records, projectId: string, file: SignedChangeFile, departments: readonly Department[], since: GearSince): CopyBroughtIn {
+export function copyBringInChanges(
+  records: Records,
+  projectId: string,
+  file: SignedChangeFile,
+  departments: readonly Department[],
+  since: HeldSince,
+  switches: CopySwitches = BOTH_SWITCHES_ON,
+): CopyBroughtIn {
   const ordered = DEPARTMENTS.filter((d) => departments.includes(d));
   const empty = file.changes.length === 0 && (file.undone ?? []).length === 0;
   const none = (refusal?: ChangeFileRefusal): CopyBroughtIn => ({
@@ -384,7 +496,7 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
   // A copy listed with no department this version knows can't be read under any row.
   if (ordered.length === 0) return none({ kind: 'copies_unreadable' });
   const { byGroup, creates, copyMade } = copySuggestions(records, projectId, file.copyId);
-  const splitter = new Splitter(records, ordered, creates, since, copyMade);
+  const splitter = new Splitter(records, ordered, creates, since, copyMade, switches);
   const keys = Object.values(records)
     .filter((record) => record.parentId === projectId && record.type === 'suggestion')
     .map((record) => record.sortKey);
@@ -422,8 +534,7 @@ export function copyBringInChanges(records: Records, projectId: string, file: Si
         if (department !== null) under.add(department);
         // A later change to what this one makes waits for it.
         if (op.kind === 'create' && typeof targetId === 'string') {
-          const data = part.data;
-          creates.set(targetId, { suggestionId: id, department: isObject(data) && isObject(data.props) ? data.props.department : undefined });
+          creates.set(targetId, { suggestionId: id, department: part.department ?? undefined });
         }
       }
     }
@@ -464,7 +575,7 @@ export async function bringInCopyFile(file: ProjectFile, projectId: string, read
   const held = copyHolds(await copiesOf(file), read.copyId);
   if (!held.ok) return held;
   const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
-  const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await gearSince(file, held.madeAt));
+  const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt), held.switches);
   if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
   if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, { ...options, alsoWrite: [...(options.alsoWrite ?? []), copyStillHolds(read.copyId)] });
   return { ok: true, broughtIn };

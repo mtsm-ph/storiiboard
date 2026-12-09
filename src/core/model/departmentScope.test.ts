@@ -72,6 +72,15 @@ const flagsOf = (proposal: Proposal, records = harbor(), row: ScopeRow = WARDROB
 
 const CAMERA = departmentRow('camera');
 
+/** The departments with a plan layer row of their own (D.3b), and every field it names. */
+const LAYERED: readonly string[] = ['camera', 'grip-electric', 'art', 'sound', 'production'];
+const PLAN_ITEM_FIELDS = [
+  'kind', 'x', 'y', 'width', 'height', 'rotation', 'locked', 'name', 'height_m', 'icon', 'points', 'from', 'to', 'wall_id', 'along_m',
+  'width_m', 'hinge', 'swing', 'sill_height_m', 'top_height_m', 'body_id', 'shot_ids', 'shown_shot_id', 'lens_mm', 'lens_id', 'on_side',
+  'stop_at_walls', 'gear_id', 'watts', 'beam_deg', 'time', 'own_date', 'at_photo', 'character_id', 'camera_id', 'order', 'media_id',
+  'scaled', 'scale_m', 'own_latitude', 'own_longitude', 'copied_from',
+];
+
 const outsideRecord = (name: string): SuggestionFlag => ({ kind: 'outside_scope', what: 'record', name });
 
 describe('the departments’ rows', () => {
@@ -92,6 +101,8 @@ describe('the departments’ rows', () => {
         department: { kinds: ['create', 'update'], fields: ['department', 'assistant_may_read'] },
         gear_item: { kinds: ['create', 'update', 'trash'], fields: gear },
         shoot_day: { kinds: ['update'], fields: ['gear_ids'] },
+        // D.3b: the plan layer row, for exactly the departments with a layer of their own.
+        ...(LAYERED.includes(row.department ?? '') ? { plan_item: { kinds: ['create', 'update', 'trash'], fields: PLAN_ITEM_FIELDS } } : {}),
       });
     }
   });
@@ -431,7 +442,7 @@ describe('What a department can change, in words', () => {
         const name = DEPARTMENT_LABELS[d];
         expect(words.title, `${locale} ${d}`).toBe(t('suggestionScope.department', { department: name }));
         expect(words.title, `${locale} ${d}`).toContain(name);
-        expect(words.lines, `${locale} ${d}`).toHaveLength(4);
+        expect(words.lines, `${locale} ${d}`).toHaveLength(LAYERED.includes(d) ? 5 : 4);
         for (const line of [words.title, ...words.lines]) {
           expect(line, `${locale} ${d}`).not.toMatch(/suggestionScope\.|history\.field\.|\{/);
         }

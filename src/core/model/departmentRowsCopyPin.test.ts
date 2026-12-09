@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COPY_TYPES, KEPT_EITHER_WAY } from './departmentCopy';
+import { COPY_TYPES, copySendsProp, KEPT_EITHER_WAY } from './departmentCopy';
 import { DEPARTMENTS } from './department';
 import type { RecordType } from './record';
 import { DEPARTMENT_ROWS, scopeType } from './suggestionScope';
@@ -30,9 +30,11 @@ describe('a department’s row holds only what its copy holds', () => {
         }
       }
     }
-    // Every field of every row was looked at: the frame's ticks, the department's switch, its gear, its day lines.
+    // Every field of every row was looked at: the frame's ticks, the department's switch, its gear, its day lines, and
+    // (D.3b) every prop a plan item holds, for the departments with a layer.
     expect([...new Set(checked)].sort()).toEqual(
       [
+        ...Object.keys(COPY_TYPES.plan_item.props).map((prop) => `plan_item.${prop}`),
         'department.assistant_may_read',
         'department.department',
         'gear_item.camera_letter',
@@ -73,6 +75,51 @@ describe('a department’s row holds only what its copy holds', () => {
     for (const department of DEPARTMENTS) {
       const gear = scopeType(DEPARTMENT_ROWS[`department:${department}`] ?? { id: '', label: 'suggestionScope.assistant', types: {} }, 'gear_item');
       expect(gear?.owns, department).toBeDefined();
+    }
+  });
+
+  it('sends, under every combination of the copy’s switches, every field of every department’s row (D.3b)', () => {
+    let checked = 0;
+    for (const leaveOutContacts of [false, true]) {
+      for (const leaveOutText of [false, true]) {
+        for (const row of Object.values(DEPARTMENT_ROWS)) {
+          for (const [type, entry] of Object.entries(row.types)) {
+            for (const field of Object.keys(entry.fields)) {
+              expect(copySendsProp(type, field, { leaveOutContacts, leaveOutText }), `${row.id} ${type}.${field} contacts:${String(leaveOutContacts)} text:${String(leaveOutText)}`).toBe(true);
+              checked += 1;
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(4 * 100);
+  });
+
+  it('refuses, by the gate a change is held to, a field D.1 leaves out under a switch (D.3b)', () => {
+    // None of these is in a row today: the gate is held to them all the same, should a row ever name one.
+    const off = { leaveOutContacts: false, leaveOutText: false };
+    const on = { leaveOutContacts: true, leaveOutText: true };
+    expect(copySendsProp('shot', 'action', { ...off, leaveOutText: true })).toBe(false);
+    expect(copySendsProp('shot', 'dialogue', { ...off, leaveOutText: true })).toBe(false);
+    expect(copySendsProp('shot', 'action', off)).toBe(true);
+    expect(copySendsProp('shot', 'custom', { ...off, leaveOutContacts: true })).toBe(false);
+    expect(copySendsProp('location', 'custom', off)).toBe(true);
+    expect(copySendsProp('media', 'gps_latitude', { ...off, leaveOutContacts: true })).toBe(false);
+    expect(copySendsProp('media', 'taken_at', off)).toBe(true);
+    // What depends on more than the switches, or never goes, is refused whatever they say: failing closed.
+    for (const switches of [off, on]) {
+      expect(copySendsProp('person', 'phone', switches)).toBe(false);
+      expect(copySendsProp('location', 'contact_phone', switches)).toBe(false);
+      expect(copySendsProp('shoot_day', 'notes', switches)).toBe(false);
+      expect(copySendsProp('media', 'source_path', switches)).toBe(false);
+      expect(copySendsProp('project', 'company', switches)).toBe(false);
+      expect(copySendsProp('project', 'assistant_contact_details', switches)).toBe(false);
+      expect(copySendsProp('suggestion', 'kind', switches)).toBe(false);
+      expect(copySendsProp('gear_item', 'a_later_prop', switches)).toBe(false);
+      expect(copySendsProp('__proto__', 'name', switches)).toBe(false);
+      // Hospital details always go; a frame's ticks go as the copy's own departments' entries.
+      expect(copySendsProp('location', 'hospital_phone', switches)).toBe(true);
+      expect(copySendsProp('shot', 'department_status', switches)).toBe(true);
     }
   });
 });

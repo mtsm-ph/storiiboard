@@ -400,6 +400,40 @@ export interface CopyChoice {
   readonly leaveOutText: boolean;
 }
 
+/** A copy's two switches, as the project records them for it (D.3b): what its changes are held to when they come back. */
+export type CopySwitches = Pick<CopyChoice, 'leaveOutContacts' | 'leaveOutText'>;
+
+/** Both switches on: how a copy listed before D.3b reads, and the most a change can be held to (D.3b). */
+export const BOTH_SWITCHES_ON: CopySwitches = { leaveOutContacts: true, leaveOutText: true };
+
+/**
+ * Whether D.1's table (COPY_TYPES) sends this prop of a record of this type to a copy made under these switches (D.3b),
+ * for the gate a change from the copy is held to: a prop it never sent is one the copy never held, so a change to it is
+ * outside the scope. Read from the rule alone, failing closed: a prop that goes as stored, or (a frame's ticks) as the
+ * copy's own departments' entries, is sent; one the switches take out is sent only with them off; one whose going
+ * depends on more than the switches (a person's contacts by the call sheet's print rule, a location's on the copy's days,
+ * a day's notes, a path by its value, the company by its keys) or that never goes is not, since the project can't tell
+ * now what the copy held of it then.
+ */
+export function copySendsProp(type: string, prop: string, switches: CopySwitches): boolean {
+  if (!Object.hasOwn(COPY_TYPES, type)) return false;
+  const rule = COPY_TYPES[type as RecordType];
+  if (rule.class === 'never' || !Object.hasOwn(rule.props, prop)) return false;
+  switch (rule.props[prop]) {
+    case 'keep':
+    case 'contact_public':
+    case 'by_department':
+      return true;
+    case 'contact_switch':
+    case 'place_switch':
+      return !switches.leaveOutContacts;
+    case 'script_text':
+      return !switches.leaveOutText;
+    default:
+      return false;
+  }
+}
+
 /** What goes in a copy: the records with only the props that go, and what the list before the file says. */
 export interface CopyContents {
   /** The records that go, each with only its props that go, parents before children. */
