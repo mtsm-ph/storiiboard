@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { cx } from './cx';
 import { useScrollLane } from './scrollLane';
 import { keepBrowserMenuOut } from './menuKey';
+import { placePanel, swallowRestOfGesture, type PanelPlace } from './menuPlace';
 
 // A button that opens a panel of commands: the Layout menu, the project menu and the project switcher. It's a
 // disclosure (aria-expanded on the button), not an ARIA menu, so Tab moves through the commands as through any
-// buttons. Escape or a press outside closes it, and focus goes back to the button.
+// buttons. Escape or a press outside closes it, and focus goes back to the button; a press outside does nothing else.
 
 interface MenuProps {
   /** The button's content. Its text is the button's name. */
@@ -17,13 +18,48 @@ interface MenuProps {
   buttonTitle?: string;
   /** Added to the menu's own box (the button's and the panel's), so a row can let it shrink (min-w-0). */
   className?: string;
+  /** Added to the panel's box. A width here replaces the default (w-64). */
   panelClassName?: string;
+  /** The panel takes its button's width (the project switcher, as wide as the sidebar). */
+  matchButton?: boolean;
+  /**
+   * For a menu inside a box that scrolls (a tile's title bar): every panel is placed in window coordinates by its
+   * button, and anything that moves this one's button (a scroll) closes it, as a colour panel's does. A resize closes
+   * every menu.
+   */
+  floating?: boolean;
   /** The commands. `close` shuts the panel and returns focus to the button; call it from event handlers. */
   children: (close: () => void) => ReactNode;
 }
 
-export function Menu({ label, align = 'left', buttonClassName, buttonTitle, className, panelClassName, children }: MenuProps) {
+/** The status bar's height from the kit's token, which a panel never covers. */
+function statusBarHeight(): number {
+  const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sb-statusbar'));
+  return Number.isFinite(value) ? value : 24;
+}
+
+/** Whether a panel's style already holds this place. */
+function samePlace(style: CSSProperties | undefined, at: PanelPlace): boolean {
+  if (style?.position !== 'fixed') return false;
+  const keys = ['top', 'bottom', 'left', 'width', 'maxHeight'] as const;
+  return keys.every((key) => style[key] === at[key]);
+}
+
+export function Menu({
+  label,
+  align = 'left',
+  buttonClassName,
+  buttonTitle,
+  className,
+  panelClassName,
+  matchButton = false,
+  floating = false,
+  children,
+}: MenuProps) {
   const [open, setOpen] = useState(false);
+  // The button's box as the panel opens; the panel is placed from it and its own size before it is painted.
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [place, setPlace] = useState<CSSProperties | undefined>(undefined);
   const panelId = useId();
   const triggerId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -32,18 +68,52 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
   // By id rather than a ref: close is handed to the commands while they render.
   const focusTrigger = () => document.getElementById(triggerId)?.focus();
 
+  // Measured once it is in the page, before the first paint, so it never shows anywhere but where it fits; and again
+  // whenever the panel's size changes (a font arriving, a row that appears), so it keeps fitting.
+  useLayoutEffect(() => {
+    const element = panel.current;
+    if (!open || !anchor || !element) return;
+    const placeNow = () => {
+      const frame = element.offsetHeight - element.clientHeight;
+      const at = placePanel({
+        button: anchor,
+        panel: { width: element.offsetWidth, height: element.scrollHeight + frame },
+        align,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        statusBar: statusBarHeight(),
+        matchButton,
+      });
+      // The same place again would only redraw, and a redraw that resizes nothing settles the observer.
+      setPlace((was) => (samePlace(was, at) ? was : { position: 'fixed', ...at }));
+    };
+    placeNow();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(placeNow);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+    };
+  }, [open, anchor, align, matchButton]);
+
+  // Once placed (and each time it moves), the command holding focus stays in sight: a panel capped by the room it has
+  // scrolls, and the focus may have landed before the cap did.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!open || !(active instanceof HTMLElement) || !panel.current?.contains(active) || active === panel.current) return;
+    active.scrollIntoView({ block: 'nearest' });
+  }, [open, place]);
+
   useEffect(() => {
     if (!open) return;
     // Focus the first command that works; failing that the first still to come, which reads out its phase.
     const panel = rootRef.current?.querySelector<HTMLElement>(`#${CSS.escape(panelId)}`);
+    // A panel can name where focus starts (the choice in force, in a list of choices).
     (
+      panel?.querySelector<HTMLElement>('[data-menu-start]') ??
       panel?.querySelector<HTMLElement>('button:not(:disabled):not([aria-disabled="true"])') ??
       panel?.querySelector<HTMLElement>('button:not(:disabled)') ??
       panel
     )?.focus();
-    const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
     const onKeyDown = (event: KeyboardEvent) => {
       // Escape in a window of the app's (Export, opened from the menu with ⌘E) is that window's.
       if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('dialog[open]'))) return;
@@ -55,17 +125,27 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
     const onFocusIn = (event: FocusEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
-    window.addEventListener('pointerdown', onPointerDown);
+    // A panel stays where its button was, so anything that moves the button closes it: a resize for every menu (a
+    // scroll can't reach the page under the layer), a scroll inside the box a floating one sits in. Focus inside the
+    // panel goes back to the button rather than to the page as the panel leaves.
+    const onMoved = () => {
+      const hadFocus = panel?.contains(document.activeElement) ?? false;
+      setOpen(false);
+      if (hadFocus) focusTrigger();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focusin', onFocusIn);
+    window.addEventListener('resize', onMoved);
+    if (floating) window.addEventListener('scroll', onMoved, true);
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('scroll', onMoved, true);
+      window.removeEventListener('resize', onMoved);
     };
     // focusTrigger only reads triggerId, which never changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, panelId]);
+  }, [open, panelId, floating]);
 
   const close = () => {
     setOpen(false);
@@ -80,13 +160,39 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
         title={buttonTitle}
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => {
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          setAnchor(box);
+          // Where it starts, to be measured: placed for good before it is painted (above).
+          setPlace({ position: 'fixed', top: box.bottom, left: Math.max(0, box.left), ...(matchButton ? { width: box.width } : {}) });
           setOpen((value) => !value);
         }}
-        className={buttonClassName}
+        // Above the layer while open, so a press on it closes the menu as a menu bar's title does.
+        className={cx(buttonClassName, open && 'relative z-50')}
       >
         {label}
       </button>
+      {open && (
+        // As a desktop app's menus do: while the panel is open, a clear layer lies over the whole window under it, so
+        // a press outside the panel only closes the menu and never also acts on what is beneath, and nothing beneath
+        // is a target (axe's target-size once caught a tile's button half under a panel). Hidden from assistive tech
+        // and never focused: the keyboard closes the menu with Escape or by leaving it.
+        <div
+          aria-hidden="true"
+          data-menu-layer=""
+          className="fixed inset-0 z-[49]"
+          onPointerDown={(event) => {
+            // No focus moves to the window on the way (it goes back to the button), and nothing the menu sits in (a
+            // tile's title bar that drags, a canvas) takes the press as its own; nor does the rest of the gesture, the
+            // click or a right button's menu, land on what is beneath once the layer is gone.
+            event.preventDefault();
+            event.stopPropagation();
+            swallowRestOfGesture(event.pointerId);
+            close();
+          }}
+          onContextMenu={keepBrowserMenuOut}
+        />
+      )}
       {open && (
         // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- only keeps the browser's menu out; the commands are the controls
         <div
@@ -95,11 +201,14 @@ export function Menu({ label, align = 'left', buttonClassName, buttonTitle, clas
           tabIndex={-1}
           // The menu key on a focused command opens no browser menu over the app's.
           onContextMenu={keepBrowserMenuOut}
+          // In window coordinates, as the layer is: it lies over the layer, which takes every press around it (and
+          // axe weighs a target against what overlaps it only within one kind, fixed or not). Its height is capped by
+          // the room it has (placePanel), so a long list (Open tile) scrolls rather than covering the status bar.
+          style={place}
           className={cx(
-            // Never past the status bar: a long list (Open tile) scrolls rather than covering its controls.
-            'absolute top-full z-50 max-h-[calc(100dvh_-_var(--sb-topbar)_-_var(--sb-statusbar)_-_8px)] w-64 overflow-y-auto',
-            'border border-border-top bg-surface focus-visible:outline-offset-0',
-            align === 'right' ? 'right-0' : 'left-0',
+            'fixed z-50 overflow-y-auto border border-border-top bg-surface focus-visible:outline-offset-0',
+            // A width of the caller's own replaces the default rather than fighting it in the stylesheet's order.
+            !matchButton && !/(^|\s)w-/.test(panelClassName ?? '') && 'w-64',
             panelClassName,
           )}
         >

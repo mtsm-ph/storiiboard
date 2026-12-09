@@ -77,7 +77,9 @@ export function CallSheetTile() {
   return (
     <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3" data-call-sheet="">
       <div className="flex flex-wrap items-end gap-2">
-        <span className="min-w-0 flex-1">
+        {/* At least the paper choice's width, so a narrow column wraps the row rather than squeezing the day's name to a
+            sliver (axe's target size: the Production default's narrower call sheet column, Dec 8). */}
+        <span className="min-w-44 flex-1">
           <Select
             label={t('callSheet.pick')}
             data-day-select=""

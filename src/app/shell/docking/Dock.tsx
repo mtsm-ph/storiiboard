@@ -123,6 +123,8 @@ function targetAt(x: number, y: number, edges: boolean, tile: string, layout: La
 
 export function Dock({ workspace }: { workspace: Workspace }) {
   const stored = useLayouts((s) => layoutsOf(s.layouts, workspace.id).current);
+  // Each tile's own colour, beside the layout (Kevin, Dec 6); a tile with none is Automatic.
+  const accents = useLayouts((s) => layoutsOf(s.layouts, workspace.id).accents);
   // A splitter drag previews here and lands in the store (and the undo history) once, when it ends.
   const [draft, setDraft] = useState<Layout | null>(null);
   const layout = draft ?? stored;
@@ -338,6 +340,11 @@ export function Dock({ workspace }: { workspace: Workspace }) {
               },
             }
           : {})}
+        // In a stack, the open tab's colour.
+        accent={accents?.[active] ?? null}
+        onAccentChange={(choice) => {
+          layoutStore.getState().setAccent(workspace.id, active, choice);
+        }}
         maximized={layout.maximized === stack.id}
         onToggleMaximize={() => {
           commit(toggleMaximize(layout, stack.id));

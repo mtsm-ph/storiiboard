@@ -94,7 +94,7 @@ async function screen(page: Page, x: number, y: number) {
 async function screens(page: Page, ...points: { x: number; y: number }[]) {
   // The Setup workspace's dock puts the plan on fractions of a pixel, and the notices above it move it as the test goes:
   // its centre alone is made whole, before every gesture (e2e/wholePixels.ts; a no-op while it already is).
-  await wholePixelCentre(page, canvas(page), { corner: false, tries: 160 });
+  await wholePixelCentre(page, canvas(page), { corner: false, tries: 400 });
   const box = await canvas(page).boundingBox();
   if (!box) throw new Error('no canvas');
   const attr = async (name: string) => Number(await canvas(page).getAttribute(name));

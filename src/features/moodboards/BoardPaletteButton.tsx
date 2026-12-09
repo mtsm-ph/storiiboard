@@ -54,7 +54,7 @@ export function BoardPaletteButton({ boardId }: { boardId: string }) {
   if (scenes.length === 1) return <Single boardId={boardId} scene={only} />;
   return (
     <div className="flex h-7" data-board-palette="">
-      <Menu label={t('palette.board.make')} buttonClassName={CLASS} panelClassName="w-44">
+      <Menu label={t('palette.board.make')} buttonClassName={CLASS} panelClassName="w-64">
         {(close) => (
           <MenuGroup>
             {scenes.map((scene) => (
