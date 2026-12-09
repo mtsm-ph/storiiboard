@@ -596,6 +596,54 @@ describe('break-it findings (D.6b review)', () => {
     expect(arrived?.props).toMatchObject({ scope: 'department:wardrobe', data: { props: { quantity: 5 } } });
   });
 
+  it('M3 (no clash): the lamp’s count, never sent, arrives from a fresh step when the update makes the lamp Wardrobe’s', async () => {
+    await apply(
+      copy.file,
+      [
+        { kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } },
+        { kind: 'update', id: 'lamp', set: { quantity: 5 } },
+      ],
+      ROBIN,
+    );
+    const original = await newestEdit(copy.file);
+    await bringIn((await send()).text);
+    await apply(project.file, [{ kind: 'update', id: 'lamp', set: { department: 'wardrobe' } }], ROBIN_PROJECT);
+    expect(await taken(await writeUpdate())).toMatchObject({ replayed: 1, directorChanged: 0 });
+    const replay = (await log(copy.file)).at(-1);
+    expect(replay?.targetGroupId).toBeNull();
+    const { text, file } = await send();
+    expect(file.changes.map((c) => c.group)).toEqual([replay?.id]);
+    expect(file.changes.map((c) => c.group)).not.toContain(original);
+    await bringIn(text);
+    const arrived = Object.values(await recordsOf(project.file)).find((r) => r.type === 'suggestion' && r.props.target_id === 'lamp');
+    expect(arrived?.props).toMatchObject({ scope: 'department:wardrobe', data: { props: { quantity: 5 } } });
+  });
+
+  it('R1: a mark first set on a fresh replay keeps sending the value before the update after a second take links it', async () => {
+    await apply(project.file, [{ kind: 'update', id: 'lamp', set: { quantity: 7 } }], ROBIN_PROJECT);
+    await apply(
+      copy.file,
+      [
+        { kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } },
+        { kind: 'update', id: 'lamp', set: { quantity: 5 } },
+      ],
+      ROBIN,
+    );
+    const original = await newestEdit(copy.file);
+    await bringIn((await send()).text);
+    await apply(project.file, [{ kind: 'update', id: 'lamp', set: { department: 'wardrobe' } }], ROBIN_PROJECT);
+    await taken(await writeUpdate());
+    // A second update, nothing new taken in: the fresh replay is replayed again, linked to it, and its mark carried.
+    await taken(await writeUpdate());
+    const second = (await log(copy.file)).at(-1);
+    expect(second?.targetGroupId).not.toBeNull();
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks.map((m) => [m.record_id, m.field, m.theirs, m.original])).toEqual([['lamp', 'quantity', 7, original]]);
+    const { file } = await send();
+    expect(file.changes).toHaveLength(1);
+    expect(file.changes[0]?.ops[0]?.data).toMatchObject({ props: { quantity: 5 }, before: { quantity: null } });
+  });
+
   it('M4: an undone replay that carried nothing the rows send withdraws nothing', async () => {
     await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { priority: true } } } }], ROBIN);
     await taken(await writeUpdate());

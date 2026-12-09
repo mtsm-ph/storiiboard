@@ -95,7 +95,8 @@ async function withMarkedBefores(file: ProjectFile, records: Readonly<Record<str
     const op = editOps.find((o) => o.recordId === mark.record_id && !same(partOn(o.before, part), partOn(o.after, part)));
     const first = op ? bySeq.get(op.groupId) : undefined;
     if (!first) continue;
-    const source = first.targetGroupId ?? mark.original;
+    // The mark's own original first (R1): a mark set on a fresh replay keeps naming its change after a later take links it.
+    const source = mark.original ?? first.targetGroupId ?? undefined;
     if (source === undefined) continue;
     placed.push({ mark, change: sentName(first), source });
   }

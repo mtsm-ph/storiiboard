@@ -121,7 +121,7 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
       const [row] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
       const version = Number(row?.value ?? 0);
       // Never upgraded (that would write to it), so only one at this version's schema opens (N3).
-      if (version !== MIGRATIONS.length) throw new Error(UPDATE_OTHER_VERSION);
+      if (version !== (MIGRATIONS.at(-1)?.version ?? 0)) throw new Error(UPDATE_OTHER_VERSION);
       migration = { from: version, to: version, backup: null };
       const [existing] = await file.query("SELECT id FROM records WHERE type = 'project' AND parent_id IS NULL LIMIT 1");
       if (!existing) throw new Error('That project file has no project in it.');
