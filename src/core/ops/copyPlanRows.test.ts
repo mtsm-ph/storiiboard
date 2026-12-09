@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
 import { COPIES_META_KEY } from '../model/copyKeys';
 import type { Props, SbdRecord } from '../model/record';
-import { proposedChange, reviewSuggestion } from '../model/suggestion';
+import { proposedChange, reviewFlagWords, reviewSuggestion } from '../model/suggestion';
 import { departmentRow, DEPARTMENT_ROWS, scopeType, scopeWords } from '../model/suggestionScope';
 import { copiesOf } from '../storage/departmentCopy';
 import { nodeDriver } from '../storage/nodeDriver';
@@ -530,6 +530,47 @@ describe('D.3b review, round 2', () => {
     await apply(project.file, [{ kind: 'trash', id: 'sp1' }]);
     await apply(project.file, [{ kind: 'restore', id: 'sp1' }]);
     const [made] = await bring(CAMERA_COPY, CAMERA_KEY, [move('cam', { x: 3 }, { x: 1 })]);
+    expect(made?.props.scope).toBe('outside');
+  });
+});
+
+describe('D.3b review, round 3', () => {
+  const bringBack = (id: string, props: Record<string, unknown>): Op => ({
+    kind: 'create',
+    target: { id, type: 'plan_item', label: '' },
+    data: { type: 'plan_item', parent_id: 'sp1', after_id: null, props: props as Props },
+  });
+
+  it('refuses bringing a camera back without the marks that went to the Trash with it; brings back one trashed alone', async () => {
+    // The camera and its mark trashed in one step, as the plan's Delete takes them.
+    await apply(project.file, [{ kind: 'create', record: { id: 'rmark', type: 'plan_item', parentId: 'sp1', sortKey: 'u', props: { kind: 'mark', icon: 'cast/next-position', camera_id: CAM_R, order: 'V', ...box } } }]);
+    await apply(project.file, [{ kind: 'trash', id: CAM_R }, { kind: 'trash', id: 'rmark' }]);
+    const [together] = await bring(CAMERA_COPY, CAMERA_KEY, [bringBack(CAM_R, { kind: 'camera', icon: 'camera/camera', ...box })]);
+    const review = reviewSuggestion(await records(), projectId, together?.id ?? '');
+    expect(review?.flags).toContainEqual({ kind: 'cant_apply', why: 'trashed_with' });
+    expect(reviewFlagWords({ kind: 'cant_apply', why: 'trashed_with' })).toMatch(/Restore it from the Trash in the project/);
+    expect((await applySuggestion(project.file, projectId, together?.id ?? '')).applied).toBe(false);
+    // Its mark back first: then the camera alone in the Trash comes back.
+    await apply(project.file, [{ kind: 'restore', id: 'rmark' }]);
+    const [alone] = await bring(CAMERA_COPY, CAMERA_KEY, [bringBack(CAM_R, { kind: 'camera', icon: 'camera/camera', ...box })]);
+    expect((await applySuggestion(project.file, projectId, alone?.id ?? '')).applied).toBe(true);
+    expect((await records())[CAM_R]?.trashedAt).toBeNull();
+  });
+
+  it('holds no item of a setup one of whose plans went to the Trash since the copy was made', async () => {
+    await apply(project.file, [{ kind: 'create', record: { id: 'cam1b', type: 'plan_item', parentId: 'sp1b', sortKey: 'a', props: { kind: 'camera', ...box } } }], { author: 'Kevin' });
+    // Made before the copy: the madeAt the copies were listed at is the setup's; list a copy made now.
+    const [last] = (await log(project.file)).slice(-1);
+    const now = new Date(Date.parse(last?.timestamp ?? '')).toISOString();
+    const LATE_COPY = '1a2b3c4d-0000-4000-8000-00000000c005';
+    const LATE_KEY = keyOf(5);
+    const read = await copiesOf(project.file);
+    if (read.kind !== 'list') throw new Error('The project lists its copies.');
+    const copies = [...read.copies, { copy_id: LATE_COPY, departments: ['camera'], made_at: now, made_by: null, key: LATE_KEY, revoked_at: null, made: true }];
+    await project.file.tx([{ sql: 'UPDATE meta SET value = ? WHERE key = ?', params: [JSON.stringify({ ...read.row, copies }), COPIES_META_KEY] }]);
+    // Setup 1's first plan to the Trash after that copy: the second is the one its view reads now.
+    await apply(project.file, [{ kind: 'trash', id: 'sp1' }]);
+    const [made] = await bring(LATE_COPY, LATE_KEY, [move('cam1b', { x: 3 }, { x: 1 })]);
     expect(made?.props.scope).toBe('outside');
   });
 });

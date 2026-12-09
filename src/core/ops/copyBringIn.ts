@@ -131,8 +131,8 @@ export interface HeldSince {
    */
   cameras: ReadonlySet<string>;
   /**
-   * Plans and setups some step since shows in the Trash before it (D.3b round 2): their items' place may not be as the
-   * copy held it, so none of them is held.
+   * Plans and setups some step since shows in the Trash before it (D.3b round 2), or takes into or out of the Trash
+   * (round 3): which of a setup's plans its view reads may have changed, so no item of any plan of that setup is held.
    */
   holders: ReadonlySet<string>;
   unknown: boolean;
@@ -187,7 +187,8 @@ export async function heldSince(file: ProjectFile, madeAt: string | null): Promi
   const holders = new Set<string>();
   for (const row of await file.query(
     `SELECT DISTINCT o.record_id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id
-      WHERE g.timestamp > ? AND json_extract(o.before, '$.type') IN ('plan', 'setup') AND json_extract(o.before, '$.trashed_at') IS NOT NULL`,
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN ('plan', 'setup')
+        AND (json_extract(o.before, '$.trashed_at') IS NOT NULL OR json_extract(o.before, '$.trashed_at') IS NOT json_extract(o.after, '$.trashed_at'))`,
     [new Date(madeAt).toISOString()],
   )) {
     holders.add(String(row.id));
@@ -252,10 +253,11 @@ class Splitter {
       // A mark whose camera changed since may have changed layer with it (review L1).
       const camera = record.props.camera_id;
       if (record.type === 'plan_item' && typeof camera === 'string' && this.since.cameras.has(camera)) return null;
-      // Its plan or its setup in the Trash at some step since (round 2): not held.
+      // Its setup, or any plan of its setup, in or out of the Trash at some step since (rounds 2 and 3): not held.
       if (record.type === 'plan_item' && record.parentId !== null) {
-        const plan = recordOf(this.records, record.parentId);
-        if (this.since.holders.has(record.parentId) || (plan !== null && plan.parentId !== null && this.since.holders.has(plan.parentId))) return null;
+        const setupId = recordOf(this.records, record.parentId)?.parentId ?? null;
+        const ofSetup = (id: string) => id === record.parentId || (setupId !== null && (id === setupId || (recordOf(this.records, id)?.type === 'plan' && recordOf(this.records, id)?.parentId === setupId)));
+        if ([...this.since.holders].some(ofSetup)) return null;
       }
     }
     if (record?.type === 'plan_item') return ownedBy(planItemDepartment(this.records, record), this.departments);

@@ -4689,6 +4689,7 @@ export const es: Messages = {
   // D.3b, revisión: lo que el plano no acepta de un elemento del plano de un departamento
   'suggestion.flag.otherSetup': 'No se puede aplicar: una cámara solo filma cuadros de su propio emplazamiento.',
   'suggestion.flag.orderTaken': 'No se puede aplicar: otra posición del mismo dueño ya tiene ese lugar.',
+  'suggestion.flag.trashedWith': 'No se puede aplicar: fue a la Papelera junto con otros elementos. Restáuralo desde la Papelera en el proyecto, para que vuelvan con él.',
   'suggestion.flag.trashedRestoreFirst': 'En la Papelera: restaura primero el elemento desde la Papelera y luego aplica esto.',
   'suggestion.flag.waitingCreate': 'En espera: el elemento viene de otro cambio de esta copia. Aplica ese primero.',
   'suggestion.flag.withdrawn': 'Retirado en la copia: la copia deshizo este cambio. Recházalo.',

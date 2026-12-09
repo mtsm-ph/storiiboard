@@ -7,8 +7,8 @@ import { gearListChange, newGearItem } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
 import { keyAfterKeys } from '../ops/order';
 import { placePlanItemChange, trashPlanItemsChanges, unreadableAfter } from '../ops/planEdits';
-import { iconGroup, iconIdOf } from './plan';
-import { markOwner, ownerMarks, planScene } from './planBlocking';
+import { iconGroup, iconIdOf, trashedWithWall } from './plan';
+import { markOwner, ownerMarks, planScene, trashedWithCamera } from './planBlocking';
 import { cameraSetupFrames, itemSetupId, linkFrameChanges, showFrameChanges, unlinkFrameChanges } from './planCamera';
 import { liveNamed, namedRecordCreate, sceneCharactersChange } from '../ops/revisionEdits';
 import {
@@ -193,7 +193,7 @@ export type SuggestionFlag =
  * words stay for a record or a reader that still names it. A copy's create (D.4d) whose id the project holds already:
  * live (`already_there`), or as another kind of item (`id_taken`).
  */
-export type CantApply = 'scene_first' | 'not_need' | 'no_edit' | 'already_there' | 'id_taken' | 'other_setup' | 'order_taken';
+export type CantApply = 'scene_first' | 'not_need' | 'no_edit' | 'already_there' | 'id_taken' | 'other_setup' | 'order_taken' | 'trashed_with';
 
 export interface ChangedField {
   field: string;
@@ -1029,6 +1029,11 @@ export function proposedChange(
         flags.push({ kind: 'outside_scope', what: 'record', name: cleanText(proposal.targetType, MAX_WORD) || '?' });
       }
     }
+    // A plan item that went to the Trash with others (a camera with its marks, a wall with its doors and windows) comes
+    // back with them from the project's Trash, never alone (D.3b round 3).
+    if (restore !== null && proposal.targetType === 'plan_item' && (trashedWithCamera(records, restore).length > 0 || trashedWithWall(records, restore).length > 0)) {
+      flags.push({ kind: 'cant_apply', why: 'trashed_with' });
+    }
     if (proposal.targetType === 'plan_item' && row.department !== undefined) {
       const made: SbdRecord = { ...(restore ?? blankRecord(proposal.createId ?? '', 'plan_item', data.parentId)), props: { ...(restore?.props ?? {}), ...Object.fromEntries(data.props) } };
       planItemFlags(records, restore, made, data.props, flags);
@@ -1498,6 +1503,7 @@ const CANT_APPLY_WORDS: Readonly<Record<CantApply, MessageKey>> = {
   id_taken: 'suggestion.flag.idTaken',
   other_setup: 'suggestion.flag.otherSetup',
   order_taken: 'suggestion.flag.orderTaken',
+  trashed_with: 'suggestion.flag.trashedWith',
 };
 
 /**
