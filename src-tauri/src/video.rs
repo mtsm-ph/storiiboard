@@ -448,6 +448,34 @@ enum Unended {
 struct Stall {
     time: Duration,
     frames: u64,
+    /// Tests only: whether the last frame reported ends the watch, as it always does in the app. A test of the rewrite
+    /// turns it off, so only `SECOND_PASS` heard can end it: the progress and the error output are two pipes read on
+    /// two threads, and on a busy machine the last frame can be read first (as it once was on Linux CI, Dec 8).
+    #[cfg(test)]
+    last_frame_ends: bool,
+}
+
+impl Stall {
+    /// Whether the watch has heard its last frame: `reached`, the frame last reported, is the last of `frames`.
+    fn heard_last_frame(&self, reached: f64) -> bool {
+        #[cfg(test)]
+        if !self.last_frame_ends {
+            return false;
+        }
+        reached >= self.frames as f64
+    }
+}
+
+/// What ended the watch, when it has ended: the rewrite heard comes first, as it does in practice.
+#[cfg(test)]
+fn watch_end(rewrite: bool, last_frame: bool) -> Option<WatchEnd> {
+    if rewrite {
+        Some(WatchEnd::Rewrite)
+    } else if last_frame {
+        Some(WatchEnd::LastFrame)
+    } else {
+        None
+    }
 }
 
 /// `run_stoppable`, and with `stall` watched as a playback copy's encode is (playback.rs `encode`): its output is
@@ -620,18 +648,14 @@ fn run_watched(
         // limit alone. The rewrite is what's heard in practice; the last frame rarely comes before it (`SECOND_PASS`).
         let rewrite = rewriting.load(Ordering::SeqCst);
         let last_frame = stall.is_some_and(|stall| {
-            f64::from_bits(reached.load(Ordering::SeqCst)) >= stall.frames as f64
+            stall.heard_last_frame(f64::from_bits(reached.load(Ordering::SeqCst)))
         });
         let done = stall.is_some() && (rewrite || last_frame);
         #[cfg(test)]
         if done {
             WATCH_END.with(|end| {
                 if end.get().is_none() {
-                    end.set(Some(if rewrite {
-                        WatchEnd::Rewrite
-                    } else {
-                        WatchEnd::LastFrame
-                    }));
+                    end.set(watch_end(rewrite, last_frame));
                 }
             });
         }
@@ -1478,6 +1502,9 @@ struct ClipWatch {
     env: Vec<(String, String)>,
     #[cfg(test)]
     attempts: std::sync::atomic::AtomicU64,
+    /// Whether the last frame reported ends an encode's watch (`Stall::last_frame_ends`); on, as in the app.
+    #[cfg(test)]
+    last_frame_ends: bool,
 }
 
 impl Default for ClipWatch {
@@ -1494,6 +1521,8 @@ impl Default for ClipWatch {
             env: Vec::new(),
             #[cfg(test)]
             attempts: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            last_frame_ends: true,
         }
     }
 }
@@ -1659,6 +1688,8 @@ fn walk_encoders(
             Some(Stall {
                 time: watch.stall,
                 frames,
+                #[cfg(test)]
+                last_frame_ends: watch.last_frame_ends,
             }),
             &watch.clock,
         );
@@ -4047,6 +4078,10 @@ mod tests {
             // longer than the stall time, and well inside the clip's own limit.
             ("CUT_SLOW_MS".into(), "400".into()),
         ];
+        // Only the rewrite heard may end the watch here: the last frame's progress, on its own pipe and thread, can be
+        // read before the `SECOND_PASS` line on a busy machine, and this test is about the rewrite (see
+        // `the_watch_ends_on_the_rewrite_first_and_on_the_last_frame_only_when_it_counts`).
+        watch.last_frame_ends = false;
         let started = Instant::now();
         watched_clip(&take, (0, 199), &dest, 2, &watch).unwrap();
         let took = started.elapsed();
@@ -4068,6 +4103,28 @@ mod tests {
         assert!(is_saved_clip(&dest));
         assert!(no_partials_in(&dir), "nothing half-made beside it");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_watch_ends_on_the_rewrite_first_and_on_the_last_frame_only_when_it_counts() {
+        assert_eq!(watch_end(true, true), Some(WatchEnd::Rewrite));
+        assert_eq!(watch_end(true, false), Some(WatchEnd::Rewrite));
+        assert_eq!(watch_end(false, true), Some(WatchEnd::LastFrame));
+        assert_eq!(watch_end(false, false), None);
+        let stall = |last_frame_ends| Stall {
+            time: Duration::from_secs(2),
+            frames: 200,
+            last_frame_ends,
+        };
+        // As in the app: the last of the frames ends the watch, one short doesn't.
+        assert!(stall(true).heard_last_frame(200.0));
+        assert!(stall(true).heard_last_frame(201.0));
+        assert!(!stall(true).heard_last_frame(199.0));
+        // Turned off for a test of the rewrite: no frame reported ends it.
+        assert!(!stall(false).heard_last_frame(200.0));
+        assert!(!stall(false).heard_last_frame(f64::MAX));
+        // The app's watch counts it.
+        assert!(ClipWatch::default().last_frame_ends);
     }
 
     #[test]

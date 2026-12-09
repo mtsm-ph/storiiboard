@@ -68,6 +68,8 @@ export default defineConfig(
       'design',
       'playwright-report',
       'test-results',
+      // Git-ignored plans and reference sources kept on Kevin's computer: never the app's code.
+      'private/**',
     ],
   },
   {
