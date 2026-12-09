@@ -2752,7 +2752,7 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
 
   | Field | Type | Notes |
   |---|---|---|
-  | update | number | 1 for the first update of that copy, then one more each time: the project's entry keeps the count as `updates` (a number, absent for 0) |
+  | update | number | 1 for the first update of that copy, then one more each time: the project's entry keeps the count as `updates` (a number, absent for 0) and each update's time as `update_times` (an array of ISO times, `update_times[N-1]` for update N), reserved in one transaction before the file is written, so a failed or cancelled save leaves a gap in the numbers, never a number used twice |
   | taken_through | text or null | The copy's op group id of the newest change the project has brought in from this copy (whatever its status since), as the copy ordered them; null when none |
 
 - `taken_through` is the "sent through" marker: only the project's word moves it, never a send alone, so a lost file
@@ -2760,8 +2760,15 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
   newest in the copy's own order (the order of the file it came in, files in the order brought in).
 - The update file is named `<Project> <Departments> update <N> YYYY-MM-DD HH-mm.sbd`, written whole or not at all
   (`createWhole`), and checked by the same raw-bytes gate as a copy.
+- An update is made only when every department and every field of the copy's entry is one this version knows: a newer
+  version's department or switch is never dropped from an update.
+- Revoking is never undone in the project, but a backup or a named version from before it is a project with the same
+  id whose entry isn't revoked (as for D.4's list): opening one accepts the copy's files again.
+- A copy listed before D.3b reads as both switches on, so its update leaves out what the copy itself may hold; taking it
+  in the copy (D.6b) takes that text out of the copy.
 - Additive: the new fields are in meta rows (`copies` in the project, `copy` in the file); a version before D.6 reads
-  an update as an ordinary copy of the same project and never reads the fields. D.6b takes an update in the copy.
+  an update as an ordinary copy of the same project and never reads the fields. D.6b takes an update in the copy, and a
+  change file sent from an update will name it, so the project judges what the sender held from that update's time.
 
 ## Project data as JSON (2.9)
 

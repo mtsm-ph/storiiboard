@@ -292,11 +292,11 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
   });
 
   it('an update (D.6a) holds none of what it leaves out either, before or after VACUUM INTO, under the switches the project recorded', async () => {
-    const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Kevin', now: at });
+    const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Robin Vale', now: at });
     // A step after the copy, so the update holds something the copy didn't.
-    await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Rain coat, lined' } }], { author: 'Kevin', now: at });
+    await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Rain coat, lined' } }], { author: 'Robin Vale', now: at });
     const updatePath = folder.path('Harbor Lights Wardrobe update 1.sbd');
-    await writeCopyUpdate(nodeDriver, updatePath, project.file, { copyId: written.meta.copy_id, madeBy: 'mara', author: 'Kevin', now: at });
+    await writeCopyUpdate(nodeDriver, updatePath, project.file, { copyId: written.meta.copy_id, madeBy: 'mara', author: 'Robin Vale', now: at });
     await project.close();
     const update = readFileSync(updatePath);
     expect(found(update)).toEqual([]);
@@ -307,6 +307,26 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
     db.close();
     expect(found(readFileSync(vacuumed))).toEqual([]);
+  });
+
+  it('an update after another department’s copy holds neither that copy’s key nor the project’s list, nor any switch marker (D.6a review, L7)', async () => {
+    await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Art copy.sbd'), project.file, { choice: { departments: ['art'], leaveOutContacts: false, leaveOutText: true }, madeBy: null, author: 'Robin Vale', now: at });
+    const wardrobe = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, { choice: { ...WARDROBE, leaveOutContacts: true }, madeBy: null, author: 'Robin Vale', now: at });
+    const [row] = await project.file.query("SELECT value FROM meta WHERE key = 'copies'");
+    const listed = (JSON.parse(String(row?.value)) as { copies: { copy_id: string; key: string }[] }).copies;
+    const artKey = listed.find((c) => c.copy_id !== wardrobe.meta.copy_id)?.key ?? '';
+    expect(artKey).toHaveLength(43);
+    const updatePath = folder.path('Harbor Lights Wardrobe update 1.sbd');
+    await writeCopyUpdate(nodeDriver, updatePath, project.file, { copyId: wardrobe.meta.copy_id, madeBy: null, author: 'Robin Vale', now: at });
+    await project.close();
+    const absent = { artKey, copies: 'copies', ...SWITCH_MARKERS };
+    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), { artKey })).toEqual([artKey]);
+    expect(found(readFileSync(updatePath), absent)).toEqual([]);
+    const vacuumed = folder.path('update after art vacuumed.sbd');
+    const db = new DatabaseSync(updatePath);
+    db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    db.close();
+    expect(found(readFileSync(vacuumed), absent)).toEqual([]);
   });
 
   it('keeps the dialogue and action when the switch is off, and still leaves out every other marker', async () => {

@@ -1,13 +1,18 @@
+import { existsSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
 import { copyEntry } from '../model/copyEntry';
-import { copyRows, newestTaken } from '../model/copyUpdate';
+import { MAX_COPIES_LENGTH } from '../model/copyKeys';
+import { copyRows, newestTaken, type CopyRow } from '../model/copyUpdate';
 import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { bringInAnyChangeFile } from '../ops/copyBringIn';
 import { apply, loadRecords, undo } from '../ops/ops';
 import { rejectSuggestion } from '../ops/suggestions';
 import {
+  COPIES_FULL,
+  COPIES_FULL_NO_REVOKE,
+  COPIES_FULL_NO_UPDATE,
   copiesOf,
   COPY_NOT_UPDATABLE,
   COPY_REVOKED_NO_UPDATE,
@@ -68,7 +73,7 @@ async function wardrobeCopy(): Promise<string> {
   const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, {
     choice: { departments: ['wardrobe'], leaveOutContacts: true, leaveOutText: false },
     madeBy: 'robin',
-    author: 'Kevin',
+    author: 'Robin Vale',
     now: at,
   });
   return written.meta.copy_id;
@@ -78,7 +83,7 @@ async function artCopy(): Promise<string> {
   const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Art copy.sbd'), project.file, {
     choice: { departments: ['art'], leaveOutContacts: false, leaveOutText: true },
     madeBy: null,
-    author: 'Kevin',
+    author: 'Robin Vale',
     now: at,
   });
   return written.meta.copy_id;
@@ -88,6 +93,29 @@ async function artCopy(): Promise<string> {
 async function copiesRow(): Promise<{ copies: Record<string, JsonValue>[] }> {
   const [row] = await project.file.query("SELECT value FROM meta WHERE key = 'copies'");
   return JSON.parse(String(row?.value)) as { copies: Record<string, JsonValue>[] };
+}
+
+/** The window's list, read as a list. */
+async function rows(): Promise<CopyRow[]> {
+  const read = await listedCopies(project.file);
+  if (read === 'unreadable') throw new Error('The list should read.');
+  return read;
+}
+
+/** Sets the `copies` row as given. */
+async function setCopiesRow(value: string): Promise<void> {
+  await project.file.tx([{ sql: "UPDATE meta SET value = ? WHERE key = 'copies'", params: [value] }]);
+}
+
+/** The row as stored, with a filler entry padded so that the whole row is `length` characters. */
+async function padRowTo(length: number): Promise<void> {
+  const row = await copiesRow();
+  const filler = { copy_id: 'filler-entry', pad: '' };
+  const without = JSON.stringify({ ...row, copies: [...row.copies, filler] }).length;
+  filler.pad = 'x'.repeat(length - without);
+  const value = JSON.stringify({ ...row, copies: [...row.copies, filler] });
+  expect(value.length).toBe(length);
+  await setCopiesRow(value);
 }
 
 const entryOf = async (copyId: string) => (await copiesRow()).copies.find((c) => c.copy_id === copyId);
@@ -130,7 +158,7 @@ async function signedFrom(copyId: string, changes: SignedBody['changes']): Promi
 }
 
 async function bringIn(copyId: string, changes: SignedBody['changes']): Promise<void> {
-  const done = await bringInAnyChangeFile(project.file, projectId, await signedFrom(copyId, changes), { author: 'Kevin' });
+  const done = await bringInAnyChangeFile(project.file, projectId, await signedFrom(copyId, changes), { author: 'Robin Vale' });
   expect(done.ok).toBe(true);
 }
 
@@ -151,14 +179,21 @@ describe('the project’s copies, listed (D.6a)', () => {
     const wardrobe = await wardrobeCopy();
     const art = await artCopy();
     await revokeCopy(project.file, art, new Date('2026-12-09T13:00:00.000Z'));
-    const rows = await listedCopies(project.file);
-    expect(rows.map((r) => ({ id: r.copyId, departments: r.departments, by: r.madeBy, made: r.made, revoked: r.revoked, revokedAt: r.revokedAt }))).toEqual([
+    const listed = await rows();
+    expect(listed.map((r) => ({ id: r.copyId, departments: r.departments, by: r.madeBy, made: r.made, revoked: r.revoked, revokedAt: r.revokedAt }))).toEqual([
       { id: wardrobe, departments: ['wardrobe'], by: 'robin', made: true, revoked: false, revokedAt: null },
       { id: art, departments: ['art'], by: null, made: true, revoked: true, revokedAt: '2026-12-09T13:00:00.000Z' },
     ]);
-    expect(rows[0]?.madeAt).not.toBeNull();
+    expect(listed[0]?.madeAt).not.toBeNull();
     expect(await keyOf(wardrobe)).toHaveLength(43);
-    expect(JSON.stringify(rows)).not.toContain(await keyOf(wardrobe));
+    expect(JSON.stringify(listed)).not.toContain(await keyOf(wardrobe));
+  });
+
+  it('says a row it can’t read (a later format) is unreadable, never an empty list (D.6a review, M2)', async () => {
+    await wardrobeCopy();
+    const row = await copiesRow();
+    await setCopiesRow(JSON.stringify({ ...row, format: 2 }));
+    expect(await listedCopies(project.file)).toBe('unreadable');
   });
 
   it('reads a row it can’t read as no copies, and an entry out of shape without throwing', () => {
@@ -177,7 +212,7 @@ describe('Revoke (D.6a)', () => {
     const file = await signedFrom(copyId, [tick(GROUP_A, 'wardrobe')]);
     expect((await readSignedChangeFile(file, projectId, await copiesOf(project.file))).ok).toBe(true);
 
-    await apply(project.file, [{ kind: 'update', id: 'sc1', set: { name: 'DOCK' } }], { author: 'Kevin' });
+    await apply(project.file, [{ kind: 'update', id: 'sc1', set: { name: 'DOCK' } }], { author: 'Robin Vale' });
     const groupsBefore = (await project.file.query('SELECT count(*) AS n FROM op_groups'))[0]?.n;
     expect(await revokeCopy(project.file, copyId, new Date('2026-12-09T13:00:00.000Z'))).toBe(true);
     // Not an op: no step in History for it.
@@ -185,7 +220,7 @@ describe('Revoke (D.6a)', () => {
     expect((await entryOf(copyId))?.revoked_at).toBe('2026-12-09T13:00:00.000Z');
 
     // ⌘Z takes back the last edit, never the revoke.
-    await undo(project.file, { author: 'Kevin' });
+    await undo(project.file, { author: 'Robin Vale' });
     expect((await loadRecords(project.file)).find((r) => r.id === 'sc1')?.props.name).toBeUndefined();
     expect((await entryOf(copyId))?.revoked_at).toBe('2026-12-09T13:00:00.000Z');
 
@@ -203,7 +238,7 @@ describe('Revoke (D.6a)', () => {
     const copyId = await wardrobeCopy();
     await revokeCopy(project.file, copyId, at());
     const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
-    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow(COPY_REVOKED_NO_UPDATE);
+    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_REVOKED_NO_UPDATE);
     await expect(openProject(path, { driver: nodeDriver, backups: false })).rejects.toThrow();
     expect((await entryOf(copyId))?.updates).toBeUndefined();
   });
@@ -211,8 +246,8 @@ describe('Revoke (D.6a)', () => {
   it('a copy the project doesn’t list as made gets no update', async () => {
     const copyId = await wardrobeCopy();
     await project.file.tx([{ sql: "UPDATE meta SET value = json_set(value, '$.copies[0].made', json('false')) WHERE key = 'copies'" }]);
-    await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), project.file, { copyId, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
-    await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), project.file, { copyId: 'not-listed', madeBy: null, author: 'Kevin', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), project.file, { copyId: 'not-listed', madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
   });
 });
 
@@ -221,7 +256,7 @@ describe('Update copy… (D.6a)', () => {
     const copyId = await wardrobeCopy();
     const listed = await entryOf(copyId);
     const first = folder.path('Harbor Lights Wardrobe update 1.sbd');
-    const written = await writeCopyUpdate(nodeDriver, first, project.file, { copyId, madeBy: 'robin', author: 'Kevin', now: at });
+    const written = await writeCopyUpdate(nodeDriver, first, project.file, { copyId, madeBy: 'robin', author: 'Robin Vale', now: at });
     expect(written.meta).toMatchObject({ copy_id: copyId, project_id: projectId, departments: ['wardrobe'], leave_out_contacts: true, leave_out_text: false, update: 1, taken_through: null });
     const one = metaOf(first);
     expect(one.copy).toMatchObject({ format: 1, kind: 'partial', copy_id: copyId, project_id: projectId, departments: ['wardrobe'], leave_out_contacts: true, leave_out_text: false, update: 1, taken_through: null });
@@ -231,20 +266,20 @@ describe('Update copy… (D.6a)', () => {
     expect((await entryOf(copyId))?.updates).toBe(1);
 
     const second = folder.path('Harbor Lights Wardrobe update 2.sbd');
-    await writeCopyUpdate(nodeDriver, second, project.file, { copyId, madeBy: null, author: 'Kevin', now: at });
+    await writeCopyUpdate(nodeDriver, second, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at });
     expect(metaOf(second).copy).toMatchObject({ copy_id: copyId, update: 2 });
     expect(metaOf(second).key).toBe(listed?.key);
     // The project's entry keeps the count, and nothing else of it changed; the list still holds one copy.
     const after = await entryOf(copyId);
-    expect(after).toEqual({ ...listed, updates: 2 });
+    expect(after).toEqual({ ...listed, updates: 2, update_times: [one.copy.made_at, metaOf(second).copy.made_at] });
     expect((await copiesRow()).copies).toHaveLength(1);
-    expect((await listedCopies(project.file))[0]?.updates).toBe(2);
+    expect((await rows())[0]?.updates).toBe(2);
   });
 
   it('opens as a copy of the project, its reader leaving out the fields it doesn’t know (a version before D.6 reads it so)', async () => {
     const copyId = await wardrobeCopy();
     const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
-    await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: 'robin', author: 'Kevin', now: at });
+    await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: 'robin', author: 'Robin Vale', now: at });
     const update = await openProject(path, { driver: nodeDriver, backups: false, now: at });
     try {
       const entry = await readCopyMeta(update.file);
@@ -263,7 +298,7 @@ describe('Update copy… (D.6a)', () => {
     expect(copyEntry({ ...rest, update: 'later', taken_through: { anything: true }, some_later_field: [1] })).toEqual(copyEntry(rest));
   });
 
-  it('leaves the count as it was when the save fails, and the next update is still number 1', async () => {
+  it('reserves its number first: a failed save leaves a gap, never a number used twice; its time is kept with the count (D.6a review, L2, M4)', async () => {
     const copyId = await wardrobeCopy();
     const failing = (driver: SqlDriver): SqlDriver => ({
       ...driver,
@@ -271,16 +306,102 @@ describe('Update copy… (D.6a)', () => {
         driver.createWhole(path, (file) => fill({ ...file, tx: (statements, options) => (options?.imported ? Promise.reject(new Error('database or disk is full')) : file.tx(statements, options)) })),
     });
     const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
-    await expect(writeCopyUpdate(failing(nodeDriver), path, project.file, { copyId, madeBy: null, author: 'Kevin', now: at })).rejects.toThrow('database or disk is full');
-    expect((await entryOf(copyId))?.updates).toBeUndefined();
-    // A cancelled one too.
+    await expect(writeCopyUpdate(failing(nodeDriver), path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow('database or disk is full');
+    expect(existsSync(path)).toBe(false);
+    expect(await entryOf(copyId)).toMatchObject({ updates: 1, update_times: [at().toISOString()] });
+    // Cancelled before it starts: nothing reserved.
     const stopped = new AbortController();
     stopped.abort();
-    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Kevin', now: at, signal: stopped.signal })).rejects.toThrow();
-    expect((await entryOf(copyId))?.updates).toBeUndefined();
-    const written = await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Kevin', now: at });
-    expect(written.meta.update).toBe(1);
+    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at, signal: stopped.signal })).rejects.toThrow();
     expect((await entryOf(copyId))?.updates).toBe(1);
+    const later = () => new Date('2026-12-09T11:00:00.000Z');
+    const written = await writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: later });
+    expect(written.meta.update).toBe(2);
+    expect(written.meta.made_at).toBe(later().toISOString());
+    expect(await entryOf(copyId)).toMatchObject({ updates: 2, update_times: [at().toISOString(), later().toISOString()] });
+  });
+
+  it('gives two updates at once two numbers', async () => {
+    const copyId = await wardrobeCopy();
+    const [a, b] = await Promise.all([
+      writeCopyUpdate(nodeDriver, folder.path('A.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at }),
+      writeCopyUpdate(nodeDriver, folder.path('B.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at }),
+    ]);
+    expect([a.meta.update, b.meta.update].sort()).toEqual([1, 2]);
+    expect(metaOf(folder.path('A.sbd')).copy.update).toBe(a.meta.update);
+    expect(metaOf(folder.path('B.sbd')).copy.update).toBe(b.meta.update);
+    expect((await entryOf(copyId))?.updates).toBe(2);
+  });
+
+  it('a copy revoked while its update is written gets none: the file is removed before it takes its name (D.6a review, L3)', async () => {
+    const copyId = await wardrobeCopy();
+    const before = readdirSync(folder.dir).sort();
+    const revoking: SqlDriver = {
+      ...nodeDriver,
+      createWhole: (path, fill) =>
+        nodeDriver.createWhole(path, (file) =>
+          fill({
+            ...file,
+            tx: async (statements, options) => {
+              if (options?.imported) await revokeCopy(project.file, copyId, at());
+              return file.tx(statements, options);
+            },
+          }),
+        ),
+    };
+    const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
+    await expect(writeCopyUpdate(revoking, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_REVOKED_NO_UPDATE);
+    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(folder.dir).sort()).toEqual(before);
+  });
+
+  it('refuses a copy whose entry names a department this version doesn’t know, or a field it doesn’t write (D.6a review, M3)', async () => {
+    const copyId = await wardrobeCopy();
+    const listed = await entryOf(copyId);
+    const path = folder.path('U.sbd');
+    await setCopiesRow(JSON.stringify({ format: 1, copies: [{ ...listed, departments: ['wardrobe', 'puppetry'] }] }));
+    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    await setCopiesRow(JSON.stringify({ format: 1, copies: [{ ...listed, trusted: true }] }));
+    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    expect(existsSync(path)).toBe(false);
+    expect((await entryOf(copyId))?.updates).toBeUndefined();
+  });
+
+  it('refuses a count whose next number isn’t a safe integer (D.6a review, L4)', async () => {
+    const copyId = await wardrobeCopy();
+    const listed = await entryOf(copyId);
+    await setCopiesRow(JSON.stringify({ format: 1, copies: [{ ...listed, updates: Number.MAX_SAFE_INTEGER }] }));
+    await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
+    expect((await entryOf(copyId))?.updates).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
+describe('the `copies` row keeps room to grow (D.6a review, M1)', () => {
+  it('lists a new copy only while every entry keeps its room', async () => {
+    await wardrobeCopy();
+    const entryLength = JSON.stringify((await copiesRow()).copies[0]).length;
+    // Room for the next entry as it is, but not for three entries' growth on top.
+    await padRowTo(MAX_COPIES_LENGTH - entryLength - 100);
+    await expect(artCopy()).rejects.toThrow(COPIES_FULL);
+    expect((await copiesOf(project.file)).kind).toBe('list');
+  });
+
+  it('a revoke that would take the row past its bound writes nothing and says so', async () => {
+    const copyId = await wardrobeCopy();
+    await padRowTo(MAX_COPIES_LENGTH - 10);
+    await expect(revokeCopy(project.file, copyId, at())).rejects.toThrow(COPIES_FULL_NO_REVOKE);
+    expect((await copiesOf(project.file)).kind).toBe('list');
+    expect((await entryOf(copyId))?.revoked_at).toBeNull();
+  });
+
+  it('an update whose count would take the row past its bound writes nothing and says so', async () => {
+    const copyId = await wardrobeCopy();
+    await padRowTo(MAX_COPIES_LENGTH - 10);
+    const path = folder.path('U.sbd');
+    await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPIES_FULL_NO_UPDATE);
+    expect((await copiesOf(project.file)).kind).toBe('list');
+    expect((await entryOf(copyId))?.updates).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
   });
 });
 
@@ -300,7 +421,7 @@ describe('taken_through, the "sent through" marker (D.6a)', () => {
 
     // Rejected since: still taken in.
     const newest = (await loadRecords(project.file)).find((r) => r.type === 'suggestion' && r.props.copy_group === GROUP_C);
-    expect(await rejectSuggestion(project.file, String(newest?.id), { author: 'Kevin' })).toBe(true);
+    expect(await rejectSuggestion(project.file, String(newest?.id), { author: 'Robin Vale' })).toBe(true);
     expect(await takenThrough(project.file, projectId, wardrobe)).toBe(GROUP_C);
 
     // Another copy's changes, brought in later, are never this copy's.
@@ -310,7 +431,7 @@ describe('taken_through, the "sent through" marker (D.6a)', () => {
 
     // And an update carries it.
     const path = folder.path('Harbor Lights Wardrobe update 1.sbd');
-    await writeCopyUpdate(nodeDriver, path, project.file, { copyId: wardrobe, madeBy: null, author: 'Kevin', now: at });
+    await writeCopyUpdate(nodeDriver, path, project.file, { copyId: wardrobe, madeBy: null, author: 'Robin Vale', now: at });
     expect(metaOf(path).copy.taken_through).toBe(GROUP_C);
   });
 
@@ -319,7 +440,7 @@ describe('taken_through, the "sent through" marker (D.6a)', () => {
     await bringIn(wardrobe, [tick(GROUP_A, 'wardrobe')]);
     await bringIn(wardrobe, [tick(GROUP_B, 'wardrobe')]);
     expect(await takenThrough(project.file, projectId, wardrobe)).toBe(GROUP_B);
-    await undo(project.file, { author: 'Kevin' });
+    await undo(project.file, { author: 'Robin Vale' });
     expect(await takenThrough(project.file, projectId, wardrobe)).toBe(GROUP_A);
   });
 

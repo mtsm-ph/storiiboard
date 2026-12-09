@@ -10,11 +10,12 @@ import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
-import { listedCopies, revokeCopy } from '../../core/storage/departmentCopy';
+import { listedCopies } from '../../core/storage/departmentCopy';
 import { fileName } from '../../core/storage/paths';
 import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
-import { confirmRevoke, CopiesList, rowDepartments, type CopiesShown } from './CopiesList';
+import { confirmRevoke, CopiesList, type CopiesShown } from './CopiesList';
+import { revokeListed } from './copyRevoke';
 import { copyUpdateName, departmentCopyName, departmentsLabel } from './departmentCopyFormat';
 import { closeExportDialog } from './exportStore';
 import { Modal } from './ExportDialog';
@@ -185,11 +186,10 @@ export function DepartmentCopyDialog() {
     setFailed(null);
     try {
       if (!(await confirmRevoke(row))) return;
-      await revokeCopy(project.file, row.copyId, new Date());
+      const done = await revokeListed(project.file, row, new Date());
       setCopiesRead((n) => n + 1);
-      showInfo(t('departmentCopy.revokedDone', { departments: rowDepartments(row) }));
-    } catch (error) {
-      setFailed(t('export.failed', { reason: localizeError(error instanceof Error ? error.message : String(error)) }));
+      if (done.ok) showInfo(done.said);
+      else setFailed(done.failed);
     } finally {
       busy.current = false;
     }

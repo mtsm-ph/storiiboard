@@ -70,6 +70,60 @@ export function updateChoice(row: CopyRow): CopyChoice {
   return { departments: [...row.departments], leaveOutContacts: row.leaveOutContacts, leaveOutText: row.leaveOutText };
 }
 
+/**
+ * Every field a `copies` entry may hold as this version writes it. An update is refused for an entry holding any other
+ * (a later version's): this version can't tell what an update would have to carry for it (D.6a review, M3).
+ */
+export const KNOWN_ENTRY_FIELDS: ReadonlySet<string> = new Set([
+  'copy_id',
+  'departments',
+  'made_at',
+  'made_by',
+  'key',
+  'made',
+  'revoked_at',
+  'leave_out_contacts',
+  'leave_out_text',
+  'updates',
+  'update_times',
+]);
+
+/** An update's times as stored (`update_times`): absent reads as none; anything but a list of texts is out of shape (null). */
+export function updateTimesOf(value: unknown): string[] | null {
+  if (value === undefined) return [];
+  return Array.isArray(value) && value.every((at) => typeof at === 'string') ? value : null;
+}
+
+/** What Update copy… may write for a copy, read from the project's own list (D.6a). */
+export type UpdatePlan =
+  | { ok: true; row: CopyRow; key: string; update: number; times: string[] }
+  | { ok: false; why: 'revoked' | 'not_updatable' };
+
+/**
+ * Whether a listed copy can be given an update, and with what: made, not revoked, every department one this version
+ * knows, no field this version doesn't write, its key in the form written, its `update_times` one per update so far, and
+ * its next number a safe integer. Never throws.
+ */
+export function updatePlan(read: CopiesRead, copyId: string): UpdatePlan {
+  if (read.kind !== 'list') return { ok: false, why: 'not_updatable' };
+  const entry = read.copies.find((listed) => listed.copy_id === copyId);
+  const row = copyRows(read).find((listed) => listed.copyId === copyId);
+  if (entry === undefined || row === undefined) return { ok: false, why: 'not_updatable' };
+  if (row.revoked) return { ok: false, why: 'revoked' };
+  const departments = entry.departments;
+  if (!Array.isArray(departments) || !departments.every(isDepartment)) return { ok: false, why: 'not_updatable' };
+  if (!Object.keys(entry).every((field) => KNOWN_ENTRY_FIELDS.has(field))) return { ok: false, why: 'not_updatable' };
+  // `updates` out of shape (a text, a negative) reads as 0 in the list, but is never counted on from.
+  if (entry.updates !== undefined && updatesOf(entry.updates) === 0) return { ok: false, why: 'not_updatable' };
+  // The next number must be one a count can hold exactly, before anything else is read of the count.
+  const update = row.updates + 1;
+  if (!Number.isSafeInteger(update)) return { ok: false, why: 'not_updatable' };
+  const key = listedKey(read, copyId);
+  const times = updateTimesOf(entry.update_times);
+  if (key === null || !isUpdatable(row) || times === null || times.length !== row.updates) return { ok: false, why: 'not_updatable' };
+  return { ok: true, row, key, update, times };
+}
+
 /** A listed copy's key, read from the project's own entry, for the writer alone; null when it isn't in the form written. */
 export function listedKey(read: CopiesRead, copyId: string): string | null {
   if (read.kind !== 'list') return null;

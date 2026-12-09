@@ -637,6 +637,11 @@ export interface ImportOptions {
    * import (departmentCopy.ts) and is the one Project data that carries a key, its own, put there by the app.
    */
   copyKey?: boolean;
+  /**
+   * Run once every row is in, before the file takes its name: a throw removes the file as any failure does (createWhole),
+   * so an update for a copy revoked meanwhile is never left at its path (D.6a review, L3).
+   */
+  beforeNamed?: () => Promise<void>;
 }
 
 /**
@@ -670,6 +675,7 @@ export async function importProjectJson(driver: SqlDriver, path: string, json: P
       if (refusesData(error)) throw new ProjectJsonError('tables');
       throw error;
     }
+    await options.beforeNamed?.();
   });
   return report;
 }

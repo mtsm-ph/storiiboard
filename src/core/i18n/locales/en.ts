@@ -4328,6 +4328,8 @@ export const en = {
   'error.copiesFull': 'This project’s list of its copies is full, so no copy was made.',
   'error.copyNotUpdatable': 'This project doesn’t list that copy as made, so it can’t be updated.',
   'error.copyRevokedNoUpdate': 'That copy was revoked, so it gets no update.',
+  'error.copiesFullNoRevoke': 'This project’s list of its copies is full, so the copy wasn’t revoked.',
+  'error.copiesFullNoUpdate': 'This project’s list of its copies is full, so no update was made.',
   // src/features/suggestions: the review screen (7.2; the words are Kevin's, departments answer 7: Apply, Reject, Apply the rest)
   'changes.review': 'Review',
   'notifications.suggestions.one': '{count} suggestion from {from}',
@@ -4686,6 +4688,7 @@ export const en = {
   'departmentCopy.revokeText': 'Changes it sends will be refused from now on, and it gets no more updates. This can’t be undone.',
   'departmentCopy.revokeConfirm': 'Revoke copy',
   'departmentCopy.revokedDone': 'Revoked the {departments} copy.',
+  'departmentCopy.revokeFailed': 'The {departments} copy couldn’t be revoked: this project’s list no longer holds it.',
   // src/features/department/CopySheet.tsx (D.2)
   'copySheet.title': 'About this copy',
   'copySheet.what': 'A copy of {project} for {departments}, made {date}.',

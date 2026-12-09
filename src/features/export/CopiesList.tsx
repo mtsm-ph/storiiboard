@@ -1,10 +1,10 @@
 import { confirmForGood } from '../../app/ask';
-import { formatDate, list, t, tn } from '../../core/i18n';
+import { formatDate, t, tn } from '../../core/i18n';
 import { copyMaker } from '../../core/model/copyEntry';
 import { isUpdatable, type CopyRow } from '../../core/model/copyUpdate';
-import { DEPARTMENT_LABELS } from '../../core/model/department';
 import type { SbdRecord } from '../../core/model/record';
 import { Button } from '../../ui/Button';
+import { rowDepartments } from './copyRevoke';
 
 // The project's copies in the Department copy… window (D.6a): each with its departments, when it was made and by whom,
 // and whether it was revoked; Update copy… on one made and not revoked, Revoke on one not revoked. Read from the project's
@@ -14,9 +14,6 @@ import { Button } from '../../ui/Button';
 export type CopiesShown = null | 'unreadable' | readonly CopyRow[];
 
 const when = (at: string): string => formatDate(new Date(at), { dateStyle: 'medium', timeStyle: 'short' });
-
-/** A copy's departments in the language in use: "Wardrobe and Art". */
-export const rowDepartments = (row: Pick<CopyRow, 'departments'>): string => list(row.departments.map((d) => DEPARTMENT_LABELS[d]));
 
 export function CopiesList({
   rows,

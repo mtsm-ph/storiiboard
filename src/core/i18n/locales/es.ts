@@ -4316,6 +4316,8 @@ export const es: Messages = {
   'error.copiesFull': 'La lista de copias de este proyecto está llena, así que no se hizo ninguna copia.',
   'error.copyNotUpdatable': 'Este proyecto no tiene esa copia como hecha, así que no se puede actualizar.',
   'error.copyRevokedNoUpdate': 'Esa copia se revocó, así que no recibe actualizaciones.',
+  'error.copiesFullNoRevoke': 'La lista de copias de este proyecto está llena, así que la copia no se revocó.',
+  'error.copiesFullNoUpdate': 'La lista de copias de este proyecto está llena, así que no se hizo ninguna actualización.',
   // src/features/suggestions: la pantalla de revisión (7.2)
   'changes.review': 'Revisar',
   'notifications.suggestions.one': '{count} sugerencia de {from}',
@@ -4671,6 +4673,7 @@ export const es: Messages = {
   'departmentCopy.revokeText': 'Los cambios que envíe se rechazarán a partir de ahora, y no recibirá más actualizaciones. Esto no se puede deshacer.',
   'departmentCopy.revokeConfirm': 'Revocar copia',
   'departmentCopy.revokedDone': 'Se revocó la copia de {departments}.',
+  'departmentCopy.revokeFailed': 'No se pudo revocar la copia de {departments}: la lista de este proyecto ya no la tiene.',
   // src/features/department/CopySheet.tsx (D.2)
   'copySheet.title': 'Sobre esta copia',
   'copySheet.what': 'Una copia de {project} para {departments}, hecha el {date}.',
