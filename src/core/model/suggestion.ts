@@ -1663,6 +1663,8 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
       );
     case 'invalid':
       if (flag.problem === 'loop') return t('suggestion.flag.loop');
+      // Another department's entry on a frame (D.3d review): said as what it is, not by the row's field words.
+      if (flag.problem === 'not_own' && flag.field === 'department_status') return t('suggestion.problem.notOwnEntry');
       if (flag.problem === 'taken') return t(flag.inTrash ? 'suggestion.problem.takenTrash' : 'suggestion.problem.takenBoard', { scene: sceneLabel(flag.number ?? '') });
       return t(PROBLEM_WORDS[flag.problem], { field: fieldName(flag.field, targetType) });
     case 'gone':

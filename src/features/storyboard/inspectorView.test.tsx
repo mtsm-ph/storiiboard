@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import { sceneFields, shotFields } from '../../core/model/storyboard';
 import { departmentStates, departmentStatuses } from '../../core/model/departmentStatus';
-import { DepartmentStatusTable } from './DepartmentStatusTable';
+import { DepartmentNotes, DepartmentStatusTable } from './DepartmentStatusTable';
+import { notesFoldKey, notesOpen } from './departmentNotesFold';
 import { sceneApprovals } from '../../core/model/sceneApprovals';
 import { SceneApprovalTable } from './SceneApprovalTable';
 import { summaryText } from './DepartmentSummary';
@@ -134,6 +135,45 @@ describe('a department’s note on the frame (D.3d)', () => {
     );
     expect(html).toContain('Wardrobe note');
     expect(html).not.toContain('Camera note');
+  });
+});
+
+describe('the Inspector’s Department notes fold (D.3d review)', () => {
+  const none = departmentStatuses({ department_status: { camera: { done: true } } });
+  const some = departmentStatuses({ department_status: { wardrobe: { note: 'Rain coat' } } });
+
+  it('is one closed row on a frame with no note: no fields, so no Tab stops past it', () => {
+    const html = renderToString(<DepartmentNotes statuses={none} shown={DEPARTMENTS} onEdit={noop} inspector="w1" />);
+    expect(html).toMatch(/<button type="button" aria-expanded="false" data-department-notes=""/);
+    expect(html).toContain('Department notes');
+    expect(html).not.toMatch(/maxLength/i);
+    setLocale('es');
+    expect(renderToString(<DepartmentNotes statuses={none} shown={DEPARTMENTS} onEdit={noop} inspector="w1" />)).toContain('Notas de departamento');
+    setLocale('en');
+  });
+
+  it('opens on a frame where a shown department has a note, with a field for each shown department', () => {
+    const html = renderToString(<DepartmentNotes statuses={some} shown={DEPARTMENTS} onEdit={noop} inspector="w1" />);
+    expect(html).toMatch(/aria-expanded="true"/);
+    expect(html.match(/maxLength="2000"/gi)).toHaveLength(DEPARTMENTS.length);
+    expect(html).toContain('value="Rain coat"');
+    // A note in a department not shown (folded under Rest of crew) doesn't open it.
+    const folded = renderToString(<DepartmentNotes statuses={some} shown={['camera']} onEdit={noop} inspector="w1" />);
+    expect(folded).toMatch(/aria-expanded="false"/);
+  });
+
+  it('keeps the person’s choice for frames with notes and without them apart', () => {
+    expect(notesOpen({}, false)).toBe(false);
+    expect(notesOpen({}, true)).toBe(true);
+    expect(notesOpen({ withoutNotes: true }, false)).toBe(true);
+    expect(notesOpen({ withoutNotes: true }, true)).toBe(true);
+    expect(notesOpen({ withNotes: false }, true)).toBe(false);
+    expect(notesFoldKey('w1')).toBe('storiiboard.department-notes.w1');
+  });
+
+  it('folds the notes out of the Inspector’s grid', () => {
+    const html = renderToString(<DepartmentStatusTable statuses={some} seen={[]} onEdit={noop} notes={false} />);
+    expect(html).not.toMatch(/maxLength/i);
   });
 });
 

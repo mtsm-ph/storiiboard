@@ -168,8 +168,11 @@ const LOGGED_SLICE = 500;
 export const createIdsOf = (file: SignedChangeFile): string[] =>
   file.changes.flatMap((change) => change.ops.flatMap((op) => (op.kind === 'create' && typeof op.target.id === 'string' ? [op.target.id] : [])));
 
-/** The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches). */
-const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability']);
+/**
+ * The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches; D.3d
+ * review: frames, whose ticks and notes come back only to a frame the copy held).
+ */
+const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability', 'shot']);
 
 /**
  * Reads the project's History since `madeAt` (the copies entry's `made_at`): every op of a gear item or a plan item in a
@@ -187,6 +190,7 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
           WHEN 'gear_item' THEN ${changed('$.props.department')}
           WHEN 'person' THEN (${changed('$.props.departments')} OR ${changed('$.props.role')} OR ${changed('$.trashed_at')})
           WHEN 'availability' THEN ${changed('$.parent_id')}
+          WHEN 'shot' THEN (${changed('$.parent_id')} OR ${changed('$.trashed_at')})
           ELSE (${changed('$.parent_id')} OR ${changed('$.props.kind')} OR ${changed('$.props.icon')} OR ${changed('$.props.camera_id')})
         END AS moved,
         json_extract(coalesce(o.after, o.before), '$.type') AS type,
@@ -401,7 +405,7 @@ class Splitter {
     const data = op.data ?? {};
     const type = op.target.type;
     if (isObject(data) && Object.keys(data).every((key) => key === 'props' || key === 'before') && op.kind === 'update' && isObject(data.props)) {
-      if (type === 'shot' && isObject(data.props.department_status)) return this.statusParts(data.props, isObject(data.before) ? data.before : null);
+      if (type === 'shot' && isObject(data.props.department_status)) return this.statusParts(data.props, isObject(data.before) ? data.before : null, this.frameHeld(op.target.id));
       if (type === 'shoot_day' && Array.isArray(data.props.gear_ids)) return this.lineParts(op.target.id, data.props, isObject(data.before) ? data.before : null);
     }
     if (type === 'availability') {
@@ -435,8 +439,22 @@ class Splitter {
     return [{ department: null, data }];
   }
 
-  /** A frame's status: each of the copy's departments' entries a part of its own; every other field and entry the rest. */
-  private statusParts(props: JsonObject, before: JsonObject | null): Part[] {
+  /**
+   * Whether a frame is one the copy held (D.3d review): in the project and out of the Trash when the copy was made, and no
+   * step since moved it to another scene, trashed, restored or removed it. Its ticks and notes come back only to such a
+   * frame, so a forged change can't reach one the copy never had.
+   */
+  private frameHeld(id: JsonValue | undefined): boolean {
+    const frame = recordOf(this.records, id);
+    if (frame?.type !== 'shot' || frame.trashedAt !== null) return false;
+    return !this.since.unknown && !this.since.moved.has(frame.id) && !this.since.made.has(frame.id);
+  }
+
+  /**
+   * A frame's status: each of the copy's departments' entries a part of its own, on a frame the copy held (`held`); every
+   * other field and entry the rest, and the whole of it on a frame the copy never held.
+   */
+  private statusParts(props: JsonObject, before: JsonObject | null, held: boolean): Part[] {
     const own = new Map<Department, { status: JsonObject; was: JsonObject }>();
     const rest: { props: JsonObject; before: JsonObject } = { props: {}, before: {} };
     const restStatus: JsonObject = {};
@@ -444,7 +462,7 @@ class Splitter {
     const status = isObject(props.department_status) ? props.department_status : {};
     const was = before !== null && isObject(before.department_status) ? before.department_status : null;
     for (const [key, entry] of Object.entries(status)) {
-      const department = ownedBy(key, this.departments);
+      const department = held ? ownedBy(key, this.departments) : null;
       if (department === null) {
         define(restStatus, key, entry);
         if (was !== null && Object.hasOwn(was, key)) define(restWas, key, was[key] ?? null);

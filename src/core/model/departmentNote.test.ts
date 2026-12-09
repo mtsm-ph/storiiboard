@@ -9,7 +9,7 @@ import { cleanNote, departmentStatuses, NOTE_MAX, statusText, storedStatuses, wi
 import type { Props, SbdRecord } from './record';
 import { approvalBasis, approvalState, sceneApprovals, withMySceneApproval } from './sceneApprovals';
 import { NO_SLATE_NUMBERS } from './shotNumbers';
-import { proposedChange, type Proposal, type SuggestionFlag } from './suggestion';
+import { proposedChange, reviewFlagWords, type Proposal, type SuggestionFlag } from './suggestion';
 import { departmentRow } from './suggestionScope';
 
 // A department's own note on a frame (D.3d, Kevin Dec 8; docs/SBD_FORMAT.md "What a department may change"): `note` in
@@ -154,11 +154,22 @@ describe('the note in a department’s row', () => {
     expect(flagsOf(update({ department_status: { camera: { note: 'Use A' } } }))).toContainEqual(invalid('not_own')[0]);
     expect(flagsOf(update({ department_status: { wardrobe: { note: 'a'.repeat(2001) } } }))).toEqual(invalid('too_long'));
     expect(flagsOf(update({ department_status: { wardrobe: { note: 'a'.repeat(2000) } } }))).toEqual([]);
+    // Bounded as it would be stored: trimmed first (review L9).
+    expect(flagsOf(update({ department_status: { wardrobe: { note: `  ${'a'.repeat(2000)}
+ ` } } }))).toEqual([]);
+    expect(flagsOf(update({ department_status: { wardrobe: { note: ` ${'a'.repeat(2001)} ` } } }))).toEqual(invalid('too_long'));
     expect(flagsOf(update({ department_status: { wardrobe: { note: 5 } } }))).toEqual(invalid('type'));
     const odd = harbor({ wardrobe: { note: 42 } });
     expect(flagsOf(update({ department_status: { wardrobe: { note: 'Hem' } } }), odd)).toEqual(invalid('unreadable'));
     // A tick alone leaves the odd note as it is, and is taken.
     expect(flagsOf(update({ department_status: { wardrobe: { done: true } } }), odd)).toEqual([]);
+  });
+
+  it('says another department’s entry in words of its own, en and es (review L4)', () => {
+    const flag: SuggestionFlag = { kind: 'invalid', field: 'department_status', problem: 'not_own' };
+    expect(reviewFlagWords(flag, 'shot')).toBe('Can’t be applied: it changes another department’s entry.');
+    setLocale('es');
+    expect(reviewFlagWords(flag, 'shot')).toBe('No se puede aplicar: cambia la entrada de otro departamento.');
   });
 
   it('reads changed since by the note as the Inspector shows it', () => {
@@ -193,6 +204,15 @@ describe('the note a copy sends', () => {
     expect(other).toMatchObject({ changes: [], kept: 1 });
   });
 
+  it('never sends a note from a department whose row holds no frames: a Cast copy’s is counted as kept (review L2)', () => {
+    const cast = (from: Props['department_status'], to: Props['department_status']) => {
+      const ops: LogOp[] = [{ groupId: 'a', seq: 1, recordId: 'f1', before: frame(from), after: frame(to) }];
+      return copyChanges({ ...harbor(), f1: frame(to) }, { groups: [group('made', 1, 'copy_made'), group('a', 2, 'edit')], ops }, { departments: ['cast'] });
+    };
+    expect(cast({}, { cast: { note: 'Robin arrives at 6' } })).toMatchObject({ changes: [], kept: 1 });
+    expect(cast({}, { cast: { working: true } })).toMatchObject({ changes: [], kept: 1 });
+  });
+
   it('never sends a note it can’t read, and counts it as kept when it changed', () => {
     expect(send({ wardrobe: { note: 42 } }, { wardrobe: { note: 'Hem' } })).toMatchObject({ changes: [], kept: 1 });
     expect(send({ wardrobe: { note: 42 } }, { wardrobe: { note: 42, done: true } }).changes[0]?.ops[0]?.data).toEqual({
@@ -213,6 +233,16 @@ describe('the copy window’s list of typed contacts', () => {
     expect(JSON.stringify(found)).not.toContain('0142');
     setLocale('es');
     expect(typedPlaceName(found[0] ?? { type: 'shot', id: '', prop: '', name: '' })).toBe('Frame 1A, Nota de Vestuario');
+  });
+
+  it('names the frame alone for a hit outside an entry’s note (review L6)', () => {
+    const records = harbor({ wardrobe: { working: true, later: `Fitter ${PHONE}` } });
+    const found = typedContacts(records, 'p', CHOICE);
+    expect(found).toEqual([{ type: 'shot', id: 'f1', prop: 'department_status', name: 'Frame 1A' }]);
+    expect(typedPlaces(found).map(typedPlaceName)).toEqual(['Frame 1A']);
+    // Both: the note by its department, the rest by the frame.
+    const both = typedContacts(harbor({ wardrobe: { note: `Fitter ${PHONE}`, later: 'robin.vale@example.com' } }), 'p', CHOICE);
+    expect(typedPlaces(both).map(typedPlaceName)).toEqual(['Frame 1A, Wardrobe note', 'Frame 1A']);
   });
 
   it('names two departments’ notes on one frame apart', () => {

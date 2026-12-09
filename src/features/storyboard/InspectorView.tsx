@@ -37,9 +37,9 @@ import { CloseGlyph } from '../../ui/glyphs';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { CropEditor } from './CropEditor';
 import { ClipPreview, type ClipPreviewProps } from '../video/ClipPreview';
-import { DepartmentStatusTable } from './DepartmentStatusTable';
+import { DepartmentNotes, DepartmentStatusTable } from './DepartmentStatusTable';
 import { RestOfCrew } from '../department/RestOfCrew';
-import type { Focus } from '../department/perspective';
+import { splitByFocus, useRestOfCrewOpen, type Focus } from '../department/perspective';
 import type { FramePictureView } from './FrameImage';
 import { headingOf } from './ScenesView';
 import { labels, localizeError, t, type MessageKey } from '../../core/i18n';
@@ -178,6 +178,8 @@ export interface InspectorViewProps {
   gear?: ReactNode;
   /** Your departments first, the rest under Rest of crew (3.6c); null or left out for the full view. */
   focus?: Focus;
+  /** Which Inspector this is (its workspace), for the Department notes fold kept on this computer (D.3d). */
+  inspectorKey?: string;
   /** Opens a department's workspace from its name in the department table (3.6a). */
   onOpenDepartment?: (department: Department) => void;
   /**
@@ -581,6 +583,7 @@ export function InspectorView({
   coverage,
   gear,
   focus = null,
+  inspectorKey = 'inspector',
   onOpenDepartment,
   onDepartmentStatus,
   seen = NOTHING_SEEN,
@@ -591,6 +594,10 @@ export function InspectorView({
   lens,
   planLens,
 }: InspectorViewProps) {
+  // The departments whose rows show (3.6c): yours, and the rest while Rest of crew is open; every one in the full view.
+  const restOpen = useRestOfCrewOpen('frame');
+  const split = splitByFocus(DEPARTMENTS, focus);
+  const shownDepartments = split ? (restOpen ? [...split.mine, ...split.rest] : split.mine) : DEPARTMENTS;
   // Escape anywhere in the inspector goes back to the board. One listener on the whole panel, because the segmented
   // controls handle their own keys.
   const root = useRef<HTMLDivElement>(null);
@@ -995,8 +1002,19 @@ export function InspectorView({
                   {...(onOpenDepartment ? { onOpen: onOpenDepartment } : {})}
                   {...(part === 'all' ? {} : { rows, label: t(part === 'mine' ? 'restOfCrew.yoursOnFrame' : 'restOfCrew.restOnFrame') })}
                   legend={last}
+                  notes={false}
                 />
               )}
+            />
+            {/* Each shown department's own note (D.3d), folded under one row for the frame. */}
+            <DepartmentNotes
+              key={shot.id}
+              statuses={shot.fields.departmentStatus}
+              shown={shownDepartments}
+              inspector={inspectorKey}
+              onEdit={(edit) => {
+                onDepartmentStatus?.(edit);
+              }}
             />
             {/* Approved left the frame for the scene (3.6b): said here, where people looked for it. */}
             {approvals && <p className="text-[12px] text-text-muted">{t('departmentStatus.approvedPerScene', { scene: sceneLabel(s.number) })}</p>}

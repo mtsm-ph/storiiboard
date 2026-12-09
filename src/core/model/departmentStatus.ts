@@ -253,6 +253,20 @@ export function departmentStates(statuses: DepartmentStatuses, seen: readonly st
     .filter((row) => row.states.length > 0);
 }
 
+/**
+ * The departments with anything set or seen, or a note (D.3d), in departmentStates' order, each with its states and its
+ * note: what the shot list's Departments cell lists, so a department with only a note is listed too.
+ */
+export function departmentLines(statuses: DepartmentStatuses, seen: readonly string[]): { department: string; states: FrameState[]; note: string }[] {
+  return allDepartments(statuses, seen)
+    .map((department) => ({
+      department,
+      states: DEPARTMENT_STATES.filter((state) => inState(statuses, seen, department, state)),
+      note: statusIn(statuses, department).note,
+    }))
+    .filter((row) => row.states.length > 0 || row.note !== '');
+}
+
 /** How many departments (of `only`, when given) are in each state, for a frame card's summary; states nobody is in left out. */
 export function stateCounts(statuses: DepartmentStatuses, seen: readonly string[], only?: readonly string[]): { state: FrameState; count: number }[] {
   const all = allDepartments(statuses, seen).filter((department) => !only || only.includes(department));

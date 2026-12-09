@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { t } from '../../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import {
@@ -13,14 +13,16 @@ import {
   type DepartmentStatuses,
 } from '../../core/model/departmentStatus';
 import { TextField } from '../../ui/fields';
+import { useNotesFold } from './departmentNotesFold';
 import { DepartmentStateGlyph } from '../../ui/glyphs';
 
 // Department status in the inspector (polish 6): a row per department, Priority first, and a box per state. One Tab
 // stop for the whole table; the arrows move between boxes and Space ticks, as in a spreadsheet. In the inspector, each
 // department's name opens its workspace (3.6a): a cell of its own, left of Priority, in the same arrow-key grid.
 // Approved is the scene's since 3.6b (SceneApprovalTable), so a frame's columns end at Done.
-// Under the grid, each of its departments' own note on the frame (D.3d), in the grid's order: a field per department, so
-// the grid stays one Tab stop and every note is its own, labelled ("Wardrobe note").
+// Each department's own note on the frame (D.3d): a field per department, so the grid stays one Tab stop and every
+// note is its own, labelled ("Wardrobe note"). Under the grid in a department's own workspace; in the Inspector, folded
+// under Department notes (DepartmentNotes, below), one row for the frame.
 
 /** The columns, in order. Seen is automatic (polish 6b): shown, never ticked by hand. */
 const COLUMNS = DEPARTMENT_STATES;
@@ -48,9 +50,11 @@ interface DepartmentStatusTableProps {
   label?: string;
   /** The key naming each shape; left out of a part shown above another (3.6c), so it's said once. */
   legend?: boolean;
+  /** Each row's note field under the grid; off where the notes are folded apart (the Inspector's DepartmentNotes). */
+  notes?: boolean;
 }
 
-export function DepartmentStatusTable({ statuses, seen, onEdit, onOpen, only, rows, label, legend = true }: DepartmentStatusTableProps) {
+export function DepartmentStatusTable({ statuses, seen, onEdit, onOpen, only, rows, label, legend = true, notes = true }: DepartmentStatusTableProps) {
   // The order is fixed for as long as the table is drawn, and the inspector draws it anew for each frame and each change
   // of rows (a focus view, 3.6c): ticking Priority mustn't move the row away from focus.
   const [order] = useState(() => (only ? [only] : orderedDepartments(statuses).filter((d) => !rows || rows.includes(d))));
@@ -171,18 +175,7 @@ export function DepartmentStatusTable({ statuses, seen, onEdit, onOpen, only, ro
           );
         })}
       </div>
-      <div className="flex flex-col gap-1.5">
-        {order.map((department) => (
-          <NoteField
-            key={department}
-            label={t('departmentStatus.noteLabel', { department: DEPARTMENT_LABELS[department] })}
-            value={statusIn(statuses, department).note}
-            onCommit={(text) => {
-              onEdit((now) => withNote(now, department, text));
-            }}
-          />
-        ))}
-      </div>
+      {notes && <NoteFields statuses={statuses} departments={order} onEdit={onEdit} />}
       {/* The columns in words, for anyone who doesn't know the shapes yet. */}
       {legend && (
         <ul aria-label={t('departmentStatus.legend')} className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px]">
@@ -194,6 +187,65 @@ export function DepartmentStatusTable({ statuses, seen, onEdit, onOpen, only, ro
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+function NoteFields({ statuses, departments, onEdit }: Pick<DepartmentStatusTableProps, 'statuses' | 'onEdit'> & { departments: readonly Department[] }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      {departments.map((department) => (
+        <NoteField
+          key={department}
+          label={t('departmentStatus.noteLabel', { department: DEPARTMENT_LABELS[department] })}
+          value={statusIn(statuses, department).note}
+          onCommit={(text) => {
+            onEdit((now) => withNote(now, department, text));
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+interface DepartmentNotesProps {
+  statuses: DepartmentStatuses;
+  /** The departments whose rows the Inspector shows now (3.6c: yours, and the rest while Rest of crew is open). */
+  shown: readonly Department[];
+  onEdit: DepartmentStatusTableProps['onEdit'];
+  /** Which Inspector this is (its workspace), for the fold's state on this computer. */
+  inspector: string;
+}
+
+/**
+ * The frame's department notes in the Inspector (D.3d review): one disclosure row, Department notes, closed while no
+ * shown department has a note and open when any has one, unless the person chose otherwise (departmentNotesFold.ts).
+ * Closed, the fields aren't drawn, so they cost no Tab stops. Keyed by frame where it's drawn, so the order (Priority
+ * first, as the grid's) holds while the frame is open.
+ */
+export function DepartmentNotes({ statuses, shown, onEdit, inspector }: DepartmentNotesProps) {
+  const [order] = useState(() => orderedDepartments(statuses));
+  const departments = order.filter((d) => shown.includes(d));
+  const [open, toggle] = useNotesFold(inspector, departments.some((d) => statusIn(statuses, d).note !== ''));
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        data-department-notes=""
+        onClick={toggle}
+        className="flex items-center gap-2 self-start border-[1.5px] border-text px-2 py-0.5 text-[12px] font-semibold hover:bg-surface-raised"
+      >
+        <span aria-hidden="true" className="font-mono">
+          {open ? '−' : '+'}
+        </span>
+        {t('departmentStatus.notes')}
+      </button>
+      <div id={id} hidden={!open}>
+        {open && <NoteFields statuses={statuses} departments={departments} onEdit={onEdit} />}
+      </div>
     </div>
   );
 }

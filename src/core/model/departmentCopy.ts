@@ -983,11 +983,17 @@ export function typedContactsIn(contents: CopyContents, records: Records): Typed
       const key = `${record.type}.${prop}`;
       const how = Object.hasOwn(rules, prop) ? rules[prop] : undefined;
       if (how === undefined || !KEPT_EITHER_WAY.has(how)) continue;
-      // A frame's department entries one by one (D.3d): each department's note is its own text, named apart.
+      // A frame's department entries one by one (D.3d): a department's note is its own text, named apart ("Frame 1A,
+      // Wardrobe note"); a hit anywhere else in an entry (a newer version's key, a hand-edited value) names the frame alone.
       if (key === 'shot.department_status' && isObject(value)) {
+        let elsewhere = false;
         for (const [department, entry] of Object.entries(value)) {
-          if (typedStrings(key, { [department]: entry }).some(holdsPhoneOrEmail)) found.push({ type: record.type, id: record.id, prop, name: nameOf(), department });
+          const note = isObject(entry) && Object.hasOwn(entry, 'note') ? entry.note : undefined;
+          const rest = isObject(entry) ? Object.fromEntries(Object.entries(entry).filter(([inner]) => inner !== 'note')) : entry;
+          if (textsOf(note).some(holdsPhoneOrEmail)) found.push({ type: record.type, id: record.id, prop, name: nameOf(), department });
+          if (typedStrings(key, { [department]: rest ?? null }).some(holdsPhoneOrEmail)) elsewhere = true;
         }
+        if (elsewhere) found.push({ type: record.type, id: record.id, prop, name: nameOf() });
         continue;
       }
       if (!typedStrings(key, value).some(holdsPhoneOrEmail)) continue;

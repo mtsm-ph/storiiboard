@@ -310,6 +310,20 @@ describe('the shot list CSV', () => {
     expect(csv()).not.toContain('room_id');
   });
 
+  it('says each department’s note in its Departments cell, and lists a department with only a note (D.3d)', async () => {
+    await store.getState().apply([{ kind: 'create', record: { id: 'sc4', type: 'scene', parentId: project.projectId, sortKey: 'V', props: { number: '4', name: 'Diner' } } }]);
+    const added = addShot(store.getState().records, project.projectId, 'sc4');
+    await store.getState().apply(added.changes);
+    await store.getState().apply([
+      { kind: 'update', id: added.shotId, set: { department_status: { camera: { done: true }, wardrobe: { working: true, note: 'Rain coat' }, art: { note: 'Old map' } } } },
+    ]);
+    const cell = () => shotListCsv(store.getState().records, project.projectId, { kind: 'project' }).split('\r\n')[1] ?? '';
+    expect(cell()).toContain('Camera: Done; Art: note “Old map”; Wardrobe: Working on it, note “Rain coat”');
+    setLocale('es');
+    expect(cell()).toContain('Arte: nota “Old map”');
+    setLocale('en');
+  });
+
   it('is one row per live frame in board order, with custom fields as columns, exactly', async () => {
     await store.getState().apply([
       { kind: 'create', record: { id: 'loc', type: 'location', parentId: project.projectId, sortKey: 'V', props: { name: 'Bey County Diner' } } },

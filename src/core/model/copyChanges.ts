@@ -242,9 +242,12 @@ const noteIn = (status: JsonValue | undefined, department: string): JsonValue | 
  * this version can't read. An own entry rewritten with no tick really changed (a tick false where it was absent) is
  * neither sent nor counted (L5).
  */
-function ownTicks(before: JsonValue | undefined, after: JsonValue | undefined, departments: readonly Department[]): { props: JsonObject; was: JsonObject; rest: boolean } {
+function ownTicks(before: JsonValue | undefined, after: JsonValue | undefined, copyDepartments: readonly Department[]): { props: JsonObject; was: JsonObject; rest: boolean } {
   const props: JsonObject = {};
   const was: JsonObject = {};
+  // Only the departments whose row holds frames (D.3c: Cast's and Client's hold availability alone): another's entry,
+  // its ticks and its note, stays in the copy and is counted.
+  const departments = copyDepartments.filter((department) => departmentRow(department).types.shot !== undefined);
   for (const department of departments) {
     const now: JsonObject = {};
     const then: JsonObject = {};

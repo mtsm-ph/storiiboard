@@ -469,7 +469,7 @@ describe('What a department can change, in words', () => {
   });
 
   it('names a field only a department’s row has by its name, not as the suggestion’s data', () => {
-    expect(reviewFlagWords({ kind: 'invalid', field: 'department_status', problem: 'not_own' }, 'shot')).toBe('Can’t be applied: Working on it, Done and its note names another department’s.');
+    expect(reviewFlagWords({ kind: 'invalid', field: 'department_status', problem: 'not_own' }, 'shot')).toBe('Can’t be applied: it changes another department’s entry.');
     expect(reviewFlagWords({ kind: 'invalid', field: 'quantity', problem: 'range' }, 'gear_item')).toBe('Can’t be applied: quantity is out of range.');
     expect(reviewFlagWords({ kind: 'invalid', field: 'squeeze', problem: 'range' }, 'gear_item')).toBe('Can’t be applied: squeeze is out of range.');
   });

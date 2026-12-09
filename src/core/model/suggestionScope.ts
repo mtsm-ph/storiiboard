@@ -578,7 +578,8 @@ function ownTicks(department: Department): ScopeField {
         if (tick === OWN_NOTE) {
           if (on === null) continue;
           if (typeof on !== 'string') return 'type';
-          if (on.length > NOTE_MAX) return 'too_long';
+          // Bounded as stored: trimmed first, as the Inspector's edit trims it.
+          if (on.trim().length > NOTE_MAX) return 'too_long';
           continue;
         }
         if (!(OWN_TICKS as readonly string[]).includes(tick)) return 'choice';
