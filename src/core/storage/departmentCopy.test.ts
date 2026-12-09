@@ -9,7 +9,7 @@ import { apply, loadRecords, log, restoreTo } from '../ops/ops';
 import { describeGroup } from '../../features/history/summary';
 import { readCopyState } from '../../features/department/copyOpen';
 import { MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
-import { COPY_MADE, COPY_PROJECT_ID_REFUSED, readCopyMeta, writeDepartmentCopy } from './departmentCopy';
+import { COPY_MADE, COPY_PROJECT_ID_REFUSED, readCopyMeta, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile, SqlDriver, SqlValue } from './driver';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { createMemoryDriver } from './memoryDriver';
@@ -289,6 +289,24 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     const again = readFileSync(vacuumed);
     expect(found(again, AWAY)).toEqual([]);
     expect(again.includes(Buffer.from('2029-06-11', 'utf8'))).toBe(true);
+  });
+
+  it('an update (D.6a) holds none of what it leaves out either, before or after VACUUM INTO, under the switches the project recorded', async () => {
+    const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Kevin', now: at });
+    // A step after the copy, so the update holds something the copy didn't.
+    await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Rain coat, lined' } }], { author: 'Kevin', now: at });
+    const updatePath = folder.path('Harbor Lights Wardrobe update 1.sbd');
+    await writeCopyUpdate(nodeDriver, updatePath, project.file, { copyId: written.meta.copy_id, madeBy: 'mara', author: 'Kevin', now: at });
+    await project.close();
+    const update = readFileSync(updatePath);
+    expect(found(update)).toEqual([]);
+    expect(update.includes(Buffer.from('Rain coat, lined', 'utf8'))).toBe(true);
+    expect(found(update, SWITCH_MARKERS)).toEqual(Object.values(SWITCH_MARKERS));
+    const vacuumed = folder.path('update vacuumed.sbd');
+    const db = new DatabaseSync(updatePath);
+    db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    db.close();
+    expect(found(readFileSync(vacuumed))).toEqual([]);
   });
 
   it('keeps the dialogue and action when the switch is off, and still leaves out every other marker', async () => {

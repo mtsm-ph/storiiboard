@@ -1,9 +1,10 @@
 import { list, t } from '../../core/i18n';
-import { DEPARTMENT_LABELS } from '../../core/model/department';
+import { DEPARTMENT_LABELS, isDepartment } from '../../core/model/department';
 import type { CopyChoice } from '../../core/model/departmentCopy';
 import type { SqlDriver } from '../../core/storage/driver';
-import { writeDepartmentCopy } from '../../core/storage/departmentCopy';
+import { writeCopyUpdate, writeDepartmentCopy } from '../../core/storage/departmentCopy';
 import { ProjectJsonChangedError } from '../../core/storage/projectJson';
+import { sendStamp } from '../../core/storage/sendChanges';
 import { rememberCopySeen } from '../../core/storage/settings';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { safeName } from './names';
@@ -22,6 +23,11 @@ export interface DepartmentCopyRun {
   path: string;
   madeBy: string | null;
   author: string;
+  /**
+   * Update copy… (D.6a): the listed copy the file is an update for. Its departments and switches are the project's record
+   * of them, read by the writer; `choice` then only names the departments for the words.
+   */
+  update?: { copyId: string };
 }
 
 /** The departments' names, in the language in use: "Wardrobe", "Wardrobe and Art". */
@@ -32,6 +38,11 @@ export function departmentsLabel(choice: Pick<CopyChoice, 'departments'>): strin
 /** The new file's suggested name: "Harbor Lights Wardrobe copy". */
 export function departmentCopyName(title: string, choice: Pick<CopyChoice, 'departments'>): string {
   return safeName(t('departmentCopy.fileName', { title, departments: choice.departments.map((d) => DEPARTMENT_LABELS[d]).join(' ') }));
+}
+
+/** An update's suggested name (D.6a): "Harbor Lights Wardrobe update 2 2026-12-09 14-30". */
+export function copyUpdateName(title: string, choice: Pick<CopyChoice, 'departments'>, update: number, at: Date): string {
+  return safeName(t('departmentCopy.updateFileName', { title, departments: choice.departments.map((d) => DEPARTMENT_LABELS[d]).join(' '), update, date: sendStamp(at) }));
 }
 
 export const departmentCopyFormat: ExportFormat = {
@@ -51,12 +62,10 @@ export const departmentCopyFormat: ExportFormat = {
     progress(0, 1, t('departmentCopy.writing'));
     let written: Awaited<ReturnType<typeof writeDepartmentCopy>>;
     try {
-      written = await writeDepartmentCopy(departmentCopy.driver, departmentCopy.path, file, {
-        choice: departmentCopy.choice,
-        madeBy: departmentCopy.madeBy,
-        author: departmentCopy.author,
-        signal,
-      });
+      const who = { madeBy: departmentCopy.madeBy, author: departmentCopy.author, signal };
+      written = departmentCopy.update
+        ? await writeCopyUpdate(departmentCopy.driver, departmentCopy.path, file, { copyId: departmentCopy.update.copyId, ...who })
+        : await writeDepartmentCopy(departmentCopy.driver, departmentCopy.path, file, { choice: departmentCopy.choice, ...who });
     } catch (error) {
       if (error instanceof ProjectJsonChangedError) throw new Error(t('export.json.changing'));
       throw error;
@@ -69,6 +78,9 @@ export const departmentCopyFormat: ExportFormat = {
     // place left out of the copy is never named).
     const copied = Object.fromEntries(written.contents.records.map((record) => [record.id, record]));
     const warning = leftOutNote(copied, projectId, written.report);
-    return { what: t('departmentCopy.what', { departments: departmentsLabel(departmentCopy.choice) }), ...(warning === '' ? {} : { warning }) };
+    // An update's departments are the project's record of them, as written: named from the file's entry.
+    const departments = departmentsLabel({ departments: written.meta.departments.filter(isDepartment) });
+    const what = written.meta.update !== undefined ? t('departmentCopy.updateWhat', { departments, update: written.meta.update }) : t('departmentCopy.what', { departments });
+    return { what, ...(warning === '' ? {} : { warning }) };
   },
 };

@@ -1,6 +1,7 @@
 import { version as appVersion } from '../../../package.json';
 import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
+import { copyRows, isUpdatable, listedKey, newestTaken, updateChoice, type CopyRow } from '../model/copyUpdate';
 import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
@@ -45,6 +46,12 @@ export const COPIES_UNREADABLE = 'This project’s list of its copies can’t be
 /** Said when one more entry would take the `copies` row past its bound (`error.copiesFull`). */
 export const COPIES_FULL = 'This project’s list of its copies is full, so no copy was made.';
 
+/** Said when Update copy… names a copy the project doesn't list as made, or can't read (`error.copyNotUpdatable`). */
+export const COPY_NOT_UPDATABLE = 'This project doesn’t list that copy as made, so it can’t be updated.';
+
+/** Said when Update copy… names a revoked copy (`error.copyRevokedNoUpdate`). */
+export const COPY_REVOKED_NO_UPDATE = 'That copy was revoked, so it gets no update.';
+
 /** The op group a copy's History starts with. */
 export const COPY_MADE = 'copy_made';
 
@@ -63,6 +70,17 @@ export interface CopyMeta {
   /** "Leave out contact details" and "Leave out dialogue and action" as chosen (D.3b), also in the project's `copies` entry. */
   leave_out_contacts: boolean;
   leave_out_text: boolean;
+  /** An update's number for its copy (D.6a): 1 for the first. Absent in a copy. */
+  update?: number;
+  /** The copy's op group of the newest change the project has brought in from it, or null (D.6a). Absent in a copy. */
+  taken_through?: string | null;
+}
+
+/** The copy an update is for (D.6a): its id and key as the project lists them, and the update's number. */
+export interface CopyIdentity {
+  copyId: string;
+  key: string;
+  update: number;
 }
 
 export interface CopyRun {
@@ -73,6 +91,11 @@ export interface CopyRun {
   author: string;
   now?: () => Date;
   signal?: AbortSignal;
+  /**
+   * An update for a listed copy (D.6a): the same copy id and key, an `update` number and `taken_through` in its entry,
+   * and the project's list left as it is but for the entry's `updates`, counted once the file is whole. Absent: a new copy.
+   */
+  identity?: CopyIdentity;
 }
 
 /** What was written. */
@@ -143,21 +166,24 @@ async function readCopy(file: ProjectFile, run: CopyRun): Promise<{ data: Projec
   // id it couldn't read refuses the export, and who made it or the step it was made at, out of shape, go as null.
   if (!isCopyId(projectId)) throw new Error(COPY_PROJECT_ID_REFUSED);
   const step = newest ? String(newest.id) : null;
+  const { identity } = run;
   const meta: CopyMeta = {
     format: COPY_FORMAT,
     kind: 'partial',
     departments: [...run.choice.departments],
     made_by: run.madeBy !== null && isCopyId(run.madeBy) ? run.madeBy : null,
     made_at: at,
-    copy_id: crypto.randomUUID(),
+    copy_id: identity?.copyId ?? crypto.randomUUID(),
     project_id: projectId,
     made_from_step: step !== null && isCopyId(step) ? step : null,
     leave_out_contacts: run.choice.leaveOutContacts,
     leave_out_text: run.choice.leaveOutText,
+    // Read in the same pass as the records, so the marker and what the file holds are from one moment.
+    ...(identity ? { update: identity.update, taken_through: await takenThrough(file, projectId, identity.copyId) } : {}),
   };
   // Every field is in shape by now, so this only fails on a bug (a department this version doesn't know, say): its own line.
   if (!copyEntry(meta)) throw new Error(COPY_ENTRY_CHECK_FAILED);
-  const key = makeCopyKey();
+  const key = identity?.key ?? makeCopyKey();
 
   const tables: Record<string, JsonTable> = {};
   const metaRows: [string, string][] = [
@@ -318,6 +344,95 @@ export async function markCopyMade(file: ProjectFile, copyId: string, now: Date)
 }
 
 /**
+ * Revokes a listed copy (D.6a): sets its entry's `revoked_at`, in one transaction whose statement finds the entry by its id
+ * in the row as it is then, as markCopyMade does. Not an op: no History step, so ⌘Z never un-revokes. A copy revoked
+ * already keeps its first time; a row that can't be read, or doesn't list the copy, is left as it is. Resolves to whether
+ * the copy reads as revoked afterwards. From then on its change files are refused (readSignedChangeFile) and it gets no
+ * update.
+ */
+export async function revokeCopy(file: ProjectFile, copyId: string, now: Date): Promise<boolean> {
+  const at = now.toISOString();
+  await file.tx([
+    {
+      sql: `UPDATE meta SET value = json_set(value, ${ENTRY_PATH} || '.revoked_at', ?), updated_at = ?
+        WHERE key = ? AND ${readable(`${ENTRY_PATH} IS NOT NULL AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'`)}`,
+      params: [copyId, at, at, COPIES_META_KEY, copyId, copyId],
+    },
+  ]);
+  return copyRows(await copiesOf(file)).some((row) => row.copyId === copyId && row.revoked);
+}
+
+/**
+ * Counts an update written (D.6a): the entry's `updates` set to the update's number, once its file is whole. One
+ * statement that finds the entry by its id in the row as it is then; never lowers a count already higher.
+ */
+async function countUpdate(file: ProjectFile, copyId: string, update: number, now: Date): Promise<void> {
+  const count = `${ENTRY_PATH} || '.updates'`;
+  await file.tx([
+    {
+      sql: `UPDATE meta SET value = json_set(value, ${count}, ?), updated_at = ?
+        WHERE key = ? AND ${readable(
+          `${ENTRY_PATH} IS NOT NULL AND coalesce((CASE WHEN json_type(meta.value, ${count}) = 'integer' THEN json_extract(meta.value, ${count}) END), 0) < ?`,
+        )}`,
+      params: [copyId, update, now.toISOString(), COPIES_META_KEY, copyId, copyId, copyId, update],
+    },
+  ]);
+}
+
+/** The open project's copies as the Department copy… window lists them (D.6a): never their keys. */
+export async function listedCopies(file: ProjectFile): Promise<CopyRow[]> {
+  return copyRows(await copiesOf(file));
+}
+
+/**
+ * `taken_through` for an update (D.6a): the copy's op group of the newest change the project has brought in from the
+ * copy, whatever its status since, in the copy's own order (newestTaken). Read from the project's suggestions from that
+ * copy (only the bring-in writes `source` `copy`), each ordered by the first op that wrote it.
+ */
+export async function takenThrough(file: ProjectFile, projectId: string, copyId: string): Promise<string | null> {
+  const rows = await file.query(
+    `SELECT records.sort_key AS sort_key, json_extract(records.props, '$.copy_group') AS copy_group,
+      (SELECT min(ops.seq) FROM ops WHERE ops.record_id = records.id) AS first
+    FROM records WHERE records.type = 'suggestion' AND records.parent_id = ?
+      AND json_extract(records.props, '$.source') = 'copy' AND json_extract(records.props, '$.copy_id') = ?`,
+    [projectId, copyId],
+  );
+  return newestTaken(rows.map((row) => ({ group: row.copy_group, first: typeof row.first === 'number' ? row.first : row.first === null ? null : Number(row.first), sortKey: String(row.sort_key) })));
+}
+
+/** Update copy…'s run (D.6a): which listed copy, and where and by whom. */
+export interface UpdateRun {
+  copyId: string;
+  madeBy: string | null;
+  author: string;
+  now?: () => Date;
+  signal?: AbortSignal;
+}
+
+/**
+ * Writes an update for a listed copy (D.6a) as a new .sbd at `path`, made exactly as a copy is (writeDepartmentCopy):
+ * the departments and switches the project's entry records, never new ones, the same copy id, key and project id, and
+ * in its `copy` entry the update's number and `taken_through`. Refused, writing nothing, for a copy the project doesn't
+ * list as made, or one revoked.
+ */
+export async function writeCopyUpdate(driver: SqlDriver, path: string, file: ProjectFile, run: UpdateRun): Promise<CopyWriteResult> {
+  const read = await copiesOf(file);
+  if (read.kind === 'unreadable') throw new Error(COPY_NOT_UPDATABLE);
+  const row = copyRows(read).find((listed) => listed.copyId === run.copyId);
+  if (row?.revoked) throw new Error(COPY_REVOKED_NO_UPDATE);
+  const key = listedKey(read, run.copyId);
+  if (row === undefined || !isUpdatable(row) || key === null) throw new Error(COPY_NOT_UPDATABLE);
+  return writeDepartmentCopy(driver, path, file, {
+    choice: updateChoice(row),
+    madeBy: run.madeBy,
+    author: run.author,
+    ...(run.now ? { now: run.now } : {}),
+    ...(run.signal ? { signal: run.signal } : {}),
+    identity: { copyId: row.copyId, key, update: row.updates + 1 },
+  });
+}
+
+/**
  * A statement that fails its transaction unless the project's `copies` row, read as readable() reads it, lists the copy
  * made (`made` true) and not revoked (D.4d): written in the same transaction as a copy's changes brought in, so a copy
  * revoked between its file's check and the write refuses the write whole. It inserts nothing when the copy holds; when it
@@ -357,6 +472,13 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
   const { data, key, meta, contents } = await departmentCopyData(file, run);
   run.signal?.throwIfAborted();
   const now = (run.now ?? (() => new Date()))();
+  if (run.identity) {
+    // An update (D.6a): the copy is listed already. Its count goes up only once the file is whole, so a failed or
+    // cancelled save leaves it as it was.
+    const report = await importProjectJson(driver, path, data, now, { copyKey: true });
+    await countUpdate(file, run.identity.copyId, run.identity.update, now);
+    return { meta, contents, report };
+  }
   // The switches go into the project's own entry too (D.3b): a change from the copy is held to this record of them, never
   // to the copy's file, which its holder can edit.
   const listed: CopyListed = {
