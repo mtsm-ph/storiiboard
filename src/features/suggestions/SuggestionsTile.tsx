@@ -33,7 +33,7 @@ import {
 } from './copyGroups';
 import { applyNotice, applyOutcome, applyRest, rejectOne, rejectRest, restoreApplyOutcome, runNotice } from './decide';
 import { readHeld, restoreApplyCopy, restoreApplyOffer, restoredIds, type HeldRead, type RestoreApply } from './restoreApply';
-import { focusAfterDecision } from './decisionFocus';
+import { AFTER_DECISION, focusAfterDecision, focusWhenOfferLands, shownOffer } from './decisionFocus';
 import {
   authorName,
   copyName,
@@ -203,10 +203,6 @@ function Review() {
     if (askedFirst !== undefined) void markImportRead(askedFirst);
   }, [asked, projectId, askedFirst]);
 
-  useEffect(() => {
-    if (focusAsk === null) return;
-    focusAfterDecision(tileRef.current);
-  }, [focusAsk]);
   const focusAfter = () => {
     setFocusAsk((last) => (last ?? 0) + 1);
   };
@@ -221,21 +217,47 @@ function Review() {
   // edit, only while that suggestion could be one, and the offer is shown only from a read made for these records.
   const file = project?.file ?? null;
   const restoreCopy = selected === null ? null : restoreApplyCopy(records, selected.suggestion.id);
-  const [heldRead, setHeldRead] = useState<{ records: Records; copyId: string; read: HeldRead } | null>(null);
+  const [heldRead, setHeldRead] = useState<{ records: Records; copyId: string; suggestionId: string; read: HeldRead } | null>(null);
   useEffect(() => {
-    if (file === null || restoreCopy === null) return;
+    if (file === null || restoreCopy === null || selectedId === null) return;
     let current = true;
     readHeld(file, restoreCopy)
       .then((read) => {
-        if (current) setHeldRead({ records, copyId: restoreCopy, read });
+        if (current) setHeldRead({ records, copyId: restoreCopy, suggestionId: selectedId, read });
       })
       .catch(() => undefined);
     return () => {
       current = false;
     };
-  }, [file, restoreCopy, records]);
-  const shownHeld = heldRead !== null && heldRead.records === records && heldRead.copyId === restoreCopy ? heldRead.read : null;
-  const offer = selected === null || shownHeld === null ? null : restoreApplyOffer(records, projectId, selected.suggestion.id, shownHeld.since, slate);
+  }, [file, restoreCopy, records, selectedId]);
+  const shownHeld = heldRead !== null && heldRead.records === records && heldRead.copyId === restoreCopy && heldRead.suggestionId === selectedId ? heldRead.read : null;
+  const freshOffer = selected === null || shownHeld === null ? null : restoreApplyOffer(records, projectId, selected.suggestion.id, shownHeld.since, slate);
+  // While a new read is on its way (L2), the last offer shown for this suggestion stays, not pressable: no flicker, and
+  // focus put on it stays put.
+  const previousOffer =
+    shownHeld === null && heldRead !== null && heldRead.copyId === restoreCopy
+      ? { offer: restoreApplyOffer(heldRead.records, projectId, heldRead.suggestionId, heldRead.read.since, slate), suggestionId: heldRead.suggestionId }
+      : null;
+  const { offer, pending: offerPending } = shownOffer(freshOffer, previousOffer, selectedId);
+
+  // Focus after a decision, once React has drawn it; then once more if Restore and apply lands after it went to Apply.
+  const focusPut = useRef<{ ask: number; on: string | null } | null>(null);
+  const offerLanded = freshOffer !== null;
+  useEffect(() => {
+    if (focusAsk === null) return;
+    const put = focusPut.current;
+    const root = tileRef.current;
+    if (put?.ask !== focusAsk) {
+      focusPut.current = { ask: focusAsk, on: focusAfterDecision(root) };
+      return;
+    }
+    if (!offerLanded || root === null) return;
+    const state = {
+      querySelector: (selector: string) => root.querySelector<HTMLElement>(selector),
+      focusedOn: (selector: string) => document.activeElement !== null && document.activeElement === root.querySelector(selector),
+    };
+    if (focusWhenOfferLands(state, put.ask, focusAsk, put.on)) focusPut.current = { ask: focusAsk, on: AFTER_DECISION[0] };
+  }, [focusAsk, offerLanded]);
 
   /** The next action: where a stopped run got to is no longer news. */
   const acted = () => {
@@ -284,8 +306,8 @@ function Review() {
   /** Restore and apply (D.5a): the record back from the Trash with what went with it, then the change, in one step. */
   const restoreApply = async (id: string, group: SuggestionGroup, targetType: string) => {
     // What the person was shown when they pressed: at its turn, anything else writes nothing (L1).
-    if (busy.current || offer === null || shownHeld === null || offer.review.suggestion.id !== id) return;
-    const shown = { held: shownHeld, ids: restoredIds(offer.restore), trashedAt: offer.trashedAt };
+    if (busy.current || freshOffer === null || shownHeld === null || freshOffer.review.suggestion.id !== id) return;
+    const shown = { held: shownHeld, ids: restoredIds(freshOffer.restore), trashedAt: freshOffer.trashedAt };
     busy.current = true;
     acted();
     setDeciding(true);
@@ -416,6 +438,7 @@ function Review() {
             reviews={group === openGroup ? reviews : null}
             selected={group === openGroup ? selected : null}
             offer={group === openGroup ? offer : null}
+            offerPending={offerPending}
             running={running}
             shown={pendingShown}
             onShowMore={() => {
@@ -511,6 +534,8 @@ interface GroupViewProps {
   selected: SuggestionReview | null;
   /** Restore and apply for the suggestion shown, when offered (D.5a). */
   offer: RestoreApply | null;
+  /** The offer shown is the last one, a new read on its way: shown, not pressable. */
+  offerPending: boolean;
   running: boolean;
   /** How many of its pending rows are drawn (a window: Show more draws the next). */
   shown: number;
@@ -524,7 +549,7 @@ interface GroupViewProps {
   onShowLog: () => void;
 }
 
-function GroupView({ group, records, listed, open, reviews, selected, offer, running, shown, onShowMore, onChoose, onDecide, onRestoreApply, onRest, onShowLog }: GroupViewProps) {
+function GroupView({ group, records, listed, open, reviews, selected, offer, offerPending, running, shown, onShowMore, onChoose, onDecide, onRestoreApply, onRest, onShowLog }: GroupViewProps) {
   const headingId = useId();
   const restHintId = useId();
   const from = groupFrom(group, listed);
@@ -659,7 +684,7 @@ function GroupView({ group, records, listed, open, reviews, selected, offer, run
               <Button onClick={onShowMore}>{t('review.showMore')}</Button>
             </div>
           )}
-          {selected && <Detail key={selected.suggestion.id} review={selected} offer={offer} records={records} running={running} onDecide={onDecide} onRestoreApply={onRestoreApply} />}
+          {selected && <Detail key={selected.suggestion.id} review={selected} offer={offer} offerPending={offerPending} records={records} running={running} onDecide={onDecide} onRestoreApply={onRestoreApply} />}
         </>
       )}
     </section>
@@ -690,13 +715,15 @@ interface DetailProps {
   review: SuggestionReview;
   /** Restore and apply, when offered (D.5a). */
   offer: RestoreApply | null;
+  /** The offer shown is the last one, a new read on its way: shown, not pressable. */
+  offerPending: boolean;
   records: Records;
   running: boolean;
   onDecide: (id: string, how: 'apply' | 'reject', targetType: string) => void;
   onRestoreApply: (id: string, targetType: string) => void;
 }
 
-function Detail({ review, offer, records, running, onDecide, onRestoreApply }: DetailProps) {
+function Detail({ review, offer, offerPending, records, running, onDecide, onRestoreApply }: DetailProps) {
   const { suggestion } = review;
   const reasonId = useId();
   const target = showTarget(records, suggestion);
@@ -787,9 +814,9 @@ function Detail({ review, offer, records, running, onDecide, onRestoreApply }: D
           <Button
             data-review-restore-apply=""
             variant="primary"
-            aria-disabled={running ? 'true' : undefined}
+            aria-disabled={running || offerPending ? 'true' : undefined}
             onClick={() => {
-              if (!running) onRestoreApply(suggestion.id, suggestion.targetType);
+              if (!running && !offerPending) onRestoreApply(suggestion.id, suggestion.targetType);
             }}
           >
             {t('review.restoreApply')}

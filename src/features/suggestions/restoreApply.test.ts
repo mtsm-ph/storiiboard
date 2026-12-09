@@ -11,7 +11,7 @@ import { createProject, type Project } from '../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { restoreChanges } from '../trash/trash';
 import { restoreApplyOutcome, type RestoreQueue } from './decide';
-import { logMark, readHeld, restoreApplyChanges, restoreApplyReview, restoredIds } from './restoreApply';
+import { heldHistoryReads, logMark, readHeld, restoreApplyChanges, restoreApplyReview, restoredIds } from './restoreApply';
 import { groupReviews, restToApply, suggestionGroups } from './review';
 
 // Restore and apply (D.5a): a copy's update whose target is in the project's Trash comes back as the Trash's own Restore
@@ -145,6 +145,7 @@ describe('Restore and apply', () => {
     // The setup's plan went to the Trash too: the restore brings the plan back, which no department's row holds.
     const planGone = { ...base(), sp1: trashed(setupPlan), [moveCamera.id]: moveCamera };
     expect(restoreApplyReview(planGone, 'p', moveCamera.id, since({ touched: ['cam', 'm1', 'sp1'] }))).toBeNull();
+    expect(restoreApplyChanges(planGone, 'p', moveCamera.id, { by: 'Robin Vale' }, since({ touched: ['cam', 'm1', 'sp1'] }))).toBeNull();
     // Another department's gear under Wardrobe's row: not its own.
     const lampRename = update('s-lamp', lamp, { name: 'Desk lamp' }, { name: 'Lamp' }, 'department:wardrobe');
     expect(restoreApplyReview({ ...base(), [lampRename.id]: lampRename }, 'p', lampRename.id, HELD)).toBeNull();
@@ -308,6 +309,24 @@ describe('Restore and apply in a project file', () => {
     const held = await readHeld(harbor.file, COPY);
     expect(held.since.moved.has('m1')).toBe(true);
     expect(restoreApplyReview(await recordsOf(), projectId, moveCamera.id, held.since)).toBeNull();
+  });
+
+  it('reads History again only when the log grew since the last read (L3)', async () => {
+    await apply(harbor.file, [{ kind: 'trash', id: 'coat' }]);
+    await bring(renameCoat);
+    const first = await readHeld(harbor.file, COPY);
+    const reads = heldHistoryReads();
+    // Nothing written since: the mark alone is read, and the same History comes back.
+    const again = await readHeld(harbor.file, COPY);
+    expect(heldHistoryReads()).toBe(reads);
+    expect(again.since).toBe(first.since);
+    expect(again.mark).toBe(first.mark);
+    // A step since: read again.
+    await apply(harbor.file, [{ kind: 'update', id: 'sc1', set: { name: 'DOCK' } }]);
+    const later = await readHeld(harbor.file, COPY);
+    expect(heldHistoryReads()).toBe(reads + 1);
+    expect(later.mark).toBeGreaterThan(first.mark);
+    expect(later.since).not.toBe(first.since);
   });
 
   it('holds nothing for a copy the project doesn’t list as made', async () => {

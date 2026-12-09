@@ -2516,7 +2516,7 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   scenes. A change whose target is in the project's Trash ("In the Trash since") offers Restore and apply: one op
   group that brings the record back as the Trash's own restore does (with what went to the Trash with it) and then
   writes the change, only when every record the restore brings back is a department row's own as the copy held it
-  (since the copy was made, as the bring-in reads it), and only if what was shown is still what would be written. Nothing is stored for
+  (since the copy was made, as the bring-in reads it), and only if what was shown is still what would be written. A revoked copy's pending changes keep Apply and Reject but are never offered Restore and apply. Nothing is stored for
   any of this: it is read from the suggestions and the `copies` entry. Applying on import for a trusted copy waits
   for Kevin's answer on where trust is recorded (a copy can be proved by its key, a person can't).
 

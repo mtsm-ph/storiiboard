@@ -43,14 +43,37 @@ export async function logMark(file: ProjectFile): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
+// The last read per file and copy (D.5a review 2, L3): History is read again only when the log grew since, or the copy's
+// entry reads otherwise (its time, or no longer held), so a tile that reads after every edit pays a mark read, not a scan.
+const lastHeld = new WeakMap<ProjectFile, Map<string, { mark: number; madeAt: string | null; ok: boolean; since: HeldSince }>>();
+let historyReads = 0;
+
+/** How many times History has been read for Restore and apply: for tests, which check an unchanged log reads none. */
+export const heldHistoryReads = (): number => historyReads;
+
 /**
  * Reads what the copy held, for Restore and apply: the log's mark first, so a step written while the History is read
- * makes the mark stale and the turn refuses. A copy the project no longer lists as made (or revoked) holds nothing.
+ * makes the mark stale and the turn refuses. A copy the project no longer lists as made (or revoked) holds nothing. The
+ * last read is reused while the mark and the copy's entry are as they were.
  */
 export async function readHeld(file: ProjectFile, copyId: string): Promise<HeldRead> {
   const mark = await logMark(file);
   const held = copyHolds(await copiesOf(file), copyId);
-  return { mark, since: held.ok ? await gearSince(file, held.madeAt) : HELD_UNKNOWN };
+  const madeAt = held.ok ? held.madeAt : null;
+  let byCopy = lastHeld.get(file);
+  if (!byCopy) {
+    byCopy = new Map();
+    lastHeld.set(file, byCopy);
+  }
+  const known = byCopy.get(copyId);
+  if (known && known.mark === mark && known.ok === held.ok && known.madeAt === madeAt) return { mark, since: known.since };
+  let since = HELD_UNKNOWN;
+  if (held.ok) {
+    historyReads += 1;
+    since = await gearSince(file, madeAt);
+  }
+  byCopy.set(copyId, { mark, madeAt, ok: held.ok, since });
+  return { mark, since };
 }
 
 /** The records as a restore of only these leaves them: out of the Trash, nothing else changed. */
