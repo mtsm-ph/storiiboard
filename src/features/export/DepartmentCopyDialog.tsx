@@ -7,7 +7,7 @@ import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
 import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
-import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
+import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
 import { fileName } from '../../core/storage/paths';
 import { Button } from '../../ui/Button';
@@ -89,7 +89,7 @@ export function DepartmentCopyDialog() {
   // Places that read the same (several untitled ones, two locations of one name) are named once, with how many.
   const times = new Map<string, number>();
   for (const place of typedPlaces(typed)) {
-    const shown = place.name || t('departmentCopy.unnamed');
+    const shown = typedPlaceName(place) || t('departmentCopy.unnamed');
     times.set(shown, (times.get(shown) ?? 0) + 1);
   }
   const places = [...times].map(([name, n]) => tn('departmentCopy.nameTimes', n, { name }));

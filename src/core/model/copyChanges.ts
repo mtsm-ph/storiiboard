@@ -1,9 +1,10 @@
 import { isCopyId } from './copyEntry';
 import { DEPARTMENT_LABELS, isDepartment, type Department } from './department';
+import { noteOf, noteReadable } from './departmentStatus';
 import type { JsonValue, Props, SbdRecord } from './record';
 import { sceneLabel } from './storyboard';
 import { cleanText, SUGGESTION_BOUNDS } from './suggestion';
-import { departmentRow, OWN_TICKS, rowOwns, scopeField, scopeType, type OwnedRecord, type ScopeRow, type ScopeType } from './suggestionScope';
+import { departmentRow, OWN_NOTE, OWN_TICKS, rowOwns, scopeField, scopeType, type OwnedRecord, type ScopeRow, type ScopeType } from './suggestionScope';
 
 // What a department's copy sends back (D.4c, "Send my changes…"; docs/SBD_FORMAT.md, "Version 2: a department copy's
 // changes", its last paragraph): the copy's op groups in effect since "Copy made", oldest first, each one change holding
@@ -228,15 +229,25 @@ const tickOf = (status: JsonValue | undefined, department: string, tick: string)
   return isObject(entry) && Object.hasOwn(entry, tick) && entry[tick] === true;
 };
 
+/** A department's note on a frame as stored, or undefined for none (D.3d). */
+const noteIn = (status: JsonValue | undefined, department: string): JsonValue | undefined => {
+  const entry = isObject(status) && Object.hasOwn(status, department) ? status[department] : undefined;
+  return isObject(entry) && Object.hasOwn(entry, OWN_NOTE) ? entry[OWN_NOTE] : undefined;
+};
+
 /**
  * A frame's `department_status`, as the copy's departments may send it: for each of them, its own Working on it and
- * Done that changed, after and before. Priority, approvals and other departments' entries stay in the copy: `rest` says
- * whether any of those changed. An own entry rewritten with no tick really changed (a tick false where it was absent)
- * is neither sent nor counted (L5).
+ * Done that changed, and its note (D.3d) when it changed (the text, or null taken off), after and before. Priority,
+ * approvals and other departments' entries stay in the copy: `rest` says whether any of those changed, as does a note
+ * this version can't read. An own entry rewritten with no tick really changed (a tick false where it was absent) is
+ * neither sent nor counted (L5).
  */
-function ownTicks(before: JsonValue | undefined, after: JsonValue | undefined, departments: readonly Department[]): { props: JsonObject; was: JsonObject; rest: boolean } {
+function ownTicks(before: JsonValue | undefined, after: JsonValue | undefined, copyDepartments: readonly Department[]): { props: JsonObject; was: JsonObject; rest: boolean } {
   const props: JsonObject = {};
   const was: JsonObject = {};
+  // Only the departments whose row holds frames (D.3c: Cast's and Client's hold availability alone): another's entry,
+  // its ticks and its note, stays in the copy and is counted.
+  const departments = copyDepartments.filter((department) => departmentRow(department).types.shot !== undefined);
   for (const department of departments) {
     const now: JsonObject = {};
     const then: JsonObject = {};
@@ -246,6 +257,12 @@ function ownTicks(before: JsonValue | undefined, after: JsonValue | undefined, d
       if (on === had) continue;
       define(now, tick, on);
       define(then, tick, had);
+    }
+    const note = noteIn(after, department);
+    const hadNote = noteIn(before, department);
+    if (noteReadable(note) && noteReadable(hadNote) && noteOf(note) !== noteOf(hadNote)) {
+      define(now, OWN_NOTE, noteOf(note) || null);
+      define(then, OWN_NOTE, noteOf(hadNote) || null);
     }
     if (Object.keys(now).length === 0) continue;
     define(props, department, now);
@@ -263,6 +280,8 @@ function ownTicks(before: JsonValue | undefined, after: JsonValue | undefined, d
       const other: JsonObject = {};
       for (const [key, value] of Object.entries(entry)) {
         if ((OWN_TICKS as readonly string[]).includes(key)) continue;
+        // A note it reads is sent above, so only one it can't read stays here: changed, it's counted as kept.
+        if (key === OWN_NOTE && noteReadable(value)) continue;
         // Priority is read as on or off too: false where it was absent is no change.
         if (value === false) continue;
         define(other, key, value);

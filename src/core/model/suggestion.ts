@@ -2,7 +2,7 @@ import { t, type MessageKey } from '../i18n';
 import { breakdownChange } from '../ops/breakdownEdits';
 import { callsheetNoteChange, departmentCallChange, personTimeChange } from '../ops/callsheetEdits';
 import { dayChange, scheduleFrames } from '../ops/dayEdits';
-import { frameTickChange } from '../ops/departmentStatusEdits';
+import { frameNoteChange, frameTickChange } from '../ops/departmentStatusEdits';
 import { gearListChange, newGearItem } from '../ops/gearEdits';
 import type { Change } from '../ops/ops';
 import { keyAfterKeys } from '../ops/order';
@@ -25,6 +25,7 @@ import {
 } from '../ops/storyboardEdits';
 import { addStretch, isStretch, removeStretch, stretchOf } from './availability';
 import { breakdownListOf, sameLine, withLines } from './breakdown';
+import { noteOf } from './departmentStatus';
 import { dayCallsheet } from './callsheet';
 import type { JsonValue, SbdRecord } from './record';
 import { recordsOfType } from './recordIndex';
@@ -36,6 +37,7 @@ import {
   DEPARTMENT_ROWS,
   isPersonTimeKey,
   isSuggestionKind,
+  OWN_NOTE,
   OWN_TICKS,
   PERSON_TIME_KEYS,
   rowOwns,
@@ -581,12 +583,15 @@ export function seen(records: Records, field: string, rule: ScopeField, value: J
     return Object.fromEntries(
       Object.entries(named).map(([key, asked]): [string, JsonValue] => {
         const stored = Object.hasOwn(map, key) ? map[key] : undefined;
-        // A department's own ticks on a frame (D.3): the ones named (both for null), each on or off.
+        // A department's own ticks on a frame (D.3): the ones named (both for null), each on or off; its note (D.3d)
+        // when named, as the Inspector shows it, null for none.
         if (field === 'department_status') {
           const entry = isObject(stored) ? stored : {};
           const own: readonly string[] = OWN_TICKS;
           const ticks = isObject(asked) ? Object.keys(asked).filter((tick) => own.includes(tick)) : own;
-          return [key, Object.fromEntries(ticks.map((tick) => [tick, Object.hasOwn(entry, tick) && entry[tick] === true]))];
+          const shown: [string, JsonValue][] = ticks.map((tick) => [tick, Object.hasOwn(entry, tick) && entry[tick] === true]);
+          if (isObject(asked) && Object.hasOwn(asked, OWN_NOTE)) shown.push([OWN_NOTE, noteOf(entry[OWN_NOTE]) || null]);
+          return [key, Object.fromEntries(shown)];
         }
         // A department's call is a time; a person's entry is their times, the ones named (all three for null).
         if (field !== 'person_times') return [key, sheetTime(stored)];
@@ -709,6 +714,11 @@ function updateSteps(entry: ScopeType, props: ReadonlyMap<string, JsonValue>, re
         const own: readonly (typeof OWN_TICKS)[number][] = OWN_TICKS;
         const named = isObject(ticks) ? own.filter((tick) => Object.hasOwn(ticks, tick)).map((tick) => [tick, ticks[tick] === true] as const) : own.map((tick) => [tick, false] as const);
         for (const [tick, on] of named) steps.push((now) => frameTickChange(now, target.id, department, tick, on));
+        // Its note (D.3d), as typed in the Inspector: null or '' takes it off.
+        if (isObject(ticks) && Object.hasOwn(ticks, OWN_NOTE)) {
+          const note = ticks[OWN_NOTE];
+          steps.push((now) => frameNoteChange(now, target.id, department, typeof note === 'string' ? note : ''));
+        }
       }
     } else if (field === 'gear_ids') {
       const wanted = off || !Array.isArray(value) ? [] : value.filter((id): id is string => typeof id === 'string');
@@ -1653,6 +1663,8 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
       );
     case 'invalid':
       if (flag.problem === 'loop') return t('suggestion.flag.loop');
+      // Another department's entry on a frame (D.3d review): said as what it is, not by the row's field words.
+      if (flag.problem === 'not_own' && flag.field === 'department_status') return t('suggestion.problem.notOwnEntry');
       if (flag.problem === 'taken') return t(flag.inTrash ? 'suggestion.problem.takenTrash' : 'suggestion.problem.takenBoard', { scene: sceneLabel(flag.number ?? '') });
       return t(PROBLEM_WORDS[flag.problem], { field: fieldName(flag.field, targetType) });
     case 'gone':

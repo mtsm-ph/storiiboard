@@ -112,6 +112,7 @@ export const NEVER_IN_PRESET: Readonly<Record<string, string>> = {
   [COPIES_SEEN_KEY]: 'This computer’s bookkeeping: department’s copies already described when they first opened here (D.2).',
   'storiiboard.layouts.2': 'The built-in and department workspaces’ layouts as arranged on this computer, and every layout undo: never in a preset, never touched by one. A workspace of the person’s own travels whole in customWorkspaces, its layout as arranged.',
   'storiiboard.board-view': 'The Storyboard tile’s Grid or List view on this computer; not in the preset’s list.',
+  'storiiboard.department-notes': 'Whether each Inspector shows its frame’s Department notes on this computer (D.3d); a fold, not in the preset’s list.',
   'storiiboard.app-data.mcp-http.json':
     'Local HTTP for the MCP server (7.10): this computer’s switch, its port and a token’s hash, kept here only by the browser build in place of mcp-http.json. A preset never lets anything connect.',
 };

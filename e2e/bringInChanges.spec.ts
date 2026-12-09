@@ -114,7 +114,7 @@ test('a Wardrobe copy’s tick and new gear come back as suggestions, and Apply 
   await rows.first().click();
   // The copy's steps carry its own log's author: none signed in there, so it reads as the copy alone.
   await expect(detail(page)).toContainText('From the Wardrobe copy');
-  await expect(detail(page)).toContainText('Working on it and Done');
+  await expect(detail(page)).toContainText('Working on it, Done and its note');
   await expect(detail(page)).toContainText('SuggestedWardrobe: Working on it');
   await detail(page).getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(notice(page)).toContainText('Applied the suggestion.');

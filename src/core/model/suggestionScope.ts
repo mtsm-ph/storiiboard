@@ -4,6 +4,7 @@ import { CAMERA_LETTERS, frameLens, freeLetters, gearKind, isFocal, isSensorSize
 import { wallNeeds } from './openings';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { departmentRecord } from './departmentSettings';
+import { NOTE_MAX, noteReadable } from './departmentStatus';
 import { isOwnPerson, MAX_STRETCH_NOTE } from './availability';
 import { GEAR_SOURCES, MAX_QUANTITY, MAX_WATTS } from './gear';
 import { cameraFields, iconGroup, iconIdOf, openingsInView, PLAN_ITEM_KINDS, PLAN_MAX_SIZE, PLAN_REACH, planItemFields as wallFields } from './plan';
@@ -544,22 +545,25 @@ export const SCRIPT_REVISION_SCOPE: ScopeRow = {
 // "May let the assistant read every department"). Each record is checked as it is and as it would be (`owns`).
 //
 // Later rows join this builder, each with Kevin's answer first where it changes the format: its board and the board's
-// items, its own notes on a frame, and the files in its folder (D.7). D.3b added plan items of the department's layers,
-// D.3c its people's availability (and Cast's and Client's rows hold that alone). A copy's signed change file (D.4) is the one way a change reaches a row: since D.4d a
+// items, and the files in its folder (D.7). D.3b added plan items of the department's layers, D.3c its people's
+// availability (and Cast's and Client's rows hold that alone), D.3d its own note on a frame. A copy's signed change file (D.4) is the one way a change reaches a row: since D.4d a
 // suggestion brought in from one (`source` `copy`) is read under its department's row (suggestion.ts's scopeRowFor), and
 // Apply writes it through the edits a person makes by hand.
 
 /** A row's id for a department: `department:wardrobe`. */
 export const DEPARTMENT_ROW_PREFIX = 'department:';
 
-/** The keys a department may set in its own entry of a frame's `department_status`: Working on it and Done (D.3). */
+/** The ticks a department may set in its own entry of a frame's `department_status`: Working on it and Done (D.3). */
 export const OWN_TICKS = ['working', 'done'] as const;
+/** Its own note there (D.3d), text within NOTE_MAX. */
+export const OWN_NOTE = 'note';
 
 /**
- * A frame's `department_status`, key by key: `{ <the department>: { working?, done? } }`, each true or false, or null to
- * take that tick off; the department given null has both taken off. Any other department's entry is `not_own`; Priority,
- * approvals or any other key in its own entry is `choice`. What the entry keeps besides (Priority, a newer version's
- * keys) stays as it is. A stored value this version can't read (not a map, or an entry that isn't one) is never written over.
+ * A frame's `department_status`, key by key: `{ <the department>: { working?, done?, note? } }`, each tick true or false,
+ * the note text of at most NOTE_MAX characters (D.3d), or null to take one off; the department given null has both ticks
+ * taken off. Any other department's entry is `not_own`; Priority, approvals or any other key in its own entry is `choice`.
+ * What the entry keeps besides (Priority, a newer version's keys) stays as it is. A stored value this version can't read
+ * (not a map, an entry that isn't one, or a note that isn't text within the bound) is never written over.
  */
 function ownTicks(department: Department): ScopeField {
   const shape = (value: JsonValue): ValueProblem | null => {
@@ -571,6 +575,13 @@ function ownTicks(department: Department): ScopeField {
       if (ticks === null) continue;
       if (!isObject(ticks) || Object.keys(ticks).length === 0) return 'type';
       for (const [tick, on] of Object.entries(ticks)) {
+        if (tick === OWN_NOTE) {
+          if (on === null) continue;
+          if (typeof on !== 'string') return 'type';
+          // Bounded as stored: trimmed first, as the Inspector's edit trims it.
+          if (on.trim().length > NOTE_MAX) return 'too_long';
+          continue;
+        }
         if (!(OWN_TICKS as readonly string[]).includes(tick)) return 'choice';
         if (on !== null && typeof on !== 'boolean') return 'type';
       }
@@ -584,6 +595,10 @@ function ownTicks(department: Department): ScopeField {
       if (stored) return stored;
       const was = record?.props.department_status;
       if (isObject(was) && Object.hasOwn(was, department) && !isObject(was[department])) return 'unreadable';
+      // A note this version can't read is kept as stored: a change naming the note never replaces it.
+      const entry = isObject(was) && Object.hasOwn(was, department) ? was[department] : undefined;
+      const asked = isObject(value) && Object.hasOwn(value, department) ? value[department] : undefined;
+      if (isObject(entry) && isObject(asked) && Object.hasOwn(asked, OWN_NOTE) && !noteReadable(entry[OWN_NOTE])) return 'unreadable';
       return shape(value);
     },
     shape,

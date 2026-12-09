@@ -1,6 +1,6 @@
 import { frameLocationId } from '../../core/model/location';
 import { customFieldsOf, customValue, fieldNamesOf } from '../../core/model/customFields';
-import { departmentName, departmentStates, departmentStatesText } from '../../core/model/departmentStatus';
+import { departmentLines, departmentName, departmentStatesText } from '../../core/model/departmentStatus';
 import { loadSeen, NO_SEEN, type Seen } from '../../core/storage/seen';
 import type { Props, SbdRecord } from '../../core/model/record';
 import { DEPARTMENTS } from '../../core/model/department';
@@ -104,9 +104,14 @@ export function shotListCsv(records: Records, projectId: string, scope: ExportSc
         SHOT_STATUS_LABELS[f.status],
         f.action,
         f.dialogue,
-        // Each department with anything set or seen (polish 6b), Priority first: "Camera: Priority, Done; Art: Working on it".
-        departmentStates(f.departmentStatus, seen[shot.record.id] ?? [])
-          .map(({ department }) => t('export.csv.department', { department: departmentName(department), states: departmentStatesText(f.departmentStatus, seen[shot.record.id] ?? [], department) }))
+        // Each department with anything set or seen (polish 6b) or a note (D.3d), Priority first: "Camera: Priority, Done;
+        // Wardrobe: Working on it, note “Rain coat”; Art: note “Old map”".
+        departmentLines(f.departmentStatus, seen[shot.record.id] ?? [])
+          .map(({ department, note }) => {
+            const states = departmentStatesText(f.departmentStatus, seen[shot.record.id] ?? [], department);
+            const said = [states, ...(note ? [t('departmentStatus.noteText', { note })] : [])].filter((part) => part !== '').join(', ');
+            return t('export.csv.department', { department: departmentName(department), states: said });
+          })
           .join('; '),
         // The scene's approvals (3.6b), on each of its frames' rows: "Camera: approved by Kevin Matos (DP)".
         approvalCell(scene.record.id, scene.record.props),

@@ -1704,7 +1704,7 @@ shot), both ordered by `sort_key`. Like every prop, a missing or unreadable valu
 | shot | support, height, move | text | From lists in the inspector (1.8); free text is kept |
 | shot | status | `have`, `need`, `source` | A new frame is `need` |
 | shot | action, dialogue | text | |
-| shot | department_status | object by department id | Polish 6 (schema 6). `{ "camera": { "priority": true, "working": true, "done": true } }`: only what's set. Until schema 9 an entry also kept `approvals`, the frame's own sign-offs by the director or the DP (`{ name, roles, at }`); migration 9 moved them to the scene (`department_approvals`) and took them off. One read from an older point in History is written back as stored. Ids and fields this version doesn't know are kept as they are. Department ids: src/core/model/department.ts |
+| shot | department_status | object by department id | Polish 6 (schema 6). `{ "camera": { "priority": true, "working": true, "done": true, "note": "Use the B body" } }`: only what's set. `note` (D.3d, Kevin Dec 8): the department's own note on the frame, text up to 2,000 characters, trimmed, `''` or absent for none; typed in the Inspector under that department, by anyone (a focus view, not access control). Until schema 9 an entry also kept `approvals`, the frame's own sign-offs by the director or the DP (`{ name, roles, at }`); migration 9 moved them to the scene (`department_approvals`) and took them off. One read from an older point in History is written back as stored. Ids and fields this version doesn't know are kept as they are. Department ids: src/core/model/department.ts |
 | shot | departments | array of department ids | Before schema 6 only: read as Priority, taken off by the migration |
 | shot | media_id | record id | 1.11. The `media` record the frame shows, a child of the shot. Missing for an empty frame |
 | shot | crop | `{ x, y, zoom }` | 1.11. How the picture sits in the frame (below). Missing means centred at zoom 1 |
@@ -2501,7 +2501,7 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
 - A file whose new changes would make more than 2,000 suggestions is refused whole, with words that say to ask for a
   new copy.
 - Apply writes through the same edits a person makes by hand: a frame's own entry in `department_status` (Working on
-  it, Done), the department's `department` record, its gear (create, update, trash), its lines on a day's gear list.
+  it, Done and its note), the department's `department` record, its gear (create, update, trash), its lines on a day's gear list.
   Every field a department's row allows is a prop D.1's table sends with that department's own records, or (D.3c) a
   field the row allows only on the create of a record made in the copy, which the copy held because it made it (a
   stretch's `note`); so a change from a copy never sets a prop the copy didn't hold (a test pins it field by field).
@@ -2632,7 +2632,7 @@ reaches a row, read under it since D.4d (`source` `copy`).
 
 A department's row (`department:<id>`, as `wardrobe` or `grip-electric`), each record checked as it is before the
 change and as it would be after it, so nothing can be moved into or out of a department by the change itself:
-- a frame (`shot`): its own entry in `department_status`, Working on it and Done only. Priority, Seen (not a record
+- a frame (`shot`): its own entry in `department_status`, Working on it, Done and its note (D.3d) only. Priority, Seen (not a record
   prop), other departments' entries and approvals (the director's or the DP's, on the scene) are outside it.
 - its `department` record: "The assistant may read this department's files" (`assistant_may_read`), and creating that
   record when the department has none.
@@ -2686,8 +2686,18 @@ is.
 The cast and client rows hold availability only (Kevin, Dec 8): from D.3c they hold none of D.3a's frame ticks,
 department record, gear or day lines.
 
-Later rows, each with Kevin's answer first where it changes the format: its own
-notes on a frame (D.3d), its board and its items, files in its folder (D.7).
+D.3d (Kevin's answers of Dec 8) adds a department's own note on a frame, `note` in its entry of `department_status`:
+- a department's row may set it in its own entry only (Working on it, Done and the note), never another department's
+  entry, Priority or approvals;
+- a department's copy holds only its own departments' entries, so only its own notes (D.1 already keeps other
+  departments' entries out);
+- the assistant's view reads a note as any typed text, through the shared free-text filter (src/core/model/assistantView.ts),
+  which holds a phone number or an email back whatever the project's contact switch says; no MCP tool returns a note
+  yet (`get_shots` gives the ticks only), and giving one is a change to the tool list, Kevin's;
+- a note counts toward that department's approval basis as `working` and `done` do (3.15 already reads it); a note
+  typed after an approval turns that department's approval "Changed since approval", never another's.
+
+Later rows, each with Kevin's answer first where it changes the format: its board and its items, files in its folder (D.7).
 
 ## A copy's key and the project's copies (D.4)
 

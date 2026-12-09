@@ -276,6 +276,7 @@ export function InspectorTile() {
   return (
     <ProjectPictures>
       <InspectorView
+        inspectorKey={workspaceId}
         scene={scene ? { id: scene.id, fields: sceneFields(scene.props) } : null}
         shot={shot ? { id: shot.id, fields: shotFields(shot.props) } : null}
         otherSceneNumbers={otherSceneNumbers}
