@@ -168,11 +168,13 @@ const LOGGED_SLICE = 500;
 export const createIdsOf = (file: SignedChangeFile): string[] =>
   file.changes.flatMap((change) => change.ops.flatMap((op) => (op.kind === 'create' && typeof op.target.id === 'string' ? [op.target.id] : [])));
 
+/** The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches). */
+const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability']);
 /**
- * The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches; D.3d
- * review: frames, whose ticks and notes come back only to a frame the copy held).
+ * Frames and their scenes (D.3d review): whether the copy held one is read from the first step since alone, so no other
+ * row of theirs is read (frames are edited far more than anything else).
  */
-const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability', 'shot']);
+const FIRST_STEP_TYPES: readonly string[] = ['shot', 'scene'];
 
 /**
  * Reads the project's History since `madeAt` (the copies entry's `made_at`): every op of a gear item or a plan item in a
@@ -190,7 +192,6 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
           WHEN 'gear_item' THEN ${changed('$.props.department')}
           WHEN 'person' THEN (${changed('$.props.departments')} OR ${changed('$.props.role')} OR ${changed('$.trashed_at')})
           WHEN 'availability' THEN ${changed('$.parent_id')}
-          WHEN 'shot' THEN (${changed('$.parent_id')} OR ${changed('$.trashed_at')})
           ELSE (${changed('$.parent_id')} OR ${changed('$.props.kind')} OR ${changed('$.props.icon')} OR ${changed('$.props.camera_id')})
         END AS moved,
         json_extract(coalesce(o.after, o.before), '$.type') AS type,
@@ -213,6 +214,20 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
     if (Number(row.fresh) === 1) made.add(id);
     else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
     if (row.type === 'plan_item' && (Number(row.fresh) === 1 || Number(row.gone) === 1 || Number(row.moved) === 1 || Number(row.live) === 1)) cameras.add(id);
+  }
+  // A frame or a scene: made since, or in the Trash when the copy was made, by its first step since (SQLite gives a bare
+  // column the row MIN picked). Moved, trashed and restored since, it was still the copy's.
+  for (const row of await file.query(
+    `SELECT o.record_id AS id, o.before IS NULL AS fresh, json_extract(o.before, '$.trashed_at') IS NOT NULL AS was_trashed, MIN(o.seq) AS first
+      FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN (${FIRST_STEP_TYPES.map((type) => `'${type}'`).join(', ')})
+      GROUP BY o.record_id`,
+    [new Date(madeAt).toISOString()],
+  )) {
+    const id = String(row.id);
+    touched.add(id);
+    if (Number(row.fresh) === 1) made.add(id);
+    else if (Number(row.was_trashed) === 1) moved.add(id);
   }
   const holders = new Set<string>();
   for (const row of await file.query(
@@ -440,14 +455,20 @@ class Splitter {
   }
 
   /**
-   * Whether a frame is one the copy held (D.3d review): in the project and out of the Trash when the copy was made, and no
-   * step since moved it to another scene, trashed, restored or removed it. Its ticks and notes come back only to such a
-   * frame, so a forged change can't reach one the copy never had.
+   * Whether a frame is one the copy held (D.3d review): in the project when the copy was made, out of the Trash then and
+   * under a scene out of it then (by each one's first step since: `moved` names one in the Trash then, `made` one made
+   * since), and live now. Moved to another scene, or trashed and restored since, it is still the one the copy held. Its
+   * ticks and notes come back only to such a frame, so a forged change can't reach one the copy never had.
    */
   private frameHeld(id: JsonValue | undefined): boolean {
     const frame = recordOf(this.records, id);
-    if (frame?.type !== 'shot' || frame.trashedAt !== null) return false;
-    return !this.since.unknown && !this.since.moved.has(frame.id) && !this.since.made.has(frame.id);
+    if (frame?.type !== 'shot' || frame.trashedAt !== null || this.since.unknown) return false;
+    if (this.since.moved.has(frame.id) || this.since.made.has(frame.id)) return false;
+    const scene = recordOf(this.records, frame.parentId);
+    if (scene === null) return false;
+    if (this.since.moved.has(scene.id)) return false;
+    // A scene in the Trash now that no step since touched was in it when the copy was made.
+    return scene.trashedAt === null || this.since.touched.has(scene.id);
   }
 
   /**
