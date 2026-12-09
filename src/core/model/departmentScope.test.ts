@@ -81,6 +81,9 @@ const PLAN_ITEM_FIELDS = [
   'scaled', 'scale_m', 'own_latitude', 'own_longitude', 'copied_from',
 ];
 
+/** The departments whose rows hold availability only (D.3c, Kevin, Dec 8). */
+const AVAILABILITY_ONLY: readonly string[] = ['cast', 'client'];
+
 const outsideRecord = (name: string): SuggestionFlag => ({ kind: 'outside_scope', what: 'record', name });
 
 describe('the departments’ rows', () => {
@@ -96,6 +99,12 @@ describe('the departments’ rows', () => {
     for (const row of Object.values(DEPARTMENT_ROWS)) {
       const allowed = Object.fromEntries(Object.entries(row.types).map(([type, entry]) => [type, { kinds: [...entry.kinds], fields: Object.keys(entry.fields) }]));
       const gear = ['department', 'name', 'quantity', 'source', 'owner', 'day_rate', 'notes', ...(row.department === 'camera' ? cameraGear : []), 'watts'];
+      // D.3c: every row's own people's unavailable dates; Cast's and Client's rows hold those alone (Kevin, Dec 8).
+      const availability = { kinds: ['create', 'update', 'trash'], fields: ['from', 'to', 'state', 'note'] };
+      if (AVAILABILITY_ONLY.includes(row.department ?? '')) {
+        expect(allowed, row.id).toEqual({ availability });
+        continue;
+      }
       expect(allowed, row.id).toEqual({
         shot: { kinds: ['update'], fields: ['department_status'] },
         department: { kinds: ['create', 'update'], fields: ['department', 'assistant_may_read'] },
@@ -103,6 +112,7 @@ describe('the departments’ rows', () => {
         shoot_day: { kinds: ['update'], fields: ['gear_ids'] },
         // D.3b: the plan layer row, for exactly the departments with a layer of their own.
         ...(LAYERED.includes(row.department ?? '') ? { plan_item: { kinds: ['create', 'update', 'trash'], fields: PLAN_ITEM_FIELDS } } : {}),
+        availability,
       });
     }
   });
@@ -132,7 +142,9 @@ describe('the departments’ rows', () => {
         expect(scopeField(entry, 'assistant_all_departments'), row.id).toBeNull();
       }
       const own = scopeType(row, 'department');
-      expect(own && scopeField(own, 'assistant_may_read'), row.id).not.toBeNull();
+      // Cast's and Client's rows hold availability only (D.3c): no department record of their own.
+      if (AVAILABILITY_ONLY.includes(row.department ?? '')) expect(own, row.id).toBeNull();
+      else expect(own && scopeField(own, 'assistant_may_read'), row.id).not.toBeNull();
     }
     // As proposals: refused by type, whatever they ask.
     expect(flagsOf(update('project', 'p', { assistant_contact_details: false }))).toEqual([{ kind: 'outside_scope', what: 'type', name: 'project' }]);
@@ -418,6 +430,7 @@ describe('What a department can change, in words', () => {
         'Department settings (only Wardrobe’s own): add and change. Fields: department and assistant may read its files.',
         'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes and watts.',
         'Shoot days (only lines of Wardrobe’s own gear): change. Fields: gear list lines.',
+        'Unavailable dates (only those of Wardrobe’s own people): add, change and move to the Trash. Fields: from, to, state and note (only on dates added in the copy).',
       ],
     },
   };
@@ -442,7 +455,8 @@ describe('What a department can change, in words', () => {
         const name = DEPARTMENT_LABELS[d];
         expect(words.title, `${locale} ${d}`).toBe(t('suggestionScope.department', { department: name }));
         expect(words.title, `${locale} ${d}`).toContain(name);
-        expect(words.lines, `${locale} ${d}`).toHaveLength(LAYERED.includes(d) ? 5 : 4);
+        // D.3c: the availability line, alone in Cast's and Client's rows.
+        expect(words.lines, `${locale} ${d}`).toHaveLength(AVAILABILITY_ONLY.includes(d) ? 1 : LAYERED.includes(d) ? 6 : 5);
         for (const line of [words.title, ...words.lines]) {
           expect(line, `${locale} ${d}`).not.toMatch(/suggestionScope\.|history\.field\.|\{/);
         }

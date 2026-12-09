@@ -9,6 +9,9 @@ import { DEPARTMENT_ROWS, scopeType } from './suggestionScope';
 // never sets a prop the copy didn't hold. Field by field, for every department: a new field in a row fails here until
 // D.1's table sends it to the department, and a prop D.1 stops sending fails here until the row drops it.
 
+/** The departments whose rows hold availability only (D.3c, Kevin, Dec 8). */
+const AVAILABILITY_ONLY: readonly string[] = ['cast', 'client'];
+
 describe('a department’s row holds only what its copy holds', () => {
   it('names, for every department, only props its own records carry into its copy', () => {
     const checked: string[] = [];
@@ -22,8 +25,16 @@ describe('a department’s row holds only what its copy holds', () => {
         // A department's own records go as its own (their `props`, never `viewOnlyProps`); a shared record goes to every copy.
         expect(['shared', 'department'], `${department} ${type}`).toContain(rule.class);
         if (rule.class === 'department') expect(rule.departmentBy, `${department} ${type}`).toBe('prop');
-        for (const field of Object.keys(entry.fields)) {
+        for (const [field, scope] of Object.entries(entry.fields)) {
           const how = Object.hasOwn(rule.props, field) ? rule.props[field] : undefined;
+          // D.3c: a field allowed only on the create of a record made in the copy (a stretch's note), which the copy held
+          // because it made it, is the one exception: D.1 never sends it, and the row never takes it on anything else.
+          if (scope.madeInCopyOnly) {
+            expect(`${type}.${field}`, department).toBe('availability.note');
+            expect(how, `${department} ${type}.${field}`).toBe('left_out');
+            checked.push(`${type}.${field}`);
+            continue;
+          }
           // Sent whatever the copy's switches say: as stored, or (a frame's ticks) the department's own entry.
           expect(how !== undefined && KEPT_EITHER_WAY.has(how) && how !== 'script_text', `${department} ${type}.${field}: ${String(how)}`).toBe(true);
           checked.push(`${type}.${field}`);
@@ -31,10 +42,14 @@ describe('a department’s row holds only what its copy holds', () => {
       }
     }
     // Every field of every row was looked at: the frame's ticks, the department's switch, its gear, its day lines, and
-    // (D.3b) every prop a plan item holds, for the departments with a layer.
+    // (D.3b) every prop a plan item holds, for the departments with a layer, and (D.3c) a stretch's dates, state and note.
     expect([...new Set(checked)].sort()).toEqual(
       [
         ...Object.keys(COPY_TYPES.plan_item.props).map((prop) => `plan_item.${prop}`),
+        'availability.from',
+        'availability.note',
+        'availability.state',
+        'availability.to',
         'department.assistant_may_read',
         'department.department',
         'gear_item.camera_letter',
@@ -64,7 +79,9 @@ describe('a department’s row holds only what its copy holds', () => {
     expect(COPY_TYPES.shot.props.department_status).toBe('by_department');
     for (const department of DEPARTMENTS) {
       const entry = scopeType(DEPARTMENT_ROWS[`department:${department}`] ?? { id: '', label: 'suggestionScope.assistant', types: {} }, 'shot');
-      expect(Object.keys(entry?.fields ?? {}), department).toEqual(['department_status']);
+      // Cast's and Client's rows hold availability only (D.3c, Kevin, Dec 8): no frame entry at all.
+      if (AVAILABILITY_ONLY.includes(department)) expect(entry, department).toBeNull();
+      else expect(Object.keys(entry?.fields ?? {}), department).toEqual(['department_status']);
     }
   });
 
@@ -74,7 +91,9 @@ describe('a department’s row holds only what its copy holds', () => {
     expect(COPY_TYPES.gear_item.props).toMatchObject({ day_rate: 'keep', notes: 'keep', owner: 'keep' });
     for (const department of DEPARTMENTS) {
       const gear = scopeType(DEPARTMENT_ROWS[`department:${department}`] ?? { id: '', label: 'suggestionScope.assistant', types: {} }, 'gear_item');
-      expect(gear?.owns, department).toBeDefined();
+      // Cast's and Client's rows hold availability only (D.3c): no gear entry.
+      if (AVAILABILITY_ONLY.includes(department)) expect(gear, department).toBeNull();
+      else expect(gear?.owns, department).toBeDefined();
     }
   });
 
@@ -84,8 +103,11 @@ describe('a department’s row holds only what its copy holds', () => {
       for (const leaveOutText of [false, true]) {
         for (const row of Object.values(DEPARTMENT_ROWS)) {
           for (const [type, entry] of Object.entries(row.types)) {
-            for (const field of Object.keys(entry.fields)) {
-              expect(copySendsProp(type, field, { leaveOutContacts, leaveOutText }), `${row.id} ${type}.${field} contacts:${String(leaveOutContacts)} text:${String(leaveOutText)}`).toBe(true);
+            for (const [field, scope] of Object.entries(entry.fields)) {
+              // D.3c: a field allowed only on the create of a record made in the copy is never sent (a stretch's note).
+              expect(copySendsProp(type, field, { leaveOutContacts, leaveOutText }), `${row.id} ${type}.${field} contacts:${String(leaveOutContacts)} text:${String(leaveOutText)}`).toBe(
+                scope.madeInCopyOnly !== true,
+              );
               checked += 1;
             }
           }

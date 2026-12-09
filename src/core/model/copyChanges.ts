@@ -394,7 +394,8 @@ class Sender {
       const entry = scopeType(row, after.type);
       if (!entry || !entry.kinds.includes('update')) return false;
       const field = scopeField(entry, key);
-      if (!field || field.createOnly) return false;
+      // A field given only on a create (or, D.3c, only on the create of a record made in the copy) never goes as an update.
+      if (!field || field.createOnly || field.madeInCopyOnly) return false;
       return this.owns(row, entry, before.id, before, after);
     });
   }
@@ -649,14 +650,14 @@ class Sender {
 
 /**
  * Whether a write touched something a department's rows name: a gear item or a `department` record, a plan item (D.3b:
- * which layer and plan it was in is read by the rows, so every one counts), a frame's `department_status`, a day's gear
- * list. A write Empty Trash erased can't say, so it counts as one.
+ * which layer and plan it was in is read by the rows, so every one counts), a stretch of unavailable dates (D.3c), a
+ * frame's `department_status`, a day's gear list. A write Empty Trash erased can't say, so it counts as one.
  */
 function touchesRows(op: LogOp): boolean {
   const { before, after } = op;
   if (before === null && after === null) return true;
   const type = (after ?? before)?.type;
-  if (type === 'gear_item' || type === 'department' || type === 'plan_item') return true;
+  if (type === 'gear_item' || type === 'department' || type === 'plan_item' || type === 'availability') return true;
   const prop = type === 'shot' ? 'department_status' : type === 'shoot_day' ? 'gear_ids' : null;
   return prop !== null && !same(before ? propOf(before.props, prop) : undefined, after ? propOf(after.props, prop) : undefined);
 }

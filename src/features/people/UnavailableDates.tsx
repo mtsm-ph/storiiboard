@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { t } from '../../core/i18n';
-import { isStretch, stretchLabel, type Stretch } from '../../core/model/availability';
+import { isStretch, MAX_STRETCH_NOTE, stretchLabel, type Stretch } from '../../core/model/availability';
 import { Button } from '../../ui/Button';
 import { TextField } from '../../ui/fields';
 
@@ -148,6 +148,8 @@ export function UnavailableDates({ stretches, onAdd, onRemove }: Props) {
             value={note}
             data-stretch-note=""
             autoComplete="off"
+            // Cast and crew's limit (D.3c review, L4), the one a copy's note is held to as well.
+            maxLength={MAX_STRETCH_NOTE}
             onChange={(event) => {
               setNote(event.currentTarget.value);
             }}

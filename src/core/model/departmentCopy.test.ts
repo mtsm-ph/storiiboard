@@ -109,7 +109,7 @@ describe('the copy table (D.1)', () => {
       'design:never',
       'comment:never',
       'suggestion:never',
-      'availability:never',
+      'availability:shared',
       'settings_preset:shared',
     ]);
   });

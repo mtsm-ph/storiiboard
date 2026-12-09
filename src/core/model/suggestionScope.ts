@@ -4,6 +4,7 @@ import { CAMERA_LETTERS, frameLens, freeLetters, gearKind, isFocal, isSensorSize
 import { wallNeeds } from './openings';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { departmentRecord } from './departmentSettings';
+import { isOwnPerson, MAX_STRETCH_NOTE } from './availability';
 import { GEAR_SOURCES, MAX_QUANTITY, MAX_WATTS } from './gear';
 import { cameraFields, iconGroup, iconIdOf, openingsInView, PLAN_ITEM_KINDS, PLAN_MAX_SIZE, PLAN_REACH, planItemFields as wallFields } from './plan';
 import { itemLayer } from './planBlocking';
@@ -128,6 +129,12 @@ export interface ScopeField {
   byKey?: true;
   /** Given on a `create` only (7.11: a new scene's printed number): an `update` naming it is outside the scope. */
   createOnly?: true;
+  /**
+   * Given only on the `create` of a record made in the copy (D.3c: a stretch's `note`), which the copy held because it
+   * made it: on an update, or on a create naming a record the project holds (live or in the Trash), it is outside the
+   * scope. The one kind of field a department's row may name that D.1's table never sends (departmentRowsCopyPin.test.ts).
+   */
+  madeInCopyOnly?: true;
 }
 
 export interface ScopeType {
@@ -536,9 +543,9 @@ export const SCRIPT_REVISION_SCOPE: ScopeRow = {
 // its gear's lines on a day's gear list. Never the project record (the contact switch) and never people (a person's
 // "May let the assistant read every department"). Each record is checked as it is and as it would be (`owns`).
 //
-// Later rows join this builder, each with Kevin's answer first where it changes the format: plan items of the
-// department's layer, its board and the board's items, its people's availability, its own notes on a frame, and the
-// files in its folder (D.7). A copy's signed change file (D.4) is the one way a change reaches a row: since D.4d a
+// Later rows join this builder, each with Kevin's answer first where it changes the format: its board and the board's
+// items, its own notes on a frame, and the files in its folder (D.7). D.3b added plan items of the department's layers,
+// D.3c its people's availability (and Cast's and Client's rows hold that alone). A copy's signed change file (D.4) is the one way a change reaches a row: since D.4d a
 // suggestion brought in from one (`source` `copy`) is read under its department's row (suggestion.ts's scopeRowFor), and
 // Apply writes it through the edits a person makes by hand.
 
@@ -957,8 +964,50 @@ const ownPlanItem = (records: Records, record: OwnedRecord, department: Departme
 /** Whether a department has a plan layer of its own that its row reaches (D.3b): never cast or client. */
 const hasPlanLayer = (department: Department): boolean => department !== 'cast' && department !== 'client' && Object.values(LAYER_DEPARTMENT).includes(department);
 
+// The availability row (D.3c, Kevin's answers of Dec 8): the `availability` stretches of the department's own people
+// (isOwnPerson: their departments, or for Cast and Client their role), create, update and trash, each checked as it is
+// and as it would be, so a stretch never moves to another person. Dates and state as Cast and crew takes them; a note
+// only on the create of a stretch made in the copy (madeInCopyOnly), since a copy never holds a stretch's note. Whether
+// the person was the department's own when the copy was made is the bring-in's (heldSince, src/core/ops/copyBringIn.ts).
+
+/** A stretch's date, as Cast and crew's date fields give one: a real `YYYY-MM-DD`. Never taken off. */
+function stretchDate(label: MessageKey): ScopeField {
+  const shape = (value: JsonValue): ValueProblem | null =>
+    value === null ? 'empty' : typeof value !== 'string' ? 'type' : value.length > SHORT_VALUE ? 'too_long' : isDayDate(value) ? null : 'choice';
+  return { label, check: shape, shape, stored: { kind: 'short' }, takesOff: () => false };
+}
+
+/** The availability row's fields: the dates and the one state written; the note made in the copy, as Cast and crew takes it. */
+const AVAILABILITY_FIELDS: Readonly<Record<string, ScopeField>> = {
+  from: stretchDate('suggestionScope.field.unavailableFrom'),
+  to: stretchDate('suggestionScope.field.unavailableTo'),
+  state: choice('suggestionScope.field.availabilityState', ['unavailable'], false),
+  note: { ...text('suggestionScope.field.availabilityNote', MAX_STRETCH_NOTE), madeInCopyOnly: true },
+};
+
+/** A stretch of the department's own people: its person (its parent) live and the department's own as stored. */
+const ownStretch = (records: Records, record: OwnedRecord, department: Department): boolean => {
+  const person = record.parentId !== null && Object.hasOwn(records, record.parentId) ? records[record.parentId] : undefined;
+  return person?.type === 'person' && person.trashedAt === null && isOwnPerson(person.props, department);
+};
+
+const AVAILABILITY_ENTRY: ScopeType = {
+  label: 'suggestionScope.type.availability',
+  kinds: ['create', 'update', 'trash'],
+  parents: ['person'],
+  owns: ownStretch,
+  limit: 'suggestionScope.limit.ownPeople',
+  fields: AVAILABILITY_FIELDS,
+};
+
+/** The departments whose rows hold availability only (Kevin, Dec 8): none of D.3a's ticks, settings, gear or day lines. */
+const AVAILABILITY_ONLY: ReadonlySet<Department> = new Set(['cast', 'client']);
+
 /** A department's row (D.3): the same for every department, read by `department`. */
 export function departmentRow(department: Department): ScopeRow {
+  if (AVAILABILITY_ONLY.has(department)) {
+    return { id: `${DEPARTMENT_ROW_PREFIX}${department}`, label: 'suggestionScope.department', department, types: { availability: AVAILABILITY_ENTRY } };
+  }
   return {
     id: `${DEPARTMENT_ROW_PREFIX}${department}`,
     label: 'suggestionScope.department',
@@ -994,6 +1043,8 @@ export function departmentRow(department: Department): ScopeRow {
         limit: 'suggestionScope.limit.ownGearLines',
         fields: { gear_ids: ownGearLines(department) },
       },
+      // D.3c: its own people's unavailable dates.
+      availability: AVAILABILITY_ENTRY,
       // D.3b: its plan items, for a department with a layer of its own.
       ...(hasPlanLayer(department)
         ? {

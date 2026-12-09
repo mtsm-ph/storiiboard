@@ -1421,7 +1421,9 @@ records as they are and shows nothing of them.
 - Where they go: Project data and Full archive (JSON) carry every `availability` record as every record is carried; as
   Project data, a removed stretch and the stretches of a person in the Trash are left out with the Trash (trashed, or
   under a trashed record). No other export (call sheet PDF, shot list CSV, storyboard PDF, plans, decks) writes them,
-  and no change-file suggestion may touch them (they aren't on the list in "What a suggestion may touch").
+  and no version 1 change file's suggestion may touch them (they aren't on the list in "What a suggestion may touch").
+  From D.3c a department's copy carries its own people's stretches, dates only, and may send changes to them (What a
+  department may change).
 
 ## Trash
 
@@ -2500,8 +2502,9 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   new copy.
 - Apply writes through the same edits a person makes by hand: a frame's own entry in `department_status` (Working on
   it, Done), the department's `department` record, its gear (create, update, trash), its lines on a day's gear list.
-  Every field a department's row allows is a prop D.1's table sends with that department's own records, so a change
-  from a copy never sets a prop the copy didn't hold (a test pins it field by field).
+  Every field a department's row allows is a prop D.1's table sends with that department's own records, or (D.3c) a
+  field the row allows only on the create of a record made in the copy, which the copy held because it made it (a
+  stretch's `note`); so a change from a copy never sets a prop the copy didn't hold (a test pins it field by field).
 - The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in".
 
 Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
@@ -2569,7 +2572,11 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
   kept script (7.7: the script file itself is never in a department's copy), Assets' PDFs and links, or a kind a later
   version adds.
-- Never: suggestions, availability, comments, designs.
+- Never: suggestions, comments, designs.
+- Availability (D.3c, Kevin Dec 8): the `availability` records of the copy's own people (a live person whose
+  `departments` holds one of the copy's departments, for a cast copy one whose `role` is `cast`, for a client copy one whose `role` is `client`),
+  with their dates only: `from`, `to` and `state`. A stretch's `note` never goes into a copy (it can be private), and
+  nobody else's stretches go.
 - A frame's `department_status` (other departments' ticks and notes) and a scene's `department_approvals` keep only the
   copy's departments' entries.
 
@@ -2662,7 +2669,24 @@ The plan layer row: a department's row gains the plan items of its own layers in
   - an item with no layer.
 - The assistant's and the script revision's rows are unchanged.
 
-Later rows, each with Kevin's answer first where it changes the format: its people's availability (D.3c), its own
+D.3c (Kevin's answers of Dec 8) adds the availability row. Every department's row may create, update and trash the `availability` stretches of its own people, as D.1 picks
+them, with each stretch checked as it is before the change and as it would be after it:
+- its person must be one of the copy's own people as the copy held them: in the project when the copy was made, with
+  the department (or role) then, and with no step since that changed their `departments` or `role`, trashed or
+  removed them;
+- `from`, `to` and `state` as Cast and crew takes them (real dates, `to` on or after `from`, at most 366 days apart,
+  `state` `unavailable`);
+- a stretch made in the copy comes back whole: its create carries its `note` too, as typed in the copy, checked as
+  Cast and crew checks a note;
+- a stretch the copy held (made before the copy) never takes a `note` from the copy, since the copy never held its
+  note: an update naming `note` is outside the scope;
+- never moved to another person (its parent is checked before and after).
+Availability isn't one of the Trash's kinds: a copy's trash of a stretch is a `trash` op as a removal in Cast and crew
+is.
+The cast and client rows hold availability only (Kevin, Dec 8): from D.3c they hold none of D.3a's frame ticks,
+department record, gear or day lines.
+
+Later rows, each with Kevin's answer first where it changes the format: its own
 notes on a frame (D.3d), its board and its items, files in its folder (D.7).
 
 ## A copy's key and the project's copies (D.4)

@@ -1,4 +1,5 @@
 import { holdsPhoneOrEmail, withoutContactsDropped } from './assistantView';
+import { isOwnPerson } from './availability';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { cleanBrandColors, cleanBrandFonts } from './company';
 import { isObject } from './departmentStatus';
@@ -9,7 +10,7 @@ import { sheetFrames } from './callsheet';
 import { dayPeople, locationsOfFrames } from './schedule';
 import { projectShootDays } from './shootDay';
 import { sceneLabel } from './storyboard';
-import { t } from '../i18n';
+import { t, tn } from '../i18n';
 
 // A department's copy as a file (D.1, private/DEPARTMENTS_DECISIONS.md, decisions 1, 2 and 12): a new .sbd built from
 // the records chosen, never the project with parts hidden. The rule everything here follows (Kevin): a file on someone's
@@ -103,7 +104,8 @@ export const COMPANY_KEYS = ['name', 'profile_id', 'logo_id', 'logo_source', 'br
  * free boards and decks are left out (only a department's own board goes, with that department); every gear item goes,
  * the copy's own departments' as their own, every other one as view only, without its day rate, owner and notes: another
  * department's (round 2's ruling) and gear with no department (Kevin, Dec 8, overruling D.1's "shared"); Assets' PDFs and
- * links, the kept script (7.7), availability and suggestions are left out; the client's contact is left out (no call
+ * links, the kept script (7.7) and suggestions are left out, and availability but the copy's own people's dates (D.3c,
+ * ownStretch); the client's contact is left out (no call
  * sheet prints it); "Let the assistant read contact details" never travels (Kevin, Dec 8): a copy starts with it off.
  */
 export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
@@ -357,8 +359,10 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       ].map((p) => [p, 'left_out' as const]),
     ),
   },
-  // A stretch's props as availability.ts stores them (D.3a: the list named props no stretch has).
-  availability: { class: 'never', props: { from: 'left_out', to: 'left_out', state: 'left_out', note: 'left_out' } },
+  // A stretch's props as availability.ts stores them (D.3a: the list named props no stretch has). D.3c (Kevin, Dec 8): only
+  // the copy's own people's stretches go (copyContents, ownStretch), with their dates; the note never goes, since it can
+  // be private ("surgery").
+  availability: { class: 'shared', props: { from: k, to: k, state: k, note: 'left_out' } },
   // This computer's look and layout, carried in the project (decision 16: presets travel in every copy).
   settings_preset: { class: 'shared', props: kept(['name', 'settings']) },
 };
@@ -524,6 +528,15 @@ function mediaGoes(record: SbdRecord, parent: SbdRecord, days: ReadonlySet<strin
   return typeof kind === 'string' && MEDIA_KINDS.has(kind) && !isKeptScript(record);
 }
 
+/**
+ * Whether a stretch goes (D.3c): it sits under one of the copy's own people (isOwnPerson: their departments, or for a
+ * Cast or Client copy their role), who goes, so is live. Nobody else's dates go, so a copy never says when another
+ * department's people are away.
+ */
+function ownStretch(parent: SbdRecord, choice: CopyChoice): boolean {
+  return parent.type === 'person' && choice.departments.some((department) => isOwnPerson(parent.props, department));
+}
+
 /** What copyProps reads besides the choice. */
 interface PropContext {
   choice: CopyChoice;
@@ -651,7 +664,9 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
         const parent = record.parentId ? records[record.parentId] : undefined;
         if (parent && goes(parent, depth + 1)) {
           const rule = COPY_TYPES[record.type];
-          if (rule.class === 'shared') answer = record.type === 'media' ? mediaGoes(record, parent, days, choice) : true;
+          if (rule.class === 'shared') {
+            answer = record.type === 'media' ? mediaGoes(record, parent, days, choice) : record.type === 'availability' ? ownStretch(parent, choice) : true;
+          }
           else if (rule.class === 'department') {
             const department = ownDepartment(record, records);
             if (department === null) {
@@ -694,6 +709,15 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
   const places = new Set(copied.filter((r) => holdsAny(r.props, ruled(r, 'place_switch'))).map((r) => r.id));
   const videosWithoutPath = copied.filter((r) => r.type === 'media' && r.props.kind === 'video' && r.props.source_path === undefined && typeof records[r.id]?.props.source_path === 'string' && records[r.id]?.props.source_path !== '').length;
   return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets, ownFields, places, videosWithoutPath };
+}
+
+/**
+ * The window's line on unavailable dates (D.3c review, L5): how many of its own people's stretches go, and that their
+ * notes and other people's dates are left out, said even when none go.
+ */
+export function copyAvailabilityLine(contents: CopyContents): string {
+  const n = contents.records.filter((record) => record.type === 'availability').length;
+  return n === 0 ? t('departmentCopy.availabilityNone') : tn('departmentCopy.availability', n);
 }
 
 /** The departments in the call sheet's order, as the window lists them. */
@@ -811,7 +835,7 @@ export const NOT_TYPED: Readonly<Record<string, NotTypedReason>> = Object.fromEn
       'department.department', 'gear_item.department', 'gear_item.source', 'gear_item.kind', 'gear_item.camera_letter', 'plan.kind',
       'plan_item.kind', 'plan_item.icon', 'plan_item.hinge', 'plan_item.swing', 'board.kind', 'board.department', 'board.page_format',
       'board.page_orientation', 'board_item.kind', 'board_item.font_family', 'board_item.align', 'board_item.field', 'board_item.orientation',
-      'board_item.start_head', 'board_item.end_head', 'board_item.route', 'board_item.format',
+      'board_item.start_head', 'board_item.end_head', 'board_item.route', 'board_item.format', 'availability.state',
     ],
     // A number, a switch, a size or a place on a canvas or a map.
     number: [
@@ -839,6 +863,7 @@ export const NOT_TYPED: Readonly<Record<string, NotTypedReason>> = Object.fromEn
     time: [
       'media.start_timecode', 'media.taken_offset', 'media.issued_at', 'media.imported_at', 'shoot_day.date', 'shoot_day.call_time',
       'shoot_day.wrap_time', 'shoot_day.crew', 'callsheet.department_calls', 'callsheet.person_times', 'plan_item.time', 'plan_item.own_date',
+      'availability.from', 'availability.to',
     ],
     // A stored file's hash or a fingerprint.
     hash: ['media.file', 'media.poster', 'media.lut', 'media.fingerprint', 'board_item.file', 'board_item.poster'],
