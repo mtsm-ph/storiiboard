@@ -12,6 +12,8 @@ import { loadSettings, saveSettings, type ThemePreference } from '../../core/sto
 import { startScrollbarProbe } from '../scrollLane';
 import { applyTokens, type ProjectTheme } from './projectTheme';
 import { applyTheme, DARK_QUERY, resolveTheme, type ResolvedTheme } from './theme';
+import { KIT_TILE_ACCENT_BASE, tileAccentTheme, type TileAccentBase } from './tileAccent';
+import { TileAccentThemeContext } from './tileAccentContext';
 
 interface ThemeState {
   preference: ThemePreference;
@@ -39,9 +41,11 @@ interface ThemeProviderProps {
   projectTheme?: ProjectTheme | null;
   /** Told the background colour each time it changes, for the window behind the page (the desktop app). */
   onBackground?: (colour: string | null) => void;
+  /** The open project's family and picked accent, for the tiles' own colours (src/ui/theme/tileAccent.ts). */
+  tileAccentBase?: TileAccentBase;
 }
 
-export function ThemeProvider({ children, projectTheme = null, onBackground }: ThemeProviderProps) {
+export function ThemeProvider({ children, projectTheme = null, onBackground, tileAccentBase = KIT_TILE_ACCENT_BASE }: ThemeProviderProps) {
   const [preference, setPreferenceState] = useState<ThemePreference>(() => loadSettings().theme);
   // Follow the OS live, so "System" tracks a Mac switching to dark at sunset. useSyncExternalStore re-reads the
   // OS after subscribing, so a switch between the first render and the subscription is not lost. Server renders
@@ -67,7 +71,16 @@ export function ThemeProvider({ children, projectTheme = null, onBackground }: T
   }, []);
 
   const value = useMemo(() => ({ preference, resolved, setPreference }), [preference, resolved, setPreference]);
-  return <ThemeContext value={value}>{children}</ThemeContext>;
+  // The kit's colours show while a project's tokens can't be read, and the tiles' accents follow what shows: fitted
+  // against the stored tokens on screen, not the family the prop names.
+  const shownTokens = tokens ? (projectTheme?.tokens ?? null) : null;
+  const base = shownTokens ? tileAccentBase : KIT_TILE_ACCENT_BASE;
+  const tileAccent = useMemo(() => tileAccentTheme(base, shownTokens, resolved), [base, shownTokens, resolved]);
+  return (
+    <ThemeContext value={value}>
+      <TileAccentThemeContext value={tileAccent}>{children}</TileAccentThemeContext>
+    </ThemeContext>
+  );
 }
 
 export function useTheme(): ThemeState {

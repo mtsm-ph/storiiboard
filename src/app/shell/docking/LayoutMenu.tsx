@@ -98,7 +98,7 @@ export function LayoutMenu({ workspace }: { workspace: Workspace }) {
               <MenuItem
                 disabled={!canAddCustomWorkspace()}
                 onClick={run(() => {
-                  const id = createCustomWorkspace(copyNameOf(workspace.label), layouts.current, workspace.order);
+                  const id = createCustomWorkspace(copyNameOf(workspace.label), layouts.current, workspace.order, layouts.accents);
                   if (!id) return;
                   showWorkspace(id);
                   requestAnimationFrame(() => document.getElementById(sectionId(id))?.focus());

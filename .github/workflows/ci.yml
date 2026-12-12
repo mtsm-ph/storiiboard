@@ -86,6 +86,7 @@ jobs:
           name: mcp-unit-test-report
           path: test-results/mcp-unit.json
           retention-days: 14
+      # The forbidden-name check runs in names.yml, on every pull request, docs included.
 
   # Red for a known vulnerability or malware in what Storiiboard ships, and only for that (Kevin, Nov 18): an npm
   # package that isn't dev only, a crate in the Windows or the Mac app's normal tree, and malware anywhere. Dev-only

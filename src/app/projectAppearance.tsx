@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from 'react';
 import { PAPER } from '../ui/theme/generator/families';
 import { readProjectTheme } from '../ui/theme/projectTheme';
 import { ThemeProvider } from '../ui/theme/ThemeProvider';
+import { readTileAccentBase } from '../ui/theme/tileAccent';
 import { isTauriApp } from './fileAccess';
 import { useProject } from './projectStore';
 
@@ -27,8 +28,10 @@ export function ProjectAppearance({ children }: { children: ReactNode }) {
   const key = JSON.stringify(prop ?? null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const theme = useMemo(() => readProjectTheme(prop), [key]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const tileAccentBase = useMemo(() => readTileAccentBase(prop, Boolean(theme?.tokens)), [key]);
   return (
-    <ThemeProvider projectTheme={theme} onBackground={setWindowBackground}>
+    <ThemeProvider projectTheme={theme} onBackground={setWindowBackground} tileAccentBase={tileAccentBase}>
       {children}
     </ThemeProvider>
   );

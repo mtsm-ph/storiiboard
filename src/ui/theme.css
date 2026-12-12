@@ -113,6 +113,10 @@
   --color-text-inverse: var(--text-inverse);
   --color-accent: var(--accent);
   --color-accent-contrast: var(--accent-contrast);
+  /* A tile's own colour (src/ui/theme/tileAccent.ts), set on its <section> by src/ui/Tile.tsx, fitted to the theme on
+     screen; the theme accent where no tile sets one. On screen only: tiles are never printed. */
+  --color-tile-accent: var(--tile-accent, var(--accent));
+  --color-tile-accent-contrast: var(--tile-accent-contrast, var(--accent-contrast));
   /* Fixed: never themed. */
   --color-brand: var(--brand);
   --color-warning: var(--sb-warning);

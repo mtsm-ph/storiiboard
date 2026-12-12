@@ -17,13 +17,13 @@ Rules:
 - Touch CI (.github) or .claude only when the brief says so.
 - Never delete anything outside the repo's build output (node_modules, dist, src-tauri/target, test-results,
   playwright-report). No git worktrees or directory junctions.
-- Never regenerate screenshot baselines (`--update-snapshots`) unless the brief says so.
+- Never regenerate screenshot baselines; the main session does.
 - Logs and probes (throwaway tests and scripts, command output you keep, screenshots) go in test-results/, never the
   repo root or e2e/ (Kevin, Nov 14). Playwright empties test-results/e2e as a run starts, so use another folder
   under test-results/.
 - Run only tools already in the repo's dependencies (package.json and Cargo.toml): nothing fetched through npx
-  (Kevin, Nov 14). `npx <tool>` only for a tool node_modules already holds, such as `npx playwright` and `npx vitest`;
-  if the work needs another tool, stop and report.
+  (Kevin, Nov 14). Vitest only through `npm test` or `npm run test:unit -- <paths>`, never `npx vitest`; `npx playwright`
+  is allowed. If the work needs another tool, stop and report.
 - No secrets in code, no personal data in logs, every visible word through t() or tn() with en and es.
 - Never run prettier --write; match the file's own style (single quotes, about 120 columns).
 - Playwright's exit code can hide failures when piped: read the passed and failed counts.

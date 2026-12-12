@@ -123,7 +123,8 @@ export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelec
             </>
           }
           buttonClassName="sb-label flex h-full w-full items-center gap-2 px-4 text-left focus-visible:-outline-offset-4"
-          panelClassName="w-full"
+          // As wide as the sidebar: the panel sits in window coordinates, where a percentage would be the window's.
+          matchButton
         >
           {(close) =>
             canOpenFiles ? (

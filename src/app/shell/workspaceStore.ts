@@ -3,7 +3,7 @@ import { t } from '../../core/i18n';
 import { useStore } from 'zustand';
 import { DEPARTMENTS, type Department } from '../../core/model/department';
 import { cleanProfileText, loadSettings, MAX_CUSTOM_WORKSPACES, MAX_PROFILE_NAME, saveSettings, type SavedCustomWorkspace } from '../../core/storage/settings';
-import { layoutStore, usable } from './docking/layoutStore';
+import { layoutStore, usable, type WorkspaceLayouts } from './docking/layoutStore';
 import { tilesIn, type Layout, type TileId } from './docking/layout';
 import {
   departmentOf,
@@ -65,13 +65,19 @@ export const canAddCustomWorkspace = (): boolean => workspaceStore.getState().cu
  * A new workspace of the person's own (3.6d), made from a layout (the one on screen, or another workspace's), last in
  * the sidebar's list. Reset to default layout brings that layout back. Null when there are too many, or no name.
  */
-export function createCustomWorkspace(name: string, layout: Layout, order: readonly TileId[] = tilesIn(layout)): CustomWorkspaceId | null {
+export function createCustomWorkspace(
+  name: string,
+  layout: Layout,
+  order: readonly TileId[] = tilesIn(layout),
+  // The tiles' own colours in the workspace it was made from, which it keeps.
+  accents?: WorkspaceLayouts['accents'],
+): CustomWorkspaceId | null {
   const trimmed = cleanProfileText(name, MAX_PROFILE_NAME);
   if (trimmed === '' || !canAddCustomWorkspace()) return null;
   const id = newCustomWorkspaceId();
   const copy = structuredClone({ ...layout, maximized: null });
   setCustoms([...workspaceStore.getState().customs, { id, name: trimmed, layout: copy, order: [...order] }]);
-  layoutStore.getState().add(id, copy);
+  layoutStore.getState().add(id, copy, accents);
   return id;
 }
 

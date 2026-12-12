@@ -97,7 +97,9 @@ export const WORKSPACES: readonly [Workspace & { id: SectionId }, ...(Workspace 
         split(
           'row',
           [stack(['scenes']), split('column', [stack(['board']), stack(['player'])], [518, 290]), stack(['inspector'])],
-          [248, 824, 336],
+          // The side columns wider than the boards' 248 and 336 since the tile accent's palette button (Kevin, Dec 8):
+          // their titles fit beside it in English and Spanish. The old default is in PREVIOUS_DEFAULTS.
+          [278, 776, 354],
         ),
       ),
   },
@@ -141,7 +143,8 @@ export const WORKSPACES: readonly [Workspace & { id: SectionId }, ...(Workspace 
             split('column', [stack(['plan']), stack(['frames'])], [658, 150]),
             split('column', [stack(['selection']), stack(['library'])], [444, 364]),
           ],
-          [248, 824, 336],
+          // As the Storyboard's (Dec 8): the side columns room for their titles beside the palette button.
+          [278, 776, 354],
         ),
       ),
   },
@@ -163,7 +166,8 @@ export const WORKSPACES: readonly [Workspace & { id: SectionId }, ...(Workspace 
             split('column', [stack(['sheet']), stack(['checks'])], [588, 220]),
             split('column', [stack(['locations']), stack(['gear']), stack(['people'])], [270, 269, 269]),
           ],
-          [400, 680, 336],
+          // The right column wider than 336 since the palette button (Dec 8), from the call sheet's column.
+          [400, 660, 356],
         ),
       ),
   },
@@ -199,7 +203,8 @@ function departmentWorkspace(department: Department): Workspace & { id: Departme
     },
     phase: null,
     order: ['scenes', 'department', 'inspector'],
-    defaultLayout: () => layout(split('row', [stack(['scenes']), stack(['department']), stack(['inspector'])], [248, 824, 336])),
+    // Widened as the Storyboard's (Dec 8), so the titles fit beside the palette button; the old one is in PREVIOUS_DEFAULTS.
+    defaultLayout: () => layout(split('row', [stack(['scenes']), stack(['department']), stack(['inspector'])], [278, 776, 354])),
   };
 }
 

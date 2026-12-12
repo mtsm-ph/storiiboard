@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { departmentWorkspaceId, WORKSPACES, workspaceById } from '../workspaces';
+import { DEPARTMENT_WORKSPACES, departmentWorkspaceId, WORKSPACES, workspaceById, type WorkspaceId } from '../workspaces';
 import { loadSettings } from '../../../core/storage/settings';
-import { removeTile, sameLayout, split, stack, tilesIn, type Layout } from './layout';
+import { removeTile, sameLayout, split, stack, stackOf, tilesIn, type Layout } from './layout';
 import { canUndoLayout, createLayoutStore, isUnsaved, LAYOUTS_KEY, layoutsOf, PREVIOUS_DEFAULTS, usable, withoutOldDefault } from './layoutStore';
 
 function memory(initial: string | null = null) {
@@ -272,7 +272,7 @@ describe('an earlier default stored only because another workspace was written (
 
   it('takes the default of today for each of the Setup workspace’s earlier defaults, saved and current', () => {
     const olds = PREVIOUS_DEFAULTS.setup ?? [];
-    expect(olds).toHaveLength(3);
+    expect(olds).toHaveLength(4);
     for (const old of olds) {
       const layouts = layoutsOf(createLayoutStore(machine({ setup: { current: old(), saved: old() } })).getState().layouts, 'setup');
       expect(sameLayout(layouts.saved, workspaceById('setup').defaultLayout())).toBe(true);
@@ -357,5 +357,200 @@ describe('the Checks tile added to Production (7.4)', () => {
     expect(tilesIn(reopened.current)).not.toContain('checks');
     expect(tilesIn(reopened.saved)).not.toContain('checks');
     expect(loadSettings(storage).tilesOffered).toContain('production:checks');
+  });
+});
+
+describe('tiles’ own colours (Kevin, Dec 6)', () => {
+  it('are kept beside the layout across restarts, Automatic taking a tile out of the map', () => {
+    const storage = memory();
+    const store = createLayoutStore(storage);
+    store.getState().setAccent('storyboard', 'board', 'blue');
+    store.getState().setAccent('storyboard', 'scenes', 'yellow');
+    // A colour is no layout change: nothing to undo, nothing unsaved.
+    expect(canUndoLayout(store.getState().past, 'storyboard')).toBe(false);
+    expect(isUnsaved(layoutsOf(store.getState().layouts, 'storyboard'))).toBe(false);
+    expect(layoutsOf(createLayoutStore(storage).getState().layouts, 'storyboard').accents).toEqual({ board: 'blue', scenes: 'yellow' });
+
+    store.getState().setAccent('storyboard', 'scenes', null);
+    expect(layoutsOf(createLayoutStore(storage).getState().layouts, 'storyboard').accents).toEqual({ board: 'blue' });
+    store.getState().setAccent('storyboard', 'board', null);
+    expect(layoutsOf(createLayoutStore(storage).getState().layouts, 'storyboard')).not.toHaveProperty('accents');
+    // Another workspace's tiles keep theirs.
+    expect(layoutsOf(store.getState().layouts, 'production')).not.toHaveProperty('accents');
+  });
+
+  it('read a saved layout with or without the map, dropping a colour this version doesn’t know', () => {
+    const layout = workspaceById('storyboard').defaultLayout();
+    const without = createLayoutStore(memory(JSON.stringify({ storyboard: { current: layout, saved: layout } }))).getState().layouts;
+    expect(layoutsOf(without, 'storyboard')).not.toHaveProperty('accents');
+    expect(tilesIn(layoutsOf(without, 'storyboard').current)).toEqual(tilesIn(layout));
+
+    const stored = { storyboard: { current: layout, saved: layout, accents: { board: 'green', scenes: 'chartreuse', inspector: 3 } } };
+    const withMap = layoutsOf(createLayoutStore(memory(JSON.stringify(stored))).getState().layouts, 'storyboard');
+    expect(withMap.accents).toEqual({ board: 'green' });
+    expect(tilesIn(withMap.current)).toEqual(tilesIn(layout));
+    // A map of nothing it knows is no map, and the layout still reads.
+    const unknown = { storyboard: { current: layout, saved: layout, accents: { board: 'chartreuse' } } };
+    expect(layoutsOf(createLayoutStore(memory(JSON.stringify(unknown))).getState().layouts, 'storyboard')).not.toHaveProperty('accents');
+  });
+
+  it('stay through layout changes, saving, undo, resets and a preset’s layouts', () => {
+    const store = createLayoutStore(memory());
+    store.getState().setAccent('storyboard', 'board', 'pink');
+    const current = layoutsOf(store.getState().layouts, 'storyboard').current;
+    store.getState().change('storyboard', removeTile(current, 'player'));
+    store.getState().save('storyboard');
+    store.getState().undo('storyboard');
+    store.getState().resetToSaved('storyboard');
+    store.getState().resetToDefault('storyboard');
+    store.getState().put('storyboard', current);
+    expect(layoutsOf(store.getState().layouts, 'storyboard').accents).toEqual({ board: 'pink' });
+  });
+
+  it('go with a workspace of the person’s own made from them', () => {
+    const storage = memory();
+    const store = createLayoutStore(storage);
+    const layout = workspaceById('storyboard').defaultLayout();
+    store.getState().add('custom-1', layout, { board: 'cyan' });
+    expect(layoutsOf(store.getState().layouts, 'custom-1').accents).toEqual({ board: 'cyan' });
+    store.getState().add('custom-2', layout);
+    expect(layoutsOf(store.getState().layouts, 'custom-2')).not.toHaveProperty('accents');
+  });
+});
+
+describe('side columns widened for the palette button (Kevin, Dec 8)', () => {
+  function machine(layouts: unknown) {
+    const values = new Map([[LAYOUTS_KEY, JSON.stringify(layouts)]]);
+    return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, next: string) => void values.set(key, next) };
+  }
+  // A workspace's row split as the px the defaults give it: 1408 in the Storyboard and Setup, 1416 in Production.
+  const widths = (layout: Layout, total = 1408) => {
+    const root = layout.root;
+    if (root.kind !== 'split') throw new Error('Expected a row split.');
+    return root.sizes.map((share) => Math.round(share * total));
+  };
+  // Each workspace's default from just before the widening, as PREVIOUS_DEFAULTS keeps it.
+  const lastOld = (workspace: WorkspaceId) => {
+    const olds = PREVIOUS_DEFAULTS[workspace] ?? [];
+    const last = olds[olds.length - 1];
+    if (!last) throw new Error(`no earlier default for ${workspace}`);
+    return last;
+  };
+
+  it('are the new defaults, each total unchanged', () => {
+    expect(widths(workspaceById('storyboard').defaultLayout())).toEqual([278, 776, 354]);
+    expect(widths(workspaceById('setup').defaultLayout())).toEqual([278, 776, 354]);
+    expect(widths(workspaceById('production').defaultLayout(), 1416)).toEqual([400, 660, 356]);
+    expect(widths(lastOld('storyboard')())).toEqual([248, 824, 336]);
+    expect(widths(lastOld('setup')())).toEqual([248, 824, 336]);
+    expect(widths(lastOld('production')(), 1416)).toEqual([400, 680, 336]);
+  });
+
+  it('give a layout still exactly the old default the new one, saved and current, its colours kept', () => {
+    for (const workspace of ['storyboard', 'setup', 'production'] as const) {
+      const old = lastOld(workspace);
+      const stored = { [workspace]: { current: old(), saved: old(), accents: { [tilesIn(old())[0] ?? '']: 'blue' } } };
+      const layouts = layoutsOf(createLayoutStore(machine(stored)).getState().layouts, workspace);
+      expect(sameLayout(layouts.saved, workspaceById(workspace).defaultLayout())).toBe(true);
+      expect(sameLayout(layouts.current, workspaceById(workspace).defaultLayout())).toBe(true);
+      expect(isUnsaved(layouts)).toBe(false);
+      expect(Object.values(layouts.accents ?? {})).toEqual(['blue']);
+    }
+  });
+
+  it('widen every department’s workspace as the Storyboard, its old default taking the new one', () => {
+    expect(DEPARTMENT_WORKSPACES.length).toBeGreaterThan(0);
+    for (const workspace of DEPARTMENT_WORKSPACES) {
+      expect(widths(workspace.defaultLayout())).toEqual([278, 776, 354]);
+      const old = lastOld(workspace.id);
+      expect(widths(old())).toEqual([248, 824, 336]);
+      const layouts = layoutsOf(createLayoutStore(machine({ [workspace.id]: { current: old(), saved: old() } })).getState().layouts, workspace.id);
+      expect(sameLayout(layouts.saved, workspace.defaultLayout())).toBe(true);
+      expect(sameLayout(layouts.current, workspace.defaultLayout())).toBe(true);
+    }
+    // One the person changed is kept.
+    const camera = departmentWorkspaceId('camera');
+    const changed = removeTile(lastOld(camera)(), 'inspector');
+    const kept = layoutsOf(createLayoutStore(machine({ [camera]: { current: changed, saved: changed } })).getState().layouts, camera);
+    expect(sameLayout(kept.saved, changed)).toBe(true);
+  });
+
+  it('keep a tile the person left maximized in an untouched old default, found by its tile in the new one', () => {
+    const maximizedOn = (layout: Layout, tile: string): Layout => {
+      const stackId = stackOf(layout, tile)?.id;
+      if (!stackId) throw new Error(`no ${tile}`);
+      return { ...layout, maximized: stackId };
+    };
+    const cases: [WorkspaceId, Layout, string][] = [
+      ['storyboard', lastOld('storyboard')(), 'inspector'],
+      ['production', lastOld('production')(), 'checks'],
+      // Through TILES_ADDED: Setup's default from before the Setups tile (6.0).
+      [
+        'setup',
+        {
+          root: split('row', [split('column', [stack(['layers']), stack(['library'])], [120, 688]), split('column', [stack(['plan']), stack(['frames'])], [658, 150]), stack(['selection'])], [248, 824, 336]),
+          maximized: null,
+        },
+        'plan',
+      ],
+    ];
+    for (const [workspace, old, tile] of cases) {
+      const stored = maximizedOn(old, tile);
+      const layouts = layoutsOf(createLayoutStore(machine({ [workspace]: { current: stored, saved: stored } })).getState().layouts, workspace);
+      for (const layout of [layouts.saved, layouts.current]) {
+        expect(sameLayout(layout, workspaceById(workspace).defaultLayout())).toBe(true);
+        expect(layout.maximized).toBe(stackOf(layout, tile)?.id);
+      }
+    }
+    // A maximized id that names no stack of the old layout leaves the new default unmaximized.
+    const stray = { ...lastOld('storyboard')(), maximized: 'gone' };
+    const plain = layoutsOf(createLayoutStore(machine({ storyboard: { current: stray, saved: stray } })).getState().layouts, 'storyboard');
+    expect(plain.current.maximized).toBeNull();
+  });
+
+  it('give Production’s default from before the Checks tile (7.4) the new default too', () => {
+    const before = (): Layout => ({
+      root: split(
+        'row',
+        [
+          split('column', [stack(['days']), stack(['calendar'])], [404, 404]),
+          stack(['sheet']),
+          split('column', [stack(['locations']), stack(['gear']), stack(['people'])], [270, 269, 269]),
+        ],
+        [400, 680, 336],
+      ),
+      maximized: null,
+    });
+    const layouts = layoutsOf(createLayoutStore(machine({ production: { current: before(), saved: before() } })).getState().layouts, 'production');
+    expect(sameLayout(layouts.saved, workspaceById('production').defaultLayout())).toBe(true);
+    expect(widths(layouts.current, 1416)).toEqual([400, 660, 356]);
+  });
+
+  it('give every earlier Setup default the new widths', () => {
+    for (const old of PREVIOUS_DEFAULTS.setup ?? []) {
+      const layouts = layoutsOf(createLayoutStore(machine({ setup: { current: old(), saved: old() } })).getState().layouts, 'setup');
+      expect(widths(layouts.saved)).toEqual([278, 776, 354]);
+      expect(widths(layouts.current)).toEqual([278, 776, 354]);
+    }
+  });
+
+  it('keep a layout the person changed as it is: other widths, or the old widths with a tile closed', () => {
+    for (const workspace of ['storyboard', 'setup', 'production'] as const) {
+      const resized = lastOld(workspace)();
+      if (resized.root.kind === 'split') resized.root.sizes = [0.2, 0.55, 0.25];
+      // The last tile, never one TILES_ADDED would put back.
+      const closed = removeTile(lastOld(workspace)(), tilesIn(resized).at(-1) ?? '');
+      for (const changed of [resized, closed]) {
+        const layouts = layoutsOf(createLayoutStore(machine({ [workspace]: { current: changed, saved: changed } })).getState().layouts, workspace);
+        expect(sameLayout(layouts.saved, changed)).toBe(true);
+        expect(sameLayout(layouts.current, changed)).toBe(true);
+      }
+    }
+    // An unsaved change over an untouched old default: the saved one takes the new default, the change stays.
+    const old = lastOld('storyboard');
+    const changed = removeTile(old(), 'player');
+    const mixed = layoutsOf(createLayoutStore(machine({ storyboard: { current: changed, saved: old() } })).getState().layouts, 'storyboard');
+    expect(sameLayout(mixed.saved, workspaceById('storyboard').defaultLayout())).toBe(true);
+    expect(sameLayout(mixed.current, changed)).toBe(true);
   });
 });

@@ -30,6 +30,23 @@ export function RestoreGlyph() {
   );
 }
 
+/** A painter's palette, for a tile's colour. In the button's own text colour, which is the tile's accent at rest. */
+export function PaletteGlyph() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true">
+      <path
+        d="M5.5 1C3 1 1 3 1 5.5S3 10 5.5 10c.7 0 1.1-.4 1.1-1 0-.7-.5-.9-.5-1.5 0-.5.4-.9 1-.9h1C9.3 6.6 10 5.9 10 4.9 10 2.7 8 1 5.5 1Z"
+        fill="none"
+        className="stroke-current"
+        strokeWidth="1.5"
+      />
+      <circle cx="3.4" cy="5" r="0.9" className="fill-current" />
+      <circle cx="5.3" cy="3.4" r="0.9" className="fill-current" />
+      <circle cx="7.6" cy="3.9" r="0.9" className="fill-current" />
+    </svg>
+  );
+}
+
 export function CloseGlyph() {
   return (
     <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">

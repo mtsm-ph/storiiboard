@@ -7,36 +7,36 @@ It replaces nothing in either; it says where the work stands and what comes next
 ## Only Kevin (keep current; the same list ends every report)
 
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
-Kevin's Dec 8 note (`private/` report of Dec 7 night, answered) settled the tile accent, 7.11's claim, D.1's readings,
-who is asking, the partly written file and the Mac encoder. Still his:
+Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent's widths, GitHub's Mac shortage (a
+line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 
-- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`), printed in chat Dec 8 with
-  recommendations. Unblocks: building it.
-- **Departments by file, format answers for D.3b to D.8:** the copy records its two switches in its `copy` entry; the
-  complete project keeps a list of the copies it made (a `meta` row); copies carry their own people's availability; a
-  `note` key in a department's own entry on a frame. Recommended: yes to each. Readings: the room (walls, doors,
-  windows, north) belongs to no department; cast and client rows hold availability only; Priority isn't a
-  department's; a department may change its own gear's day rate; camera bodies and lenses only in the camera row;
-  board pictures wait for D.7. Unblocks: D.3b to D.3d, D.4.
-- **The three plans** (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): their
-  questions, each with a recommendation; two are format additions (the kept script's `txt`, `docx`, `md`; a credit
-  line on a board picture). Unblocks: building each.
-- **Readings he can overrule (Dec 7):** Copy image prompt last in the frame menu; Bring back's redo after Clean up keeps
-  the old picture live rather than Clean up ending the redo stack; the mend at open; the contact filter's " at " rule.
-- **Readings he can overrule (Dec 8):** the department copy names the nearest hospital's numbers as an exception;
-  on a drive with neither an exclusive rename nor hard links (exFAT on a Mac) a new project from data uses a checked
-  rename (a microsecond window, as changes.rs); `list_suggestions` names availability's and a board item's fields
-  where it said "unknown fields".
-- **The tile accent (#281) cuts tile titles** (English and Spanish; `e2e/spanish.spec.ts:91` red on dec08-f): its
-  palette button took the title's 24 px. Every fix the tests allow changes the look: (1, recommended) widen the default
-  narrow columns (Storyboard 248/824/336 to about 276/782/350, Setup the same, Production 400/680/336 to 400/664/352);
-  (2) "01/" in every title bar; (3) the palette only on hover or focus. Unblocks: merging #281.
-- **GitHub had no Mac for the installer job twice** (dec08-c's rerun, dec08-f: "not acquired by Runner … capacity
-  constraints"). Each is rerun; twice for the same cause, so his.
-- **Departments by file, more readings (Dec 8, D.4):** Empty Trash in a copy says to send first and a send counts
-  emptied edits; more than 2,000 changes in a copy is refused until a "sent through" marker (a format addition: his
-  yes); `undone` lists only steps that touched the rows.
-- **His Mac, the HDR HEIF**, and `mcp/.away` to delete himself (empty).
+- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`) and **the three plans' questions**
+  (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): his next note. Unblocks:
+  building each.
+- **Where a department's trust is recorded (D.5b):** decision 6 says a trusted person's in-scope changes apply on
+  import, but a copy's file proves only its copy (by its key), never a person. Recommended: a `trusted` flag on the
+  copy's entry in the project's `copies` list (a format addition), set by the project's owner. Unblocks: applying on
+  import.
+- **A department's note for the assistant:** no MCP tool returns one; adding it to `get_shots` is a change to the tool
+  list, and whether a department's "the assistant may not read" covers its notes is his call. Recommended: add it,
+  covered by that switch. Unblocks: D.8's assistant part.
+- **The automation proposals** (`private/AUTOMATION_PROPOSALS_DEC09.md`): three gaps (PowerShell not covered by the
+  delete and git denies; `gh pr merge` pre-allowed for every agent; builder.md still allowing `npx vitest`) and the
+  hooks and agents ranked. Recommended: close the three gaps, then hooks 1 to 5.
+- **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
+  400/660/356, not 276/782/350 and 400/664/352); department notes sit under one "Department notes" fold in the
+  Inspector; a camera trashed with its later positions is never offered Restore and apply; a revoked copy's changes
+  keep Apply but never Restore and apply; "Changes rejected" when every change of a file was rejected; copies made
+  before D.3c (dev only) aren't told apart; the real place name stays in the hundreds of test lines written before the rule (only lines a PR adds are checked).
+- **Readings he can overrule (Dec 7 and 8):** Copy image prompt last in the frame menu; Bring back's redo after Clean
+  up; the mend at open; the contact filter's " at " rule; the department copy names the nearest hospital's numbers;
+  the checked rename on exFAT; `list_suggestions` naming availability's and a board item's fields.
+- **D.6b's three format questions** (each recommended yes, each a format addition): an update carries
+  `pending_groups`, the changes the project took in but hasn't decided, so they stay shown in the copy (now they leave
+  until applied); each `copies` entry and update records the project's `file_id`, so a backup, version or archive twin
+  can't write a stale update (now refused by the twins list and any folder named Backups); a copy's suggestion records
+  the update it was sent from, so Restore and apply judges from that update (now from `made_at`, stricter).
+- **His Mac, the HDR HEIF.**
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -384,7 +384,38 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 8, late night: D.4a to D.4c and the Vitest fix merged on dec08-g)
+### Next session: start here (Dec 9, paused by Kevin: D.3d and D.5a merged; D.6a and D.6b open)
+
+- **Merged since the last start here:** #330 (D.3d, a department's own note on a frame) and #331 (D.5a, a copy's file
+  reviewed as a group; Restore and apply) on dec09-b, past its one red; #332 (docs); #333 (the forbidden-name check
+  in its own workflow, names.yml, so docs PRs are checked too). `v2` = dec09-b's tree plus #332 and #333.
+- **dec09-b's one red, owed a fix:** `e2e/planUnderlay.spec.ts:257` timed out twice (Linux). The whole-pixel walk in
+  `e2e/wholePixels.ts` got slow with #281's columns (up to ~174 steps; planUnderlay's `tries` was raised to 400). Not a
+  rerun: branch `fix/whole-pixel-walk` holds an unfinished, unchecked commit that predicts the viewport from two or
+  three measurements (`e2e/wholePixelSearch.ts` and its test). Finish it, run the plan specs, open the PR, checkpoint.
+- **Open PRs, stacked:** #334 (D.6a, the project's copies list, Revoke, Update copy…, the sent-through marker) on
+  `checkpoint/dec09-c` (Linux, both installers and both launch checks green; Mac end to end still running at the
+  pause: read it first); #335 (D.6b, Take update in a copy, replay, marks; three break-it rounds, all fixed) on #334,
+  needs its own checkpoint after #334 merges.
+- **Next:** read dec09-c, merge #334 if green; the whole-pixel fix; checkpoint #335; then D.7 (folders, files,
+  cheap backups) and D.8, SBD_FORMAT.md first with a design review before code (that caught D.6b's highs early).
+  D.5b waits for Kevin (trust). cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 9: D.4d, D.3b, D.3c, the tile accent and #327 merged)
+
+- **Merged:** #326 (D.4d, a copy's changes brought in for review) on dec08-h; #327 (the video rewrite test made
+  certain, #316's test names made up, the forbidden-name check in the PR checks) past dec08-i's red, which was #281's;
+  #328 (D.3b, a copy's switches and the plan layer row) and #329 (D.3c, a copy's own people's availability) on
+  dec08-j; #281 (the tile accent, wider side columns) on dec09-a. `v2` = dec08-j's and dec09-a's trees merged.
+- **Flaky, first record each:** `e2e/player.spec.ts` "the frame's clip plays in the inspector…" (dec08-j, Mac);
+  `e2e/projects.spec.ts` "an import whose LUT is damaged…" (dec09-a, Mac, a timeout). Watch: Mac timeouts showed twice
+  with #281's tiles (windowTab on dec08-f, this one); if a third comes, profile the tile's ResizeObserver.
+- **Open PRs:** #330 (D.3d, a department's own note on a frame) and #331 (D.5a, a copy's file reviewed as a group;
+  Restore and apply), stacked, on checkpoint dec09-b.
+- **Next:** D.5b waits for Kevin (trust); D.6 (updates out, the "sent through" marker), SBD_FORMAT.md first and a
+  break-it review; then D.7 and D.8. cross-spawn 7.1.2 on or after Dec 13.
+
+### Earlier: start here (Dec 8, late night: D.4a to D.4c and the Vitest fix merged on dec08-g)
 
 **`checkpoint/dec08-g`** (run 48159869275; v2 + #322 + #323, carrying #320 and #321): every job green. Linux 757, Mac
 WebKit 754, nothing failed or flaky; Rust 556 (Windows) and 569 (Mac); both launch checks passed strictly. The Mac
