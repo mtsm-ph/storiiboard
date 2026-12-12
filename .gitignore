@@ -23,6 +23,15 @@ Storiiboard Design Kit/
 # Plans for features not built yet (Kevin, Nov 16): kept on this computer only, never in the public repo
 private/
 
+# Secrets and this computer's settings never enter the repo (Kevin, Dec 12)
+.claude/settings.local.json
+.env
+.env.*
+*.p12
+*.pfx
+*.pem
+*.key
+
 # The running build report for Kevin, kept on this computer only
 REPORT.local.md
 # ffmpeg and ffprobe sidecars, built by scripts/ffmpeg/build.sh (CI caches them); never committed.

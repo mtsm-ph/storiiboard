@@ -34,8 +34,12 @@ function oneLine(command: string): string {
   return flat.length > MAX ? `${flat.slice(0, MAX - 1)}…` : flat;
 }
 
-/** The report for a JSONL text of calls, read against the repo at `projectDir`. */
-export function replay(text: string, projectDir: string): string {
+/**
+ * The report for a JSONL text of calls, read against the repo at `projectDir`. `disk` stands in for the repo's files
+ * (`.git/HEAD`, `.git/config`), as HookInput's seams do: tests pass it so the answer never depends on the checkout's
+ * own git state; the command line reads the real disk.
+ */
+export function replay(text: string, projectDir: string, disk: Pick<HookInput, 'readText' | 'exists'> = {}): string {
   const refused = new Map<string, string[]>(HOOKS.map(([name]) => [name, []]));
   let unreadable = 0;
   let calls = 0;
@@ -45,7 +49,7 @@ export function replay(text: string, projectDir: string): string {
     try {
       const data = JSON.parse(line) as { tool?: unknown; sub?: unknown; command?: unknown };
       if ((data.tool !== 'Bash' && data.tool !== 'PowerShell') || typeof data.command !== 'string') throw new Error('not a call');
-      input = { tool: data.tool, command: data.command, subagent: data.sub === true, cwd: projectDir, projectDir };
+      input = { tool: data.tool, command: data.command, subagent: data.sub === true, cwd: projectDir, projectDir, ...disk };
     } catch {
       unreadable++;
       continue;
