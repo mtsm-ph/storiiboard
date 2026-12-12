@@ -665,3 +665,13 @@
   - Never commit Kevin's email address, a password, a key or a real person's contact details. Fixtures use made-up
     people.
   - A checkpoint runs only when Kevin asks for one by name.
+
+## Guard hooks (Dec 12)
+- Five PreToolUse hooks (.claude/settings.json) read every Bash and PowerShell call: tripwires against mistakes, not a
+  wall (a command inside a script file gets past them). Each fails closed: what it can't read is refused (exit 2).
+- scripts/hooks/staging.ts: `git add -A`, `.`, `-u` with no path, `--force`; `git commit -a`. Everyone.
+- scripts/hooks/subagent.ts: a subagent's git is reads only (status, diff, log…), no gh, no baseline regeneration.
+- scripts/hooks/deletes.ts: deletes, links, `git clean`/`restore`/`reset --hard` and the like, moves out of the repo.
+- scripts/hooks/installs.ts: npx of a tool not in node_modules/.bin, `npx vitest`, downloads run as scripts, installs
+  without an exact version. scripts/hooks/merge.ts: a subagent's merge, push or rebase. The shared reader: shell.ts.
+- A hook that refuses something the work needs is never changed to get through: the exact command goes to Kevin.
