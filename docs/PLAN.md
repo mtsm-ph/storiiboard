@@ -23,7 +23,7 @@ CLAUDE.md holds the working rules. This file holds scope, phases, gates and stat
 | 5 · Canvas flow (moodboards and decks) | **Built** and merged (Nov 13, #135 to #150); follow-ups 5.11 (#152) and 5.12 (#153) open; the gate is Kevin's |
 | 6 · Bird's-eye view | **Built and merged** (Nov 15): 6.0 to 6.11 (#154 to #166) and 6.12 to 6.21 (#167 to #178) in `v2`; the gate is Kevin's |
 | 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.11 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a, dec07-d, dec07-e, dec07-f); Phase 7 built |
-| Departments by file (decision 17: before Phase 8) | **Under way**: D.1 (#310, dec08-a), D.2 (#312, dec08-b), D.1's follow-up (#315, dec08-d) and D.3a (#318, dec08-e) and D.4a to D.4c (#320 to #322, dec08-g), D.4d (#326, dec08-h), D.3b and D.3c (#328, #329, dec08-j), D.3d and D.5a (#330, #331, dec09-b) merged; D.6a (#334) and D.6b (#335) open; D.5b waits for Kevin (where trust is recorded); D.6 to D.8 in `private/DEPARTMENTS_BUILD_PLAN.md` |
+| Departments by file (decision 17: before Phase 8) | **Under way**: D.1 (#310, dec08-a), D.2 (#312, dec08-b), D.1's follow-up (#315, dec08-d) and D.3a (#318, dec08-e) and D.4a to D.4c (#320 to #322, dec08-g), D.4d (#326, dec08-h), D.3b and D.3c (#328, #329, dec08-j), D.3d and D.5a (#330, #331, dec09-b), D.6a (#334, dec09-c) merged; D.6b (#335) open; D.5b waits for Kevin (where trust is recorded); D.6 to D.8 in `private/DEPARTMENTS_BUILD_PLAN.md` |
 | 8 · Cloud links and release | Not started |
 | 9 · Web companion | Not started |
 | 10 · 3D set and Blender | Not started |

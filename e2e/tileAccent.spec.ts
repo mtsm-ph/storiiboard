@@ -321,7 +321,7 @@ test('a resize with focus in the panel gives focus back to its button', async ({
 
 test('a right-click outside an open menu only closes it: no frame menu opens', async ({ page }) => {
   await page.goto('/?files=memory');
-  page.once('dialog', (dialog) => void dialog.accept('Bey County'));
+  page.once('dialog', (dialog) => void dialog.accept('Harbor Lights'));
   await page.getByRole('button', { name: 'New project…' }).click();
   await skipOnboarding(page);
   await page.getByRole('region', { name: 'Scenes', exact: true }).getByRole('button', { name: '+ New scene' }).click();
