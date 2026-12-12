@@ -69,6 +69,9 @@
   merge on its own PR checks, as #272 did (Kevin, Dec 6). A PR that changes Rust merges only on a run where both
   installers were built and both launch checks passed (Kevin, Dec 7 night). A test that flakes a second time gets a
   fix, not a rerun.
+- A PR merges only when every one of its own checks is green on a commit that holds `v2`'s head (Kevin, Dec 12): merge
+  `v2` into it first, and into a stacked PR after its parent merges. A missing check is a red check. `v2` plus the PR
+  is the checkpoint's tree at the moment of the merge.
 - The end-to-end tests run under the installed app's content security policy (6.13): a violation fails the test.
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
@@ -508,6 +511,7 @@
 - D.3d and D.5a (Dec 9): a department's own `note` on a frame (in the Inspector under one "Department notes" fold); a
   copy's file reviewed as one group ("Changes to review", then "Changes applied" or "Changes rejected"), with Restore
   and apply for a target in the Trash. Applying on import for a trusted copy waits for Kevin.
+- D.6a (merged Dec 12): the project's list of its copies, Revoke, Update copy… and the sent-through marker.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
