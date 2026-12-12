@@ -27,7 +27,18 @@ export type AlsoPurge = (records: readonly SbdRecord[], purgedIds: readonly stri
  * any kind, and History words it "a step". `copy_made` (D.1) is a department's copy's first step: it has no ops and is on
  * neither stack, so ⌘Z never reaches past it; its records were written with the file (src/core/storage/departmentCopy.ts).
  */
-export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made';
+export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made' | 'update_taken';
+
+/**
+ * A department's copy taking an update (D.6b, src/core/storage/takeUpdate.ts): a new starting point, as `copy_made` is. It
+ * has no ops and is on neither stack, so ⌘Z never undoes it; the records it rewrote were written outside the log, so no
+ * value the update withholds is in History, and Restore to a point before it (or an old value from a step before it) is
+ * barred: going back there would bring back what the update replaced.
+ */
+export const UPDATE_TAKEN = 'update_taken';
+
+/** Said when History is asked to go back before the copy took its latest update (`error.beforeUpdateTaken`). */
+export const BEFORE_UPDATE_TAKEN = 'History can’t go back before this copy took its update.';
 
 export interface OpGroup {
   id: string;
@@ -117,6 +128,11 @@ function fromSnapshot(json: Row[string] | undefined): SbdRecord | null {
   if (json === null || json === undefined) return null;
   const row = JSON.parse(String(json)) as Record<string, unknown> & { props: Props };
   return fromRow({ ...(row as Row), props: JSON.stringify(row.props) });
+}
+
+/** A record's row written as it is, or deleted for null (exported for a copy taking an update, D.6b). */
+export function recordWrite(id: string, record: SbdRecord | null): Statement {
+  return write(id, record);
 }
 
 function write(id: string, record: SbdRecord | null): Statement {
@@ -412,8 +428,8 @@ function groupStatements(
   author: string,
   at: string,
   alsoWrite: readonly Statement[] = [],
+  groupId: string = crypto.randomUUID(),
 ): { groupId: string; statements: Statement[] } {
-  const groupId = crypto.randomUUID();
   const firstSeq = top.op + 1;
   const records = new Map<string, SbdRecord | null>();
   for (const op of ops) records.set(op.recordId, op.after);
@@ -628,6 +644,13 @@ async function keepShownOnRedo(file: ProjectFile, ops: readonly PendingOp[]): Pr
  */
 export async function restoreTo(file: ProjectFile, groupId: string | null, options: OpOptions = {}): Promise<Touched | null> {
   const { author = 'local', now = () => new Date() } = options;
+  // Never before the copy's latest update (D.6b): the records it rewrote aren't in the log, so the log's older values
+  // would bring back what the update replaced, a value it withholds among them.
+  const start = await latestUpdateTaken(file);
+  if (start !== null) {
+    const [point] = groupId === null ? [] : await file.query('SELECT seq FROM op_groups WHERE id = ?', [groupId]);
+    if (point === undefined || Number(point.seq) < start.seq) throw new Error(BEFORE_UPDATE_TAKEN);
+  }
   let lastSeq = 0;
   if (groupId !== null) {
     const [point] = await file.query(
@@ -880,7 +903,9 @@ export async function bringBack(
 ): Promise<BroughtBack | null> {
   const { author = 'local', now = () => new Date(), settledThrough = 0 } = options;
   const groups = await log(file);
-  const run = (undoRun(groups, groups.findIndex((g) => g.id === targetGroupId)) ?? []).filter((g) => g.seq > settledThrough);
+  // Never a step from before the copy's latest update (D.6b): the update rewrote what it wrote, outside the log.
+  const start = groups.reduce((at, g) => (g.kind === UPDATE_TAKEN && g.seq > at ? g.seq : at), 0);
+  const run = (undoRun(groups, groups.findIndex((g) => g.id === targetGroupId)) ?? []).filter((g) => g.seq > settledThrough && g.seq > start);
   if (run.length === 0 || groups.some((g) => g.kind === 'bring_back' && g.targetGroupId === targetGroupId)) return null;
   const at = await stepTime(file, now);
   // Each record as it was before the run (its first op's before) and as the run left it (its last op's after).
@@ -1832,6 +1857,20 @@ export async function firstOps(file: ProjectFile): Promise<LoggedOp[]> {
   return rows.map(loggedOp);
 }
 
+/**
+ * Each record's first write after the op group at `groupSeq` (D.6b: the copy's latest update taken), one per record: who
+ * owned it when the copy took that update. With 0, every record's first write (firstOps).
+ */
+export async function firstOpsAfter(file: ProjectFile, groupSeq: number): Promise<LoggedOp[]> {
+  if (groupSeq <= 0) return firstOps(file);
+  const rows = await file.query(
+    `SELECT ${LOGGED_COLUMNS} FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE o.seq = (SELECT min(x.seq) FROM ops x JOIN op_groups y ON y.id = x.group_id WHERE x.record_id = o.record_id AND y.seq > ?) ORDER BY o.seq`,
+    [groupSeq],
+  );
+  return rows.map(loggedOp);
+}
+
 /** Every write to one record, oldest first (ops_by_record): an item's own history. */
 export function opsOfRecord(file: ProjectFile, recordId: string): Promise<LoggedOp[]> {
   return opsOfRecords(file, [recordId]);
@@ -2263,4 +2302,79 @@ async function groupRows(file: ProjectFile, where: string, params: readonly SqlV
     timestamp: String(row.timestamp),
     opCount: Number(row.op_count),
   }));
+}
+
+/** The copy's latest `update_taken` group (D.6b), or null when it never took an update. */
+export async function latestUpdateTaken(file: ProjectFile): Promise<{ id: string; seq: number } | null> {
+  const [row] = await file.query('SELECT id, seq FROM op_groups WHERE kind = ? ORDER BY seq DESC LIMIT 1', [UPDATE_TAKEN]);
+  return row ? { id: String(row.id), seq: Number(row.seq) } : null;
+}
+
+/**
+ * The newest op written before the copy's latest update (D.6b), or 0: an old value from a write at or before it can't be
+ * put back by hand, as Restore to a point before the update can't be made.
+ */
+export async function opsBeforeUpdate(file: ProjectFile): Promise<number> {
+  const [row] = await file.query(
+    `SELECT coalesce(max(o.seq), 0) AS last FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE g.seq < (SELECT coalesce(max(seq), 0) FROM op_groups WHERE kind = ?)`,
+    [UPDATE_TAKEN],
+  );
+  return Number(row?.last ?? 0);
+}
+
+/** One replayed change (D.6b): its own new group id, the original it is linked to, and the changes it writes. */
+export interface ReplayGroup {
+  id: string;
+  /**
+   * The copy's op group the replay is linked to (`target_group_id`, as a redo is): what a send names it by. Null for a
+   * fresh step (M3: what D.4c never sent of a change the project already has), sent under its own id.
+   */
+  original: string | null;
+  changes: readonly Change[];
+}
+
+/**
+ * The statements of taking an update (D.6b), for one transaction: `rewrite` (the records rewritten to the update's,
+ * outside the log, and anything else the take writes), then the `update_taken` group (no ops, off both stacks, so ⌘Z never
+ * undoes it and the redo stack is cleared), then each replay as an edit of its own on the undo stack, linked to its
+ * original. Each group's time comes from stepTime. `records` are the records as the rewrite leaves them: the replays'
+ * `before` sides are read from them, so undoing a replay puts the update's value back. Resolves to the statements and the
+ * `update_taken` group's id.
+ */
+export async function takeUpdateStatements(
+  file: ProjectFile,
+  input: { rewrite: readonly Statement[]; records: ReadonlyMap<string, SbdRecord>; replays: readonly ReplayGroup[]; author: string; now?: () => Date },
+): Promise<{ statements: Statement[]; takenId: string }> {
+  const now = input.now ?? (() => new Date());
+  const top = await logTop(file);
+  const takenId = crypto.randomUUID();
+  const takenAt = await stepTime(file, now);
+  const statements: Statement[] = [
+    ...input.rewrite,
+    {
+      sql: `INSERT INTO op_groups (id, seq, kind, target_group_id, restore_to, stack_below, undo_top, redo_top, author,
+        timestamp, created_at, updated_at) VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`,
+      params: [takenId, top.grp + 1, UPDATE_TAKEN, input.author, takenAt, takenAt, takenAt],
+    },
+  ];
+  const state = new Map(input.records);
+  let place = { op: top.op, grp: top.grp + 1 };
+  let below: string | null = null;
+  for (const replay of input.replays) {
+    const at = await stepTime(file, now);
+    const ops: PendingOp[] = [];
+    for (const change of replay.changes) {
+      const id = changeId(change);
+      const before = id === undefined ? null : (state.get(id) ?? null);
+      const after = changed(change, before, at, input.author);
+      state.set(after.id, after);
+      ops.push({ recordId: after.id, kind: change.kind, before, after });
+    }
+    const built = groupStatements(place, { kind: 'edit', targetGroupId: replay.original, stackBelow: below, undoTop: null, redoTop: null }, ops, input.author, at, [], replay.id);
+    statements.push(...built.statements);
+    place = { op: place.op + ops.length, grp: place.grp + 1 };
+    below = replay.id;
+  }
+  return { statements, takenId };
 }

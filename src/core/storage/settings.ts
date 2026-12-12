@@ -512,3 +512,43 @@ export function saveBoardGrid(grid: BoardGrid, storage: Writer | undefined = bro
   }
   return next;
 }
+
+/**
+ * Projects opened on this computer as a twin of another (D.6b): a backup's copy, a named version's copy, or a Full archive
+ * imported. A twin has the project's id and its list of copies, but that list may be older than the project's: until Kevin
+ * answers on a project's identity, Update copy… is off in one, so a twin's older count can't write a stale update. Kept by
+ * the file's path (`pathKey`) on this computer, never in the project: a twin moved or opened elsewhere isn't known as one.
+ */
+export const TWINS_KEY = 'storiiboard.twins';
+
+/** At most this many twins are remembered; the oldest goes first. */
+export const MAX_TWINS = 500;
+
+/** A remembered path's key: text, at most this long. */
+const MAX_TWIN_KEY = 4096;
+
+function twinsOf(storage: Reader | undefined): string[] {
+  try {
+    const raw = storage?.getItem(TWINS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string' && key !== '' && key.length <= MAX_TWIN_KEY).slice(-MAX_TWINS) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether the project at this path was opened here as a twin (a backup's or a version's copy, a Full archive). */
+export function isTwin(path: string, storage: Reader | undefined = browserStorage()): boolean {
+  return twinsOf(storage).includes(pathKey(path));
+}
+
+/** Remembers the project at this path as a twin, newest last. */
+export function rememberTwin(path: string, storage: Writer | undefined = browserStorage()): void {
+  const key = pathKey(path);
+  if (key === '' || key.length > MAX_TWIN_KEY) return;
+  try {
+    storage?.setItem(TWINS_KEY, JSON.stringify([...twinsOf(storage).filter((k) => k !== key), key].slice(-MAX_TWINS)));
+  } catch {
+    // A full or blocked store only means Update copy… stays on there; the project's own count still guards the number.
+  }
+}

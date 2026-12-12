@@ -154,7 +154,7 @@ export function departmentStatuses(props: Props): DepartmentStatuses {
   return out;
 }
 
-/** "Kevin Matos (Director and DP)", or "the DP" when they had no name in their profile. */
+/** "Robin Hale (Director and DP)", or "the DP" when they had no name in their profile. */
 export function approvalWho(approval: Approval): string {
   return approval.name
     ? t('departmentStatus.whoNamed', { name: approval.name, roles: list(approval.roles.map((role) => APPROVER_LABELS[role])) })
@@ -162,7 +162,7 @@ export function approvalWho(approval: Approval): string {
 }
 
 /**
- * One department's status in words, as History lists it: "Priority, Done, approved by Kevin Matos (DP)", or —. Its note
+ * One department's status in words, as History lists it: "Priority, Done, approved by Robin Hale (DP)", or —. Its note
  * as any field's text (D.3d), on one line and cut to 40 characters when `short`, as History's lists cut a value.
  */
 export function statusText(value: JsonValue | undefined, short = false): string {

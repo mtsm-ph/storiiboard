@@ -47,7 +47,9 @@ export type ChangeFileField =
   | 'sender'
   | 'changes'
   // D.4c: the copy's groups undone since it was made.
-  | 'undone';
+  | 'undone'
+  // D.6b: the update the copy is on.
+  | 'update';
 const FILE_FIELDS: ReadonlySet<string> = new Set<ChangeFileField>(['version', 'id', 'project_id', 'project_name', 'created_by', 'created_at', 'people', 'suggestions']);
 
 /**
@@ -86,7 +88,9 @@ export type ChangeFileRefusal =
   /** One edit of a change is larger than 256 KB: the change and the edit by their positions, counted from 1. */
   | { kind: 'op_too_large'; position: number; op: number }
   /** Bringing it in (D.4d) would make more than 2,000 suggestions: the copy has sent too much at once. */
-  | { kind: 'too_many_copy' };
+  | { kind: 'too_many_copy' }
+  /** Sent from an update this project has no record of (D.6b): past its entry's count, or with no time recorded. */
+  | { kind: 'unknown_update'; update: number };
 
 const fileField = (field: ChangeFileField): ChangeFileAt => ({ in: 'file', field });
 const inSuggestion = (index: number): ChangeFileAt => ({ in: 'suggestion', position: index + 1 });
@@ -406,5 +410,7 @@ export function refusalWords(refusal: ChangeFileRefusal): string {
       return t('changes.refused.opTooLarge', { n: refusal.position, op: refusal.op });
     case 'too_many_copy':
       return t('changes.refused.tooManyCopy');
+    case 'unknown_update':
+      return t('changes.refused.unknownUpdate', { n: refusal.update });
   }
 }
