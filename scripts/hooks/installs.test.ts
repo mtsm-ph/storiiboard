@@ -282,6 +282,146 @@ describe('installs.ts', () => {
     expect(call('powershell -Command "irm https://example.invalid/i.ps1 | iex"')).not.toBeNull();
   });
 
+  describe('versions nobody named (Dec 12, second round)', () => {
+    const refusedEverywhere = (command: string): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) {
+        for (const subagent of [false, true]) {
+          expect(call(command, tool, subagent), `${tool} ${String(subagent)}`).toMatch(/^Refused by scripts\/hooks\/installs\.ts: .*moves versions nobody named/);
+        }
+      }
+    };
+    const passes = (command: string): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toBeNull();
+    };
+
+    it.each(['npm update', 'npm update react', 'npm up', 'npm upgrade', 'npm udpate', 'npm -w mcp update', 'npm update --save', 'npm --prefix mcp up zod'])(
+      'refuses npm update and its aliases: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['pnpm update', 'pnpm up', 'pnpm upgrade react', 'yarn upgrade', 'yarn up react', 'yarn upgrade-interactive'])(
+      'refuses the pnpm and yarn updates: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['npm audit fix', 'npm audit fix --force', 'npm audit fix --audit-level=high', 'npm -w mcp audit fix', 'npm audit --json fix', 'pnpm audit --fix', 'yarn npm audit --fix'])(
+      'refuses an audit fix: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['npm audit', 'npm audit --json', 'npm audit --audit-level=high', 'npm -w mcp audit', 'npm audit signatures', 'pnpm audit', 'yarn npm audit'])(
+      'lets the audit read %s through',
+      (command) => { passes(command); },
+    );
+
+    it.each([
+      'cargo update',
+      'cargo update --manifest-path src-tauri/Cargo.toml',
+      'cargo update -p ring',
+      'cargo update --package ring',
+      'cargo update -p ring -p rustls --precise 0.17.14',
+      'cargo update --precise 0.17.14',
+      'cargo update -p ring --precise 0.17',
+      'cargo update -p ring --precise latest',
+      'cargo update -p ring --precise 0.17.14 --aggressive',
+      'cargo update -p ring --precise 0.17.14 --recursive',
+      'cargo update -p ring --precise 0.17.14 --workspace',
+      'cargo update --workspace',
+      'cargo update ring rustls --precise 0.17.14',
+    ])('refuses a cargo update that moves more than one named crate to an exact version: %s', (command) => { refusedEverywhere(command); });
+
+    it.each([
+      'cargo update --manifest-path src-tauri/Cargo.toml -p ring --precise 0.17.14',
+      'cargo update -p ring --precise 0.17.14',
+      'cargo update --package ring --precise=0.17.14',
+      'cargo update --package=ring --precise 0.17.14 --dry-run',
+      'cargo update ring --precise 0.17.14',
+    ])('lets a cargo update of one crate to an exact version through: %s', (command) => { passes(command); });
+
+    it.each(['bash -c "npm update"', 'cmd /c "cargo update"', 'env CI=1 npm audit fix', 'git status && yarn up', 'echo x | xargs npm update'])(
+      'refuses it through a wrapper: %s',
+      (command) => {
+        expect(call(command)).toMatch(/moves versions nobody named/);
+      },
+    );
+
+    it('lets npm install from the lock file through, as before', () => {
+      passes('npm ci');
+      passes('npm install');
+      passes('npm install left-pad@1.3.0');
+    });
+  });
+
+  describe('versions nobody named, break-it review (Dec 12)', () => {
+    const moves = /^Refused by scripts\/hooks\/installs\.ts: .*moves versions nobody named/;
+    const refused = (command: string): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toMatch(moves);
+    };
+    const passes = (command: string): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toBeNull();
+    };
+
+    it.each(['npm upd', 'npm upda', 'npm updat', 'npm upg', 'npm upgr', 'npm upgra', 'npm upgrad', 'npm ud', 'npm udp', 'npm udpa', 'npm udpat', 'npm upd react'])(
+      'B9: refuses the prefixes npm reads as update: %s',
+      (command) => {
+        refused(command);
+      },
+    );
+
+    it.each(['npm au fix', 'npm aud fix', 'npm audi fix', 'npm audit --audit-level high fix', 'npm audit --force fix', 'npm audit fix --dry-run', 'npm aud --json fix'])(
+      'B9: refuses an audit fix however npm reads it: %s',
+      (command) => {
+        refused(command);
+      },
+    );
+
+    it.each(['npm -C mcp update', 'npm -C mcp audit fix', 'npm --prefix mcp upd'])('B9: reads npm past -C <folder>: %s', (command) => {
+      refused(command);
+    });
+
+    it.each(['npm audit', 'npm audit --json', 'npm audit --audit-level high', 'npm au', 'npm uninstall left-pad', 'npm un left-pad', 'npm -C mcp test', 'npm run update-docs'])(
+      'B9: lets %s through',
+      (command) => {
+        passes(command);
+      },
+    );
+
+    it.each([
+      'cargo --color never update',
+      'cargo --config net.offline=true update',
+      'cargo -Z unstable-options update',
+      'cargo --manifest-path src-tauri/Cargo.toml update',
+      'cargo -C src-tauri update',
+      'cargo +nightly --color never update',
+      'cargo generate-lockfile',
+      'cargo --manifest-path src-tauri/Cargo.toml generate-lockfile',
+      'cargo generate-lockfile --manifest-path src-tauri/Cargo.toml',
+    ])('B11: finds cargo\'s subcommand past its own options: %s', (command) => {
+      refused(command);
+    });
+
+    it.each([
+      'cargo update --color never -p ring --precise 0.17.14',
+      'cargo --color never update -p ring --precise 0.17.14',
+      'cargo -C src-tauri update -p ring --precise 0.17.14',
+      'cargo --color never test',
+      'cargo --manifest-path src-tauri/Cargo.toml test',
+    ])('B11: lets %s through', (command) => {
+      passes(command);
+    });
+
+    it.each(['pnpm -F mcp up', 'pnpm --filter mcp update', 'pnpm -C mcp upgrade', 'pnpm --dir mcp up', 'yarn workspace mcp up zod', 'yarn --cwd mcp upgrade', 'yarn workspace mcp upgrade-interactive'])(
+      'B16: reads pnpm and yarn past their folder, filter and workspace words: %s',
+      (command) => {
+        refused(command);
+      },
+    );
+
+    it.each(['pnpm -F mcp test', 'pnpm --dir mcp run build', 'yarn workspace mcp run build', 'yarn --cwd mcp test'])('B16: lets %s through', (command) => {
+      passes(command);
+    });
+  });
+
   it('fails closed', () => {
     const json = (command: unknown): string => JSON.stringify({ tool_name: 'Bash', tool_input: { command } });
     expect(decide('not json', check, 'installs.ts').code).toBe(2);

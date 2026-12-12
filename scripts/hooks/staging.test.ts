@@ -149,6 +149,198 @@ describe('staging.ts', () => {
     expect(call(`powershell -EncodedCommand ${encoded}`)).not.toBeNull();
   });
 
+  describe('never staged (Dec 12, second round)', () => {
+    const REPO = 'C:/Users/robin/harbor-lights';
+    const kept = /^Refused by scripts\/hooks\/staging\.ts: ".*" stays on this computer\. private\/, \.claude\/settings\.local\.json and \.env files are never staged/;
+    const at = (command: string, cwd: string, tool: Tool = 'Bash'): string | null => check({ tool, command, subagent: false, cwd, projectDir: REPO });
+    const refusedEverywhere = (command: string): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) {
+        for (const subagent of [false, true]) expect(call(command, tool, subagent), `${tool} ${String(subagent)}`).toMatch(kept);
+        expect(at(command, REPO, tool), `${tool} in the repo`).toMatch(kept);
+      }
+    };
+
+    it.each([
+      'git add private/plan.md',
+      'git add private',
+      'git add private/',
+      'git add ./private/plan.md',
+      'git add "private/notes with spaces.md"',
+      'git add PRIVATE/Plan.md',
+      'git stage private/plan.md',
+      'git add -- private/plan.md',
+      'git add -N private/plan.md',
+      'git add src/a.ts private/plan.md',
+      'git add src/../private/plan.md',
+    ])('refuses anything under private/: %s', (command) => { refusedEverywhere(command); });
+
+    it.each(['git add "private/*.md"', 'git add private/**', 'git add "private/[a-z]*.md"', 'git add "pri?ate/x"'])('refuses a glob that starts in private/: %s', (command) => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toMatch(kept);
+    });
+
+    it.each([
+      'git add .claude/settings.local.json',
+      'git add ./.claude/settings.local.json',
+      'git add .claude',
+      'git add .claude/',
+      'git add ".claude/*.json"',
+      'git add .Claude/Settings.Local.JSON',
+    ])("refuses this computer's Claude settings: %s", (command) => { refusedEverywhere(command); });
+
+    it.each(['git add .env', 'git add .env.local', 'git add mcp/.env', 'git add src/app/.env.production', 'git add ./.ENV', 'git add "mcp/.env*"', 'git add -- web/.env.test'])(
+      'refuses a .env file in any folder: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it('reads backslashes as folders', () => {
+      expect(call('git add private\\plan.md', 'PowerShell')).toMatch(kept);
+      expect(call('git add .claude\\settings.local.json', 'PowerShell')).toMatch(kept);
+      expect(call('git add mcp\\.env', 'PowerShell')).toMatch(kept);
+      expect(call("git add 'private\\plan.md'")).toMatch(kept);
+    });
+
+    it('reads a path from the folder git runs in: the call\'s, then -C', () => {
+      expect(at('git add plan.md', `${REPO}/private`)).toMatch(kept);
+      expect(at('git add ../private/plan.md', `${REPO}/src`)).toMatch(kept);
+      expect(at('git -C private add plan.md', REPO)).toMatch(kept);
+      expect(at('git -C C:/Users/robin/harbor-lights/.claude add settings.local.json', `${REPO}/src`)).toMatch(kept);
+      expect(at('git add C:/Users/robin/harbor-lights/private/plan.md', REPO)).toMatch(kept);
+      expect(at('git add /c/Users/robin/harbor-lights/private/plan.md', REPO)).toMatch(kept);
+      expect(at('git add plan.md', `${REPO}/docs`)).toBeNull();
+      expect(at('git -C docs add plan.md', REPO)).toBeNull();
+    });
+
+    it.each(['git update-index --add private/plan.md', 'git update-index --add -- .env', 'git update-index --add --cacheinfo 100644,abc123,private/plan.md'])(
+      'refuses git update-index --add: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['git commit -m x private/plan.md', 'git commit -m x -- .claude/settings.local.json', 'git commit -F test-results/msg.txt mcp/.env'])(
+      'refuses a commit that names one: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['echo private/plan.md | xargs git add', 'xargs git add private/plan.md < list.txt', 'bash -c "git add private/plan.md"', 'env A=1 git add .env', 'git status && git add .claude/settings.local.json'])(
+      'refuses it through a wrapper: %s',
+      (command) => {
+        expect(call(command)).not.toBeNull();
+      },
+    );
+
+    it('names the path through xargs when it can see it', () => {
+      expect(call('xargs git add private/plan.md < list.txt')).toMatch(kept);
+    });
+
+    it.each([
+      'git add src/private.ts',
+      'git add docs/private-notes.md',
+      'git add src/privateFields.ts',
+      'git add .claude/settings.json',
+      'git add .claude/agents/builder.md',
+      'git add src/env.ts',
+      'git add docs/.envelope.md',
+      'git add .environment',
+      'git add src/*.ts',
+      'git add "src/*"',
+      'git commit -m "private/ and .env stay out"',
+      'git commit -F test-results/msg.txt',
+      'git update-index --refresh',
+      'git update-index --chmod=+x scripts/a.sh',
+      'git diff private/plan.md',
+      'git check-ignore private/plan.md .env',
+    ])('lets %s through', (command) => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toBeNull();
+    });
+  });
+
+  describe('never staged, break-it review (Dec 12)', () => {
+    const REPO = 'C:/Users/robin/harbor-lights';
+    const staging = /^Refused by scripts\/hooks\/staging\.ts: /;
+    const kept = /stays on this computer/;
+    const at = (command: string, cwd: string = REPO, tool: Tool = 'Bash'): string | null => check({ tool, command, subagent: false, cwd, projectDir: REPO });
+    const refusedEverywhere = (command: string): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) {
+        expect(call(command, tool), tool).toMatch(staging);
+        expect(at(command, REPO, tool), `${tool} in the repo`).toMatch(staging);
+      }
+    };
+
+    it.each(['git update-index --ad private/plan.md', 'git update-index --a .env', 'git update-index --add .claude/settings.local.json'])(
+      'B12: reads any prefix of --add: %s',
+      (command) => {
+        for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toMatch(kept);
+      },
+    );
+
+    it.each([
+      'git update-index --add --stdin',
+      'git update-index --stdin',
+      'git update-index --st',
+      'git update-index --index-info',
+      'git update-index --index-i',
+      'git update-index --add "src/*.ts"',
+      'git update-index --add "src/a?.ts"',
+      'git update-index --cacheinfo 100644,abc123,"src/[ab].ts"',
+      'git apply --cached test-results/p.diff',
+      'git apply --index test-results/p.diff',
+      'git apply --cach test-results/p.diff',
+      'git apply --3way test-results/p.diff',
+      'git apply -3 test-results/p.diff',
+    ])('B12: refuses %s', (command) => {
+      refusedEverywhere(command);
+    });
+
+    it.each(['git update-index --add $f', 'git update-index --cacheinfo 100644,$h,$f', 'git update-index --add "$(cat list.txt)"'])('B12: refuses a variable or substitution in %s', (command) => {
+      expect(call(command)).toMatch(staging);
+      expect(at(command)).toMatch(staging);
+    });
+
+    it('B12: refuses a backtick substitution in update-index in Bash', () => {
+      expect(call('git update-index --add `cat list.txt`')).toMatch(staging);
+    });
+
+    it.each(['git apply --check test-results/p.diff', 'git apply -p1 test-results/p.diff', 'git apply --stat test-results/p.diff', 'git update-index --refresh', 'git update-index --add src/a.ts'])(
+      'B12: lets %s through',
+      (command) => {
+        for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toBeNull();
+      },
+    );
+
+    it.each(['git add C:/Users/robin/harbor-lights/private/plan.md', 'git add /c/Users/robin/harbor-lights/src/a.ts', 'git stage "C:\\Users\\robin\\elsewhere\\.env"', 'git update-index --add C:/Users/robin/x/a.ts'])(
+      'F3: with no repo folder known, refuses a full path: %s',
+      (command) => {
+        for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toMatch(staging);
+      },
+    );
+
+    it('F3: with the repo folder known, a full path inside it is read from the root', () => {
+      expect(at('git add C:/Users/robin/harbor-lights/src/a.ts')).toBeNull();
+      expect(at('git add C:/Users/robin/harbor-lights/private/a.md')).toMatch(kept);
+    });
+
+    it('B15: reads an add\'s paths from where a cd earlier in the call went', () => {
+      expect(at('cd private && git add plan.md')).toMatch(kept);
+      expect(at('cd /c/Users/robin/harbor-lights/.claude && git add settings.local.json', `${REPO}/src`)).toMatch(kept);
+      expect(at('cd mcp; git add .env')).toMatch(kept);
+      expect(at('Set-Location private; git add plan.md', REPO, 'PowerShell')).toMatch(kept);
+      expect(at('cd docs && git add plan.md')).toBeNull();
+      expect(at('(cd private && ls); git add plan.md')).toBeNull();
+      expect(at('cd private && cd .. && git add src/a.ts')).toBeNull();
+    });
+
+    it.each(['cd $D && git add a.ts', 'cd && git add a.ts', 'cd - && git add a.ts', 'cd ~/x && git commit -m x a.ts', 'cd src; popd; git add a.ts'])(
+      'B15: refuses an add after a cd that can\'t be read: %s',
+      (command) => {
+        expect(at(command)).toMatch(staging);
+      },
+    );
+
+    it('B15: with no repo folder known, refuses an add after a cd', () => {
+      expect(call('cd src && git add a.ts')).toMatch(staging);
+      expect(call('cd C:/Users/robin/harbor-lights && git add src/a.ts')).toMatch(staging);
+    });
+  });
+
   it('fails closed', () => {
     expect(decide('not json', check, 'staging.ts').code).toBe(2);
     expect(decide(JSON.stringify({ tool_name: 'Bash', tool_input: {} }), check, 'staging.ts').code).toBe(2);

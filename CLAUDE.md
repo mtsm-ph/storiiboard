@@ -665,9 +665,17 @@
 ## Guard hooks (Dec 12)
 - Five PreToolUse hooks (.claude/settings.json) read every Bash and PowerShell call: tripwires against mistakes, not a
   wall (a command inside a script file gets past them). Each fails closed: what it can't read is refused (exit 2).
-- scripts/hooks/staging.ts: `git add -A`, `.`, `-u` with no path, `--force`; `git commit -a`. Everyone.
+- scripts/hooks/staging.ts: `git add -A`, `.`, `-u` with no path, `--force`; `git commit -a`; and (Dec 12, second
+  round) any path under private/, .claude/settings.local.json or a `.env` file, however the add is spelled. Everyone.
 - scripts/hooks/subagent.ts: a subagent's git is reads only (status, diff, log…), no gh, no baseline regeneration.
-- scripts/hooks/deletes.ts: deletes, links, `git clean`/`restore`/`reset --hard` and the like, moves out of the repo.
+- scripts/hooks/deletes.ts: deletes, links, `git clean`/`restore`/`reset --hard` and the like, moves out of the repo;
+  and GitHub's side: a push that deletes, forces (`-f`, `--force-with-lease`, `+ref`), mirrors, prunes or pushes all,
+  a push to v2 or main (a bare push reads `.git/HEAD`), any gh `delete…`, `gh api -X DELETE`, `gh pr merge|close -d`,
+  `gh pr merge --admin`, `gh repo edit|archive|rename`. A push of v2 to a checkpoint branch passes.
 - scripts/hooks/installs.ts: npx of a tool not in node_modules/.bin, `npx vitest`, downloads run as scripts, installs
-  without an exact version. scripts/hooks/merge.ts: a subagent's merge, push or rebase. The shared reader: shell.ts.
+  without an exact version; npm, pnpm and yarn update, upgrade and audit fix; `cargo update` unless it names one crate
+  with `--precise <exact version>`. scripts/hooks/merge.ts: a subagent's merge, push or rebase. The shared reader:
+  shell.ts.
+- Settings files (.claude/settings.json included) can't be written by a session while
+  `blockWritesOutsideWorkingDirectories` is on: a change to them goes to Kevin as exact text.
 - A hook that refuses something the work needs is never changed to get through: the exact command goes to Kevin.

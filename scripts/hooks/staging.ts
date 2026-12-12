@@ -3,11 +3,94 @@
 // downloaded installers, logs and private notes (CLAUDE.md: stage explicit paths; the session commits only what's
 // staged). Everyone, the main session included. `node scripts/hooks/staging.ts` reads the call on stdin; exit 2 refuses.
 
+// Round 2: whatever the spelling, nothing under private/, no .claude/settings.local.json and no .env file is ever staged.
+
 // @ts-expect-error -- Node runs these files as they are and needs the extension (TS5097); the types still come through.
-import { commandWords, gitCall, isEntry, parse, refusal, run, type HookInput } from './shell.ts';
+import { CdTracker, commandWords, gitCall, isAbsolute, isEntry, parse, refusal, resolvePath, run, type HookInput } from './shell.ts';
 
 const HOOK = 'staging.ts';
 const WHY = 'Stage each file by its path (git add src/a.ts e2e/b.spec.ts) and commit what is staged.';
+const PRIVATE_WHY = 'private/, .claude/settings.local.json and .env files are never staged or committed.';
+
+/** Paths from the repo's root, lower case, that stay on this computer, with everything under them. */
+const NEVER_STAGED = ['private', '.claude/settings.local.json'];
+/** A file named `.env` or `.env.<anything>`, in any folder. */
+const ENV_FILE = /^\.env(\..*)?$/;
+/** Where a path is read from when the call names no folder: its own form, for comparing only. */
+const NO_ROOT = 'Z:/no-repo-root';
+
+/** The folder git runs in: `start` (a cd's, else the call's), then each `-C <dir>` before the subcommand in turn. */
+function gitFolder(words: readonly string[], input: HookInput, start: string | undefined): string {
+  let dir = start ?? input.cwd ?? input.projectDir ?? NO_ROOT;
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k] ?? '';
+    if (!word.startsWith('-')) break;
+    if (word === '-C') {
+      dir = resolvePath(words[k + 1] ?? '', dir);
+      k++;
+    } else if (word === '-c') k++;
+  }
+  return dir;
+}
+
+/** A path as it stands from the repo's root, lower case, without `./`, backslashes or a trailing `/`. */
+function fromRoot(path: string, folder: string, input: HookInput): string {
+  const root = resolvePath(input.projectDir ?? input.cwd ?? NO_ROOT, '/').toLowerCase();
+  const full = resolvePath(path, folder).toLowerCase();
+  if (full === root) return '';
+  return full.startsWith(`${root}/`) ? full.slice(root.length + 1) : full;
+}
+
+/** A glob's one part as a pattern (`*`, `?`, `[...]`), the rest literal. */
+function globPattern(part: string): RegExp {
+  const source = part.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${source}$`);
+}
+
+/** Why a path that is, holds or may match something that stays on this computer is refused, or null. */
+function privateRefusal(path: string, folder: string, input: HookInput): string | null {
+  if (input.projectDir === undefined && input.cwd === undefined && isAbsolute(path)) {
+    return `"${path}" is a full path and the repo's folder isn't known, so it may name what stays on this computer`;
+  }
+  const rel = fromRoot(path, folder, input);
+  const said = `"${path}" stays on this computer`;
+  const glob = /[*?[]/.test(rel);
+  const prefix = glob ? rel.slice(0, rel.search(/[*?[]/)) : rel;
+  for (const kept of NEVER_STAGED) {
+    if (rel === '' || rel === kept || rel.startsWith(`${kept}/`) || kept.startsWith(`${rel}/`)) return said;
+    if (glob && (kept.startsWith(prefix) || prefix.startsWith(`${kept}/`))) return said;
+  }
+  const last = rel.split('/').pop() ?? '';
+  if (ENV_FILE.test(last)) return said;
+  // A glob's last part that can name a dot file (`.env*`, `.e?v`) is refused if it matches one.
+  if (glob && last.startsWith('.') && ['.env', '.env.local'].some((name) => globPattern(last).test(name))) return said;
+  return null;
+}
+
+/** The words of a call that are paths, past its options (and after `--`, all of them). */
+function pathWords(args: readonly string[]): string[] {
+  const out: string[] = [];
+  let options = true;
+  for (const arg of args) {
+    if (options && arg === '--') {
+      options = false;
+      continue;
+    }
+    if (options && arg.startsWith('-')) continue;
+    out.push(arg);
+  }
+  return out;
+}
+
+function anyPrivate(paths: readonly string[], folder: string, input: HookInput): string | null {
+  for (const path of paths) {
+    // `.`, `*`, `..` and pathspec magic keep their own refusal, which says what they stage.
+    if (pathRefusal(path) !== null) continue;
+    const found = privateRefusal(path, folder, input);
+    if (found !== null) return found;
+  }
+  return null;
+}
 
 /** Paths that mean "everything" or more than this folder. */
 const EVERYTHING = new Set(['.', './', '*']);
@@ -98,12 +181,92 @@ function commitRefusal(args: readonly string[], fed: boolean): string | null {
   return null;
 }
 
+/** The paths a `git commit` names: its words that are no option or an option's value, and everything after `--`. */
+function commitPaths(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '--') {
+      out.push(...args.slice(k + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      if (COMMIT_LONG_VALUES.includes(arg)) k++;
+      continue;
+    }
+    if (/^-[a-zA-Z]/.test(arg)) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg.charAt(j);
+        if (COMMIT_ATTACHED.includes(flag)) break;
+        if (COMMIT_VALUES.includes(flag)) {
+          if (j === arg.length - 1) k++;
+          break;
+        }
+      }
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+/** True when `arg` is `--full` or a prefix of it at least `min` letters long (git's parse-options; an ambiguous one git refuses). */
+function prefixOf(arg: string, full: string, min: number): boolean {
+  const name = arg.startsWith('--') ? (arg.slice(2).split('=')[0] ?? '') : '';
+  return name.length >= min && full.startsWith(name);
+}
+
+/** Why a `git update-index` stages what no one named here, or null: paths from stdin, index lines, a variable or a glob. */
+function updateIndexRefusal(args: readonly string[]): string | null {
+  for (const arg of args) {
+    if (prefixOf(arg, 'stdin', 2)) return `"git update-index ${arg}" stages paths no one named here`;
+    if (prefixOf(arg, 'index-info', 3)) return `"git update-index ${arg}" stages entries no one named here`;
+    if (/[$`*?[]/.test(arg)) return `"git update-index ... ${arg}" stages whatever a variable, substitution or glob holds`;
+  }
+  return null;
+}
+
+/** `git apply --cached`, `--index` or `--3way` writes a patch's paths into the index. */
+function applyRefusal(args: readonly string[]): string | null {
+  const found = args.find((arg) => prefixOf(arg, 'cached', 2) || prefixOf(arg, 'index', 3) || prefixOf(arg, '3way', 1) || (/^-[a-zA-Z]*3[a-zA-Z]*$/.test(arg) && !/[pC]/.test(arg)));
+  return found === undefined ? null : `"git apply ${found}" stages a patch's paths, not files named by their path`;
+}
+
 export function check(input: HookInput): string | null {
+  const cds = new CdTracker();
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind !== 'command') continue;
-    const git = gitCall(commandWords(cmd.words));
+    const words = commandWords(cmd.words);
+    const start = cds.at(cmd.nest ?? 0);
+    cds.see(cmd, words, input.cwd ?? input.projectDir);
+    const git = gitCall(words);
     if (git === null) continue;
     const fed = cmd.fed === true;
+    const isAdd = git.args.some((arg) => prefixOf(arg, 'add', 1));
+    const stages = git.sub === 'add' || git.sub === 'stage' || git.sub === 'commit' || (git.sub === 'update-index' && isAdd);
+    // After a cd the folder a path starts from must be known, and with no repo folder known it can't be placed at all.
+    if (stages && (start === null || (start !== undefined && input.projectDir === undefined && input.cwd === undefined))) {
+      return refusal(HOOK, `"git ${git.sub ?? ''}" after a cd to a folder that can't be read before it runs`, WHY);
+    }
+    if (git.sub === 'update-index') {
+      const loose = updateIndexRefusal(git.args);
+      if (loose !== null) return refusal(HOOK, loose, WHY);
+    }
+    if (git.sub === 'apply') {
+      const patch = applyRefusal(git.args);
+      if (patch !== null) return refusal(HOOK, patch, WHY);
+    }
+    const folder = gitFolder(words, input, start ?? undefined);
+    // `git update-index --add --cacheinfo <mode>,<object>,<path>`: its path is the last of the three.
+    const kept =
+      git.sub === 'add' || git.sub === 'stage'
+        ? anyPrivate(pathWords(git.args), folder, input)
+        : git.sub === 'update-index' && isAdd
+          ? anyPrivate(pathWords(git.args).flatMap((word) => word.split(',')), folder, input)
+          : git.sub === 'commit'
+            ? anyPrivate(commitPaths(git.args), folder, input)
+            : null;
+    if (kept !== null) return refusal(HOOK, kept, PRIVATE_WHY);
     const found = git.sub === 'add' || git.sub === 'stage' ? addRefusal(git.args, fed) : git.sub === 'commit' ? commitRefusal(git.args, fed) : null;
     if (found !== null) return refusal(HOOK, found, WHY);
   }

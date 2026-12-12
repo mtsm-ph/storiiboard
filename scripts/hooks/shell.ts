@@ -25,6 +25,8 @@ export interface HookInput {
   projectDir?: string;
   /** Whether a path names an existing file or folder; tests pass their own, the hooks read the disk (never write). */
   exists?: (path: string) => boolean;
+  /** A text file's contents (a throw when it can't be read); tests pass their own, the hooks read the disk (never write). */
+  readText?: (path: string) => string;
 }
 
 export type Check = (input: HookInput) => string | null;
@@ -74,6 +76,11 @@ export interface Cmd {
   quoted?: boolean[];
   /** Where the command's output is redirected (`> x`, `2>>log`), taken out of its words. */
   outputs?: string[];
+  /**
+   * How far in it runs: one for each substitution, inner shell or bash `( ... )` around it. A `cd` lasts only for later
+   * commands at its own depth or deeper (an approximation on the safe side: `(cd a); (b)` reads b as after the cd).
+   */
+  nest?: number;
 }
 
 /**
@@ -202,6 +209,8 @@ class Lexer {
   targetNext: 'out' | 'in' | null = null;
   /** Where this segment's output goes (`> x`, `2>>log`, `*> $null`): kept for the download rule, never an argument. */
   outputs: string[] = [];
+  /** Bash `(` opened and not yet closed in this text. */
+  parens = 0;
 
   constructor(text: string, mode: Mode, out: Cmd[], depth: number) {
     if (depth > MAX_DEPTH) throw new Error('commands nested too deep to read');
@@ -260,7 +269,7 @@ class Lexer {
         this.words = [glued[1] ?? '', ...switches, ...this.words.slice(1)];
         this.quotedFlags = [false, ...switches.map(() => false), ...this.quotedFlags.slice(1)];
       }
-      cmd = { kind: 'command', raw, words: this.words, mode: this.mode, quoted: this.quotedFlags };
+      cmd = { kind: 'command', raw, words: this.words, mode: this.mode, quoted: this.quotedFlags, nest: this.depth + this.parens };
       if (this.outputs.length > 0) cmd.outputs = this.outputs;
       this.out.push(cmd);
       expand(cmd, this.out, this.depth);
@@ -388,7 +397,6 @@ class Lexer {
     const text = this.text;
     const mode = this.mode;
     let i = start;
-    let parens = 0;
     this.segStart = start;
     while (i < text.length) {
       const c = this.at(i);
@@ -397,7 +405,7 @@ class Lexer {
         this.endSegment(i, i + 1);
         return i + 1;
       }
-      if (closer === ')' && c === ')' && parens === 0) {
+      if (closer === ')' && c === ')' && this.parens === 0) {
         this.endSegment(i, i + 1);
         return i + 1;
       }
@@ -499,9 +507,10 @@ class Lexer {
           continue;
         }
         if (c === '(' || c === ')') {
-          if (c === '(') parens++;
-          else if (parens > 0) parens--;
+          // The segment before ends at its own depth, so a command inside `( ... )` is read as one level in.
           this.endSegment(i, i + 1);
+          if (c === '(') this.parens++;
+          else if (this.parens > 0) this.parens--;
           i++;
           continue;
         }
@@ -826,7 +835,7 @@ function runInner(words: readonly string[], mode: Mode, out: Cmd[], depth: numbe
   if (depth > MAX_DEPTH) throw new Error('commands nested too deep to read');
   const w = commandWords(words);
   if (w.length === 0) return;
-  const cmd: Cmd = { kind: 'command', raw: w.join(' '), words: w, mode, fed: true };
+  const cmd: Cmd = { kind: 'command', raw: w.join(' '), words: w, mode, fed: true, nest: depth + 1 };
   out.push(cmd);
   expand(cmd, out, depth + 1);
 }
@@ -991,6 +1000,76 @@ function expand(cmd: Cmd, out: Cmd[], depth: number): void {
       if (!word.startsWith('-') || word === '-m') return;
     }
   }
+}
+
+/** A path as one comparable form: forward slashes, `/c/x` as `C:/x`, relative ones from `base`, `.` and `..` resolved. */
+export function resolvePath(path: string, base: string): string {
+  const slashed = (p: string): string => p.replace(/\\/g, '/').replace(/^\/([a-zA-Z])(\/|$)/, (_m, drive: string) => `${drive}:/`);
+  let full = slashed(path);
+  if (!isAbsolute(full)) full = `${slashed(base).replace(/\/+$/, '')}/${full}`;
+  const drive = /^[a-zA-Z]:/.exec(full)?.[0].toUpperCase() ?? '';
+  const parts: string[] = [];
+  for (const part of full.slice(drive.length).split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') parts.pop();
+    else parts.push(part);
+  }
+  return `${drive}/${parts.join('/')}`;
+}
+
+export function isAbsolute(path: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('/') || path.startsWith('\\');
+}
+
+/** Commands that change the folder later commands in the same call run in. */
+export const CD_NAMES = new Set(['cd', 'set-location', 'sl', 'chdir', 'pushd', 'push-location', 'popd', 'pop-location']);
+
+/**
+ * The folder a `cd` (by `words`, its name first) moves to, resolved from `from`, or null when it can't be read before it
+ * runs: no folder (home), `-`, `popd`, `~`, a variable or substitution, or a relative path with no folder to start from.
+ */
+export function cdTarget(words: readonly string[], from: string | undefined): string | null {
+  const name = baseName(words[0]);
+  if (name === 'popd' || name === 'pop-location') return null;
+  let target: string | undefined;
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k] ?? '';
+    if (/^-(path|literalpath|lp|pspath)$/i.test(word)) {
+      target = words[k + 1];
+      break;
+    }
+    if (word.startsWith('-') && word !== '-') continue;
+    target = word;
+    break;
+  }
+  if (target === undefined || target === '-' || /^~|[$%`]/.test(target)) return null;
+  if (!isAbsolute(target) && from === undefined) return null;
+  return resolvePath(target, from ?? '/');
+}
+
+/** Where the `cd`s so far in a call leave each later command, by its depth (`Cmd.nest`). */
+export class CdTracker {
+  stack: { nest: number; folder: string | null }[] = [];
+
+  /** The folder a command at `nest` runs in after the cds seen: undefined for no cd, null for one that can't be read. */
+  at(nest: number): string | null | undefined {
+    while (this.stack.length > 0 && (this.stack[this.stack.length - 1]?.nest ?? 0) > nest) this.stack.pop();
+    return this.stack[this.stack.length - 1]?.folder;
+  }
+
+  /** Notes a command: a cd (from `start` when none came before) moves the folder for what follows at its depth. */
+  see(cmd: Cmd, words: readonly string[], start: string | undefined): void {
+    if (!CD_NAMES.has(baseName(words[0]))) return;
+    const nest = cmd.nest ?? 0;
+    const now = this.at(nest);
+    this.stack.push({ nest, folder: now === null ? null : cdTarget(words, now ?? start) });
+  }
+}
+
+/** True when two folders are the same, compared as resolvePath spells them, case aside. */
+export function sameFolder(a: string, b: string): boolean {
+  const fold = (path: string): string => resolvePath(path, '/').replace(/\/+$/, '').toLowerCase();
+  return fold(a) === fold(b);
 }
 
 /** The refusal's text: which hook, what it saw, and what to do instead. */
