@@ -7,6 +7,7 @@ import type { SbdRecord } from '../model/record';
 import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
+import { isTwin } from './settings';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
 // A department's copy, written (D.1; the rules are src/core/model/departmentCopy.ts, the format docs/SBD_FORMAT.md,
@@ -54,6 +55,50 @@ export const COPY_REVOKED_NO_UPDATE = 'That copy was revoked, so it gets no upda
 
 /** Said when revoking would take the `copies` row past its bound (`error.copiesFullNoRevoke`). */
 export const COPIES_FULL_NO_REVOKE = 'This project’s list of its copies is full, so the copy wasn’t revoked.';
+
+/**
+ * Said when Update copy… is asked of a twin of the project (D.6b, `error.copyUpdateTwin`): a file in a Backups folder, or
+ * one this computer opened as a backup's or a version's copy or a Full archive. Its list of updates may be older than the
+ * project's, so it could write a number already used. Until Kevin answers on a project's identity.
+ */
+export const COPY_UPDATE_TWIN = 'This project was opened from a backup, a named version or a Full archive, so it makes no update: its list of updates may be older than the project’s.';
+
+/** Said when Update copy… is asked of a file in a backups folder (D.6b, N4; `error.copyUpdateInBackups`). */
+export const COPY_UPDATE_IN_BACKUPS = 'This file sits in a backups folder: Update copy… is off here.';
+
+/**
+ * Whether names compare without case where this file is: Windows paths (a drive or a share) and a Mac's (APFS and HFS+
+ * by default) do; Linux's don't. As the system compares them, so `backups` is a Backups folder only where it is one.
+ */
+function caseless(path: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\') || path.startsWith('//')) return true;
+  const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  return !/Linux/.test(agent) || /Android/.test(agent);
+}
+
+/**
+ * Whether a project file sits where backups are kept (N4), so it is a backup, or a copy made in its folder: any folder on
+ * its path named `Backups` (the one beside a project, and the app's own root for a synced project's, sbd.rs's
+ * local_backups_root: `<app data>/Backups/<Project> <key>/`), or a pre-migration copy's name
+ * (`<Project>.sbd.bak-v<N>-YYYY-MM-DD HH-mm`, backups.ts migrationBackupName).
+ */
+export function inBackupsFolder(path: string): boolean {
+  const parts = path.split(/[\\/]/);
+  const name = parts.at(-1) ?? '';
+  const folders = parts.slice(0, -1);
+  const fold = caseless(path);
+  if (folders.some((folder) => (fold ? folder.toLowerCase() === 'backups' : folder === 'Backups'))) return true;
+  return /\.bak-v\d+-\d{4}-\d{2}-\d{2} \d{2}-\d{2}$/.test(name);
+}
+
+/** Why Update copy… is off for this file (D.6b): in a backups folder, or remembered here as a twin; null when it isn't. */
+export function twinRefusal(path: string): string | null {
+  if (inBackupsFolder(path)) return COPY_UPDATE_IN_BACKUPS;
+  return isTwin(path) ? COPY_UPDATE_TWIN : null;
+}
+
+/** Whether a project file is a twin of its project: twinRefusal says why. */
+export const isTwinFile = (path: string): boolean => twinRefusal(path) !== null;
 
 /** Said when counting an update would take the `copies` row past its bound (`error.copiesFullNoUpdate`). */
 export const COPIES_FULL_NO_UPDATE = 'This project’s list of its copies is full, so no update was made.';
@@ -499,6 +544,9 @@ async function reserveUpdate(file: ProjectFile, copyId: string, now: Date): Prom
  */
 export async function writeCopyUpdate(driver: SqlDriver, path: string, file: ProjectFile, run: UpdateRun): Promise<CopyWriteResult> {
   run.signal?.throwIfAborted();
+  // Never from a twin of the project (D.6b): refused before a number is reserved, so nothing is written.
+  const twin = twinRefusal(file.path);
+  if (twin !== null) throw new Error(twin);
   const now = (run.now ?? (() => new Date()))();
   const { plan, at } = await reserveUpdate(file, run.copyId, now);
   const copyRun: CopyRun = { choice: updateChoice(plan.row), madeBy: run.madeBy, author: run.author, ...(run.now ? { now: run.now } : {}), ...(run.signal ? { signal: run.signal } : {}) };

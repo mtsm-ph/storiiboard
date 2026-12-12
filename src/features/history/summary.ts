@@ -2470,6 +2470,8 @@ export function describeGroup(
   unsure = false,
   trashed: ReadonlySet<string> = new Set(),
   brought: string | null = null,
+  /** For an `update_taken` group (D.6b): the update's number, when known (the copy's latest, from its entry). */
+  update: number | null = null,
 ): Line {
   switch (group.kind) {
     case 'bring_back':
@@ -2492,6 +2494,9 @@ export function describeGroup(
     case 'copy_made':
       // A department's copy's first step (D.1): what the copy holds was written with the file.
       return [t('history.copyMade')];
+    case 'update_taken':
+      // A copy taking an update (D.6b): only the latest one's number is kept (the copy's `on_update`).
+      return update === null ? [t('history.tookAnUpdate')] : [t('history.tookUpdate', { n: update })];
     default:
       // A kind a later version adds, read from its file: this version can't word it, but undo and redo still work on it.
       return [t('history.aStep')];
@@ -2609,6 +2614,7 @@ const FIELD_HOW: Readonly<Record<GroupKind, MessageKey>> = {
   empty_trash: 'history.how.edit',
   bring_back: 'history.how.broughtBack',
   copy_made: 'history.how.edit',
+  update_taken: 'history.how.edit',
 };
 
 /** A step's own wording of a whole-record change, by the way it went through History; a kind a later version adds reads as an edit's. */

@@ -3,6 +3,7 @@ import { CHANGED_ON_DISK } from '../core/storage/driver';
 import { keepCopyAtFree, versionCopyPaths } from '../core/storage/openBackup';
 import { freshFileId, type NamedVersion } from '../core/storage/versions';
 import { fileStem } from '../core/storage/paths';
+import { rememberTwin } from '../core/storage/settings';
 import { withOpenNote } from './notice';
 import { openProjectFile, type OpenFileOptions } from './openFiles';
 import { t } from '../core/i18n';
@@ -57,6 +58,8 @@ export async function openVersionCopy(version: NamedVersion, options: OpenFileOp
       await copy.close();
     }
     path = await keepCopyAtFree(draft, options.driver, pathFor);
+    // A twin of the project (D.6b): Update copy… is off in it.
+    rememberTwin(path);
   } catch (error) {
     await options.driver.dropCopy(draft).catch(() => undefined);
     throw error;

@@ -24,6 +24,7 @@ export function ItemHistory({
   places,
   unit,
   busy = false,
+  barredThrough = 0,
   problem = () => null,
   onPutBack,
 }: {
@@ -36,17 +37,23 @@ export function ItemHistory({
   /** A Restore to here is running: Put back takes no clicks until it lands (the tile ignores them too). */
   busy?: boolean;
   /**
+   * A department's copy's latest update taken (D.6b): no old value from a write at or before this op is put back, as no
+   * Restore goes before it (the update rewrote those records outside History).
+   */
+  barredThrough?: number;
+  /**
    * Why an old value can't go back as the project is now (putBackProblem: a focal length outside the frame's lens's
    * range), or null: a row it would refuse offers no Put back.
    */
   problem?: (recordId: string, field: FieldChange) => string | null;
-  onPutBack: (recordId: string, field: FieldChange) => Promise<boolean>;
+  /** `seq`: the write the old value is from. */
+  onPutBack: (recordId: string, field: FieldChange, seq: number) => Promise<boolean>;
 }) {
   const table = useRef<HTMLTableElement>(null);
   const rows = frameRows(ops, item.id);
   if (rows.length === 0) return <p className="p-3 text-[13px] text-text-muted">{t('history.noChangesTo', { title })}</p>;
-  const putBack = (recordId: string, field: FieldChange) => {
-    void onPutBack(recordId, field).then(() => {
+  const putBack = (recordId: string, field: FieldChange, seq: number) => {
+    void onPutBack(recordId, field, seq).then(() => {
       // The pressed button goes once its value is back: focus stays on the table rather than falling out of the
       // window, so the next Tab reaches the rows again.
       requestAnimationFrame(() => {
@@ -83,7 +90,7 @@ export function ItemHistory({
           const mono = field !== null && field.key === undefined && isMono(field.prop);
           // Offered only where it would change something (the value already there is no step to take), and the item can
           // take it now.
-          const offered = field !== null && canPutBack(item.type, field) && putBackChange(item, field) !== null && problem(op.recordId, field) === null;
+          const offered = field !== null && op.seq > barredThrough && canPutBack(item.type, field) && putBackChange(item, field) !== null && problem(op.recordId, field) === null;
           const cell = cx('px-2 py-1.5 align-top whitespace-pre-wrap wrap-anywhere', mono && 'font-mono');
           return (
             <tr key={key} className="border-b border-border">
@@ -99,7 +106,7 @@ export function ItemHistory({
                     aria-label={t('history.putBackLabel', { field: changeLabel(field), value: value(field, field.before) })}
                     aria-disabled={busy || undefined}
                     onClick={() => {
-                      putBack(op.recordId, field);
+                      putBack(op.recordId, field, op.seq);
                     }}
                   >
                     {t('itemHistory.putBack')}

@@ -1,7 +1,9 @@
 import { frameLens, rangeMessage } from '../../core/model/cameraGear';
 import { customFieldsOf, hiddenFieldNames, withField, withoutField } from '../../core/model/customFields';
 import type { JsonValue, SbdRecord } from '../../core/model/record';
-import type { Change } from '../../core/ops/ops';
+import { BEFORE_UPDATE_TAKEN, opsBeforeUpdate, type Change } from '../../core/ops/ops';
+import { localizeError } from '../../core/i18n';
+import type { ProjectFile } from '../../core/storage/driver';
 import type { ProjectState } from '../../app/projectStore';
 import type { FieldChange } from './summary';
 
@@ -73,10 +75,17 @@ export async function putBackStep(
   applyWith: ProjectState['applyWith'],
   recordId: string,
   field: FieldChange,
+  /** The write the old value is from (D.6b): one at or before a copy's latest update taken is never put back. */
+  from?: { file: ProjectFile; seq: number },
 ): Promise<{ done: boolean; changed: boolean; problem: string | null }> {
   // Set inside the edit's callback, so read through a box: the compiler can't follow it there.
   const out: { changed: boolean; problem: string | null } = { changed: false, problem: null };
-  const done = await applyWith((now) => {
+  const done = await applyWith(async (now) => {
+    // Read at the edit's turn: the update rewrote that record outside History, so its old values are past reach.
+    if (from && from.seq <= (await opsBeforeUpdate(from.file))) {
+      out.problem = localizeError(BEFORE_UPDATE_TAKEN);
+      return { changes: [] };
+    }
     out.problem = putBackProblem(now, recordId, field);
     const change = out.problem === null ? putBackChange(now[recordId], field) : null;
     out.changed = change !== null;

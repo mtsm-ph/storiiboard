@@ -1,9 +1,10 @@
 import type { PlanUnit } from '../../core/model/length';
 import type { SbdRecord } from '../../core/model/record';
 import { APP_SOURCE } from '../../core/model/suggestion';
-import { childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup } from '../../core/ops/ops';
+import { UPDATE_TAKEN, opsBeforeUpdate, childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import type { ProjectFile } from '../../core/storage/driver';
 import { listVersions, type NamedVersion } from '../../core/storage/versions';
+import { latestTaken } from '../../core/storage/updateState';
 import { byStep, describeGroup, keptText, lineText, moveTarget, peopleDiff, scheduledScene, stepPictures, stepScene, type Line } from './summary';
 import { t, tn } from '../../core/i18n';
 import { undoneFacts, type UndoneFacts } from './undone';
@@ -26,11 +27,21 @@ export interface Steps {
   versionLines: Map<string, Line>;
   /** The newest undo run or restore, and every restore's mark (item 7), as the log says before settling. */
   undone: UndoneFacts;
+  /**
+   * The copy's latest update taken (D.6b), as its place in the log, or 0: no Restore to a step before it, and no old value
+   * put back from a write at or before `barredThrough` (an op's seq), since the update rewrote what those wrote.
+   */
+  startSeq: number;
+  barredThrough: number;
+  /** Named versions at a point before the latest update taken (D.6b): never opened, as Restore never goes there. */
+  barredVersions: ReadonlySet<string>;
 }
 
 /** The newest `count` steps, each with its line, and the named versions with theirs; a plan's lengths in `unit`. */
 export async function loadSteps(file: ProjectFile, count: number, unit?: PlanUnit): Promise<Steps> {
   const [groups, versions] = await Promise.all([log(file), listVersions(file)]);
+  const startSeq = groups.reduce((at, g) => (g.kind === UPDATE_TAKEN && g.seq > at ? g.seq : at), 0);
+  const barredThrough = startSeq > 0 ? await opsBeforeUpdate(file) : 0;
   const shown = groups.slice(-count);
   // Undo, redo and restore name the step they point at, which may be older than the page, and may itself point at
   // another (an undone restore names its point): followed until every line has what it names.
@@ -60,6 +71,9 @@ export async function loadSteps(file: ProjectFile, count: number, unit?: PlanUni
     versions,
     versionLines: new Map(versions.map((v) => [v.id, titles.get(v.opGroupId) ?? ['a step']])),
     undone: undoneFacts(groups),
+    startSeq,
+    barredThrough,
+    barredVersions: new Set(versions.filter((v) => (byId.get(v.opGroupId)?.seq ?? 0) < startSeq).map((v) => v.id)),
   };
 }
 
@@ -120,10 +134,23 @@ async function describeSteps(
     if (target?.kind === 'undo') return target.targetGroupId;
     return target?.kind === 'restore' ? (stepBefore(groups, target.seq)?.id ?? null) : null;
   };
+  // Only the copy's latest update taken has its number (D.6b, the entry's `on_update`): read once, and only when one shows.
+  const taken = groups.some((g) => g.kind === UPDATE_TAKEN) ? await latestTaken(file) : null;
   for (const group of groups) {
     titles.set(
       group.id,
-      describeGroup(group, byGroup.get(group.id) ?? [], titles, stored, around.get(group.id), unit, unsure.has(group.id), trashed.get(group.id), brought(group)),
+      describeGroup(
+        group,
+        byGroup.get(group.id) ?? [],
+        titles,
+        stored,
+        around.get(group.id),
+        unit,
+        unsure.has(group.id),
+        trashed.get(group.id),
+        brought(group),
+        taken !== null && taken.id === group.id ? taken.update : null,
+      ),
     );
   }
   return { titles, byGroup };

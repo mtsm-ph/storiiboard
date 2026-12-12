@@ -145,7 +145,8 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
   let outcome = { kind: 'not_written' } as BringInOutcome;
   const written = await projectStore.getState().applyWith(async (records) => {
     if (projectStore.getState().project !== opened) return { changes: [] };
-    const held = copyHolds(await copiesOf(opened.file), file.copyId);
+    // Judged from the update the copy was on when it sent (D.6b), never from the copy as first made.
+    const held = copyHolds(await copiesOf(opened.file), file.copyId, file.update);
     if (!held.ok) {
       outcome = { kind: 'refused', refusal: held.refusal };
       return { changes: [] };
