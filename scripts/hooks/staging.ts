@@ -256,10 +256,11 @@ export function check(input: HookInput): string | null {
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind !== 'command') continue;
     const words = commandWords(cmd.words);
-    const start = runsElsewhere(cmd) ? null : cds.at(cmd.nest ?? 0);
-    cds.see(cmd, words, input.cwd ?? input.projectDir);
+    const start = runsElsewhere(cmd, words) ? null : cds.at(cmd.nest ?? 0);
+    const vars = assignedVars(cmd, words);
+    cds.see(cmd, words, input.cwd ?? input.projectDir, vars);
     // GIT_WORK_TREE or GIT_DIR set by an assignment (a prefix, export, env, `$env:`, Set-Item Env:) in this call.
-    if (assignedVars(cmd).some((variable) => variable === 'GIT_WORK_TREE' || variable === 'GIT_DIR')) otherTree = true;
+    if (vars.some((variable) => variable === 'GIT_WORK_TREE' || variable === 'GIT_DIR')) otherTree = true;
     const git = gitCall(words);
     if (git === null) continue;
     const fed = cmd.fed === true;

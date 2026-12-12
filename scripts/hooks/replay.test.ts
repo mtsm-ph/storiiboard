@@ -17,7 +17,16 @@ describe('replay', () => {
       .map((line) => JSON.stringify(line))
       .concat(['not json', '', JSON.stringify({ tool: 'Write', command: 'x' })])
       .join('\n');
-    const lines = replay(text, REPO).split('\n');
+    // The repo's own .git through the seams: on GitHub the checkout is a detached merge commit with its own config.
+    const disk = {
+      readText: (path: string): string => {
+        if (/[\\/]\.git[\\/]HEAD$/.test(path)) return 'ref: refs/heads/feat/x\n';
+        if (/[\\/]\.git[\\/]config$/.test(path)) return '';
+        throw new Error(`no ${path}`);
+      },
+      exists: (): boolean => false,
+    };
+    const lines = replay(text, REPO, disk).split('\n');
     expect(lines[0]).toBe('5 calls read, 2 lines unreadable');
     expect(lines).toContain('staging.ts: 1 refused');
     expect(lines).toContain('subagent.ts: 2 refused');

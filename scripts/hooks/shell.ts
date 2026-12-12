@@ -680,9 +680,22 @@ class Lexer {
   }
 }
 
+/** baseName's answers by word: the hooks ask it many times a command, and a long call repeats few words. */
+const baseNames = new Map<string, string>();
+
 /** A command's name as the hooks compare it: lower case, no folder, no `.exe`. */
 export function baseName(word: string | undefined): string {
   if (word === undefined) return '';
+  const known = baseNames.get(word);
+  if (known !== undefined) return known;
+  const name = readBaseName(word);
+  // Bounded, so a call of many different words can't grow it without end.
+  if (baseNames.size >= 4096) baseNames.clear();
+  baseNames.set(word, name);
+  return name;
+}
+
+function readBaseName(word: string): string {
   const lower = word.toLowerCase();
   // `& $env:ComSpec /c ...` and `%ComSpec% /c ...` run cmd.
   if (lower === '$env:comspec' || lower === '%comspec%' || lower === '${env:comspec}') return 'cmd';
@@ -1057,10 +1070,9 @@ export function argsQuoted(cmd: Cmd, args: readonly string[]): boolean[] {
  * `declare`, `set`, `setx`, `$env:A = ...`, `${env:A} = ...`, `Set-Item Env:A` (and `si`, `New-Item`, `ni`) and
  * `[Environment]::SetEnvironmentVariable('A', ...)`. A word that only mentions one (`grep GIT_DIR= docs`) is not one.
  */
-export function assignedVars(cmd: Cmd): string[] {
+export function assignedVars(cmd: Cmd, named: readonly string[] = commandWords(cmd.words)): string[] {
   const out: string[] = [];
   const raw = cmd.words;
-  const named = commandWords(raw);
   const front = raw.slice(0, raw.length - named.length + 1);
   for (const word of front) {
     const plain = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(word);
@@ -1081,15 +1093,15 @@ export function assignedVars(cmd: Cmd): string[] {
       if (env !== null) out.push(env[1] ?? '');
     }
   }
-  const dotnet = /SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)/i.exec(cmd.raw);
+  const dotnet = /environment/i.test(cmd.raw) ? /SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)/i.exec(cmd.raw) : null;
   if (dotnet !== null) out.push(dotnet[1] ?? '');
   return out.map((variable) => variable.toUpperCase());
 }
 
 /** `env -C <dir> cmd` (or `--chdir`): the command runs in another folder. */
-export function runsElsewhere(cmd: Cmd): boolean {
+export function runsElsewhere(cmd: Cmd, named: readonly string[] = commandWords(cmd.words)): boolean {
   const raw = cmd.words;
-  const named = commandWords(raw);
+  if (raw.length === named.length) return false;
   const front = raw.slice(0, raw.length - named.length);
   return baseName(front[0]) === 'env' && front.some((word) => word === '-C' || word.startsWith('--chdir') || /^-[a-zA-Z]*C/.test(word));
 }
@@ -1142,9 +1154,9 @@ export class CdTracker {
    * `iex` with a cd in it, `env -C`, a CDPATH assignment, `pushd`/`popd` with an option or `+n`, and a cd inside a
    * PowerShell `( )` or `$( )` (which shares its caller's folder) leave the folder unknown.
    */
-  see(cmd: Cmd, words: readonly string[], start: string | undefined): void {
+  see(cmd: Cmd, words: readonly string[], start: string | undefined, vars: readonly string[] = assignedVars(cmd, words)): void {
     const name = baseName(words[0]);
-    if (name === 'eval' || assignedVars(cmd).includes('CDPATH') || runsElsewhere(cmd)) {
+    if (name === 'eval' || vars.includes('CDPATH') || runsElsewhere(cmd, words)) {
       this.lose();
       return;
     }

@@ -429,7 +429,7 @@ export function check(input: HookInput): string | null {
     if (cmd.kind === 'command') {
       const words = commandWords(cmd.words);
       // A CARGO_ALIAS_<NAME> variable makes a cargo word run whatever it holds.
-      if (assignedVars(cmd).some((variable) => variable.startsWith('CARGO_ALIAS_'))) cargoAlias = true;
+      if (assignedVars(cmd, words).some((variable) => variable.startsWith('CARGO_ALIAS_'))) cargoAlias = true;
       if (cargoAlias && baseName(words[0]) === 'cargo') return refusal(HOOK, 'it runs cargo after a CARGO_ALIAS_ variable is set, which changes what a cargo word runs', WHY);
       // commandWords only takes words off the front, so the name's quoting sits that many words in.
       const quoted = cmd.quoted?.[cmd.words.length - words.length] ?? false;

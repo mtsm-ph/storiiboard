@@ -442,7 +442,7 @@ describe('deletes.ts', () => {
     });
 
     it('lets a push that names no branch through on a detached HEAD', () => {
-      const detached = check({ tool: 'Bash', command: 'git push', subagent: false, cwd: REPO, projectDir: REPO, readText: () => `${'a'.repeat(40)}\n` });
+      const detached = check({ tool: 'Bash', command: 'git push', subagent: false, cwd: REPO, projectDir: REPO, exists: () => false, readText: () => `${'a'.repeat(40)}\n` });
       expect(detached).toBeNull();
     });
 

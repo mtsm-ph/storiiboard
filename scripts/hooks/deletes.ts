@@ -737,11 +737,11 @@ export function check(input: HookInput): string | null {
     if (cmd.kind === 'source') continue;
     if (cmd.kind === 'command') {
       // Only real assignments count (`A=1 cmd`, export, env, `$env:`, Set-Item Env:), never a word that names one.
-      const vars = assignedVars(cmd);
+      const words = commandWords(cmd.words);
+      const vars = assignedVars(cmd, words);
       if (vars.includes('GIT_DIR') || vars.includes('GIT_WORK_TREE')) ctx.gitEnv = true;
       if (vars.some((variable) => GIT_CONFIG_ENV.test(variable))) ctx.configEnv = true;
-      const words = commandWords(cmd.words);
-      ctx.cd = runsElsewhere(cmd) ? null : cds.at(cmd.nest ?? 0);
+      ctx.cd = runsElsewhere(cmd, words) ? null : cds.at(cmd.nest ?? 0);
       const github = githubRefusal(cmd, words, input, ctx);
       if (github !== null) return refusal(HOOK, github, GITHUB_WHY);
       const gitWrite = gitWriteRefusal(cmd, words, input, ctx);
@@ -749,7 +749,7 @@ export function check(input: HookInput): string | null {
       const found = wordsRefusal(words, cmd, input, afterCd);
       if (found !== null) return refusal(HOOK, found, WHY);
       if (CD.has(baseName(words[0]))) afterCd = true;
-      cds.see(cmd, words, input.cwd ?? input.projectDir);
+      cds.see(cmd, words, input.cwd ?? input.projectDir, vars);
     }
     const text = scanText(cmd);
     for (const [pattern, word] of ANYWHERE) {
