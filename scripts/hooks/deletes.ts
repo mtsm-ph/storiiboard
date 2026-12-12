@@ -1,11 +1,15 @@
 // Guard hook (Dec 12): nothing is deleted, discarded, linked or moved out of the repo from a shell call, by anyone
 // (CLAUDE.md, Safety: anything that should go, Kevin deletes; no worktrees or junctions). It names the word it matched. A
-// `git commit` message is data, so a delete word inside one passes. `node scripts/hooks/deletes.ts` reads the call on
-// stdin.
+// `git commit` message is data, so a delete word inside one passes. Round 2: GitHub's side too, a push that deletes,
+// forces or lands on v2 or main, and the gh calls that delete, merge past the rules or change the repo's settings (its
+// one disk read for them is `.git/HEAD`, for a push that names no branch). `node scripts/hooks/deletes.ts` reads the
+// call on stdin.
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 // @ts-expect-error -- Node runs these files as they are and needs the extension (TS5097); the types still come through.
-import { baseName, commandWords, findCommands, gitCall, isEntry, parse, refusal, run, scanText, xargsCommand, type Cmd, type HookInput } from './shell.ts';
+import { argsQuoted, assignedVars, baseName, CdTracker, commandWords, findCommands, gitCall, isAbsolute, isEntry, parse, opaque, pwshSplits, refusal, resolvePath, run, runsElsewhere, sameFolder, scanText, UNREADABLE, xargsCommand, type Cmd, type HookInput } from './shell.ts';
+
+export { resolvePath };
 
 const HOOK = 'deletes.ts';
 const WHY = 'Deleting, discarding, links and moves out of the repo are not done from a shell call: give Kevin the exact command.';
@@ -59,6 +63,7 @@ const GIT_LONG: Record<string, readonly string[]> = {
   reset: ['hard', 'soft', 'mixed', 'merge', 'keep', 'quiet', 'patch', 'no-refresh', 'refresh', 'recurse-submodules', 'no-recurse-submodules', 'pathspec-from-file', 'pathspec-file-nul', 'intent-to-add'],
   checkout: ['force', 'ours', 'theirs', 'patch', 'track', 'no-track', 'guess', 'no-guess', 'orphan', 'overlay', 'no-overlay', 'detach', 'merge', 'conflict', 'quiet', 'progress', 'no-progress', 'ignore-skip-worktree-bits', 'ignore-other-worktrees', 'overwrite-ignore', 'no-overwrite-ignore', 'recurse-submodules', 'no-recurse-submodules', 'pathspec-from-file', 'pathspec-file-nul'],
   switch: ['create', 'force-create', 'detach', 'discard-changes', 'force', 'guess', 'no-guess', 'track', 'no-track', 'merge', 'conflict', 'orphan', 'quiet', 'progress', 'no-progress', 'ignore-other-worktrees', 'recurse-submodules', 'no-recurse-submodules'],
+  push: ['all', 'branches', 'mirror', 'delete', 'tags', 'follow-tags', 'no-follow-tags', 'dry-run', 'porcelain', 'prune', 'no-prune', 'force', 'force-with-lease', 'no-force-with-lease', 'force-if-includes', 'no-force-if-includes', 'repo', 'set-upstream', 'thin', 'no-thin', 'quiet', 'verbose', 'progress', 'no-progress', 'recurse-submodules', 'no-recurse-submodules', 'verify', 'no-verify', 'signed', 'no-signed', 'atomic', 'no-atomic', 'push-option', 'receive-pack', 'exec', 'ipv4', 'ipv6'],
   branch: ['delete', 'force', 'move', 'copy', 'list', 'all', 'remotes', 'verbose', 'quiet', 'track', 'no-track', 'set-upstream-to', 'unset-upstream', 'color', 'no-color', 'column', 'no-column', 'sort', 'merged', 'no-merged', 'contains', 'no-contains', 'points-at', 'format', 'show-current', 'edit-description', 'create-reflog', 'abbrev', 'no-abbrev', 'ignore-case', 'omit-empty', 'recurse-submodules'],
 };
 
@@ -78,25 +83,6 @@ function long(arg: string, full: string, sub = ''): boolean {
 /** A short option cluster (`-df`), not a long option. */
 function cluster(arg: string): boolean {
   return /^-[a-zA-Z]+$/.test(arg);
-}
-
-/** A path as one comparable form: forward slashes, `/c/x` as `C:/x`, relative ones from `base`, `.` and `..` resolved. */
-export function resolvePath(path: string, base: string): string {
-  const slashed = (p: string): string => p.replace(/\\/g, '/').replace(/^\/([a-zA-Z])(\/|$)/, (_m, drive: string) => `${drive}:/`);
-  let full = slashed(path);
-  if (!isAbsolute(full)) full = `${slashed(base).replace(/\/+$/, '')}/${full}`;
-  const drive = /^[a-zA-Z]:/.exec(full)?.[0].toUpperCase() ?? '';
-  const parts: string[] = [];
-  for (const part of full.slice(drive.length).split('/')) {
-    if (part === '' || part === '.') continue;
-    if (part === '..') parts.pop();
-    else parts.push(part);
-  }
-  return `${drive}/${parts.join('/')}`;
-}
-
-function isAbsolute(path: string): boolean {
-  return /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('/') || path.startsWith('\\');
 }
 
 /** True when `path` is the repo or inside it (case-insensitive on a drive path). */
@@ -229,6 +215,482 @@ function gitRefusal(words: readonly string[], input: HookInput): string | null {
   return null;
 }
 
+const GITHUB_WHY = "GitHub's branches, history and settings change only by Kevin's hand or by a PR merge: give Kevin the exact command.";
+const GIT_WRITE_WHY = "The repo's .git folder (its config, refs and hooks) changes only through git commands the hooks read: give Kevin the exact command.";
+
+/** Branches only Kevin or a PR merge moves, compared lower case (the safe side on a case-insensitive disk). */
+const PROTECTED = new Set(['v2', 'main']);
+
+/** git push's options that take the next word as their value. */
+const PUSH_VALUES = new Set(['--repo', '-o', '--push-option', '--receive-pack', '--exec']);
+
+/** git push's long options that delete, rewrite or push more than the branches named. */
+const PUSH_REFUSED = ['delete', 'force', 'force-with-lease', 'force-if-includes', 'mirror', 'prune', 'all', 'branches'];
+
+/**
+ * Config keys that change what a push does or where it goes, or what git runs (an alias, a pager, an editor, a hook, a
+ * credential helper, a filter): never set from a call.
+ */
+const PUSH_KEYS =
+  /^(alias\..+|help\.autocorrect|push\.default|remote\..+\.(push|mirror|url|pushurl)|url\..+\.(insteadof|pushinsteadof)|include\..*|includeif\..*|core\.(pager|editor|sshcommand|hookspath|fsmonitor|askpass)|credential\.(.+\.)?helper|sequence\.editor|diff\.external|gpg\.program|pager\..+|filter\..+)$/i;
+
+/** Sections whose rename or removal changes the same. */
+const PUSH_SECTIONS = /^(alias|remote|push|help|url|include|includeif|core|credential|sequence|diff|gpg|pager|filter)(\.|$)/i;
+
+/** Environment variables that hand git settings no command line shows. */
+const GIT_CONFIG_ENV = /^GIT_CONFIG(_COUNT|_KEY_\w+|_VALUE_\w+|_PARAMETERS|_GLOBAL|_SYSTEM)?$/;
+
+/** What earlier commands in the same call did that a push depends on. */
+interface PushContext {
+  /** GIT_DIR or GIT_WORK_TREE was set: the push may act on another repo. */
+  gitEnv: boolean;
+  /** A GIT_CONFIG* variable was set: git runs with settings no command line shows. */
+  configEnv: boolean;
+  /** Where a `cd` went: undefined for none, null for a folder that can't be read. */
+  cd: string | null | undefined;
+}
+
+function branchName(ref: string): string {
+  return ref.replace(/^refs\//i, '').replace(/^heads\//i, '');
+}
+
+function protectedBranch(ref: string): boolean {
+  return PROTECTED.has(branchName(ref).toLowerCase());
+}
+
+/** A short option's letters up to its first `=` (`-md=true` is `md`), or '' for a long option or no option. */
+function shortFlags(arg: string): string {
+  if (!/^-[^-]/.test(arg)) return '';
+  const head = arg.slice(1).split('=')[0] ?? '';
+  return /^[a-zA-Z0-9]+$/.test(head) ? head : '';
+}
+
+/** The repo's root, or a throw when no repo folder is known. */
+function repoRoot(input: HookInput): string {
+  const root = input.projectDir ?? input.cwd;
+  if (root === undefined) throw new Error('no repo folder known');
+  return root;
+}
+
+/**
+ * The folder git runs in for this call: the call's (after its cds), then each `-C <dir>`; a throw for `--git-dir`,
+ * `--work-tree` or a `-C` that can't be read before it runs.
+ */
+function gitRunsIn(words: readonly string[], input: HookInput, ctx: PushContext): string {
+  const root = repoRoot(input);
+  let dir = ctx.cd ?? input.cwd ?? root;
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k] ?? '';
+    if (!word.startsWith('-')) break;
+    if (word.startsWith('--git-dir') || word.startsWith('--work-tree')) throw new Error(`${word} names another repo`);
+    if (word === '-C') {
+      const next = words[k + 1] ?? '';
+      if (UNREADABLE.test(next) || /^~|[(]/.test(next)) throw new Error(`-C ${next} can't be read before it runs`);
+      dir = resolvePath(next, dir);
+      k++;
+    } else if (word === '-c' || word === '--config-env') k++;
+  }
+  return dir;
+}
+
+/**
+ * The branch the checkout is on, from `.git/HEAD`, '' when HEAD is detached; a throw when it can't be read, which the
+ * caller refuses. A reftable repo keeps HEAD elsewhere (its `.git/HEAD` says `.invalid`): refused too.
+ */
+function currentBranch(gitDir: string, input: HookInput): string {
+  const exists = input.exists ?? ((path: string): boolean => existsSync(path));
+  if (exists(`${gitDir}/reftable`)) throw new Error('the repo keeps its refs in a reftable');
+  const read = input.readText ?? ((path: string): string => readFileSync(path, 'utf8'));
+  const head = read(`${gitDir}/HEAD`).trim();
+  const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(head);
+  if (ref !== null) {
+    const branch = ref[1] ?? '';
+    if (branch === '' || branch.startsWith('.')) throw new Error(`.git/HEAD names "${branch}"`);
+    return branch;
+  }
+  if (/^[0-9a-f]{40,64}$/i.test(head)) return '';
+  throw new Error('.git/HEAD holds neither a branch nor a commit');
+}
+
+/**
+ * Why the repo's `.git/config` makes a push without `src:dst` push more than it names: a remote's `push` or `mirror`, a
+ * `push.default` other than simple, current or nothing, or an include (another file's settings); null when none. A throw
+ * when it can't be read.
+ */
+function configRefusal(gitDir: string, input: HookInput): string | null {
+  const read = input.readText ?? ((path: string): string => readFileSync(path, 'utf8'));
+  const text = read(`${gitDir}/config`);
+  let section = '';
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.replace(/^\s+/, '');
+    const header = /^\[([^\]]*)\]\s*/.exec(line);
+    if (header !== null) {
+      section = (header[1] ?? '').trim().split(/[\s."]/)[0]?.toLowerCase() ?? '';
+      if (section === 'include' || section === 'includeif') return 'the repo\'s config includes another file';
+      line = line.slice(header[0].length);
+    }
+    const entry = /^([A-Za-z][\w-]*)\s*(=\s*(.*))?$/.exec(line);
+    if (entry === null) continue;
+    const key = (entry[1] ?? '').toLowerCase();
+    const value = (entry[3] ?? '').trim().replace(/^"|"$/g, '').toLowerCase();
+    if (section === 'remote' && (key === 'push' || key === 'mirror')) return `the repo's config sets remote.*.${key}`;
+    if (section === 'push' && key === 'default' && !['simple', 'current', 'nothing'].includes(value)) return `the repo's config sets push.default ${value}`;
+  }
+  return null;
+}
+
+function pushRefusal(cmd: Cmd, words: readonly string[], args: readonly string[], input: HookInput, ctx: PushContext): string | null {
+  // Every word, an option's value included: a variable can expand to `+x`, `:x` or several refspecs, and PowerShell
+  // reads `("v2")` and `a,b` as more than their text.
+  const quoted = argsQuoted(cmd, args);
+  const unreadable = args.find((arg, k) => opaque(arg, cmd.mode, quoted[k] ?? false));
+  if (unreadable !== undefined) return `it runs "git push ... ${unreadable}", which can't be read before it runs`;
+  const positional: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '--') {
+      positional.push(...args.slice(k + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      if (PUSH_REFUSED.some((option) => long(arg, option, 'push'))) return `it runs "git push ${arg}"`;
+      if (PUSH_VALUES.has(arg)) k++;
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      // `-o` takes the rest of its cluster, or the next word, as its value.
+      const flags = shortFlags(arg);
+      const o = flags.indexOf('o');
+      if (/[df]/.test(o < 0 ? flags : flags.slice(0, o))) return `it runs "git push ${arg}"`;
+      if (o >= 0 && o === flags.length - 1 && !arg.includes('=')) k++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  if (ctx.gitEnv) return 'it runs "git push" after GIT_DIR or GIT_WORK_TREE is set, so the repo it pushes from is not known';
+  const root = input.projectDir ?? input.cwd;
+  if (ctx.cd !== undefined && (ctx.cd === null || root === undefined || !sameFolder(ctx.cd, root))) {
+    return 'it runs "git push" after a cd to a folder other than the repo\'s root';
+  }
+  // The first word is the remote; the rest are refspecs (`src:dst`, or one name that is both).
+  const refspecs = positional.slice(1);
+  let readsHead = refspecs.length === 0;
+  let readsConfig = refspecs.length === 0;
+  for (const spec of refspecs) {
+    if (spec.startsWith('+')) return `it runs "git push ... ${spec}", a forced push`;
+    if (spec.startsWith(':')) return `it runs "git push ... ${spec}", which deletes a branch on GitHub`;
+    if (spec.includes('*')) return `it runs "git push ... ${spec}", a pattern that pushes branches no one named`;
+    // `HEAD@{u}` and the like (PowerShell reads `{...}` as a block, leaving `HEAD@`): a ref git works out as it runs.
+    if (spec !== '@' && spec.includes('@')) return `it runs "git push ... ${spec}", a ref that can't be read before it runs`;
+    const colon = spec.indexOf(':');
+    const dst = colon < 0 ? spec : spec.slice(colon + 1);
+    // Without `src:dst`, a remote's push lines or push.default decide where it lands.
+    if (colon < 0) readsConfig = true;
+    // `git push origin HEAD` pushes to the branch of the same name as the current one.
+    if (dst.toUpperCase() === 'HEAD' || dst === '@') readsHead = true;
+    else if (protectedBranch(dst)) return `it runs "git push ... ${spec}", which pushes to ${branchName(dst)}`;
+  }
+  if (!readsHead && !readsConfig) return null;
+  const said = positional.length === 0 ? 'git push' : `git push ${positional.join(' ')}`;
+  try {
+    // What HEAD and the config say holds only for the repo's own root: anywhere else, git reads another folder's.
+    const folder = gitRunsIn(words, input, ctx);
+    const top = repoRoot(input);
+    if (!sameFolder(folder, top)) return `it runs "${said}" from a folder other than the repo's root, so what it pushes can't be read`;
+    const gitDir = `${top.replace(/[\\/]+$/, '')}/.git`;
+    if (readsHead) {
+      const branch = currentBranch(gitDir, input);
+      if (protectedBranch(branch)) return `it runs "${said}" on ${branch}, which pushes to ${branch}`;
+    }
+    if (readsConfig) {
+      const config = configRefusal(gitDir, input);
+      if (config !== null) return `it runs "${said}" and ${config}`;
+    }
+    return null;
+  } catch (error) {
+    return `it runs "${said}" and the current branch can't be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
+/** A `-c key=value` or `--config-env key=VAR` before git's subcommand that sets a key a push or an alias depends on. */
+function gitConfigOptionRefusal(words: readonly string[]): string | null {
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k] ?? '';
+    if (!word.startsWith('-')) return null;
+    let value: string | null = null;
+    if (word === '-c' || word === '--config-env') value = words[++k] ?? '';
+    else if (word.startsWith('--config-env=')) value = word.slice('--config-env='.length);
+    else if (word.startsWith('-c')) value = word.slice(2);
+    else if (GIT_VALUE_OPTIONS_HERE.has(word)) k++;
+    if (value === null) continue;
+    const key = value.split('=')[0] ?? '';
+    if (UNREADABLE.test(key)) return `it runs "git ${word} ${value}", a setting that can't be read before it runs`;
+    if (PUSH_KEYS.test(key)) return `it runs "git ${word} ${value}", which changes what git runs or where it pushes`;
+  }
+  return null;
+}
+
+/** git's own options before the subcommand that take the next word (as shell.ts's gitCall reads them). */
+const GIT_VALUE_OPTIONS_HERE = new Set(['-C', '--git-dir', '--work-tree', '--namespace', '--super-prefix']);
+
+/** `git config` options that only read. */
+const CONFIG_READS = ['--get', '--list', '-l', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool'];
+/** `git config` options that take the next word. */
+const CONFIG_VALUES = new Set(['--file', '-f', '--blob', '--type', '-t', '--default', '--comment', '--value']);
+
+/** `git config` that writes a key a push or an alias depends on (any write form: `key value`, set, --add, unset...). */
+function configWriteRefusal(args: readonly string[]): string | null {
+  if (args.some((arg) => CONFIG_READS.some((read) => arg === read || arg.startsWith(`${read}=`)))) return null;
+  const positional: string[] = [];
+  let writes = false;
+  let section: string | null = null;
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '--rename-section' || arg === '--remove-section') {
+      section = args[k + 1] ?? '';
+      k++;
+      continue;
+    }
+    if (['--add', '--unset', '--unset-all', '--replace-all'].includes(arg)) writes = true;
+    if (arg.startsWith('-')) {
+      if (CONFIG_VALUES.has(arg)) k++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  const [first = '', second = ''] = positional;
+  if (first === 'get' || first === 'list') return null;
+  if (first === 'rename-section' || first === 'remove-section') section = second;
+  if (section !== null) {
+    return UNREADABLE.test(section) || PUSH_SECTIONS.test(section) ? `it runs "git config" on the section "${section}"` : null;
+  }
+  const setForm = first === 'set' || first === 'unset';
+  const key = setForm ? second : first;
+  if (!setForm && !writes && positional.length < 2) return null;
+  if (UNREADABLE.test(key) || PUSH_KEYS.test(key)) return `it runs "git config" setting "${key}", which changes what git runs or where it pushes`;
+  return null;
+}
+
+/** `git subtree`'s action, past its options (`-P <prefix>` and `--prefix <prefix>` take the next word). */
+function subtreeAction(args: readonly string[]): string | undefined {
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '-P' || arg === '--prefix' || arg === '-m' || arg === '--message') {
+      k++;
+      continue;
+    }
+    if (!arg.startsWith('-')) return arg;
+  }
+  return undefined;
+}
+
+/** A git call that pushes by another door or changes how a push behaves, named, or null. */
+function gitGithubRefusal(cmd: Cmd, words: readonly string[], input: HookInput, ctx: PushContext): string | null {
+  if (baseName(words[0]) !== 'git') return null;
+  if (ctx.configEnv) return 'it runs git after a GIT_CONFIG variable is set, so its settings can\'t be read';
+  const option = gitConfigOptionRefusal(words);
+  if (option !== null) return option;
+  const git = gitCall(words);
+  if (git === null || git.sub === null) return null;
+  const args = git.args;
+  if (git.sub === 'push') return pushRefusal(cmd, words, args, input, ctx);
+  if (git.sub === 'send-pack') return 'it runs "git send-pack", a push by another door';
+  if (git.sub === 'subtree' && subtreeAction(args) === 'push') return 'it runs "git subtree push"';
+  if (git.sub === 'config') return configWriteRefusal(args);
+  if (git.sub === 'remote') {
+    const action = args.find((arg) => !arg.startsWith('-'));
+    if (action === 'add' && args.some((arg) => arg === '--mirror' || arg.startsWith('--mirror='))) return 'it runs "git remote add --mirror"';
+    if (action === 'set-url') return 'it runs "git remote set-url", which changes where a push goes';
+  }
+  return null;
+}
+
+/** gh's options that take the next word as their value: what follows one is its value, not a subcommand. */
+const GH_VALUE_FLAGS = new Set([
+  '-R', '--repo', '-t', '--title', '-b', '--body', '-F', '--body-file', '-B', '--base', '-H', '--head', '-l', '--label', '-a',
+  '--assignee', '-r', '--reviewer', '-m', '--milestone', '-p', '--project', '--json', '-q', '--jq', '--template', '-S',
+  '--search', '-L', '--limit', '-s', '--state', '-A', '--author', '--branch', '--commit', '--subject', '-f', '--field',
+  '--raw-field', '--header', '-X', '--method', '--input', '--hostname', '--comment', '-w', '--workflow', '-j', '--job',
+  '--attempt', '--ref', '--env', '--org', '-c', '--cache', '--match-head-commit', '--notes', '--notes-file', '--target',
+]);
+
+/**
+ * gh's words: every non-option word (`all`, `-R`/`--repo` values left out), and those that can name a subcommand
+ * (`heads`: also leaving out each value of an option known to take one, so `--title delete` is a title).
+ */
+function ghWords(args: readonly string[]): { all: string[]; heads: string[] } {
+  const all: string[] = [];
+  const heads: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '-R' || arg === '--repo') {
+      k++;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      if (GH_VALUE_FLAGS.has(arg) && k + 1 < args.length) {
+        const value = args[k + 1] ?? '';
+        all.push(value.toLowerCase());
+        k++;
+      }
+      continue;
+    }
+    all.push(arg.toLowerCase());
+    heads.push(arg.toLowerCase());
+  }
+  return { all, heads };
+}
+
+/** gh api's short options that take a value (the rest of the cluster, or the next word). */
+const GH_API_VALUES = 'FfHpqt';
+
+/** Every HTTP method `gh api` is given: `-X DELETE`, `-XDELETE`, `-X=DELETE`, `-iX DELETE`, `--method[=]DELETE`. */
+function ghMethods(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '--method') {
+      out.push(args[k + 1] ?? '');
+      k++;
+      continue;
+    }
+    if (arg.startsWith('--method=')) {
+      out.push(arg.slice('--method='.length));
+      continue;
+    }
+    if (!/^-[^-]/.test(arg)) continue;
+    const head = arg.slice(1);
+    for (let j = 0; j < head.length; j++) {
+      const c = head.charAt(j);
+      if (c === 'X') {
+        const rest = head.slice(j + 1).replace(/^=/, '');
+        if (rest === '') {
+          out.push(args[k + 1] ?? '');
+          k++;
+        } else out.push(rest);
+        break;
+      }
+      if (c === '=') break;
+      if (GH_API_VALUES.includes(c)) {
+        if (j === head.length - 1) k++;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** `gh api` sends a body (and so defaults to POST) with `-f`, `-F`, `--field`, `--raw-field` or `--input`. */
+function ghApiSendsBody(args: readonly string[]): boolean {
+  return args.some((arg) => /^--(field|raw-field|input)(=|$)/.test(arg) || (!arg.startsWith('--') && /^-[a-zA-Z]*[fF]/.test(arg)));
+}
+
+/** GraphQL mutations that move or delete refs, merge branches or delete the repo. */
+const GH_GRAPHQL = /deleteRef|updateRefs?|mergeBranch|deleteRepository/i;
+
+function ghApiRefusal(args: readonly string[], all: readonly string[]): string | null {
+  const methods = ghMethods(args);
+  for (const method of methods) {
+    if (opaque(method, 'bash', false)) return `it runs "gh api" with a method that can't be read before it runs (${method})`;
+    if (method.toUpperCase() === 'DELETE') return 'it runs "gh api" with the DELETE method';
+  }
+  const endpoint = all.find((word) => word.includes('/merges') || word.includes('/git/refs'));
+  if (endpoint !== undefined) {
+    const writes = methods.length > 0 ? methods.some((method) => method.toUpperCase() !== 'GET') : ghApiSendsBody(args);
+    if (writes) return `it runs "gh api ${endpoint}" with a method other than GET, which merges or moves a branch`;
+  }
+  if (all.includes('graphql')) {
+    const mutation = GH_GRAPHQL.exec(args.join(' '));
+    if (mutation !== null) return `it runs "gh api graphql" with ${mutation[0]}`;
+  }
+  return null;
+}
+
+function ghRefusal(cmd: Cmd, words: readonly string[]): string | null {
+  if (baseName(words[0]) !== 'gh') return null;
+  const args = words.slice(1);
+  const quoted = argsQuoted(cmd, args);
+  const split = args.find((arg, k) => pwshSplits(arg, cmd.mode, quoted[k] ?? false));
+  if (split !== undefined) return `it runs gh with "${split}", which PowerShell reads as more than its text`;
+  const { all, heads } = ghWords(args);
+  const said = `gh ${heads.join(' ')}`;
+  if (heads.slice(0, 3).some((word) => word.startsWith('delete') || word.endsWith('-delete'))) return `it runs "${said}"`;
+  const has = (word: string): boolean => all.includes(word);
+  if (has('api')) {
+    const api = ghApiRefusal(args, all);
+    if (api !== null) return api;
+  }
+  if (has('pr') && (has('merge') || has('close'))) {
+    const flag = args.find((arg) => arg.startsWith('--delete-branch') || arg === '--admin' || arg.startsWith('--admin=') || shortFlags(arg).includes('d'));
+    if (flag !== undefined) return `it runs "gh pr merge|close ... ${flag}", which deletes the branch or goes past its rules`;
+  }
+  if (has('repo')) {
+    const action = ['delete', 'edit', 'archive', 'unarchive', 'rename'].find(has);
+    if (action !== undefined) return `it runs "gh repo ${action}"`;
+    if (has('sync') && args.some((arg) => arg.startsWith('--force') || shortFlags(arg).includes('f'))) return 'it runs "gh repo sync --force"';
+  }
+  const [group] = all;
+  if ((group === 'secret' || group === 'variable') && has('remove')) return `it runs "gh ${group} remove"`;
+  if (group === 'release' && has('create')) return 'it runs "gh release create": this repo has no releases';
+  if (group === 'workflow' && has('disable')) return 'it runs "gh workflow disable"';
+  if (group === 'alias' && (has('set') || has('import'))) return 'it runs "gh alias set|import", which changes what a gh word runs';
+  return null;
+}
+
+/** A push or a gh call that changes GitHub's branches, history or settings, named, or null. */
+function githubRefusal(cmd: Cmd, words: readonly string[], input: HookInput, ctx: PushContext): string | null {
+  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words);
+}
+
+/** True when a path, read from `base` (or as written when no folder is known), runs through a `.git` folder. */
+function inGitFolder(path: string, base: string | null): boolean {
+  const full = base === null ? path.replace(/\\/g, '/') : resolvePath(path, base);
+  return full.split('/').some((part) => part.toLowerCase() === '.git');
+}
+
+/** PowerShell's content writers and the options whose value is never the file. */
+const CONTENT_WRITERS = new Set(['add-content', 'ac', 'set-content', 'sc', 'out-file']);
+const CONTENT_VALUES = /^-(value|inputobject|encoding|stream|width)$/i;
+
+/** The files a command writes: its redirections, tee's, the content writers', `sed -i`'s, a copy's or move's target. */
+function writtenFiles(cmd: Cmd, words: readonly string[]): string[] {
+  const out = [...(cmd.outputs ?? [])];
+  const name = baseName(words[0]);
+  const args = words.slice(1);
+  if (name === 'tee' || name === 'tee-object') out.push(...args.filter((arg) => !arg.startsWith('-')));
+  if (CONTENT_WRITERS.has(name)) {
+    for (let k = 0; k < args.length; k++) {
+      const arg = args[k] ?? '';
+      if (CONTENT_VALUES.test(arg)) k++;
+      else if (/^-(path|literalpath|filepath):/i.test(arg)) out.push(arg.slice(arg.indexOf(':') + 1));
+      else if (!arg.startsWith('-')) out.push(arg);
+    }
+  }
+  if (name === 'sed' && args.some((arg) => arg.startsWith('--in-place') || /^-[a-zA-Z]*i/.test(arg))) {
+    const scripted = args.some((arg) => arg === '-e' || arg === '-f' || arg.startsWith('--expression') || arg.startsWith('--file'));
+    const plain: string[] = [];
+    for (let k = 0; k < args.length; k++) {
+      const arg = args[k] ?? '';
+      if (arg === '-e' || arg === '-f' || arg === '--expression' || arg === '--file') k++;
+      else if (!arg.startsWith('-')) plain.push(arg);
+    }
+    out.push(...(scripted ? plain : plain.slice(1)));
+  }
+  if (['cp', 'copy-item', 'cpi', 'copy', 'mv', 'move-item', 'mi', 'move'].includes(name)) {
+    const as = name === 'copy-item' || name === 'cpi' || (cmd.mode === 'pwsh' && (name === 'cp' || name === 'copy')) ? 'move-item' : name === 'copy' ? 'move' : name;
+    const dest = destination(words, as, cmd.mode);
+    if (dest !== null) out.push(dest);
+  }
+  return out;
+}
+
+/** A write into `.git/` from the shell, named, or null. */
+function gitWriteRefusal(cmd: Cmd, words: readonly string[], input: HookInput, ctx: PushContext): string | null {
+  const base = ctx.cd === null ? null : (ctx.cd ?? input.cwd ?? input.projectDir ?? null);
+  const file = writtenFiles(cmd, words).find((path) => inGitFolder(path, base));
+  return file === undefined ? null : `it writes "${file}", inside a .git folder`;
+}
+
 /** The delete, discard, link or move a command's words make, named, or null. */
 function wordsRefusal(words: readonly string[], cmd: Cmd, input: HookInput, afterCd: boolean): string | null {
   const name = baseName(words[0]);
@@ -269,13 +731,25 @@ function wordsRefusal(words: readonly string[], cmd: Cmd, input: HookInput, afte
 
 export function check(input: HookInput): string | null {
   let afterCd = false;
+  const ctx: PushContext = { gitEnv: false, configEnv: false, cd: undefined };
+  const cds = new CdTracker();
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind === 'source') continue;
     if (cmd.kind === 'command') {
+      // Only real assignments count (`A=1 cmd`, export, env, `$env:`, Set-Item Env:), never a word that names one.
       const words = commandWords(cmd.words);
+      const vars = assignedVars(cmd, words);
+      if (vars.includes('GIT_DIR') || vars.includes('GIT_WORK_TREE')) ctx.gitEnv = true;
+      if (vars.some((variable) => GIT_CONFIG_ENV.test(variable))) ctx.configEnv = true;
+      ctx.cd = runsElsewhere(cmd, words) ? null : cds.at(cmd.nest ?? 0);
+      const github = githubRefusal(cmd, words, input, ctx);
+      if (github !== null) return refusal(HOOK, github, GITHUB_WHY);
+      const gitWrite = gitWriteRefusal(cmd, words, input, ctx);
+      if (gitWrite !== null) return refusal(HOOK, gitWrite, GIT_WRITE_WHY);
       const found = wordsRefusal(words, cmd, input, afterCd);
       if (found !== null) return refusal(HOOK, found, WHY);
       if (CD.has(baseName(words[0]))) afterCd = true;
+      cds.see(cmd, words, input.cwd ?? input.projectDir, vars);
     }
     const text = scanText(cmd);
     for (const [pattern, word] of ANYWHERE) {

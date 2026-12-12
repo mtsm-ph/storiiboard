@@ -1,12 +1,12 @@
 // Guard hook (Dec 12): nothing fetched and run, nothing installed loose (CLAUDE.md: tools only from the repo's
 // dependencies, nothing fetched through npx; Vitest through `npm test` or `npm run test:unit`; never Prettier; every
-// dependency pinned). Everyone, the main session included. Its one disk read is the listing of node_modules/.bin, from
-// $CLAUDE_PROJECT_DIR or the call's folder. `node scripts/hooks/installs.ts` reads the call on stdin.
+// dependency pinned; round 2: no update or audit fix, which move versions nobody named). Everyone, the main session
+// included. Its one disk read is the listing of node_modules/.bin, from $CLAUDE_PROJECT_DIR or the call's folder. `node scripts/hooks/installs.ts` reads the call on stdin.
 
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-expect-error -- Node runs these files as they are and needs the extension (TS5097); the types still come through.
-import { baseName, commandWords, isEntry, parse, refusal, run, stringLiterals, type HookInput } from './shell.ts';
+import { assignedVars, baseName, commandWords, isEntry, parse, refusal, run, stringLiterals, type HookInput } from './shell.ts';
 
 const HOOK = 'installs.ts';
 const WHY = 'Run only tools already in the repo\'s dependencies and install only an exact version a brief names; if the work needs more, report the exact command.';
@@ -149,7 +149,7 @@ function execRefusal(runner: string, args: readonly string[], input: HookInput):
 }
 
 /** npm's options that take a value, so the subcommand is found after them. */
-const NPM_VALUES = new Set(['--prefix', '-w', '--workspace', '--registry', '--cache', '--userconfig', '--tag', '--loglevel', '--omit', '--include']);
+const NPM_VALUES = new Set(['--prefix', '-C', '--audit-level', '-w', '--workspace', '--registry', '--cache', '--userconfig', '--tag', '--loglevel', '--omit', '--include']);
 
 function positionals(args: readonly string[], values: ReadonlySet<string>): string[] {
   const out: string[] = [];
@@ -171,7 +171,53 @@ function packagesRefusal(manager: string, specs: readonly string[]): string | nu
 }
 
 const NPM_INSTALLS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal', 'isntall', 'add']);
-const CARGO_VALUES = new Set(['--version', '--vers', '--branch', '--tag', '--rev', '--root', '--index', '--registry', '--features', '-F', '--target', '--profile', '-j', '--jobs', '--manifest-path', '-p', '--package', '--rename', '--config', '-Z', '--target-dir', '--bin', '--example', '--git', '--path']);
+const CARGO_VALUES = new Set(['--version', '--vers', '--branch', '--tag', '--rev', '--root', '--index', '--registry', '--features', '-F', '--target', '--profile', '-j', '--jobs', '--manifest-path', '-p', '--package', '--rename', '--config', '-Z', '--target-dir', '--bin', '--example', '--git', '--path', '--color', '-C']);
+
+/** pnpm's and yarn's options before the subcommand that take a value: npm's, and the folder and filter ones. */
+const PNPM_VALUES = new Set([...[...NPM_VALUES].filter((option) => option !== '-w' && option !== '--workspace'), '--dir', '--filter', '-F', '--cwd']);
+
+/** npm commands whose later words are a script's or a package's arguments, never npm subcommands. */
+const NPM_PASS_ON = new Set(['run', 'run-script', 'rum', 'urn', 'exec', 'x']);
+
+/**
+ * npm's words that move versions nobody named: any positional before `--` (and before a `run <script>`) that is update or
+ * one of its prefixes, or audit (or a prefix) with `fix` somewhere after it. Unknown options' values read as positionals,
+ * so no `--opt value` pair can hide the subcommand.
+ */
+function npmMoves(args: readonly string[]): string | null {
+  const end = args.indexOf('--');
+  const words = positionals(end < 0 ? args : args.slice(0, end), NPM_VALUES);
+  const cut = words.findIndex((word) => NPM_PASS_ON.has(word));
+  const subs = cut < 0 ? words : words.slice(0, cut + 1);
+  const update = subs.find((word) => NPM_UPDATES.has(word));
+  if (update !== undefined) return `"npm ${update}" ${MOVES}`;
+  const audit = subs.findIndex((word) => NPM_AUDITS.has(word));
+  if (audit >= 0 && subs.slice(audit + 1).includes('fix')) return `"npm ${subs[audit] ?? 'audit'} fix" ${MOVES}`;
+  return null;
+}
+
+/** A `--config` value before cargo's subcommand that defines an alias (`alias.b=...` or a `[alias]` table), or null. */
+function cargoConfigAlias(args: readonly string[]): string | null {
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    const value = arg === '--config' ? (args[k + 1] ?? '') : arg.startsWith('--config=') ? arg.slice('--config='.length) : null;
+    if (value !== null && /^\s*alias\.|\[alias\]/i.test(value)) return value;
+  }
+  return null;
+}
+
+/** cargo's own options before its subcommand that take the next word. */
+const CARGO_TOP = new Set(['--config', '--color', '-Z', '--manifest-path', '-C']);
+
+/** Where cargo's subcommand sits in its arguments, past a `+toolchain` and its own options, or -1. */
+function cargoSub(args: readonly string[]): number {
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (CARGO_TOP.has(arg)) k++;
+    else if (!arg.startsWith('-') && !arg.startsWith('+')) return k;
+  }
+  return -1;
+}
 
 function cargoRefusal(sub: string, args: readonly string[]): string | null {
   let version: string | null = null;
@@ -188,6 +234,44 @@ function cargoRefusal(sub: string, args: readonly string[]): string | null {
   const exact = version !== null && EXACT_CRATE_VERSION.test(version);
   const loose = crates.find((crate) => !exact && !EXACT_CRATE_VERSION.test(crate.split('@')[1] ?? ''));
   return loose === undefined ? null : `"cargo ${sub} ${loose}" without --version <exact> or @x.y.z`;
+}
+
+/** Updates and audit fixes move versions nobody named (round 2): what follows the command's words in a refusal. */
+const MOVES = 'moves versions nobody named';
+
+/** npm's update and its aliases (`up`, `upgrade`, the typo `udpate`) with the prefixes npm reads as them; pnpm's and yarn's. */
+const NPM_UPDATES = new Set(['update', 'up', 'upd', 'upda', 'updat', 'upgrade', 'upg', 'upgr', 'upgra', 'upgrad', 'udpate', 'ud', 'udp', 'udpa', 'udpat']);
+/** npm's audit and the prefixes it reads as audit. */
+const NPM_AUDITS = new Set(['audit', 'au', 'aud', 'audi']);
+const PNPM_UPDATES = new Set(['update', 'up', 'upgrade']);
+const YARN_UPDATES = new Set(['upgrade', 'up', 'upgrade-interactive']);
+
+/**
+ * `cargo update` moves every crate in Cargo.lock unless it names exactly one crate (`-p` or `--package`, or the crate as
+ * a word) and `--precise` an exact version; `--aggressive`, `--recursive` and `--workspace` move more than that one.
+ */
+function cargoUpdateRefusal(args: readonly string[]): string | null {
+  const crates: string[] = [];
+  let precise: string | null = null;
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '-p' || arg === '--package') {
+      crates.push(args[k + 1] ?? '');
+      k++;
+    } else if (arg.startsWith('--package=')) crates.push(arg.slice('--package='.length));
+    else if (/^-p./.test(arg)) crates.push(arg.slice(2));
+    else if (arg === '--precise') {
+      precise = args[k + 1] ?? '';
+      k++;
+    } else if (arg.startsWith('--precise=')) precise = arg.slice('--precise='.length);
+    else if (['--aggressive', '--recursive', '--workspace', '-w'].includes(arg)) return `"cargo update ${arg}" ${MOVES}`;
+    else if (arg.startsWith('-')) {
+      if (CARGO_VALUES.has(arg)) k++;
+    } else crates.push(arg);
+  }
+  if (crates.length !== 1) return `"cargo update" ${crates.length === 0 ? 'with no crate named' : 'naming more than one crate'} ${MOVES}`;
+  if (precise === null || !EXACT_CRATE_VERSION.test(precise)) return `"cargo update -p ${crates[0] ?? ''}" without --precise <exact version> ${MOVES}`;
+  return null;
 }
 
 const VITEST = '"Vitest runs through npm test or npm run test:unit -- <paths>"';
@@ -267,6 +351,8 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
     const after = args.slice(args.indexOf(sub) + 1);
     if (sub === 'exec' || sub === 'x') return execRefusal(`npm ${sub}`, after, input);
     if (sub === 'create' || sub === 'innit' || ((sub === 'init') && rest.length > 0)) return `"npm ${sub} ${rest.join(' ')}" fetches and runs a package`;
+    const moves = npmMoves(args);
+    if (moves !== null) return moves;
     if (NPM_INSTALLS.has(sub)) {
       const global = args.find((arg) => arg === '-g' || arg === '--global' || arg === '--location=global');
       if (global !== undefined) return `"npm ${sub} ${global}" installs on this computer, outside the repo`;
@@ -297,17 +383,30 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
     return null;
   }
   if (name === 'pnpm' || name === 'yarn') {
-    const [sub = '', ...rest] = positionals(args, NPM_VALUES);
+    let [sub = '', ...rest] = positionals(args, PNPM_VALUES);
+    // `yarn workspace <name> <command>` runs the command in that workspace.
+    if (name === 'yarn' && sub === 'workspace') [sub = '', ...rest] = rest.slice(1);
+    // `pnpm recursive <command>` (and `multi`, `m`) runs the command in every package.
+    if (name === 'pnpm' && (sub === 'recursive' || sub === 'multi' || sub === 'm')) [sub = '', ...rest] = rest;
     if (sub === 'dlx') return `"${name} dlx" fetches and runs a package`;
     if (name === 'yarn' && sub === 'global') return '"yarn global" installs on this computer, outside the repo';
     if (sub === 'exec' && name === 'pnpm') return execRefusal('pnpm exec', args.slice(args.indexOf(sub) + 1), input);
+    if ((name === 'pnpm' ? PNPM_UPDATES : YARN_UPDATES).has(sub)) return `"${name} ${sub}" ${MOVES}`;
+    const auditFix = args.find((arg) => arg === '--fix' || arg.startsWith('--fix='));
+    if (auditFix !== undefined && (sub === 'audit' || (name === 'yarn' && sub === 'npm' && rest[0] === 'audit'))) return `"${name} ${sub === 'npm' ? 'npm audit' : sub} ${auditFix}" ${MOVES}`;
     if (sub === 'add' || (name === 'pnpm' && (sub === 'install' || sub === 'i'))) return packagesRefusal(`${name} ${sub}`, rest);
     return null;
   }
   if (name === 'cargo') {
-    const [sub = ''] = positionals(args.filter((arg) => !arg.startsWith('+')), new Set());
+    const at = cargoSub(args);
+    const sub = args[at] ?? '';
+    const after = args.slice(at + 1);
+    const alias = cargoConfigAlias(at < 0 ? args : args.slice(0, at));
+    if (alias !== null) return `"cargo --config ${alias}" defines what a cargo word runs`;
     if (sub === 'binstall') return '"cargo binstall" downloads prebuilt programs';
-    if (sub === 'install' || sub === 'add') return cargoRefusal(sub, args.slice(args.indexOf(sub) + 1));
+    if (sub === 'install' || sub === 'add') return cargoRefusal(sub, after);
+    if (sub === 'update') return cargoUpdateRefusal(after);
+    if (sub === 'generate-lockfile') return `"cargo generate-lockfile" ${MOVES}`;
     return null;
   }
   if (/^pip[0-9.]*$/.test(name) && positionals(args, new Set()).includes('install')) return `"${words[0] ?? name} install" installs a Python package`;
@@ -325,9 +424,13 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
 
 export function check(input: HookInput): string | null {
   const saved: string[] = [];
+  let cargoAlias = false;
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind === 'command') {
       const words = commandWords(cmd.words);
+      // A CARGO_ALIAS_<NAME> variable makes a cargo word run whatever it holds.
+      if (assignedVars(cmd, words).some((variable) => variable.startsWith('CARGO_ALIAS_'))) cargoAlias = true;
+      if (cargoAlias && baseName(words[0]) === 'cargo') return refusal(HOOK, 'it runs cargo after a CARGO_ALIAS_ variable is set, which changes what a cargo word runs', WHY);
       // commandWords only takes words off the front, so the name's quoting sits that many words in.
       const quoted = cmd.quoted?.[cmd.words.length - words.length] ?? false;
       const found = wordsRefusal(words, input, quoted);

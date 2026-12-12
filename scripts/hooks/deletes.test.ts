@@ -369,6 +369,700 @@ describe('deletes.ts', () => {
     });
   });
 
+  describe("GitHub's side (Dec 12, second round)", () => {
+    // `.git/HEAD` read through the seam: the checkout on `branch`, or unreadable.
+    const head = (branch: string | null) => (path: string): string => {
+      if (branch !== null && path === `${REPO}/.git/config`) return '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://example.invalid/harbor.git\n';
+      if (branch === null || path !== `${REPO}/.git/HEAD`) throw new Error(`no ${path}`);
+      return `ref: refs/heads/${branch}\n`;
+    };
+    const on = (command: string, branch: string | null, tool: Tool = 'Bash', subagent = false): string | null =>
+      check({ tool, command, subagent, cwd: REPO, projectDir: REPO, exists: () => false, readText: head(branch) });
+    const github = /^Refused by scripts\/hooks\/deletes\.ts: .*GitHub's branches, history and settings change only by Kevin's hand or by a PR merge/;
+    const refusedEverywhere = (command: string, branch: string | null = 'feat/x'): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) {
+        for (const subagent of [false, true]) expect(on(command, branch, tool, subagent), `${tool} ${String(subagent)}`).toMatch(github);
+      }
+    };
+    const passes = (command: string, branch: string | null = 'feat/x'): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(on(command, branch, tool), tool).toBeNull();
+    };
+
+    it.each(['git push origin --delete feat/x', 'git push --delete origin feat/x', 'git push --del origin feat/x', 'git push -d origin feat/x', 'git push -ud origin feat/x', 'git push -qd origin feat/x'])(
+      'refuses a push that deletes a branch: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['git push origin :feat/x', 'git push origin :refs/heads/feat/x'])('refuses a refspec starting with ":" (a delete): %s', (command) => { refusedEverywhere(command); });
+
+    it.each([
+      'git push --force origin feat/x',
+      'git push --for origin feat/x',
+      'git push -f origin feat/x',
+      'git push -qf origin feat/x',
+      'git push -uf origin feat/x',
+      'git push --force-with-lease origin feat/x',
+      'git push --force-with-lease=feat/x:abc123 origin feat/x',
+      'git push --force-if-includes origin feat/x',
+      'git push origin +feat/x',
+      'git push origin +HEAD:refs/heads/checkpoint/x',
+    ])('refuses a forced push: %s', (command) => { refusedEverywhere(command); });
+
+    it.each(['git push --mirror origin', 'git push --prune origin', 'git push --all origin', 'git push --branches origin'])(
+      'refuses a push of more than the branches named: %s',
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each([
+      'git push origin v2',
+      'git push origin main',
+      'git push origin HEAD:v2',
+      'git push origin x:refs/heads/main',
+      'git push origin refs/heads/v2',
+      'git push origin HEAD:V2',
+      'git push origin feat/x:Main',
+      'git push -u origin feat/y v2',
+      'git push origin -- v2',
+    ])('refuses a push to v2 or main: %s', (command) => { refusedEverywhere(command); });
+
+    it.each(['git push', 'git push origin', 'git push -u origin', 'git push origin HEAD', 'git -C C:/Users/robin/harbor-lights push'])(
+      'refuses a push that names no branch on v2 or main: %s',
+      (command) => {
+        refusedEverywhere(command, 'v2');
+        refusedEverywhere(command, 'main');
+        passes(command, 'feat/x');
+      },
+    );
+
+    it('refuses a push that names no branch when .git/HEAD cannot be read', () => {
+      expect(on('git push', null)).toMatch(/current branch can't be read/);
+      expect(on('git push origin', null)).toMatch(github);
+      expect(check({ tool: 'Bash', command: 'git push', subagent: false })).toMatch(github);
+      expect(on('git --git-dir=C:/Users/robin/other/.git push', 'feat/x')).toMatch(github);
+    });
+
+    it('lets a push that names no branch through on a detached HEAD', () => {
+      const detached = check({ tool: 'Bash', command: 'git push', subagent: false, cwd: REPO, projectDir: REPO, exists: () => false, readText: () => `${'a'.repeat(40)}\n` });
+      expect(detached).toBeNull();
+    });
+
+    it.each([
+      'git push origin v2:checkpoint/dec12-a',
+      'git push origin origin/v2:refs/heads/checkpoint/x',
+      'git push -u origin feat/x',
+      'git push origin HEAD:feat/x',
+      'git push -q -u origin checkpoint/dec12-b 2>&1',
+      'git push origin feat/v2-notes',
+      'git push origin main-notes',
+      'git push --dry-run origin feat/x',
+    ])('still lets %s through', (command) => {
+      passes(command);
+      passes(command, 'v2');
+    });
+
+    it('lets a push that names no branch through on a feature branch', () => {
+      passes('git push');
+      passes('git push origin');
+      passes('git push -u origin');
+    });
+
+    it.each([
+      'gh repo delete harbor/lights --yes',
+      'gh release delete v1.0',
+      'gh release delete-asset v1.0 a.zip',
+      'gh run delete 123',
+      'gh cache delete --all',
+      'gh label delete bug',
+      'gh secret delete TOKEN',
+      'gh variable delete NAME',
+      'gh ruleset delete 5',
+      'gh codespace delete -c x',
+      'gh -R harbor/lights release delete v1.0',
+      'gh release --repo harbor/lights delete v1.0',
+      'gh future-thing delete-everything',
+    ])('refuses a gh subcommand that deletes: %s', (command) => { refusedEverywhere(command); });
+
+    it('reads gh subcommand words only up to the first option', () => {
+      passes('gh pr comment 5 --body "delete this line"');
+      passes('gh issue create --title delete --body x');
+      passes('gh pr view 5 --json title');
+    });
+
+    it.each([
+      'gh api -X DELETE repos/harbor/lights/git/refs/heads/feat/x',
+      'gh api -XDELETE repos/harbor/lights/git/refs/heads/feat/x',
+      'gh api -X=DELETE repos/harbor/lights/git/refs/heads/feat/x',
+      'gh api --method DELETE repos/harbor/lights/git/refs/heads/feat/x',
+      'gh api --method=DELETE repos/harbor/lights/git/refs/heads/feat/x',
+      'gh api repos/harbor/lights/git/refs/heads/feat/x -X delete',
+      'gh api --method Delete repos/harbor/lights/branches/x',
+    ])('refuses gh api with the DELETE method: %s', (command) => { refusedEverywhere(command); });
+
+    it.each(['gh api repos/harbor/lights/pulls', 'gh api -X GET repos/harbor/lights/pulls', 'gh api --method POST repos/harbor/lights/issues -f title=x', 'gh api repos/harbor/lights/branches/delete-me'])(
+      'lets gh api %s through',
+      (command) => { passes(command); },
+    );
+
+    it.each([
+      'gh pr merge 12 --delete-branch',
+      'gh pr merge 12 --merge --delete-branch',
+      'gh pr merge 12 --delete-branch=true',
+      'gh pr merge 12 -d',
+      'gh pr merge 12 -md',
+      'gh pr merge 12 -sd',
+      'gh pr close 12 --delete-branch',
+      'gh pr close 12 -d',
+      'gh pr merge 12 --admin',
+      'gh pr merge 12 --merge --admin',
+    ])('refuses a PR merge or close that deletes the branch or goes past its rules: %s', (command) => { refusedEverywhere(command); });
+
+    it.each(['gh pr merge 12 --merge', 'gh pr merge 12 -m', 'gh pr merge 12 --squash --subject "x"', 'gh pr close 12', 'gh pr close 12 --comment "superseded"', 'gh pr create --base v2 --title x --body-file test-results/b.md'])(
+      'still lets %s through',
+      (command) => { passes(command); },
+    );
+
+    it.each(['gh repo edit --visibility private', 'gh repo archive harbor/lights', 'gh repo rename lights', 'gh repo edit harbor/lights --description x'])(
+      "refuses a change to the repo's settings: %s",
+      (command) => { refusedEverywhere(command); },
+    );
+
+    it.each(['gh repo view', 'gh repo clone harbor/lights test-results/clone', 'gh run view 5 --log-failed', 'gh pr checks 12'])('lets %s through', (command) => { passes(command); });
+
+    it.each([
+      'echo feat/x | xargs git push origin --delete',
+      'find . -name x -exec git push origin :feat/x ;',
+      'env GIT_TRACE=1 git push -f origin feat/x',
+      'bash -c "git push origin v2"',
+      'cmd /c "gh repo delete harbor/lights --yes"',
+      'git status && git push --force origin feat/x',
+      'git fetch; (git push origin HEAD:main)',
+      'echo $(gh release delete v1)',
+      'timeout 60 gh pr merge 12 -d',
+    ])('refuses it through a wrapper: %s', (command) => {
+      expect(on(command, 'feat/x', 'Bash')).toMatch(github);
+    });
+
+    it.each(['powershell -Command "git push origin v2"', '& { gh pr merge 12 --admin }', 'git status; gh api -X DELETE repos/harbor/lights/x'])(
+      'refuses it through a PowerShell wrapper: %s',
+      (command) => {
+        expect(on(command, 'feat/x', 'PowerShell')).toMatch(github);
+      },
+    );
+
+    it('lets a commit message that names a forced push through', () => {
+      passes('git commit -m "never git push --force to v2; gh repo delete is refused"');
+    });
+  });
+
+  describe("GitHub's side, break-it review (Dec 12)", () => {
+    const FEATURE = 'ref: refs/heads/feat/x\n';
+    interface Disk {
+      head?: string;
+      config?: string | null;
+      exists?: (path: string) => boolean;
+      tool?: Tool;
+      cwd?: string;
+    }
+    // `.git/HEAD` and `.git/config` through the seams; a null config can't be read.
+    const run = (command: string, disk: Disk = {}): string | null =>
+      check({
+        tool: disk.tool ?? 'Bash',
+        command,
+        subagent: false,
+        cwd: disk.cwd ?? REPO,
+        projectDir: REPO,
+        exists: disk.exists ?? (() => false),
+        readText: (path: string): string => {
+          if (path === `${REPO}/.git/HEAD`) return disk.head ?? FEATURE;
+          if (path === `${REPO}/.git/config` && disk.config !== null) return disk.config ?? '[core]\n\tbare = false\n';
+          throw new Error(`no ${path}`);
+        },
+      });
+    const github = /^Refused by scripts\/hooks\/deletes\.ts: .*GitHub's branches, history and settings change only by Kevin's hand or by a PR merge/;
+    const refused = (command: string, disk: Disk = {}): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(run(command, { ...disk, tool }), tool).toMatch(github);
+    };
+    const passes = (command: string, disk: Disk = {}): void => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(run(command, { ...disk, tool }), tool).toBeNull();
+    };
+
+    it.each(['git push origin HEAD:heads/main', 'git push origin x:heads/v2', 'git push origin heads/v2', 'git push origin feat/x:refs/HEADS/main'])(
+      'B1: reads a destination past an optional refs/ then heads/: %s',
+      (command) => {
+        refused(command);
+      },
+    );
+
+    it.each([
+      'gh pr --admin=true merge 12',
+      'gh -Rharbor/lights pr merge 12 --admin',
+      'gh repo --yes=true delete x',
+      'gh -R=harbor/lights repo delete x',
+      'gh --repo=harbor/lights pr merge 12 -d',
+      'gh pr merge 12 -d=true',
+      'gh pr merge 12 -md=true',
+      'gh pr merge 12 --delete-branch=false',
+      'gh pr close --admin 12',
+      'gh pr close 12 --delete-branch=true',
+    ])('B2: reads gh past options that carry their value, and refuses --admin, --delete-branch and -d anywhere: %s', (command) => {
+      refused(command);
+    });
+
+    it.each(['gh -Rharbor/lights pr merge 12 --merge', 'gh pr merge 12 --merge --subject=x', 'gh --repo=harbor/lights pr view 12'])('B2: still lets %s through', (command) => {
+      passes(command);
+    });
+
+    it.each(['gh pr merge 12 -sd=1', 'git push -qf=1 origin feat/x', 'git push -ud=1 origin feat/x'])('B3: reads a cluster up to its first "=": %s', (command) => {
+      refused(command);
+    });
+
+    it.each([
+      'gh api -iXDELETE repos/harbor/lights/git/refs/heads/x',
+      'gh api -iX DELETE repos/harbor/lights/git/refs/heads/x',
+      'gh api -X GET -X DELETE repos/harbor/lights/git/refs/heads/x',
+      'gh api --method GET --method=DELETE repos/harbor/lights/git/refs/heads/x',
+      'gh api -X=delete repos/harbor/lights/git/refs/heads/x',
+    ])('B4: every gh api method counts, X in a cluster too: %s', (command) => {
+      refused(command);
+    });
+
+    it.each(['gh api -i repos/harbor/lights/pulls', 'gh api -f body=-XDELETE repos/harbor/lights/issues', 'gh api -X POST -X GET repos/harbor/lights/pulls'])(
+      'B4: lets %s through',
+      (command) => {
+        passes(command);
+      },
+    );
+
+    it.each(['git push -4f origin feat/x', 'git push -f6 origin feat/x', 'git push -4d origin feat/x', 'git push -6uf origin feat/x'])(
+      'B5: a push cluster with digits still forces or deletes: %s',
+      (command) => {
+        refused(command);
+      },
+    );
+
+    it('B5: lets git push -4 through', () => {
+      passes('git push -4 origin feat/x');
+    });
+
+    it.each(['git push origin "refs/heads/*:refs/heads/*"', 'git push origin "feat/*"', "git push origin 'refs/heads/*:refs/heads/checkpoint/*'"])(
+      'B6: refuses a refspec with "*": %s',
+      (command) => {
+        refused(command);
+      },
+    );
+
+    it.each([
+      'git push origin $c:refs/heads/checkpoint/x',
+      'git push origin "${BRANCH}"',
+      'git push origin %BRANCH%',
+      'git push origin HEAD@{u}',
+      'git push --repo=$R feat/x',
+      'git push -o $OPT origin feat/x',
+      'git push $REMOTE feat/x',
+      'gh api -X $M repos/harbor/lights/pulls',
+      'gh api --method=%M% repos/harbor/lights/pulls',
+    ])('B7: refuses a refspec, option or method that can\'t be read before it runs: %s', (command) => {
+      refused(command);
+    });
+
+    it('B7: refuses a backtick substitution in a Bash refspec', () => {
+      expect(run('git push origin `cat test-results/branch.txt`')).toMatch(github);
+    });
+
+    it('B7: lets a refspec with a written-out commit through', () => {
+      passes('git push origin 1a2b3c4d:refs/heads/checkpoint/dec12-c');
+    });
+
+    it.each([
+      'git -c alias.st=status st',
+      'git -c help.autocorrect=1 psuh',
+      'git -c remote.origin.push=refs/heads/feat/x:refs/heads/v2 push',
+      'git -c push.default=matching push',
+      'git -c remote.origin.url=https://example.invalid/x.git push origin feat/x',
+      'git -c Remote.Origin.PushURL=https://example.invalid/x.git push origin feat/x',
+      'git -c remote.origin.mirror=true push',
+      'git -calias.p=push p',
+      'git --config-env=alias.x=SOME_ENV status',
+      'git --config-env alias.x=SOME_ENV status',
+      'git -c $KEY=1 status',
+      'git config alias.p push',
+      'git config --global alias.p "push --force"',
+      'git config set push.default matching',
+      'git config --add remote.origin.push refs/heads/feat/x:refs/heads/v2',
+      'git config remote.origin.mirror true',
+      'git config --unset remote.origin.url',
+      'git config unset alias.p',
+      'git config --remove-section alias',
+      'git config rename-section remote.origin remote.other',
+      'git config --file .git/config remote.origin.pushurl https://example.invalid/x.git',
+      'git remote add --mirror=push backup https://example.invalid/x.git',
+      'git remote add --mirror backup https://example.invalid/x.git',
+      'git remote set-url origin https://example.invalid/x.git',
+    ])('B8: refuses a git setting that changes what a push or an alias does: %s', (command) => {
+      refused(command);
+    });
+
+    it.each([
+      'git config --get remote.origin.url',
+      'git config --list',
+      'git config -l',
+      'git config --get-regexp alias',
+      'git config remote.origin.url',
+      'git config get push.default',
+      'git -c core.quotepath=off status',
+      'git config user.name "Robin Example"',
+      'git remote add upstream https://example.invalid/x.git',
+      'git remote -v',
+      'grep -c "alias.p" docs/a.md',
+    ])('B8: lets %s through', (command) => {
+      passes(command);
+    });
+
+    it.each([
+      '[remote "origin"]\n\turl = https://example.invalid/x.git\n\tpush = refs/heads/feat/x:refs/heads/v2\n',
+      '[remote "origin"]\n\tmirror = true\n',
+      '[remote "backup"]\n\tmirror\n',
+      '[push]\n\tdefault = matching\n',
+      '[push]\n\tdefault = upstream\n',
+      '[push] default = tracking\n',
+      '[include]\n\tpath = other.config\n',
+      '[includeIf "gitdir:C:/Users/robin/"]\n\tpath = other.config\n',
+    ])('B8: a push that names no branch reads .git/config and refuses %j', (config) => {
+      refused('git push', { config });
+      refused('git push origin', { config });
+      refused('git push origin feat/x', { config });
+      passes('git push origin feat/x:feat/x', { config });
+    });
+
+    it('B8: a push that names no branch refuses when .git/config can\'t be read', () => {
+      refused('git push', { config: null });
+    });
+
+    it.each(['[push]\n\tdefault = simple\n', '[push]\n\tdefault = current\n', '[remote "origin"]\n\turl = https://example.invalid/x.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'])(
+      'B8: lets a push that names no branch through with %j',
+      (config) => {
+        passes('git push', { config });
+      },
+    );
+
+    it.each([
+      'gh repo sync --force',
+      'gh repo sync harbor/lights -f',
+      'gh repo sync --force=true',
+      'gh secret remove TOKEN',
+      'gh variable remove NAME',
+      'gh project item-delete 1 --id x',
+      'gh project field-delete --id x',
+      'gh repo unarchive harbor/lights',
+      'gh release create v1.0',
+      'gh workflow disable ci.yml',
+    ])('B10: refuses %s', (command) => {
+      refused(command);
+    });
+
+    it.each(['gh repo sync', 'gh secret list', 'gh release list', 'gh workflow view ci.yml', 'gh workflow run ci.yml'])('B10: lets %s through', (command) => {
+      passes(command);
+    });
+
+    it.each(['git send-pack origin feat/x', 'git subtree push --prefix=docs origin feat/x', 'git subtree --prefix=docs push origin feat/x'])('B13: refuses %s', (command) => {
+      refused(command);
+    });
+
+    it('B13: lets git subtree split through', () => {
+      passes('git subtree split --prefix=docs');
+    });
+
+    it.each(['git push origin head', 'git push origin Head', 'git push origin HEAD:Head'])('B14: reads HEAD case-insensitively: %s', (command) => {
+      refused(command, { head: 'ref: refs/heads/v2\n' });
+      refused(command, { head: 'ref: refs/heads/main\n' });
+      passes(command);
+    });
+
+    it.each(['gh alias set co "pr checkout"', 'gh alias import aliases.yml'])('B17: refuses %s', (command) => {
+      refused(command);
+    });
+
+    it('B17: lets gh alias list through', () => {
+      passes('gh alias list');
+    });
+
+    it('F1: a reftable repo, or a HEAD naming .invalid, refuses a push that names no branch', () => {
+      refused('git push', { head: 'ref: refs/heads/.invalid\n' });
+      refused('git push origin HEAD', { head: 'ref: refs/heads/.invalid\n' });
+      refused('git push', { exists: (path) => path === `${REPO}/.git/reftable` });
+      passes('git push origin feat/x', { exists: (path) => path === `${REPO}/.git/reftable` });
+    });
+
+    it.each([
+      'GIT_DIR=C:/Users/robin/other/.git git push origin feat/x',
+      'export GIT_WORK_TREE=C:/Users/robin/other; git push origin feat/x',
+      'env GIT_DIR=C:/Users/robin/other/.git git push origin feat/x',
+      'cd C:/Users/robin/other && git push origin feat/x',
+      'cd src && git push origin feat/x',
+      'cd $R && git push',
+      'cd && git push origin feat/x',
+      'cd - && git push origin feat/x',
+      'cd src; popd; git push origin feat/x',
+    ])('F2: refuses a push after GIT_DIR, GIT_WORK_TREE or a cd away from the repo\'s root: %s', (command) => {
+      expect(run(command)).toMatch(github);
+    });
+
+    it('F2: reads $env:GIT_DIR and Set-Location in PowerShell', () => {
+      expect(run('$env:GIT_DIR = "C:/Users/robin/other/.git"; git push origin feat/x', { tool: 'PowerShell' })).toMatch(github);
+      expect(run('Set-Location C:/Users/robin/other; git push origin feat/x', { tool: 'PowerShell' })).toMatch(github);
+      expect(run('Set-Location C:/Users/robin/harbor-lights; git push origin feat/x', { tool: 'PowerShell' })).toBeNull();
+    });
+
+    it.each([
+      'cd /c/Users/robin/harbor-lights && git push',
+      'cd C:/Users/robin/harbor-lights && git push origin feat/x',
+      'cd "C:\\Users\\robin\\harbor-lights" && git push -u origin feat/x',
+      '(cd mcp && npm test); git push origin feat/x',
+      'cd src && cd .. && git push origin feat/x',
+      'echo $(cd mcp && pwd); git push origin feat/x',
+    ])('F2: lets a push from the repo\'s root through on a feature branch: %s', (command) => {
+      expect(run(command)).toBeNull();
+    });
+
+    it('F2: a cd to the repo\'s root still reads HEAD: on v2 a push that names no branch is refused', () => {
+      expect(run('cd /c/Users/robin/harbor-lights && git push', { head: 'ref: refs/heads/v2\n' })).toMatch(github);
+    });
+
+    it('F2: a cd from a subfolder back to the root counts as the root', () => {
+      expect(run('cd .. && git push origin feat/x', { cwd: `${REPO}/src` })).toBeNull();
+    });
+  });
+
+  describe("GitHub's side, second break-it review (Dec 12)", () => {
+    interface Disk {
+      head?: string;
+      config?: string;
+      tool?: Tool;
+      cwd?: string;
+    }
+    const run = (command: string, disk: Disk = {}): string | null =>
+      check({
+        tool: disk.tool ?? 'Bash',
+        command,
+        subagent: false,
+        cwd: disk.cwd ?? REPO,
+        projectDir: REPO,
+        exists: () => false,
+        readText: (path: string): string => {
+          if (path === `${REPO}/.git/HEAD`) return disk.head ?? 'ref: refs/heads/feat/x\n';
+          if (path === `${REPO}/.git/config`) return disk.config ?? '[core]\n\tbare = false\n';
+          throw new Error(`no ${path}`);
+        },
+      });
+    const refusedBy = /^Refused by scripts\/hooks\/deletes\.ts: /;
+    const pwsh = (command: string, disk: Disk = {}): string | null => run(command, { ...disk, tool: 'PowerShell' });
+
+    it.each(['git push origin ("v2")', 'gh pr merge 340 (\'--admin\')', 'git push origin (Get-Content test-results/b.txt)', 'cd (Get-Location); git push origin feat/x'])(
+      'H1: in PowerShell a word holding "(" can\'t be read: %s',
+      (command) => {
+        expect(pwsh(command)).toMatch(refusedBy);
+      },
+    );
+
+    it.each(['git push origin feat/x,v2', 'gh pr merge 340 --merge,--admin', 'gh api -X GET,DELETE repos/harbor/lights/x'])('H2: in PowerShell an unquoted "," splits a word: %s', (command) => {
+      expect(pwsh(command)).toMatch(refusedBy);
+    });
+
+    it('H1, H2: quoted words stay words in PowerShell', () => {
+      expect(pwsh("git push origin 'feat/x'")).toBeNull();
+      expect(pwsh('gh pr view 340 --json "title,body"')).toBeNull();
+      expect(pwsh("gh pr create --title '(draft) notes' --body x")).toBeNull();
+    });
+
+    it.each(['cmd /c "(git push --force origin feat/x)"', 'cmd /c "(rd /s /q src)"', 'cmd /c "(echo a) & (git push origin v2)"'])('H3: cmd\'s parentheses are not part of a word: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it.each(['gh pr --admin 340 merge', 'gh repo --yes harbor/lights delete', 'gh -X DELETE api repos/harbor/lights/x', 'gh --method DELETE api repos/harbor/lights/x', 'gh release --yes delete v1.0', 'gh pr --delete-branch close 340'])(
+      'H4: finds gh\'s subcommand among all its words: %s',
+      (command) => {
+        expect(run(command)).toMatch(refusedBy);
+        expect(pwsh(command)).toMatch(refusedBy);
+      },
+    );
+
+    it.each(['gh pr view 340', 'gh pr create', 'gh run watch 1 --exit-status', 'gh pr update-branch 339', 'gh issue create --title delete --body x', 'gh pr view 340 --json title --jq .title'])(
+      'H4: lets %s through',
+      (command) => {
+        expect(run(command)).toBeNull();
+        expect(pwsh(command)).toBeNull();
+      },
+    );
+
+    it.each([
+      'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=push git st',
+      "export GIT_CONFIG_PARAMETERS=\"'alias.st=push'\"; git st",
+      'env GIT_CONFIG_GLOBAL=test-results/x.cfg git status',
+      'GIT_CONFIG_SYSTEM=test-results/x.cfg git push origin feat/x',
+      'GIT_CONFIG=test-results/x.cfg git push origin feat/x',
+    ])('H5: refuses git after a GIT_CONFIG variable is set: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it.each([
+      '$env:GIT_CONFIG_COUNT = 1; git status',
+      "${env:GIT_CONFIG_SYSTEM} = 'x.cfg'; git status",
+      'Set-Item Env:GIT_CONFIG_GLOBAL x.cfg; git status',
+      "${env:GIT_DIR} = 'C:/Users/robin/other/.git'; git push origin feat/x",
+      'Set-Item Env:GIT_DIR C:/Users/robin/other/.git; git push origin feat/x',
+      'Set-Item -Path Env:GIT_WORK_TREE -Value C:/Users/robin/other; git push origin feat/x',
+      "[Environment]::SetEnvironmentVariable('GIT_DIR', 'x'); git push origin feat/x",
+    ])('H5: reads the PowerShell spellings of an assignment: %s', (command) => {
+      expect(pwsh(command)).toMatch(refusedBy);
+    });
+
+    it.each(['git push origin HEAD', 'git push origin feat/x', 'git push origin feat/y:feat/y feat/x'])(
+      'H6: a push without src:dst reads .git/config: %s',
+      (command) => {
+        expect(run(command, { config: '[remote "origin"]\n\tpush = refs/heads/feat/x:refs/heads/v2\n' })).toMatch(refusedBy);
+        expect(run(command, { config: '[push]\n\tdefault = upstream\n' })).toMatch(refusedBy);
+        expect(run(command)).toBeNull();
+      },
+    );
+
+    it.each([
+      'echo x > .git/config',
+      'echo x >> .GIT/hooks/pre-push',
+      'printf x | tee .git/config',
+      'printf x | tee -a test-results/a.txt .git/info/exclude',
+      "sed -i 's/a/b/' .git/config",
+      'sed -i.bak -e s/a/b/ .git/config',
+      'cp test-results/a.cfg .git/config',
+      'mv test-results/a.cfg .git/hooks/pre-push',
+      'cd .git && echo x > config',
+      'echo x > C:/Users/robin/harbor-lights/.git/HEAD',
+    ])('H6: refuses a shell write into .git/: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it.each([
+      'Add-Content .git/config x',
+      'Set-Content -Path .git\\HEAD -Value x',
+      "'x' | Out-File .git/config",
+      'Copy-Item test-results/a.cfg -Destination .git/config',
+      'echo x > .git\\config',
+    ])('H6: refuses a PowerShell write into .git/: %s', (command) => {
+      expect(pwsh(command)).toMatch(refusedBy);
+    });
+
+    it.each([
+      'echo x > test-results/a.txt',
+      "sed -i 's/.git/x/' docs/a.md",
+      'cat .git/config',
+      'cp .git/config test-results/config.txt',
+      'git status > test-results/s.txt',
+      'Set-Content -Path test-results/a.txt -Value .git/config',
+    ])('H6: lets %s through', (command) => {
+      expect(run(command, { tool: command.startsWith('Set-') ? 'PowerShell' : 'Bash' })).toBeNull();
+    });
+
+    it('M2: a push that reads HEAD or the config is refused from a folder other than the repo\'s root', () => {
+      const src = `${REPO}/src`;
+      expect(run('git push origin feat/x', { cwd: src })).toMatch(refusedBy);
+      expect(run('git push', { cwd: src })).toMatch(refusedBy);
+      expect(run('git push origin HEAD', { cwd: src })).toMatch(refusedBy);
+      expect(run('git push origin HEAD:feat/x', { cwd: src })).toBeNull();
+      expect(run('git push origin feat/x:feat/x', { cwd: src })).toBeNull();
+      expect(run('git -C .. push origin feat/x', { cwd: src })).toBeNull();
+      expect(run('git -C src push origin feat/x')).toMatch(refusedBy);
+    });
+
+    it.each(['git subtree -P docs push origin feat/x', 'git subtree --prefix docs push origin feat/x', 'git subtree -P docs -m x push origin feat/x'])('M5: finds subtree push past -P and --prefix: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it('M5: lets git subtree -P docs split through', () => {
+      expect(run('git subtree -P docs split')).toBeNull();
+    });
+
+    it.each([
+      'git -c core.pager=x log',
+      'git -c core.editor=x commit',
+      'git -c core.sshCommand=x fetch',
+      'git -c credential.helper=x fetch',
+      'git -c core.hooksPath=x commit',
+      'git -c sequence.editor=x rebase',
+      'git -c diff.external=x diff',
+      'git -c core.fsmonitor=x status',
+      'git -c gpg.program=x log',
+      'git -c core.askPass=x fetch',
+      'git -c pager.log=x log',
+      'git -c filter.lfs.clean=x add src/a.ts',
+      'git config core.editor vim',
+      'git config --global credential.helper store',
+      'git config credential.https://example.invalid.helper x',
+      'git config filter.lfs.clean x',
+      'git config pager.log false',
+      'git config --remove-section filter.lfs',
+    ])('M6: refuses a setting that runs a program: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it.each(['git config --get core.editor', 'git -c core.quotepath=off status', 'git config core.autocrlf false'])('M6: lets %s through', (command) => {
+      expect(run(command)).toBeNull();
+    });
+
+    it.each([
+      'gh api repos/harbor/lights/merges -f base=v2 -f head=feat/x',
+      'gh api -X POST repos/harbor/lights/merges',
+      'gh api repos/harbor/lights/git/refs/heads/v2 -X PATCH -f sha=abc',
+      'gh api repos/harbor/lights/git/refs --input test-results/ref.json',
+      'gh api repos/harbor/lights/git/refs --raw-field ref=refs/heads/x',
+      "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'",
+      "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
+      "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
+      "gh api graphql -f query='mutation { deleterepository(input: {}) { clientMutationId } }'",
+    ])('M8: refuses a gh api call that merges, moves refs or deletes the repo: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it.each([
+      'gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+      'gh api repos/harbor/lights/rulesets',
+      'gh api repos/harbor/lights/git/refs/heads/v2',
+      'gh api -X GET repos/harbor/lights/git/refs -f per_page=100',
+      "gh api graphql -f query='query { viewer { login } }'",
+    ])('M8: lets %s through', (command) => {
+      expect(run(command)).toBeNull();
+    });
+
+    it.each([
+      'eval "cd src"; git push origin feat/x',
+      'eval true; git push origin feat/x',
+      'env -C src git push origin feat/x',
+      'pushd -n src; git push origin feat/x',
+      'pushd +1; git push origin feat/x',
+      'CDPATH=/c/Users/robin cd harbor-lights; git push origin feat/x',
+      'export CDPATH=/c/Users/robin; git push origin feat/x',
+    ])('M1, M4: a push after a folder change the hook can\'t follow is refused: %s', (command) => {
+      expect(run(command)).toMatch(refusedBy);
+    });
+
+    it.each(["iex 'cd src'; git push origin feat/x", '(cd src); git push origin feat/x', '$(Set-Location src); git push origin feat/x'])(
+      'M1, M4: in PowerShell too: %s',
+      (command) => {
+        expect(pwsh(command)).toMatch(refusedBy);
+      },
+    );
+
+    it('M1, M4: cmd\'s cd /d X goes to X', () => {
+      expect(run('cmd /c "cd /d C:\\Users\\robin\\harbor-lights && git push origin feat/x"')).toBeNull();
+      expect(run('cmd /c "cd /d C:\\Users\\robin\\other && git push origin feat/x"')).toMatch(refusedBy);
+    });
+
+    it.each(['grep -rn GIT_DIR= docs; git push origin feat/x', 'echo GIT_DIR=x; git push origin feat/x', 'grep GIT_CONFIG_COUNT docs; git status', 'echo CDPATH=x; git push origin feat/x'])(
+      'L2: a word that only names a variable is not an assignment: %s',
+      (command) => {
+        expect(run(command)).toBeNull();
+      },
+    );
+  });
+
   it('refuses a move it cannot place without a repo folder', () => {
     expect(check({ tool: 'Bash', command: 'mv a b', subagent: false })).not.toBeNull();
   });
