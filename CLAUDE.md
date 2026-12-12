@@ -59,6 +59,9 @@
   if timeouts still show, the default, never a longer timeout), and the Mac and Windows installers, each listing what
   its bundle carries and then starting the app it just built in its launch check (below). A job red only because of
   GitHub's machine is rerun, never waved through, and the report says so; red twice for the same cause goes to Kevin.
+- Actions are pinned by full commit SHA, the version in a comment on the same line (Kevin, Dec 12): GitHub's own and
+  the four outside ones (rust-toolchain, rust-cache, setup-msys2, tauri-action). A pin moves only on Kevin's word, to a
+  release at least two weeks old. Every checkout has `persist-credentials: false`.
 - Merging on a checkpoint (Kevin, Nov 20): a green job is green, retries and all. A flaky test holds a merge only when
   that checkpoint's own PRs added or changed it, or changed the code it tests; every flaky test is named in the
   report, and one that has been flaky in two checkpoints is fixed before the next. One stack's red doesn't hold
