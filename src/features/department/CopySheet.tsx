@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { ask } from '../../app/ask';
+import { showInfo } from '../../app/notice';
 import { projectStore, useProject } from '../../app/projectStore';
 import { useProjectSelf } from '../../app/settings/projectRole';
 import { formatDate, list, t } from '../../core/i18n';
@@ -29,6 +30,13 @@ export function CopyHost() {
     void readCopyState(project.file).then((read) => {
       // A switch or a close meanwhile: what this read says is about a project no longer open.
       if (!live || projectStore.getState().project !== project) return;
+      // An update not yet taken (D.6b) opens read-only and says so: never "Who are you?", which belongs to the copy itself.
+      const readOnly = projectStore.getState().readOnly;
+      if (readOnly !== null && read.state.kind === 'copy') {
+        copyStore.setState({ project, state: read.state, sheet: null });
+        showInfo(t('takeUpdate.readOnlyNote', { n: readOnly.update }));
+        return;
+      }
       const first = firstOpen(read);
       copyStore.setState({ project, state: read.state, sheet: first && read.state.kind === 'copy' ? 'first' : null });
       if (first && read.state.kind === 'unreadable') {

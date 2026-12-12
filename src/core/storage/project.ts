@@ -8,6 +8,11 @@ import type { ProjectFile, SqlDriver } from './driver';
 import { migrate, setMeta, type MigrationResult } from './migrate';
 import { fileName, fileStem, isSameFile } from './paths';
 import { rememberRecent } from './recent';
+import { MIGRATIONS } from './migrations';
+import { untakenUpdate } from './updateState';
+
+/** Said when an update not yet taken is from another schema (D.6b, N3; `error.updateOtherVersion`): it opens unchanged or not at all. */
+export const UPDATE_OTHER_VERSION = 'This update was made by another version of Storiiboard: ask for a new update.';
 
 export interface Project {
   readonly file: ProjectFile;
@@ -107,9 +112,24 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
   const name = fileStem(path);
   let migration: MigrationResult;
   let projectId: string;
+  // An update of a department's copy not yet taken (D.6b) opens read-only: nothing is written to it on the way in (no
+  // upgrade, no app version, no file id, no backups), so its bytes stay the ones its project wrote. Read first.
+  let untaken = false;
   try {
-    migration = await migrate(file, { isNew, now });
-    projectId = await ensureProjectRecord(file, name, now);
+    untaken = !isNew && (await untakenUpdate(file)) !== null;
+    if (untaken) {
+      const [row] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
+      const version = Number(row?.value ?? 0);
+      // Never upgraded (that would write to it), so only one at this version's schema opens (N3).
+      if (version !== (MIGRATIONS.at(-1)?.version ?? 0)) throw new Error(UPDATE_OTHER_VERSION);
+      migration = { from: version, to: version, backup: null };
+      const [existing] = await file.query("SELECT id FROM records WHERE type = 'project' AND parent_id IS NULL LIMIT 1");
+      if (!existing) throw new Error('That project file has no project in it.');
+      projectId = String(existing.id);
+    } else {
+      migration = await migrate(file, { isNew, now });
+      projectId = await ensureProjectRecord(file, name, now);
+    }
   } catch (error) {
     await file.close();
     throw error;
@@ -124,7 +144,7 @@ async function start(path: string, options: ProjectOptions, isNew: boolean): Pro
     }
     // Where backups go is settled before the first one: a synced project keeps them on this computer.
     await file.placeBackups(backupsNextToProject);
-    schedule = backups === false ? null : await startBackups(file, { now, ...backups });
+    schedule = backups === false || untaken ? null : await startBackups(file, { now, ...backups });
   } catch (error) {
     // Not opened after all: the file closes again, its lock with it.
     await file.close().catch(() => undefined);

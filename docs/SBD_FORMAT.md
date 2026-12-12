@@ -2771,6 +2771,76 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
   an update as an ordinary copy of the same project and never reads the fields. D.6b takes an update in the copy, and a
   change file sent from an update will name it, so the project judges what the sender held from that update's time.
 
+### Taking an update: the copy's side (D.6b)
+
+Departments decision 9 (Nov 16): "The copy replaces everything outside its own scope with the update's version, then
+replays its unsent op groups on top", never dropping unsent work silently; Kevin's Dec 8 answer on the marker. Written
+after a design review (Dec 9).
+
+- Take update… in a copy's project menu opens an update file and refuses it whole, with words, writing nothing,
+  unless: its `copy` entry is format 1 with an `update` field; its `project_id` and `copy_id` are this copy's; its
+  `copy_key` equals this copy's (compared in constant time); and its `update` is greater than the update this copy is
+  on (`on_update`, 0 for the copy as first made): the same or an older one is "already taken". Taking an update clears the redo
+  stack.
+- An update file not yet taken (its entry has `update` and its log no `update_taken` group) opened by itself opens
+  read-only and is never written: no migration, no `app_version`, no named version, saying "This is update N of your copy:
+  open your copy and take it with Take update…", so a holder never works in two files of one copy.
+- The copy's own `copy` entry gains `on_update` (the update it is on, absent for 0) and `sent_through` (the update's
+  `taken_through`; a later update's replaces it even when it is older, and one this copy's log doesn't hold reads as
+  none, so everything after the starting point is unsent again and the project skips what it already has).
+- `update_taken` is a new starting point, as "Copy made" is: an op group of that kind with no ops, `stack_below`,
+  `undo_top` and `redo_top` null, so ⌘Z never undoes it and Restore never goes before it. The copy's records are
+  rewritten to the update's in the same transaction, outside the op log (as a copy's file is first written), so no
+  value the update withholds is added to History or the Trash; restoring an old value from a step before the latest
+  `update_taken` is barred, as Restore to a point is. Every record becomes the update's, with two exceptions that
+  keep the copy's values: props D.1's table never sends of a record the copy made itself (a stretch's note), and the
+  fields an unsent op wrote, which the replay below writes; a listed op's values are kept in its `update_marks` entry
+  (never on the record, which may be gone or in the Trash) until the person writes them anyway or drops them.
+- Then each unsent change is replayed, oldest first, each as a new op group. A replay of a group after `sent_through`
+  is linked to its original (`target_group_id`, as a redo is): a send names the original, once, and an undo of the
+  replay is the project's withdrawal of it when the replay carried something a send would carry. A replay of the parts
+  of a group at or before `sent_through` that D.4c didn't send is a group of its own, sent under its own id, so
+  anything in it that has become sendable reaches the project. A move both sides made is listed, never marked.
+  Unsent: every op of a group after `sent_through`, and every op of a group up to it that D.4c would not have sent (a
+  note card, a frame's action: what stayed in the copy is never overwritten unseen). Against the update:
+  - a field that still reads as its `before` is written; a field the update changed is written with the copy's value
+    too, and marked "The director also changed this", keeping the update's value; a frame's own entry is compared
+    per sub-field (Working on it, Done, the note) and a gear list as the copy's own adds and removes laid on the
+    update's list, never the whole field;
+  - an op is listed "needs a look" and not written when its record is gone in the update or held in its Trash, the
+    update doesn't hold it as the department's own, its parent is gone or not the department's (a stretch's person, a
+    plan item's plan or setup, a door's wall), or a create's id is already in the update.
+- Marks live in the copy's `meta` as `update_marks`, a JSON list of `{record_id, field, part, theirs, group}` (`part`
+  a sub-field or null; at most 2,000; read bounded and rebuilt clean). A "needs a look" entry has `field` null, `part`
+  its reason, `theirs` what the copy did (kind, type, parent, place, the props before and after) and `group` the
+  original change; a field mark's `group` is the replay's own group, and `original` (optional) the change it replays
+  when that replay is a group of its own. Keep mine takes the mark off; Take the
+  director's writes the update's value as an op and takes the mark off; a mark goes when its group is undone or its
+  field no longer holds the copy's value; a later replay that writes a marked part moves the mark to itself, and a
+  mark still undecided at the next update is carried into it while its change is unsent and the field holds the copy's
+  value. A send carries a marked field with the `before` it had before the update,
+  so the project shows "Changed since", both values side by side.
+- The window says how many changes were replayed, how many need a look, how many fields the director also changed,
+  and that changes the project took in but hasn't decided leave the copy until it applies them (Kevin may choose to
+  carry them: see Only Kevin).
+- A send after an update reads the log only from the latest `update_taken`: its changes are the replayed and later
+  groups, named by their original groups, while `undone` keeps D.4c's reach over the whole log (every group since
+  "Copy made" not in effect that touched the department's rows, a withdrawal made before the update included); its
+  body names `update` (the copy's `on_update`, absent for 0). Ownership "at Copy made"
+  reads "at the latest update taken". The project judges what the sender held from `update_times[update-1]`, and
+  refuses an `update` above its entry's `updates` or with no time.
+- Until Kevin answers on a project's identity, Update copy… is off in a project opened as a backup, a named version
+  or a Full archive twin, so a twin's older count can't write a stale update: the app remembers such paths on this
+  computer (a setting, never in a project), so a twin moved or opened on another computer isn't recognised; and a file
+  under any folder named `Backups`, or in this computer's local backups, never writes an update (a real project kept in
+  a folder of that name loses Update copy… too, and is told so).
+- An update made at another schema version is refused rather than migrated, at Take update and when opened alone; a
+  copy can't take its own file. A marked field's pre-update `before` goes on the first change since the update that
+  wrote it.
+- Additive: `update_taken` is a group kind an older version shows as "a step" with nothing to undo; the new `copy`
+  fields and `update_marks` are meta rows an older version keeps and never reads; a body's `update` is read only from
+  D.6b.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects

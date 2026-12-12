@@ -384,7 +384,16 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 9, paused by Kevin: D.3d and D.5a merged; D.6a and D.6b open)
+### Next session: start here (Dec 12: #334 merged; the names PR; the hooks next)
+
+- **Merged:** #334 (D.6a) on dec09-c, all green. `v2` = dec09-c's tree.
+- **This PR:** made-up names where three recent lines held real ones (two e2e specs, departmentStatus.ts's comments),
+  and the Dec 12 merge rule in CLAUDE.md.
+- **Next, in order:** the three gaps and the hooks (step 4 of Kevin's Dec 12 notes); the pins PR; cross-spawn 7.1.2
+  (Dec 13 to 15); the whole-pixel fix; #335 (merge `v2` in, checkpoint); D.5b, D.6b's additions; D.7, D.8; then script
+  formats, the credit line and Find on Unsplash, Connect Claude Code, the web page export.
+
+### Earlier: start here (Dec 9, paused by Kevin: D.3d and D.5a merged; D.6a and D.6b open)
 
 - **Merged since the last start here:** #330 (D.3d, a department's own note on a frame) and #331 (D.5a, a copy's file
   reviewed as a group; Restore and apply) on dec09-b, past its one red; #332 (docs); #333 (the forbidden-name check
