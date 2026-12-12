@@ -139,7 +139,9 @@ describe('the readers’ own counts and words', () => {
     const sheet = getCallSheet({ data: odd }, { day: '1' }) as { cast: { characters: string[] }[]; scenes: { characters: { name: string }[] }[] };
     expect(sheet.cast[0]?.characters).toEqual([`MARA (call ${TAKEN_OUT})`]);
     expect(sheet.scenes[0]?.characters[0]?.name).toBe(`MARA (call ${TAKEN_OUT})`);
-    expect(everyAnswer({ data: odd })).not.toContain('0166');
+    // The fixture's ids are random, and one held "0166" once (Dec 12): ids are taken out before the search.
+    const withoutIds = everyAnswer({ data: odd }).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '');
+    expect(withoutIds).not.toContain('0166');
   });
 
   it('finds a scene by its number among the live ones first, then the Trash', () => {

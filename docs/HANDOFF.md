@@ -13,16 +13,15 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 - **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`) and **the three plans' questions**
   (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): his next note. Unblocks:
   building each.
-- **Where a department's trust is recorded (D.5b):** decision 6 says a trusted person's in-scope changes apply on
-  import, but a copy's file proves only its copy (by its key), never a person. Recommended: a `trusted` flag on the
-  copy's entry in the project's `copies` list (a format addition), set by the project's owner. Unblocks: applying on
-  import.
-- **A department's note for the assistant:** no MCP tool returns one; adding it to `get_shots` is a change to the tool
-  list, and whether a department's "the assistant may not read" covers its notes is his call. Recommended: add it,
-  covered by that switch. Unblocks: D.8's assistant part.
-- **The automation proposals** (`private/AUTOMATION_PROPOSALS_DEC09.md`): three gaps (PowerShell not covered by the
-  delete and git denies; `gh pr merge` pre-allowed for every agent; builder.md still allowing `npx vitest`) and the
-  hooks and agents ranked. Recommended: close the three gaps, then hooks 1 to 5.
+- **Settings only Kevin can write (Dec 12):** no session can write a Claude Code settings file while
+  `blockWritesOutsideWorkingDirectories` is on, the committed one included. Turning PowerShell off (the committed env,
+  a "PowerShell" deny, and the local file's `"1"`, which wins over the committed one) and the `onFailure` proof are his,
+  as exact text in his private notes. Unblocks: those two items of the hooks work.
+- **Installed apps on the repo:** a session's token can't list them (GitHub needs an app's token). The Vercel app has
+  deployed here (Preview and Production environments, Apr 24 to Nov 10; no secrets). He checks the list on GitHub.
+- **Secret scanning and push protection:** both off. Turning them on is a settings change beyond his note.
+- **`gh api` writes:** whether the hooks refuse every non-GET `gh api` call (with a short allow list for the settings
+  calls his notes ask for). Recommended: yes, once the "set after pins" settings are in.
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
   400/660/356, not 276/782/350 and 400/664/352); department notes sit under one "Department notes" fold in the
   Inspector; a camera trashed with its later positions is never offered Restore and apply; a revoked copy's changes
@@ -31,11 +30,6 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 - **Readings he can overrule (Dec 7 and 8):** Copy image prompt last in the frame menu; Bring back's redo after Clean
   up; the mend at open; the contact filter's " at " rule; the department copy names the nearest hospital's numbers;
   the checked rename on exFAT; `list_suggestions` naming availability's and a board item's fields.
-- **D.6b's three format questions** (each recommended yes, each a format addition): an update carries
-  `pending_groups`, the changes the project took in but hasn't decided, so they stay shown in the copy (now they leave
-  until applied); each `copies` entry and update records the project's `file_id`, so a backup, version or archive twin
-  can't write a stale update (now refused by the twins list and any folder named Backups); a copy's suggestion records
-  the update it was sent from, so Restore and apply judges from that update (now from `made_at`, stricter).
 - **His Mac, the HDR HEIF.**
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
@@ -384,7 +378,23 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 12: #334 merged; the names PR; the hooks next)
+### Next session: start here (Dec 12, evening: dec12-a merged; hooks and pins open)
+
+- **Merged on checkpoint/dec12-a** (7 of 7 jobs green, no flaky test, both launch checks every step): #337 (made-up
+  names, the merge rule), #339 (whole pixels), #335 (D.6b, Take update). Each with `v2` merged in and its own checks
+  green; `v2`'s tree = dec12-a's tree (b73243c4).
+- **First flake:** mcp/test/tools.test.ts "scrubs every string … character name with a phone in it": the fixture's
+  random project id held "0166". Rerun green; this PR makes the check ignore ids.
+- **GitHub's settings (Dec 12):** fork PRs need approval from every outside contributor; rulesets on `v2` and `main`
+  (no force push, no deletion, no bypass) and on `v2` ("Added lines name no one" required, up to date). Workflow
+  permissions were already read-only with no PR approval.
+- **Open:** #340 (hooks, second round: GitHub's side, versions, never-staged paths; two break-it rounds), #341 (every
+  action pinned by SHA; its checkpoint is dec12-b).
+- **Next, in order:** #340 on its own checks; #341 on dec12-b, then allowed actions and SHA pinning on GitHub;
+  cross-spawn 7.1.2 (Dec 13 to 15); the tile accent's ResizeObserver numbers on WebKit; D.5b; D.6b's three additions;
+  D.7; D.8; then script formats, the credit line and Find on Unsplash, Connect Claude Code, the web page export.
+
+### Earlier: start here (Dec 12: #334 merged; the names PR; the hooks next)
 
 - **Merged:** #334 (D.6a) on dec09-c, all green. `v2` = dec09-c's tree.
 - **This PR:** made-up names where three recent lines held real ones (two e2e specs, departmentStatus.ts's comments),
