@@ -118,3 +118,36 @@ export function childrenByParent(records: Records, type: SbdRecord['type']): Rea
 
 /** A parent's children of a type, the Trash's too, in Object.values order. Read-only. */
 export const childrenOf = (records: Records, parentId: string, type: SbdRecord['type']): readonly SbdRecord[] => childrenByParent(records, type).get(parentId) ?? NONE;
+
+/**
+ * Writes records into a working records object in place, and keeps what is indexed for it true (D.5b): a trusted copy's
+ * bring-in reviews its file's changes one by one against the records as the earlier ones leave them, and a new records
+ * object per change (every record copied, every index built again) cost seconds on a large project. Only for a working
+ * copy no one else holds or has read: every records object the app shows is still never changed in place.
+ *
+ * The type index keeps Object.values order exactly as a new object would give it (a record written over keeps its place,
+ * a new one goes last), with a new list for each type written, never one changed in place (a token compares lists by
+ * identity, unchangedToken); every other reading kept for the object is let go, to be made again on its next use.
+ */
+export function writeInPlace(records: Record<string, SbdRecord>, written: readonly SbdRecord[]): void {
+  if (written.length === 0) return;
+  const index = byType.get(records);
+  const types = new Set<string>();
+  for (const record of written) {
+    const was = Object.hasOwn(records, record.id) ? records[record.id] : undefined;
+    if (was) types.add(was.type);
+    types.add(record.type);
+    Object.defineProperty(records, record.id, { value: record, enumerable: true, writable: true, configurable: true });
+  }
+  kept.delete(records);
+  if (!index) return;
+  const next = new Map(index);
+  // Each type written, read again in Object.values order: only those types' records are passed over.
+  const lists = new Map<string, SbdRecord[]>([...types].map((type) => [type, []]));
+  for (const record of Object.values(records)) lists.get(record.type)?.push(record);
+  for (const [type, list] of lists) {
+    if (list.length > 0) next.set(type, list);
+    else next.delete(type);
+  }
+  byType.set(records, next);
+}

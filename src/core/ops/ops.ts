@@ -1,6 +1,8 @@
-import { COPIES_META_KEY } from '../model/copyKeys';
+import { COPIES_META_KEY, readCopies } from '../model/copyKeys';
 import { COMPANY_LOGO_ROLE } from '../model/company';
 import { isRecordType, type Props, type RecordType, type SbdRecord } from '../model/record';
+import { COPY_TRUSTED, COPY_UNTRUSTED, isTrustRecordId, readsTrusted, trustCopyId, trustLeft, trustRecordId } from '../model/copyTrust';
+import { changedOneRow, trustMetaStatement } from '../storage/copiesSql';
 import { forgetSeenStatement } from '../storage/seen';
 import type { ProjectFile, Row, SqlValue, Statement } from '../storage/driver';
 import { loadSlateNumbers, recordSlateNumbers } from '../storage/slateNumbers';
@@ -14,8 +16,12 @@ import { loadSlateNumbers, recordSlateNumbers } from '../storage/slateNumbers';
 // group row is ever changed or deleted. So nothing a person did is lost, not even work undone and then edited over:
 // restoreTo can bring back the project as it was after any group.
 
-/** `revert` is a record set back to an earlier point by restoreTo. Undo and redo rows keep the kind they reverse. */
-export type OpKind = 'create' | 'update' | 'move' | 'retype' | 'trash' | 'restore' | 'revert' | 'purge';
+/**
+ * `revert` is a record set back to an earlier point by restoreTo. Undo and redo rows keep the kind they reverse.
+ * `copy_trusted` and `copy_untrusted` (D.5b) are a trust step's one op: no record, `record_id` `copy-trust:<copy id>`,
+ * before and after null; the copy's entry in the `copies` meta row is written with it (groupStatements).
+ */
+export type OpKind = 'create' | 'update' | 'move' | 'retype' | 'trash' | 'restore' | 'revert' | 'purge' | typeof COPY_TRUSTED | typeof COPY_UNTRUSTED;
 
 /** Ids to delete for good together with a purge, given every record and the ids being purged. */
 export type AlsoPurge = (records: readonly SbdRecord[], purgedIds: readonly string[]) => Iterable<string>;
@@ -58,6 +64,11 @@ export type Change =
   | {
       kind: 'create';
       record: { id?: string; type: RecordType; parentId: string | null; sortKey: string; props?: Props };
+      /**
+       * Props set to the op group's own time, as an update's `stamp` (D.5b): a trusted copy's change brought in applied is
+       * made with its decision in the one op, `decided_at` the bring-in's own time.
+       */
+      stamp?: readonly 'decided_at'[];
     }
   /**
    * Sets the props in `set` and removes the ones in `unset`; every other prop stays as it was. `stamp` names props set
@@ -172,7 +183,8 @@ function changed(change: Change, before: SbdRecord | null, at: string, author: s
   if (change.kind === 'create') {
     if (before) throw new Error('That item already exists.');
     const { id = crypto.randomUUID(), type, parentId, sortKey, props = {} } = change.record;
-    return { id, type, parentId, sortKey, props, trashedAt: null, trashedBy: null, createdAt: at, updatedAt: at };
+    const stamped = Object.fromEntries((change.stamp ?? []).map((key) => [key, at] as const));
+    return { id, type, parentId, sortKey, props: { ...props, ...stamped }, trashedAt: null, trashedBy: null, createdAt: at, updatedAt: at };
   }
   if (!before) throw new Error('That item no longer exists.');
   const next = { ...before, updatedAt: at };
@@ -432,7 +444,8 @@ function groupStatements(
 ): { groupId: string; statements: Statement[] } {
   const firstSeq = top.op + 1;
   const records = new Map<string, SbdRecord | null>();
-  for (const op of ops) records.set(op.recordId, op.after);
+  // A trust op (D.5b) names no record: it writes the copy's entry instead, below.
+  for (const op of ops) if (!isTrustOp(op)) records.set(op.recordId, op.after);
   // Any number this group gives a shot in a locked scene, or a scene as it's locked, joins its slate numbers (1.26).
   // Undo, redo and restores write through here too, and never take a number out.
   const numbered = recordSlateNumbers(
@@ -467,8 +480,75 @@ function groupStatements(
         updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       params: [crypto.randomUUID(), firstSeq + i, groupId, op.recordId, op.kind, snapshot(op.before), snapshot(op.after), author, at, at, at],
     })),
+    // Last, so a caller's guard (setCopyTrust's) reads what the last of them changed.
+    ...trustStatements(ops, group.kind, at),
   ];
   return { groupId, statements };
+}
+
+/** Whether an op is a trust step's (D.5b): no record, its id `copy-trust:<copy id>`. */
+const isTrustOp = (op: Pick<PendingOp, 'recordId'>): boolean => isTrustRecordId(op.recordId);
+
+/**
+ * The copies' entries a group's trust ops write, in the group's own transaction (D.5b): one statement per op, in order, so
+ * the entry ends as the group's last trust op for that copy leaves it.
+ */
+function trustStatements(ops: readonly PendingOp[], groupKind: GroupKind, at: string): Statement[] {
+  return ops.flatMap((op) => {
+    const copyId = trustCopyId(op.recordId);
+    if (copyId === null || (op.kind !== COPY_TRUSTED && op.kind !== COPY_UNTRUSTED)) return [];
+    return [trustMetaStatement(copyId, trustLeft(op.kind, groupKind), at)];
+  });
+}
+
+/** A trust op for a copy (D.5b): no record on either side. */
+const trustOp = (copyId: string, trusted: boolean): PendingOp => ({ recordId: trustRecordId(copyId), kind: trusted ? COPY_TRUSTED : COPY_UNTRUSTED, before: null, after: null });
+
+/**
+ * The changes applied to records in memory, as apply writes them, by the one function that works out what a change does
+ * (D.5b): a trusted copy's bring-in works out, change by change, what applying its file's changes would leave, before
+ * any of it is written. `at` and `author` as the group's. Pure: the records given are never changed; what the changes
+ * leave comes back as a new object, and each change as it was applied (a create without an id given one).
+ */
+export function applyToRecords(
+  records: Readonly<Record<string, SbdRecord>>,
+  changes: readonly Change[],
+  at: string,
+  author: string,
+): { records: Record<string, SbdRecord>; changes: Change[] } {
+  const { written, changes: fixed } = recordsAfter(records, changes, at, author);
+  const next: Record<string, SbdRecord> = { ...records };
+  for (const record of written) Object.defineProperty(next, record.id, { value: record, enumerable: true, writable: true, configurable: true });
+  return { records: next, changes: fixed };
+}
+
+/**
+ * applyToRecords without the new records object: each record the changes write, as they leave it, in the order first
+ * written, and each change as applied. For a working copy written in place (writeInPlace in src/core/model/recordIndex.ts).
+ */
+export function recordsAfter(
+  records: Readonly<Record<string, SbdRecord>>,
+  changes: readonly Change[],
+  at: string,
+  author: string,
+): { written: SbdRecord[]; changes: Change[] } {
+  const fixed = changes.map((change): Change => (change.kind === 'create' && change.record.id === undefined ? { ...change, record: { ...change.record, id: crypto.randomUUID() } } : change));
+  const { state } = changeOps((id) => (Object.hasOwn(records, id) ? (records[id] ?? null) : null), fixed, at, author);
+  return { written: [...state.values()].filter((record): record is SbdRecord => record !== null), changes: fixed };
+}
+
+/** Each change's op, worked out from the records as `read` gives them and as the changes before it leave them. */
+function changeOps(read: (id: string) => SbdRecord | null, changes: readonly Change[], at: string, author: string): { state: Touched; ops: PendingOp[] } {
+  const state: Touched = new Map();
+  const ops: PendingOp[] = [];
+  for (const change of changes) {
+    const id = changeId(change);
+    const before = id === undefined ? null : state.has(id) ? (state.get(id) ?? null) : read(id);
+    const after = changed(change, before, at, author);
+    state.set(after.id, after);
+    ops.push({ recordId: after.id, kind: change.kind, before, after });
+  }
+  return { state, ops };
 }
 
 /**
@@ -489,15 +569,7 @@ export async function apply(file: ProjectFile, changes: readonly Change[], optio
       return [record.id, record] as const;
     }),
   );
-  const state: Touched = new Map();
-  const ops: PendingOp[] = [];
-  for (const change of changes) {
-    const id = changeId(change);
-    const before = id === undefined ? null : state.has(id) ? (state.get(id) ?? null) : (stored.get(id) ?? null);
-    const after = changed(change, before, at, author);
-    state.set(after.id, after);
-    ops.push({ recordId: after.id, kind: change.kind, before, after });
-  }
+  const { state, ops } = changeOps((id) => stored.get(id) ?? null, changes, at, author);
 
   const { undoTop } = await tops(file);
   await commit(file, { kind: 'edit', stackBelow: undoTop, undoTop: null, redoTop: null }, ops, author, at, options.alsoWrite);
@@ -679,6 +751,8 @@ export async function restoreTo(file: ProjectFile, groupId: string | null, optio
   const found: PendingOp[] = [];
   for (const row of rows) {
     const recordId = String(row.record_id);
+    // A trust op (D.5b) names no record: its copy's trust is read below.
+    if (isTrustRecordId(recordId)) continue;
     const before = current.get(recordId) ?? null;
     const after = fromSnapshot(row.before);
     if (snapshot(before) !== snapshot(after)) found.push({ recordId, kind: 'revert', before, after });
@@ -781,6 +855,10 @@ export async function restoreTo(file: ProjectFile, groupId: string | null, optio
     const after = final.get(op.recordId) ?? null;
     return snapshot(after) === snapshot(op.before) ? [] : [{ ...op, after }];
   });
+  // A copy's trust (D.5b) as it was at the point, only where that takes trust away.
+  const [pointGroup] = groupId === null ? [] : await file.query('SELECT seq FROM op_groups WHERE id = ?', [groupId]);
+  const pointSeq = pointGroup === undefined ? 0 : Number(pointGroup.seq);
+  ops.push(...(await trustTakenAway(file, pointSeq, pointSeq, Number.MAX_SAFE_INTEGER)));
   if (ops.length === 0) return null;
   const { undoTop } = await tops(file);
   await commit(
@@ -790,6 +868,77 @@ export async function restoreTo(file: ProjectFile, groupId: string | null, optio
     author,
     await stepTime(file, now),
   );
+  return touchedBy(ops);
+}
+
+/** The first id after every trust op's in the log's order (`;` follows `:`), so a range read uses ops_by_record. */
+const TRUST_END = `${trustRecordId('').slice(0, -1)};`;
+
+/** Each copy's entry in the `copies` row, by id, read as readCopies reads the row; none when it can't be read. */
+async function copyEntries(file: ProjectFile): Promise<Map<string, Readonly<Record<string, unknown>>>> {
+  const [row] = await file.query('SELECT value FROM meta WHERE key = ?', [COPIES_META_KEY]);
+  const read = readCopies(row?.value ?? undefined);
+  if (read.kind !== 'list') return new Map();
+  const out = new Map<string, Readonly<Record<string, unknown>>>();
+  for (const entry of read.copies) if (typeof entry.copy_id === 'string' && !out.has(entry.copy_id)) out.set(entry.copy_id, entry);
+  return out;
+}
+
+/** A copy's newest trust op and its group's kind, or null. */
+async function newestTrust(file: ProjectFile, recordId: string): Promise<{ kind: string; groupKind: string } | null> {
+  const [op] = await file.query('SELECT o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? ORDER BY o.seq DESC LIMIT 1', [recordId]);
+  return op === undefined ? null : { kind: String(op.kind), groupKind: String(op.group_kind) };
+}
+
+/** The state a copy's newest trust op in a group at or before `pointSeq` left it (D.5b): untrusted with none. */
+async function trustAt(file: ProjectFile, recordId: string, pointSeq: number): Promise<boolean> {
+  const [op] = await file.query(
+    'SELECT o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? AND g.seq <= ? ORDER BY o.seq DESC LIMIT 1',
+    [recordId, pointSeq],
+  );
+  return op !== undefined && trustLeft(String(op.kind), String(op.group_kind));
+}
+
+/**
+ * Restore to a point and Bring back only ever take trust away (D.5b; whether they may grant it is Kevin's question, Dec
+ * 12). For each copy with a trust op in a group after `fromSeq`, up to `toSeq`: when the state at `pointSeq` (its newest
+ * trust op in a group at or before it) is untrusted and the copy reads as trusted now (readsTrusted: its entry live and
+ * trusted, its newest trust op leaving it so), a `copy_untrusted` op; else nothing.
+ */
+async function trustTakenAway(file: ProjectFile, pointSeq: number, fromSeq: number, toSeq: number): Promise<PendingOp[]> {
+  const rows = await file.query(
+    `SELECT DISTINCT o.record_id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE o.record_id >= ? AND o.record_id < ? AND g.seq > ? AND g.seq <= ? ORDER BY o.record_id`,
+    [trustRecordId(''), TRUST_END, fromSeq, toSeq],
+  );
+  if (rows.length === 0) return [];
+  const entries = await copyEntries(file);
+  const ops: PendingOp[] = [];
+  for (const row of rows) {
+    const recordId = String(row.id);
+    const copyId = trustCopyId(recordId);
+    if (copyId === null || (await trustAt(file, recordId, pointSeq))) continue;
+    // Only a copy that reads as trusted now (review 2): a revoked or unmade one is untrusted already, and an op for it
+    // would be a step that changed nothing. This file's own trust (twin or copy) is the reader's to judge, not History's.
+    if (readsTrusted({ entry: entries.get(copyId), newest: await newestTrust(file, recordId), twin: false, isCopy: false })) ops.push(trustOp(copyId, false));
+  }
+  return ops;
+}
+
+/**
+ * Trust this copy… or Stop trusting (D.5b): one op group, "Trusted the Wardrobe copy" or "Stopped trusting the Wardrobe
+ * copy", whose one op names no record (`copy-trust:<copy id>`) and writes the copy's entry in the same transaction
+ * (groupStatements). Refused whole, writing nothing, unless the entry is there as the window saw it: listed, made and not
+ * revoked, in a row this version can read, with room for the field (changedOneRow fails the transaction otherwise, as
+ * the copy guard, which the store reads as a refusal).
+ */
+export async function setCopyTrust(file: ProjectFile, copyId: string, trusted: boolean, options: OpOptions = {}): Promise<Touched> {
+  const { author = 'local', now = () => new Date() } = options;
+  const at = await stepTime(file, now);
+  const ops = [trustOp(copyId, trusted)];
+  const { undoTop } = await tops(file);
+  const { groupId, statements } = groupStatements(await logTop(file), { kind: 'edit', stackBelow: undoTop, undoTop: null, redoTop: null }, ops, author, at);
+  await groupTx(file, groupId, [...statements, changedOneRow()]);
   return touchedBy(ops);
 }
 
@@ -915,6 +1064,8 @@ export async function bringBack(
   const purged = new Set<string>();
   for (const group of run) {
     for (const op of await groupOps(file, group.id)) {
+      // A trust op (D.5b) names no record: Bring back only ever takes trust away (below).
+      if (isTrustOp(op)) continue;
       if (op.before === null && op.after === null) {
         purged.add(op.recordId);
         continue;
@@ -1263,6 +1414,9 @@ export async function bringBack(
                   : 'update';
     return [{ recordId, kind, before: is, after: next }];
   });
+  // A copy's trust (D.5b) as the run's steps had left it, only where that takes trust away.
+  const firstSeq = run[0]?.seq ?? 0;
+  ops.push(...(await trustTakenAway(file, firstSeq - 1, firstSeq - 1, run.at(-1)?.seq ?? firstSeq)));
   if (ops.length === 0) return { touched: new Map(), written: 0, kept, deleted: purged.size };
   const { undoTop } = await tops(file);
   await commit(file, { kind: 'bring_back', targetGroupId, stackBelow: undoTop, undoTop: null, redoTop: null }, ops, author, at);

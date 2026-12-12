@@ -624,15 +624,23 @@ const put = (records: Record<string, SbdRecord>, id: string, record: SbdRecord):
 export function foldEdits(records: Records, steps: readonly Step[]): Change[] {
   // Each step reads a records object of its own (7.4 round 2): readers keep what they read per records object
   // (recordIndex), so one changed in place after a step read it would hand the next step a stale index. The changes a
-  // step makes go into a fresh copy, which no reader has seen until the next step is given it.
+  // step makes wait beside the records it read, and go into a fresh copy only when another step is to read them (D.5b
+  // review: a copy of every record per edit was the whole cost of an Apply on a large project, and the last step's
+  // changes are never read by a step).
   let now: Records = records;
+  let waiting = new Map<string, SbdRecord>();
+  const read = (id: string): SbdRecord | null => waiting.get(id) ?? recordOf(now, id);
   const order: string[] = [];
   const made = new Map<string, Extract<Change, { kind: 'create' }>>();
   for (const step of steps) {
+    if (waiting.size > 0) {
+      const next: Record<string, SbdRecord> = { ...now };
+      for (const [id, record] of waiting) put(next, id, record);
+      now = next;
+      waiting = new Map();
+    }
     const changes = step(now);
     if (changes.length === 0) continue;
-    const next: Record<string, SbdRecord> = { ...now };
-    now = next;
     for (const change of changes) {
       if (change.kind === 'create') {
         const id = change.record.id;
@@ -640,17 +648,17 @@ export function foldEdits(records: Records, steps: readonly Step[]): Change[] {
         if (id === undefined) throw new Error('foldEdits can’t fold a create with no id.');
         made.set(id, change);
         const { type, parentId, sortKey, props = {} } = change.record;
-        put(next, id, { id, type, parentId, sortKey, props, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' });
+        waiting.set(id, { id, type, parentId, sortKey, props, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' });
         if (!order.includes(id)) order.push(id);
       } else if (change.kind === 'update') {
         // A stamp is the step's own time, which the folded op would drop; an update to a record that isn't there would
         // be dropped too. Neither is an edit a step makes, so either throws rather than lose a write (7.0 round 4).
         if (change.stamp !== undefined) throw new Error(`foldEdits can’t fold a stamped update to ${change.id}.`);
-        const record = recordOf(next, change.id);
+        const record = read(change.id);
         if (!record) throw new Error(`foldEdits can’t fold an update to ${change.id}: no such record.`);
         const gone = new Set(change.unset);
         const props = Object.fromEntries(Object.entries({ ...record.props, ...change.set }).filter(([key]) => !gone.has(key)));
-        put(next, change.id, { ...record, props });
+        waiting.set(change.id, { ...record, props });
         if (!order.includes(change.id)) order.push(change.id);
       } else {
         throw new Error(`foldEdits can't fold a ${change.kind} change.`);
@@ -658,7 +666,7 @@ export function foldEdits(records: Records, steps: readonly Step[]): Change[] {
     }
   }
   return order.flatMap((id): Change[] => {
-    const final = now[id];
+    const final = read(id);
     if (!final) return [];
     const create = made.get(id);
     if (create) return [{ ...create, record: { ...create.record, props: final.props } }];

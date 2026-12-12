@@ -4,11 +4,13 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, setCopyTrust, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
 import { isCopyGuardFailure } from '../core/storage/departmentCopy';
+import { isCopyTrustGuardFailure } from '../core/storage/copiesSql';
+import { isTrustRecordId } from '../core/model/copyTrust';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
@@ -126,6 +128,12 @@ export interface ProjectState {
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   /**
+   * Trust this copy… or Stop trusting (D.5b): one op group whose one op names the copy, never a record, and writes its
+   * entry in the project's `copies` row with it. Resolves to whether it was written: refused (nothing written, no word
+   * from the store) when the entry isn't there as the window saw it; the window says so.
+   */
+  setCopyTrust: (copyId: string, trusted: boolean) => Promise<boolean>;
+  /**
    * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, and how
    * many pictures frames still show it brought out of the Trash first (`broughtOut`), or null when nothing did either
    * (an empty Trash, or a refusal, which has set `error`). `broughtOutBy` lists each one's pointer, there only when one
@@ -234,8 +242,9 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         const type = (record ?? before[id])?.type;
         return type === 'shot' || type === 'scene';
       });
-      const records = Object.fromEntries(Object.entries(before).filter(([id]) => !touched.has(id)));
-      for (const [id, record] of touched) if (record) records[id] = record;
+      // A trust op (D.5b) names no record: nothing of it is a record in memory.
+      const records = Object.fromEntries(Object.entries(before).filter(([id]) => !touched.has(id) || isTrustRecordId(id)));
+      for (const [id, record] of touched) if (record && !isTrustRecordId(id)) records[id] = record;
       const stacks = await history(project.file);
       // Read last, and kept in the same step as it's stored, so a read that fails never skips rows next time.
       const slateNumbers = numbered ? await newSlateNumbers(project) : null;
@@ -259,7 +268,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // A copy's bring-in refused by its guard (D.4d) is a refusal its caller says in words, never a failed save.
-        if (message !== CHANGED_ON_DISK && !isCopyGuardFailure(message)) set({ saveFailed: message });
+        if (message !== CHANGED_ON_DISK && !isCopyGuardFailure(message) && !isCopyTrustGuardFailure(message)) set({ saveFailed: message });
         throw error;
       }
     };
@@ -293,7 +302,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           if (message === CHANGED_ON_DISK) {
             if (counted) lostIn(project).groups.push(failedGroupId(error));
             set({ changedOnDisk: true });
-          } else if (isCopyGuardFailure(message)) {
+          } else if (isCopyGuardFailure(message) || isCopyTrustGuardFailure(message)) {
             // Refused, not failed: the bring-in reads its copy again and says why (src/app/changeFiles.ts).
           } else {
             set({ error: message });
@@ -508,6 +517,15 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           return touched;
         });
         if (outcome.changed) clearStepNotice();
+      },
+      setCopyTrust: async (copyId, trusted) => {
+        const outcome = { written: false };
+        await edit(async (project) => {
+          const touched = await commit(() => setCopyTrust(project.file, copyId, trusted, { author: author() }));
+          outcome.written = true;
+          return touched;
+        });
+        return outcome.written;
       },
       markSeen: (shotId, departments) => {
         const madeIn = get().project;

@@ -30,6 +30,9 @@ import { DEPARTMENT_ROW_PREFIX, SCRIPT_REVISION, type SuggestionKind } from '../
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
 import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
+import { COPY_TRUSTED, isTrustRecordId, trustCopyId } from '../../core/model/copyTrust';
+import { isTrashListedType } from '../trash/listedTypes';
+import { trustedDetails } from '../suggestions/trustedWords';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
 import { formatNumber, getLocale, labels, list, pluralKey, t, tn, type MessageKey, type Params, type PluralBase } from '../../core/i18n';
 
@@ -2013,26 +2016,62 @@ function revisionLine(ops: readonly LoggedOp[]): Line | null {
   return suggestions === 0 ? null : line('history.scriptRevised', {}, { changed, new: added, dropped });
 }
 
+/** The project's copies by id, each named by its departments ("Wardrobe", "Wardrobe and Art"). */
+export type CopyNames = ReadonlyMap<string, string>;
+
+/**
+ * Trust this copy… or Stop trusting (D.5b): a step whose every op is a trust op of one copy. "Trusted the Wardrobe copy",
+ * "Stopped trusting the Wardrobe copy"; "a department's copy" when the project no longer lists it. Null for any other step.
+ */
+function trustLine(ops: readonly LoggedOp[], copies: CopyNames): Line | null {
+  const first = ops[0];
+  if (first === undefined || !ops.every((op) => isTrustRecordId(op.recordId) && op.recordId === first.recordId)) return null;
+  const last = ops.at(-1) ?? first;
+  const trusted = last.kind === COPY_TRUSTED;
+  const copy = copies.get(trustCopyId(first.recordId) ?? '');
+  if (copy === undefined || copy === '') return [t(trusted ? 'history.trustedCopyAny' : 'history.stoppedTrustingCopyAny')];
+  return [t(trusted ? 'history.trustedCopy' : 'history.stoppedTrustingCopy', { copy })];
+}
+
 /**
  * A department copy's file brought in (D.4d): only pending suggestions made with `source` `copy`, and updates of a copy's
  * suggestions that set or take off `withdrawn_at` alone. Named by the departments its suggestions are under, in the call
- * sheet's order: "Brought in 12 changes from the Wardrobe copy". Null for any other step.
+ * sheet's order: "Brought in 12 changes from the Wardrobe copy". A trusted copy's (D.5b) also makes suggestions applied,
+ * with what they wrote beside them: "Brought in 12 changes from the Wardrobe copy: 9 applied (2 to the Trash), 3 to
+ * review". Null for any other step.
  */
 function copyLine(ops: readonly LoggedOp[]): Line | null {
   let made = 0;
   let marked = 0;
+  let applied = 0;
+  let toTrash = 0;
+  let written = 0;
   const under = new Set<string>();
   for (const op of ops) {
     const record = op.after ?? op.before;
-    if (record?.type !== 'suggestion' || record.props.source !== COPY_SOURCE) return null;
+    if (record?.type !== 'suggestion' || record.props.source !== COPY_SOURCE) {
+      // What an applied change wrote (D.5b): only beside a suggestion made applied, checked below.
+      written += 1;
+      continue;
+    }
     if (op.kind === 'create' && op.after?.props.status === 'pending') made += 1;
-    else if (op.kind === 'update' && op.before && op.after && onlyWithdrawnMark(op.before.props, op.after.props)) marked += 1;
+    else if (op.kind === 'create' && op.after?.props.status === 'approved') {
+      made += 1;
+      applied += 1;
+      if (op.after.props.kind === 'trash' && isTrashListedType(op.after.props.target_type)) toTrash += 1;
+    } else if (op.kind === 'update' && op.before && op.after && onlyWithdrawnMark(op.before.props, op.after.props)) marked += 1;
     else return null;
     const scope = record.props.scope;
     if (typeof scope === 'string' && scope.startsWith(DEPARTMENT_ROW_PREFIX)) under.add(scope.slice(DEPARTMENT_ROW_PREFIX.length));
   }
-  if (made === 0 && marked === 0) return null;
+  if ((made === 0 && marked === 0) || (written > 0 && applied === 0)) return null;
   const copy = list(DEPARTMENTS.filter((d) => under.has(d)).map((d) => DEPARTMENT_LABELS[d]));
+  if (applied > 0) {
+    const details = trustedDetails({ applied, toTrash, review: made - applied });
+    return copy === ''
+      ? line(pluralKey('history.copyBroughtInTrustedAny', made), {}, { count: made, details })
+      : line(pluralKey('history.copyBroughtInTrusted', made), {}, { count: made, copy, details });
+  }
   // Only changes outside every department's row (scope `outside`): named as a department's copy.
   if (copy === '') {
     return made > 0 ? line(pluralKey('history.copyBroughtInAny', made), {}, { count: made }) : line(pluralKey('history.copyWithdrawnAny', marked), {}, { count: marked });
@@ -2060,8 +2099,12 @@ export function describeEdit(
   unit: PlanUnit = planUnitNow(),
   unsure = false,
   trashed: ReadonlySet<string> = new Set(),
+  copies: CopyNames = new Map(),
 ): Line {
   if (opsIn.length === 0) return [t('history.noChange')];
+  // Trust this copy… or Stop trusting (D.5b): the step's one op names the copy, never a record.
+  const trust = trustLine(opsIn, copies);
+  if (trust) return trust;
   // A revised script imported (7.11): its suggestions, made by this app, beside the kept script's own op.
   const revised = revisionLine(opsIn);
   if (revised) return revised;
@@ -2091,7 +2134,7 @@ export function describeEdit(
     const applied = opsIn.filter((op) => op !== decided.op);
     // The project read as suggested already: the step wrote only the decision.
     if (applied.length === 0) return [t('history.suggestion.appliedNothing')];
-    return [t('history.suggestion.applied'), ...describeEdit(applied, stored, around, unit, unsure, trashed)];
+    return [t('history.suggestion.applied'), ...describeEdit(applied, stored, around, unit, unsure, trashed, copies)];
   }
   // A call sheet made with its first note reads as that note being set, not as a call sheet added (4.1): its create
   // is read as an update from a record with no props.
@@ -2472,6 +2515,8 @@ export function describeGroup(
   brought: string | null = null,
   /** For an `update_taken` group (D.6b): the update's number, when known (the copy's latest, from its entry). */
   update: number | null = null,
+  /** The project's copies by id, named by their departments (D.5b): a trust step names its copy. */
+  copies: CopyNames = new Map(),
 ): Line {
   switch (group.kind) {
     case 'bring_back':
@@ -2479,7 +2524,7 @@ export function describeGroup(
       // that was current just before the restore.
       return [t('history.broughtBack'), ...(titles.get(brought ?? '') ?? [t('history.aStep')])];
     case 'edit':
-      return describeEdit(ops, stored, around, unit, unsure, trashed);
+      return describeEdit(ops, stored, around, unit, unsure, trashed, copies);
     case 'undo':
       return [t('history.undid'), ...(titles.get(group.targetGroupId ?? '') ?? [t('history.aStep')])];
     case 'redo':
@@ -2603,6 +2648,8 @@ const KIND_LINE: Readonly<Record<LoggedOp['kind'], string>> = labels({
   restore: 'history.kind.restore',
   revert: 'history.kind.revert',
   purge: 'history.kind.purge',
+  copy_trusted: 'history.kind.copy_trusted',
+  copy_untrusted: 'history.kind.copy_untrusted',
 });
 
 /** A field changed by going back and forth through History says so beside its name. */
@@ -2713,6 +2760,8 @@ export function frameRows(ops: readonly LoggedOp[], itemId: string): FrameRow[] 
   );
   const listed = new Set<string>();
   return [...ops].reverse().flatMap((op): FrameRow[] => {
+    // A copy's trust step (D.5b), in the project's own history: no record, no field, a line of its own.
+    if (isTrustRecordId(op.recordId)) return [{ key: op.id, op, change: byWay(op.groupKind, KIND_LINE[op.kind]), field: null }];
     if (op.recordId !== itemId) {
       const group = children.get(op.groupId);
       if (!group || listed.has(op.groupId)) return [];

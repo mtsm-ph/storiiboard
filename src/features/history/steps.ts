@@ -5,8 +5,11 @@ import { UPDATE_TAKEN, opsBeforeUpdate, childrenInLog, dayOpsSince, lastOpSeq, l
 import type { ProjectFile } from '../../core/storage/driver';
 import { listVersions, type NamedVersion } from '../../core/storage/versions';
 import { latestTaken } from '../../core/storage/updateState';
-import { byStep, describeGroup, keptText, lineText, moveTarget, peopleDiff, scheduledScene, stepPictures, stepScene, type Line } from './summary';
-import { t, tn } from '../../core/i18n';
+import { byStep, describeGroup, keptText, lineText, moveTarget, peopleDiff, scheduledScene, stepPictures, stepScene, type CopyNames, type Line } from './summary';
+import { isTrustRecordId, trustRecordId } from '../../core/model/copyTrust';
+import { listedCopies } from '../../core/storage/departmentCopy';
+import { DEPARTMENT_LABELS } from '../../core/model/department';
+import { list, t, tn } from '../../core/i18n';
 import { undoneFacts, type UndoneFacts } from './undone';
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -136,6 +139,8 @@ async function describeSteps(
   };
   // Only the copy's latest update taken has its number (D.6b, the entry's `on_update`): read once, and only when one shows.
   const taken = groups.some((g) => g.kind === UPDATE_TAKEN) ? await latestTaken(file) : null;
+  // A trust step names its copy (D.5b): the project's list read once, and only when one shows.
+  const copies = ops.some((op) => isTrustRecordId(op.recordId)) ? await copyNames(file) : new Map<string, string>();
   for (const group of groups) {
     titles.set(
       group.id,
@@ -150,10 +155,18 @@ async function describeSteps(
         trashed.get(group.id),
         brought(group),
         taken !== null && taken.id === group.id ? taken.update : null,
+        copies,
       ),
     );
   }
   return { titles, byGroup };
+}
+
+/** The project's copies by id, named by their departments (D.5b); none when its list can't be read. */
+async function copyNames(file: ProjectFile): Promise<CopyNames> {
+  const rows = await listedCopies(file).catch((): 'unreadable' => 'unreadable');
+  if (rows === 'unreadable') return new Map();
+  return new Map(rows.map((row) => [row.copyId, list(row.departments.map((d) => DEPARTMENT_LABELS[d]))]));
 }
 
 /** What the top bar's Undo and Redo name (item 8): the steps ⌘Z and ⌘⇧Z would take now, each as History lines it. */
@@ -410,7 +423,15 @@ export async function frameOps(file: ProjectFile, frameId: string): Promise<Logg
 export async function itemOps(file: ProjectFile, item: SbdRecord): Promise<LoggedOp[]> {
   if (item.type === 'shot') return frameOps(file, item.id);
   if (item.type === 'person') return personOwn(item.id, await opsOfRecords(file, [item.id, ...(await childrenInLog(file, item.id))]));
+  // The project's own history takes in its copies' trust steps (D.5b), which name no record.
+  if (item.type === 'project') return opsOfRecords(file, [item.id, ...(await trustIdsInLog(file))]);
   return opsOfRecords(file, [item.id]);
+}
+
+/** Every copy's trust op id the log holds (D.5b), read by range on ops_by_record. */
+async function trustIdsInLog(file: ProjectFile): Promise<string[]> {
+  const rows = await file.query('SELECT DISTINCT record_id AS id FROM ops WHERE record_id >= ? AND record_id < ?', [trustRecordId(''), `${trustRecordId('').slice(0, -1)};`]);
+  return rows.map((row) => String(row.id));
 }
 
 /**

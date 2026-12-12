@@ -366,7 +366,7 @@ describe('Update copy… (D.6a)', () => {
     const path = folder.path('U.sbd');
     await setCopiesRow(JSON.stringify({ format: 1, copies: [{ ...listed, departments: ['wardrobe', 'puppetry'] }] }));
     await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
-    await setCopiesRow(JSON.stringify({ format: 1, copies: [{ ...listed, trusted: true }] }));
+    await setCopiesRow(JSON.stringify({ format: 1, copies: [{ ...listed, later_field: true }] }));
     await expect(writeCopyUpdate(nodeDriver, path, project.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_NOT_UPDATABLE);
     expect(existsSync(path)).toBe(false);
     expect((await entryOf(copyId))?.updates).toBeUndefined();

@@ -4,6 +4,7 @@ import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { SbdRecord } from '../model/record';
 import { planTake, same, type Touch, type TouchedGroup } from '../model/takeUpdate';
 import { MAX_UPDATE_MARKS, type UpdateMark } from '../model/updateMarks';
+import { isTrustRecordId } from '../model/copyTrust';
 import { firstOps, loadRecords, opsOfGroups, recordWrite, takeUpdateStatements } from '../ops/ops';
 import type { ProjectFile, Statement } from './driver';
 import { setMeta } from './migrate';
@@ -97,6 +98,8 @@ export async function checkUpdate(
 function touchesOf(ops: readonly { groupId: string; recordId: string; before: SbdRecord | null; after: SbdRecord | null }[]): Map<string, Map<string, Touch>> {
   const byGroup = new Map<string, Map<string, Touch>>();
   for (const op of ops) {
+    // A trust op (D.5b) names no record, and a copy never trusts: one found in a log is no one's write.
+    if (isTrustRecordId(op.recordId)) continue;
     const touches = byGroup.get(op.groupId) ?? new Map<string, Touch>();
     const was = touches.get(op.recordId);
     touches.set(op.recordId, { before: was ? was.before : op.before, after: op.after });

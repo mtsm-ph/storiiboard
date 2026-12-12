@@ -11,12 +11,15 @@ import { DEPARTMENT_LABELS, type Department } from '../../core/model/department'
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
 import { inBackupsFolder, isTwinFile, listedCopies } from '../../core/storage/departmentCopy';
+import { canTrustHere, trustedCopies } from '../../core/storage/copyTrust';
+import { forgetListedCopies } from '../suggestions/copiesListed';
+import { projectStore } from '../../app/projectStore';
 import { fileName } from '../../core/storage/paths';
 
 import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
-import { confirmRevoke, CopiesList, type CopiesShown } from './CopiesList';
-import { revokeListed } from './copyRevoke';
+import { confirmRevoke, confirmTrust, CopiesList, type CopiesShown } from './CopiesList';
+import { revokeListed, rowDepartments, trustRefusedWords } from './copyRevoke';
 import { copyUpdateName, departmentCopyName, departmentsLabel } from './departmentCopyFormat';
 import { closeExportDialog } from './exportStore';
 import { Modal } from './ExportDialog';
@@ -65,20 +68,31 @@ export function DepartmentCopyDialog() {
   // The project's copies (D.6a), read from its own list when the window opens and again after a revoke.
   const [copies, setCopies] = useState<CopiesShown>(null);
   const [copiesRead, setCopiesRead] = useState(0);
+  // Which copies read as trusted, and whether this file may trust one (D.5b): read with the list.
+  const [trusted, setTrusted] = useState<ReadonlySet<string>>(new Set());
+  const [canTrust, setCanTrust] = useState(false);
+  // A trust step is written with the list (meta, not records): ⌘Z and ⌘⇧Z of one change no record, so the list is read
+  // again whenever a change reaches the file.
+  const savedAt = useProject((s) => s.savedAt);
   const file = project?.file ?? null;
   useEffect(() => {
     if (file === null) return;
     let live = true;
-    void listedCopies(file)
-      .catch((): 'unreadable' => 'unreadable')
-      .then((rows) => {
-        // Closed, or another project opened meanwhile: its list is its own.
-        if (live) setCopies(rows);
-      });
+    void Promise.all([
+      listedCopies(file).catch((): 'unreadable' => 'unreadable'),
+      trustedCopies(file).catch(() => new Set<string>()),
+      canTrustHere(file).catch(() => false),
+    ]).then(([rows, trustedNow, here]) => {
+      // Closed, or another project opened meanwhile: its list is its own.
+      if (!live) return;
+      setCopies(rows);
+      setTrusted(trustedNow);
+      setCanTrust(here);
+    });
     return () => {
       live = false;
     };
-  }, [file, copiesRead]);
+  }, [file, copiesRead, savedAt]);
   const projectId = project?.projectId ?? null;
   const choice: CopyChoice = useMemo(
     () => ({ departments: COPY_DEPARTMENTS.filter((d) => departments.has(d)), leaveOutContacts, leaveOutText }),
@@ -194,8 +208,27 @@ export function DepartmentCopyDialog() {
       if (!(await confirmRevoke(row))) return;
       const done = await revokeListed(project.file, row, new Date());
       setCopiesRead((n) => n + 1);
+      // The review reads the list again: a revoked copy's pending changes are marked so (D.5b).
+      forgetListedCopies();
       if (done.ok) showInfo(done.said);
       else setFailed(done.failed);
+    } finally {
+      busy.current = false;
+    }
+  };
+
+  /** Trust this copy… or Stop trusting (D.5b): asked first, then one step in History that ⌘Z takes back. */
+  const trust = async (row: CopyRow, on: boolean) => {
+    if (busy.current) return;
+    busy.current = true;
+    setFailed(null);
+    try {
+      if (!(await confirmTrust(row, on))) return;
+      const written = await projectStore.getState().setCopyTrust(row.copyId, on);
+      setCopiesRead((n) => n + 1);
+      const departments = rowDepartments(row);
+      if (written) showInfo(t(on ? 'departmentCopy.trustedDone' : 'departmentCopy.stoppedTrustingDone', { departments }), { step: true });
+      else setFailed(await trustRefusedWords(project.file, row, on));
     } finally {
       busy.current = false;
     }
@@ -303,8 +336,11 @@ export function DepartmentCopyDialog() {
         projectId={project.projectId}
         disabled={running !== null}
         updateOff={inBackupsFolder(project.file.path) ? t('departmentCopy.updateOffBackups') : isTwinFile(project.file.path) ? t('departmentCopy.updateOffTwin') : null}
+        trusted={trusted}
+        canTrust={canTrust}
         onUpdate={(row) => void save(row)}
         onRevoke={(row) => void revoke(row)}
+        onTrust={(row, on) => void trust(row, on)}
       />
     </Modal>
   );
