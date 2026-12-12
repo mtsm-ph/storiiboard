@@ -1213,9 +1213,21 @@ describe('the propose tools, round 5', () => {
     // 12B is a CU: the same size, and another.
     expect(copiesFor('CU', 'flags')).toBe(0);
     expect(copiesFor('MCU', 'flags')).toBe(0);
-    // The full review copies them to work out the edit only when there is one: the difference the mode takes away.
+    // The full review made no copy either, since D.5b: foldEdits copies the records only when a later step reads what an
+    // earlier one changed, and a size change is one step. Until then this line read greater than 0 for MCU.
     expect(copiesFor('CU', 'full')).toBe(0);
-    expect(copiesFor('MCU', 'full')).toBeGreaterThan(0);
+    expect(copiesFor('MCU', 'full')).toBe(0);
+    // The count sees a copy when one is made, so the zeros above say something.
+    const { records } = broughtIn(context, suggestShotChanges(context, { changes: [{ frame: '12B', fields: { size: 'MCU' } }] }));
+    let seen = 0;
+    const watched = new Proxy(records, {
+      ownKeys(target) {
+        seen += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    expect({ ...watched }).toEqual({ ...records });
+    expect(seen).toBe(1);
   });
 });
 
