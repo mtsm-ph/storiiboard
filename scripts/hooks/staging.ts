@@ -6,7 +6,7 @@
 // Round 2: whatever the spelling, nothing under private/, no .claude/settings.local.json and no .env file is ever staged.
 
 // @ts-expect-error -- Node runs these files as they are and needs the extension (TS5097); the types still come through.
-import { CdTracker, commandWords, gitCall, isAbsolute, isEntry, parse, refusal, resolvePath, run, type HookInput } from './shell.ts';
+import { argsQuoted, assignedVars, CdTracker, commandWords, gitCall, isAbsolute, isEntry, parse, pwshSplits, refusal, resolvePath, run, runsElsewhere, UNREADABLE, type HookInput } from './shell.ts';
 
 const HOOK = 'staging.ts';
 const WHY = 'Stage each file by its path (git add src/a.ts e2e/b.spec.ts) and commit what is staged.';
@@ -232,13 +232,34 @@ function applyRefusal(args: readonly string[]): string | null {
   return found === undefined ? null : `"git apply ${found}" stages a patch's paths, not files named by their path`;
 }
 
+/**
+ * Why git's own options make the folder an add reads its paths from unknown: `--work-tree`, `--git-dir`, or a `-C` that
+ * can't be read before it runs (a variable, a substitution, `(`, braces); null when none.
+ */
+function gitOptionsRefusal(words: readonly string[]): string | null {
+  for (let k = 1; k < words.length; k++) {
+    const word = words[k] ?? '';
+    if (!word.startsWith('-')) return null;
+    if (word.startsWith('--work-tree') || word.startsWith('--git-dir')) return `"git ${word}" stages into a repo or folder no path here names`;
+    if (word === '-C') {
+      const dir = words[k + 1] ?? '';
+      if (UNREADABLE.test(dir) || /^~|[(]/.test(dir)) return `"git -C ${dir}" names a folder that can't be read before it runs`;
+      k++;
+    } else if (word === '-c') k++;
+  }
+  return null;
+}
+
 export function check(input: HookInput): string | null {
   const cds = new CdTracker();
+  let otherTree = false;
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind !== 'command') continue;
     const words = commandWords(cmd.words);
-    const start = cds.at(cmd.nest ?? 0);
+    const start = runsElsewhere(cmd) ? null : cds.at(cmd.nest ?? 0);
     cds.see(cmd, words, input.cwd ?? input.projectDir);
+    // GIT_WORK_TREE or GIT_DIR set by an assignment (a prefix, export, env, `$env:`, Set-Item Env:) in this call.
+    if (assignedVars(cmd).some((variable) => variable === 'GIT_WORK_TREE' || variable === 'GIT_DIR')) otherTree = true;
     const git = gitCall(words);
     if (git === null) continue;
     const fed = cmd.fed === true;
@@ -247,6 +268,11 @@ export function check(input: HookInput): string | null {
     // After a cd the folder a path starts from must be known, and with no repo folder known it can't be placed at all.
     if (stages && (start === null || (start !== undefined && input.projectDir === undefined && input.cwd === undefined))) {
       return refusal(HOOK, `"git ${git.sub ?? ''}" after a cd to a folder that can't be read before it runs`, WHY);
+    }
+    if (stages || git.sub === 'update-index') {
+      if (otherTree) return refusal(HOOK, `"git ${git.sub ?? ''}" after GIT_WORK_TREE or GIT_DIR is set, so its paths can't be placed`, WHY);
+      const options = gitOptionsRefusal(words);
+      if (options !== null) return refusal(HOOK, options, WHY);
     }
     if (git.sub === 'update-index') {
       const loose = updateIndexRefusal(git.args);
@@ -267,6 +293,12 @@ export function check(input: HookInput): string | null {
             ? anyPrivate(commitPaths(git.args), folder, input)
             : null;
     if (kept !== null) return refusal(HOOK, kept, PRIVATE_WHY);
+    if (git.sub === 'add' || git.sub === 'stage' || git.sub === 'update-index') {
+      // Brace words expand to several paths in Bash; PowerShell reads an unquoted `(` or `,` as more than the text.
+      const quoted = argsQuoted(cmd, git.args);
+      const odd = git.args.find((arg, k) => /\{.*\}/.test(arg) || pwshSplits(arg, cmd.mode, quoted[k] ?? false));
+      if (odd !== undefined) return refusal(HOOK, `"git ${git.sub} ... ${odd}" stages paths that can't be read before it runs`, WHY);
+    }
     const found = git.sub === 'add' || git.sub === 'stage' ? addRefusal(git.args, fed) : git.sub === 'commit' ? commitRefusal(git.args, fed) : null;
     if (found !== null) return refusal(HOOK, found, WHY);
   }

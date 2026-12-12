@@ -666,7 +666,9 @@
 - Five PreToolUse hooks (.claude/settings.json) read every Bash and PowerShell call: tripwires against mistakes, not a
   wall (a command inside a script file gets past them). Each fails closed: what it can't read is refused (exit 2).
 - scripts/hooks/staging.ts: `git add -A`, `.`, `-u` with no path, `--force`; `git commit -a`; and (Dec 12, second
-  round) any path under private/, .claude/settings.local.json or a `.env` file, however the add is spelled. Everyone.
+  round) any path under private/, .claude/settings.local.json or a `.env` file, in every spelling its tests list
+  (.gitignore is the backstop). Everyone. Known gaps, on purpose: git named by a variable or full path, and push
+  settings in the global or system git config; GitHub's ruleset on v2 and main is the wall, the hooks a tripwire.
 - scripts/hooks/subagent.ts: a subagent's git is reads only (status, diff, log…), no gh, no baseline regeneration.
 - scripts/hooks/deletes.ts: deletes, links, `git clean`/`restore`/`reset --hard` and the like, moves out of the repo;
   and GitHub's side: a push that deletes, forces (`-f`, `--force-with-lease`, `+ref`), mirrors, prunes or pushes all,

@@ -6,7 +6,7 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-expect-error -- Node runs these files as they are and needs the extension (TS5097); the types still come through.
-import { baseName, commandWords, isEntry, parse, refusal, run, stringLiterals, type HookInput } from './shell.ts';
+import { assignedVars, baseName, commandWords, isEntry, parse, refusal, run, stringLiterals, type HookInput } from './shell.ts';
 
 const HOOK = 'installs.ts';
 const WHY = 'Run only tools already in the repo\'s dependencies and install only an exact version a brief names; if the work needs more, report the exact command.';
@@ -174,7 +174,37 @@ const NPM_INSTALLS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'ins
 const CARGO_VALUES = new Set(['--version', '--vers', '--branch', '--tag', '--rev', '--root', '--index', '--registry', '--features', '-F', '--target', '--profile', '-j', '--jobs', '--manifest-path', '-p', '--package', '--rename', '--config', '-Z', '--target-dir', '--bin', '--example', '--git', '--path', '--color', '-C']);
 
 /** pnpm's and yarn's options before the subcommand that take a value: npm's, and the folder and filter ones. */
-const PNPM_VALUES = new Set([...NPM_VALUES, '--dir', '--filter', '-F', '--cwd']);
+const PNPM_VALUES = new Set([...[...NPM_VALUES].filter((option) => option !== '-w' && option !== '--workspace'), '--dir', '--filter', '-F', '--cwd']);
+
+/** npm commands whose later words are a script's or a package's arguments, never npm subcommands. */
+const NPM_PASS_ON = new Set(['run', 'run-script', 'rum', 'urn', 'exec', 'x']);
+
+/**
+ * npm's words that move versions nobody named: any positional before `--` (and before a `run <script>`) that is update or
+ * one of its prefixes, or audit (or a prefix) with `fix` somewhere after it. Unknown options' values read as positionals,
+ * so no `--opt value` pair can hide the subcommand.
+ */
+function npmMoves(args: readonly string[]): string | null {
+  const end = args.indexOf('--');
+  const words = positionals(end < 0 ? args : args.slice(0, end), NPM_VALUES);
+  const cut = words.findIndex((word) => NPM_PASS_ON.has(word));
+  const subs = cut < 0 ? words : words.slice(0, cut + 1);
+  const update = subs.find((word) => NPM_UPDATES.has(word));
+  if (update !== undefined) return `"npm ${update}" ${MOVES}`;
+  const audit = subs.findIndex((word) => NPM_AUDITS.has(word));
+  if (audit >= 0 && subs.slice(audit + 1).includes('fix')) return `"npm ${subs[audit] ?? 'audit'} fix" ${MOVES}`;
+  return null;
+}
+
+/** A `--config` value before cargo's subcommand that defines an alias (`alias.b=...` or a `[alias]` table), or null. */
+function cargoConfigAlias(args: readonly string[]): string | null {
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    const value = arg === '--config' ? (args[k + 1] ?? '') : arg.startsWith('--config=') ? arg.slice('--config='.length) : null;
+    if (value !== null && /^\s*alias\.|\[alias\]/i.test(value)) return value;
+  }
+  return null;
+}
 
 /** cargo's own options before its subcommand that take the next word. */
 const CARGO_TOP = new Set(['--config', '--color', '-Z', '--manifest-path', '-C']);
@@ -321,8 +351,8 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
     const after = args.slice(args.indexOf(sub) + 1);
     if (sub === 'exec' || sub === 'x') return execRefusal(`npm ${sub}`, after, input);
     if (sub === 'create' || sub === 'innit' || ((sub === 'init') && rest.length > 0)) return `"npm ${sub} ${rest.join(' ')}" fetches and runs a package`;
-    if (NPM_UPDATES.has(sub)) return `"npm ${sub}" ${MOVES}`;
-    if (NPM_AUDITS.has(sub) && rest.includes('fix')) return `"npm ${sub} fix" ${MOVES}`;
+    const moves = npmMoves(args);
+    if (moves !== null) return moves;
     if (NPM_INSTALLS.has(sub)) {
       const global = args.find((arg) => arg === '-g' || arg === '--global' || arg === '--location=global');
       if (global !== undefined) return `"npm ${sub} ${global}" installs on this computer, outside the repo`;
@@ -356,6 +386,8 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
     let [sub = '', ...rest] = positionals(args, PNPM_VALUES);
     // `yarn workspace <name> <command>` runs the command in that workspace.
     if (name === 'yarn' && sub === 'workspace') [sub = '', ...rest] = rest.slice(1);
+    // `pnpm recursive <command>` (and `multi`, `m`) runs the command in every package.
+    if (name === 'pnpm' && (sub === 'recursive' || sub === 'multi' || sub === 'm')) [sub = '', ...rest] = rest;
     if (sub === 'dlx') return `"${name} dlx" fetches and runs a package`;
     if (name === 'yarn' && sub === 'global') return '"yarn global" installs on this computer, outside the repo';
     if (sub === 'exec' && name === 'pnpm') return execRefusal('pnpm exec', args.slice(args.indexOf(sub) + 1), input);
@@ -369,6 +401,8 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
     const at = cargoSub(args);
     const sub = args[at] ?? '';
     const after = args.slice(at + 1);
+    const alias = cargoConfigAlias(at < 0 ? args : args.slice(0, at));
+    if (alias !== null) return `"cargo --config ${alias}" defines what a cargo word runs`;
     if (sub === 'binstall') return '"cargo binstall" downloads prebuilt programs';
     if (sub === 'install' || sub === 'add') return cargoRefusal(sub, after);
     if (sub === 'update') return cargoUpdateRefusal(after);
@@ -390,9 +424,13 @@ function wordsRefusal(words: readonly string[], input: HookInput, quoted = false
 
 export function check(input: HookInput): string | null {
   const saved: string[] = [];
+  let cargoAlias = false;
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind === 'command') {
       const words = commandWords(cmd.words);
+      // A CARGO_ALIAS_<NAME> variable makes a cargo word run whatever it holds.
+      if (assignedVars(cmd).some((variable) => variable.startsWith('CARGO_ALIAS_'))) cargoAlias = true;
+      if (cargoAlias && baseName(words[0]) === 'cargo') return refusal(HOOK, 'it runs cargo after a CARGO_ALIAS_ variable is set, which changes what a cargo word runs', WHY);
       // commandWords only takes words off the front, so the name's quoting sits that many words in.
       const quoted = cmd.quoted?.[cmd.words.length - words.length] ?? false;
       const found = wordsRefusal(words, input, quoted);

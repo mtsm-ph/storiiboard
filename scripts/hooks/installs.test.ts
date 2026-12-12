@@ -422,6 +422,48 @@ describe('installs.ts', () => {
     });
   });
 
+  describe('versions nobody named, second break-it review (Dec 12)', () => {
+    const refusedBy = /^Refused by scripts\/hooks\/installs\.ts: /;
+
+    it.each(['npm --loglevel silent update', 'npm --foo bar update', 'npm --foo update', 'npm --cache x audit fix', 'npm -C mcp up', 'npm --foo bar audit --json fix', 'npm --unknown upgrad'])(
+      'M7: finds npm\'s update or audit fix among all its words before --: %s',
+      (command) => {
+        expect(call(command)).toMatch(refusedBy);
+        expect(call(command, 'PowerShell')).toMatch(refusedBy);
+      },
+    );
+
+    it.each(['npm run test:unit -- scripts/hooks', 'npm ci', 'npm audit --json', 'npm uninstall left-pad', 'npm install left-pad@1.3.0', 'npm run update', 'npm test -- update', 'npm run lint -- --fix'])(
+      'M7: lets %s through',
+      (command) => {
+        expect(call(command)).toBeNull();
+      },
+    );
+
+    it.each(['CARGO_ALIAS_B=install cargo b', 'export CARGO_ALIAS_T=install; cargo t', 'env CARGO_ALIAS_B=install cargo b', 'cargo --config alias.b=install b', 'cargo --config "alias.b = \'install\'" b', 'cargo --config=alias.t=install t'])(
+      'M7: refuses a cargo alias set from the call: %s',
+      (command) => {
+        expect(call(command)).toMatch(refusedBy);
+      },
+    );
+
+    it('M7: reads a CARGO_ALIAS_ set in PowerShell', () => {
+      expect(call("$env:CARGO_ALIAS_B = 'install'; cargo b", 'PowerShell')).toMatch(refusedBy);
+    });
+
+    it.each(['cargo --config net.offline=true test', 'grep CARGO_ALIAS_ docs; cargo test'])('M7: lets %s through', (command) => {
+      expect(call(command)).toBeNull();
+    });
+
+    it.each(['pnpm -w up', 'pnpm recursive update', 'pnpm -r up', 'pnpm m upgrade', 'pnpm --workspace up'])('M7: reads pnpm -w as a flag and its recursive forms: %s', (command) => {
+      expect(call(command)).toMatch(refusedBy);
+    });
+
+    it.each(['pnpm -w test', 'pnpm recursive test', 'pnpm -r run build'])('M7: lets %s through', (command) => {
+      expect(call(command)).toBeNull();
+    });
+  });
+
   it('fails closed', () => {
     const json = (command: unknown): string => JSON.stringify({ tool_name: 'Bash', tool_input: { command } });
     expect(decide('not json', check, 'installs.ts').code).toBe(2);

@@ -587,6 +587,12 @@ class Lexer {
           i += 2;
           continue;
         }
+        // cmd runs `( ... )` as a block: its parentheses are never part of a word (`(rd /s /q src)` runs rd).
+        if (c === '(' || c === ')') {
+          this.endSegment(i, i + 1);
+          i++;
+          continue;
+        }
         if (c === '"') {
           const end = text.indexOf('"', i + 1);
           const stop = end < 0 ? text.length : end;
@@ -1024,16 +1030,82 @@ export function isAbsolute(path: string): boolean {
 /** Commands that change the folder later commands in the same call run in. */
 export const CD_NAMES = new Set(['cd', 'set-location', 'sl', 'chdir', 'pushd', 'push-location', 'popd', 'pop-location']);
 
+/** Words that mean nothing until they run: a variable, a substitution or a brace expansion (`$x`, `%x%`, `@{u}`). */
+export const UNREADABLE = /[$%`]|\{.*\}/;
+
+/**
+ * True when PowerShell reads a word as more than its text: an unquoted `(` (a subexpression, `("v2")`) or `,` (an array:
+ * `a,b` is two arguments). Never in Bash, which splits both off before a word forms.
+ */
+export function pwshSplits(word: string, mode: Mode, quoted: boolean): boolean {
+  return mode === 'pwsh' && !quoted && /[(,]/.test(word);
+}
+
+/** True when a word can't be read before it runs (`UNREADABLE`), or PowerShell reads it as more than its text. */
+export function opaque(word: string, mode: Mode, quoted: boolean): boolean {
+  return UNREADABLE.test(word) || pwshSplits(word, mode, quoted);
+}
+
+/** Whether each of `args` began quoted, where `args` are the last words of `cmd` (a git or gh call's arguments). */
+export function argsQuoted(cmd: Cmd, args: readonly string[]): boolean[] {
+  const offset = cmd.words.length - args.length;
+  return args.map((_arg, k) => cmd.quoted?.[offset + k] ?? false);
+}
+
+/**
+ * The environment variables a command sets, upper case: its prefix assignments (`A=1 cmd`, `env A=1 cmd`), `export`,
+ * `declare`, `set`, `setx`, `$env:A = ...`, `${env:A} = ...`, `Set-Item Env:A` (and `si`, `New-Item`, `ni`) and
+ * `[Environment]::SetEnvironmentVariable('A', ...)`. A word that only mentions one (`grep GIT_DIR= docs`) is not one.
+ */
+export function assignedVars(cmd: Cmd): string[] {
+  const out: string[] = [];
+  const raw = cmd.words;
+  const named = commandWords(raw);
+  const front = raw.slice(0, raw.length - named.length + 1);
+  for (const word of front) {
+    const plain = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(word);
+    if (plain !== null && word !== named[0]) out.push(plain[1] ?? '');
+    const env = /^\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?(=|$)/i.exec(word);
+    if (env !== null) out.push(env[1] ?? '');
+  }
+  const name = baseName(named[0]);
+  if (['export', 'declare', 'typeset', 'local', 'readonly', 'set', 'setx'].includes(name)) {
+    for (const word of named.slice(1)) {
+      const set = /^([A-Za-z_][A-Za-z0-9_]*)(=|$)/.exec(word);
+      if (set !== null) out.push(set[1] ?? '');
+    }
+  }
+  if (['set-item', 'si', 'new-item', 'ni'].includes(name)) {
+    for (const word of named.slice(1)) {
+      const env = /^(?:-path:)?env:[\\/]?([A-Za-z_][A-Za-z0-9_]*)$/i.exec(word);
+      if (env !== null) out.push(env[1] ?? '');
+    }
+  }
+  const dotnet = /SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)/i.exec(cmd.raw);
+  if (dotnet !== null) out.push(dotnet[1] ?? '');
+  return out.map((variable) => variable.toUpperCase());
+}
+
+/** `env -C <dir> cmd` (or `--chdir`): the command runs in another folder. */
+export function runsElsewhere(cmd: Cmd): boolean {
+  const raw = cmd.words;
+  const named = commandWords(raw);
+  const front = raw.slice(0, raw.length - named.length);
+  return baseName(front[0]) === 'env' && front.some((word) => word === '-C' || word.startsWith('--chdir') || /^-[a-zA-Z]*C/.test(word));
+}
+
 /**
  * The folder a `cd` (by `words`, its name first) moves to, resolved from `from`, or null when it can't be read before it
  * runs: no folder (home), `-`, `popd`, `~`, a variable or substitution, or a relative path with no folder to start from.
+ * cmd's `cd /d X` goes to X.
  */
-export function cdTarget(words: readonly string[], from: string | undefined): string | null {
+export function cdTarget(words: readonly string[], from: string | undefined, mode: Mode = 'bash'): string | null {
   const name = baseName(words[0]);
   if (name === 'popd' || name === 'pop-location') return null;
   let target: string | undefined;
   for (let k = 1; k < words.length; k++) {
     const word = words[k] ?? '';
+    if (mode === 'cmd' && word.toLowerCase() === '/d') continue;
     if (/^-(path|literalpath|lp|pspath)$/i.test(word)) {
       target = words[k + 1];
       break;
@@ -1042,10 +1114,13 @@ export function cdTarget(words: readonly string[], from: string | undefined): st
     target = word;
     break;
   }
-  if (target === undefined || target === '-' || /^~|[$%`]/.test(target)) return null;
+  if (target === undefined || target === '-' || /^~|[$%`({]/.test(target)) return null;
   if (!isAbsolute(target) && from === undefined) return null;
   return resolvePath(target, from ?? '/');
 }
+
+/** Commands that move the folder in ways the tracker can't follow: after one, every later folder is unknown. */
+const LOSES_FOLDER = /(^|[\s;&|({])(cd|chdir|set-location|sl|pushd|popd|push-location|pop-location)(\s|$|;)/i;
 
 /** Where the `cd`s so far in a call leave each later command, by its depth (`Cmd.nest`). */
 export class CdTracker {
@@ -1057,12 +1132,38 @@ export class CdTracker {
     return this.stack[this.stack.length - 1]?.folder;
   }
 
-  /** Notes a command: a cd (from `start` when none came before) moves the folder for what follows at its depth. */
+  /** From here on no folder is known, at any depth. */
+  lose(): void {
+    this.stack = [{ nest: 0, folder: null }];
+  }
+
+  /**
+   * Notes a command: a cd (from `start` when none came before) moves the folder for what follows at its depth. `eval`,
+   * `iex` with a cd in it, `env -C`, a CDPATH assignment, `pushd`/`popd` with an option or `+n`, and a cd inside a
+   * PowerShell `( )` or `$( )` (which shares its caller's folder) leave the folder unknown.
+   */
   see(cmd: Cmd, words: readonly string[], start: string | undefined): void {
-    if (!CD_NAMES.has(baseName(words[0]))) return;
+    const name = baseName(words[0]);
+    if (name === 'eval' || assignedVars(cmd).includes('CDPATH') || runsElsewhere(cmd)) {
+      this.lose();
+      return;
+    }
+    if ((name === 'iex' || name === 'invoke-expression') && LOSES_FOLDER.test(words.slice(1).join(' '))) {
+      this.lose();
+      return;
+    }
+    if (!CD_NAMES.has(name)) return;
     const nest = cmd.nest ?? 0;
+    if (cmd.mode === 'pwsh' && nest > 0) {
+      this.lose();
+      return;
+    }
+    if (cmd.mode === 'bash' && (name === 'pushd' || name === 'popd') && words.slice(1).some((word) => /^[+-]/.test(word))) {
+      this.lose();
+      return;
+    }
     const now = this.at(nest);
-    this.stack.push({ nest, folder: now === null ? null : cdTarget(words, now ?? start) });
+    this.stack.push({ nest, folder: now === null ? null : cdTarget(words, now ?? start, cmd.mode) });
   }
 }
 

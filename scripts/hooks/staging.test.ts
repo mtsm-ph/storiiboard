@@ -341,6 +341,55 @@ describe('staging.ts', () => {
     });
   });
 
+  describe('never staged, second break-it review (Dec 12)', () => {
+    const REPO = 'C:/Users/robin/harbor-lights';
+    const refusedBy = /^Refused by scripts\/hooks\/staging\.ts: /;
+    const at = (command: string, tool: Tool = 'Bash'): string | null => check({ tool, command, subagent: false, cwd: REPO, projectDir: REPO });
+
+    it.each(["git update-index --add ('private/plan.md')", "git add ('src/a.ts')", 'git add (Get-ChildItem private)', 'git add src/a.ts,private/plan.md', 'git update-index --add src/a.ts,.env'])(
+      'H1, H2: in PowerShell an unquoted "(" or "," is more than a path: %s',
+      (command) => {
+        expect(at(command, 'PowerShell')).toMatch(refusedBy);
+      },
+    );
+
+    it('H1, H2: quoted, or in Bash, the same characters are part of a path', () => {
+      expect(at("git add 'src/a,b.ts'", 'PowerShell')).toBeNull();
+      expect(at('git add src/a,b.ts')).toBeNull();
+    });
+
+    it.each([
+      'eval true; git add src/a.ts',
+      'env -C private git add plan.md',
+      'pushd -n private; git add plan.md',
+      'CDPATH=/c/Users/robin; git add src/a.ts',
+      'git --work-tree=C:/Users/robin/other add a.ts',
+      'git --work-tree C:/Users/robin/other add a.ts',
+      'git --git-dir=C:/Users/robin/other/.git add a.ts',
+      'GIT_WORK_TREE=C:/Users/robin/other git add a.ts',
+      'export GIT_WORK_TREE=C:/Users/robin/other; git add a.ts',
+      'GIT_DIR=C:/Users/robin/other/.git git update-index --add a.ts',
+      'git -C $D add a.ts',
+      'git -C "$(pwd)" add a.ts',
+      'git add {src,private}/plan.md',
+      'git update-index --add {a,b}.ts',
+      'git stage src/{a,b}.ts',
+    ])('M1, M4: refuses %s', (command) => {
+      expect(at(command)).toMatch(refusedBy);
+    });
+
+    it.each(["iex 'cd private'; git add plan.md", '(cd private); git add plan.md', "$env:GIT_WORK_TREE = 'C:/Users/robin/other'; git add a.ts", 'git -C (Get-Location) add a.ts'])(
+      'M1, M4: refuses the PowerShell %s',
+      (command) => {
+        expect(at(command, 'PowerShell')).toMatch(refusedBy);
+      },
+    );
+
+    it.each(['git add src/a.ts && git commit -m x', 'git -C docs add a.md', 'grep -rn GIT_WORK_TREE= docs; git add src/a.ts', 'cd docs && git add a.md'])('M1, M4: lets %s through', (command) => {
+      expect(at(command)).toBeNull();
+    });
+  });
+
   it('fails closed', () => {
     expect(decide('not json', check, 'staging.ts').code).toBe(2);
     expect(decide(JSON.stringify({ tool_name: 'Bash', tool_input: {} }), check, 'staging.ts').code).toBe(2);
