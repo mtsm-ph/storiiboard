@@ -78,6 +78,11 @@ export interface SignedChangeFile {
    * withdrawn, for a person to review (D.4d). Never one of `changes`. Absent when the file has none.
    */
   undone?: string[];
+  /**
+   * The update the copy was on when it sent (D.6b): the project judges what the sender held from that update's time.
+   * Absent for 0, the copy as first made, and in a file from before D.6b.
+   */
+  update?: number;
 }
 
 export type SignedChangeFileRead = { ok: true; file: SignedChangeFile } | { ok: false; refusal: ChangeFileRefusal };
@@ -257,6 +262,9 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
   if (undoneRaw !== undefined && !(Array.isArray(undoneRaw) && undoneRaw.every((id) => typeof id === 'string' && isCopyId(id)))) return badField(fileField('undone'));
   const undone = Array.isArray(undoneRaw) ? undoneRaw.filter((id): id is string => typeof id === 'string') : [];
   if (new Set(undone).size !== undone.length) return badField(fileField('undone'));
+  // `update` (D.6b): a whole number above 0 when given; absent reads as 0. Whether the project made it is the bring-in's.
+  const update = inner.update;
+  if (update !== undefined && !(typeof update === 'number' && Number.isSafeInteger(update) && update > 0)) return badField(fileField('update'));
   if (changes.length + undone.length > MAX_CHANGES) return refuse({ kind: 'too_many', what: 'changes' });
   if (changes.reduce<number>((n, change) => n + (isObject(change) && Array.isArray(change.ops) ? change.ops.length : 1), 0) > MAX_OPS) {
     return refuse({ kind: 'too_many', what: 'ops' });
@@ -301,6 +309,7 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
       changes: out,
       // Only when the file names it: a file from before D.4c's `undone` reads exactly as it did.
       ...(Array.isArray(undoneRaw) ? { undone } : {}),
+      ...(typeof update === 'number' ? { update } : {}),
     },
   };
 }
@@ -330,6 +339,8 @@ export interface SignedBody {
   changes: readonly { group: string; at: string; author: string; ops: readonly { kind: string; target: JsonObject; data?: JsonValue }[] }[];
   /** The copy's groups since it was made that are undone there now (D.4c); a copy's send always gives it. */
   undone?: readonly string[];
+  /** The update the copy is on (D.6b): absent for 0. */
+  update?: number;
 }
 
 /**
@@ -366,6 +377,7 @@ export function signedBodyText(body: SignedBody): string {
       ops: change.ops.map((op) => ({ kind: op.kind, target: op.target, ...(op.data === undefined ? {} : { data: op.data }) })),
     })),
     ...(body.undone === undefined ? {} : { undone: [...body.undone] }),
+    ...(body.update === undefined ? {} : { update: body.update }),
   });
 }
 

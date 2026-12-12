@@ -13,6 +13,7 @@ import { openExportDialog } from '../../features/export/exportStore';
 import { importChanges } from '../changeFiles';
 import { useCopyView } from '../../features/department/copyOpen';
 import { sendMyChanges } from '../../features/department/sendChanges';
+import { openUpdateReview, takeUpdateFromFile } from '../../features/department/takeUpdate';
 import type { Workspace } from './workspaces';
 import { t } from '../../core/i18n';
 
@@ -32,6 +33,8 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
   // A department's copy on screen (D.2): Send my changes… is its own, so it shows only there (D.4c).
   const current = useProject((s) => s.project);
   const inCopy = useCopyView((v) => v.state.kind === 'copy' && v.project !== null && v.project === current);
+  // An update not yet taken, opened by itself, is read-only (D.6b): nothing in it is sent, taken or made from it.
+  const readOnly = useProject((s) => s.readOnly !== null);
   const mac = isMac();
   return (
     <header className="flex h-topbar shrink-0 items-center border-b border-border-top">
@@ -119,7 +122,7 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
                   copy goes out from beside it (D.1), and in a copy its work goes back from here (D.4c). */}
               <MenuGroup>
                 <MenuItem
-                  disabled={!open}
+                  disabled={!open || readOnly}
                   onClick={() => {
                     close();
                     openExportDialog('departmentCopy');
@@ -128,7 +131,7 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
                   {t('topBar.departmentCopy')}
                 </MenuItem>
                 <MenuItem
-                  disabled={!open}
+                  disabled={!open || readOnly}
                   onClick={() => {
                     close();
                     void importChanges();
@@ -138,12 +141,36 @@ export function TopBar({ projectName, workspace, onOpenHistory }: TopBarProps) {
                 </MenuItem>
                 {inCopy && (
                   <MenuItem
+                    disabled={readOnly}
                     onClick={() => {
                       close();
                       void sendMyChanges();
                     }}
                   >
                     {t('topBar.sendChanges')}
+                  </MenuItem>
+                )}
+                {/* D.6b: a copy takes an update from here, and decides what it left to look at. */}
+                {inCopy && (
+                  <MenuItem
+                    disabled={readOnly}
+                    onClick={() => {
+                      close();
+                      void takeUpdateFromFile();
+                    }}
+                  >
+                    {t('topBar.takeUpdate')}
+                  </MenuItem>
+                )}
+                {inCopy && (
+                  <MenuItem
+                    disabled={readOnly}
+                    onClick={() => {
+                      close();
+                      openUpdateReview();
+                    }}
+                  >
+                    {t('topBar.afterUpdate')}
                   </MenuItem>
                 )}
               </MenuGroup>

@@ -8,7 +8,7 @@ import { chooseProjectJson } from '../projectJsonFile';
 import { safeName } from '../../features/export/names';
 import type { NamedVersion } from '../../core/storage/versions';
 import { setRecentState } from '../../core/storage/recent';
-import { loadSettings } from '../../core/storage/settings';
+import { loadSettings, rememberTwin } from '../../core/storage/settings';
 import { appData, appDriver, isTauriApp } from '../fileAccess';
 import { fileStem } from '../../core/storage/paths';
 import { clearNoticeFrom, noticeCount, showInfo, showNotice, withOpenNote } from '../notice';
@@ -227,6 +227,8 @@ async function importChosen(): Promise<LeftOutWords> {
     if (error instanceof ProjectJsonError) throw new Error(projectJsonWords(error, chosen.name));
     throw error;
   }
+  // A Full archive keeps the project's list of copies: a twin (D.6b), where Update copy… is off. Project data drops the list.
+  if (data.contents === 'full_archive') rememberTwin(path);
   data = null;
   await openProjectFile(path, files);
   // Stored files whose bytes didn't match their hash were left out (6.27b round 3): worked out once the project is
@@ -257,6 +259,8 @@ export async function openBackup(path: string, projectPath: string): Promise<voi
   let copy = '';
   const worked = await attempt(async () => {
     copy = await copyBackup(path, appDriver, folderOfPath(projectPath));
+    // A twin of the project (D.6b): Update copy… is off in it.
+    rememberTwin(copy);
     await openProjectFile(copy, files);
   });
   if (worked) announceBackupCopy(copy);
@@ -306,6 +310,7 @@ export async function openBackupWithDialog(): Promise<void> {
     const local = isTauriApp && path.startsWith(await appDataDir());
     const beside = local ? await projectsFolderForNew() : undefined;
     opened.copy = await copyBackup(path, appDriver, beside);
+    rememberTwin(opened.copy);
     await openProjectFile(opened.copy, files);
   });
   if (worked && opened.copy !== null) announceBackupCopy(opened.copy);
