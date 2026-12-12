@@ -15,5 +15,7 @@ an assertion deleted or commented out, a matcher, tolerance or timeout made loos
 test skipped, renamed away or deleted. Name the test, quote the old and the new line, and say whether the brief
 covers it; the main session gives you the brief with the diff. A new test is not a finding of this kind.
 
+Any change under `.claude/` or `.github/` that the brief didn't ask for is a finding.
+
 Report each finding with its file and line, what goes wrong (concrete inputs and the wrong result), and how severe it
 is (high, medium, low).
