@@ -62,6 +62,11 @@ export interface InEffect {
   applied: string;
 }
 
+/** A group in effect, with its first group's place in the log (D.6b: where `sent_through` sits). */
+export interface InEffectAt extends InEffect {
+  seq: number;
+}
+
 /** One op of a change, as the body carries it: `target` and `data` as a suggestion's of the same kind. */
 export interface CopyOp {
   kind: 'create' | 'update' | 'trash';
@@ -116,24 +121,49 @@ function copyMadeAt(groups: readonly LogGroup[]): number {
 }
 
 /**
+ * Where the copy's work to send starts (D.6b): its latest `update_taken` group, a new starting point as "Copy made" is,
+ * else "Copy made". What came before it is the update's now, or was replayed after it.
+ */
+export function startAt(groups: readonly LogGroup[]): number {
+  return groups.reduce((at, g) => ((g.kind === 'copy_made' || g.kind === 'update_taken') && g.seq > at ? g.seq : at), 0);
+}
+
+/**
+ * The id a change is sent by (D.6b): a replay (an `edit` linked to an earlier group of the copy, `target_group_id`) by its
+ * original's, so the project, which may hold that original already, skips it; any other group by its own.
+ */
+export const sentName = (group: Pick<LogGroup, 'kind' | 'id' | 'targetGroupId'>): string => (group.kind === 'edit' && group.targetGroupId !== null ? group.targetGroupId : group.id);
+
+/**
  * The copy's op groups in effect since "Copy made", oldest first (by each one's first place in the log): an undone group
  * is left out, a redone one comes once by its first id, an undo or a redo is never one of its own.
  */
 export function groupsInEffect(groups: readonly LogGroup[]): InEffect[] {
+  return replay(groups).inEffect.map(({ id, at, author, applied }) => ({ id, at, author, applied }));
+}
+
+/** groupsInEffect, each with its first group's place in the log. */
+export function groupsInEffectAt(groups: readonly LogGroup[]): InEffectAt[] {
   return replay(groups).inEffect;
 }
 
 /** A schema upgrade's rewrite: an `edit` whose `undo_top` is stored as none (LogGroup.undoTop). */
 const isRewrite = (group: LogGroup): boolean => group.kind === 'edit' && group.undoTop === null;
 
-/** The copy's groups since "Copy made" that are undone now, in the log's order: the body's `undone`. */
+/** The copy's groups since "Copy made" that are undone now, in the log's order, by their own ids (their writes' groups). */
 export function undoneGroups(groups: readonly LogGroup[]): string[] {
-  return replay(groups).undone;
+  return replay(groups).undoneIds;
 }
 
-function replay(groups: readonly LogGroup[]): { inEffect: InEffect[]; undone: string[] } {
+/**
+ * The log replayed: the groups in effect since the latest starting point (startAt), each named as it is sent (sentName),
+ * and the undone ones since "Copy made" (D.6b: a withdrawal made before an update is still one), by the names they were
+ * sent under. `undoneIds` keeps their own ids, so their writes can be read.
+ */
+function replay(groups: readonly LogGroup[]): { inEffect: InEffectAt[]; undone: string[]; undoneIds: string[] } {
   const ordered = [...groups].sort((a, b) => a.seq - b.seq);
   const since = copyMadeAt(ordered);
+  const start = startAt(ordered);
   const first = new Map<string, LogGroup>();
   const effect = new Map<string, string>();
   for (const group of ordered) {
@@ -149,11 +179,22 @@ function replay(groups: readonly LogGroup[]): { inEffect: InEffect[]; undone: st
   }
   const inEffect = [...effect]
     .map(([id, applied]) => ({ group: first.get(id), applied }))
-    .filter((g): g is { group: LogGroup; applied: string } => g.group !== undefined)
+    .filter((g): g is { group: LogGroup; applied: string } => g.group !== undefined && g.group.seq > start)
     .sort((a, b) => a.group.seq - b.group.seq)
-    .map(({ group, applied }) => ({ id: group.id, at: group.timestamp, author: group.author, applied }));
-  const undone = [...first.values()].filter((g) => !effect.has(g.id) && isCopyId(g.id)).map((g) => g.id);
-  return { inEffect, undone };
+    .map(({ group, applied }) => ({ id: sentName(group), at: group.timestamp, author: group.author, applied, seq: group.seq }));
+  // A group whose name is in effect (its replay after an update) was never taken back, whatever its own id reads.
+  const named = new Set(inEffect.map((g) => g.id));
+  const undoneGroups = [...first.values()].filter((g) => !effect.has(g.id) && isCopyId(sentName(g)) && !named.has(sentName(g)));
+  const seen = new Set<string>();
+  const undone: string[] = [];
+  const undoneIds: string[] = [];
+  for (const group of undoneGroups) {
+    undoneIds.push(group.id);
+    if (seen.has(sentName(group))) continue;
+    seen.add(sentName(group));
+    undone.push(sentName(group));
+  }
+  return { inEffect, undone, undoneIds };
 }
 
 const isObject = (value: JsonValue | undefined): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -699,9 +740,30 @@ export function copyChanges(records: Records, log: CopyLog, entry: { departments
   const sorted = [...log.groups].sort((a, b) => a.seq - b.seq);
   const beforePurge = new Set(sorted.flatMap((g, i) => (sorted[i + 1]?.kind === 'empty_trash' ? [g.id] : [])));
   const sender = new Sender(records, entry.departments, log.firsts ?? ordered);
-  const { inEffect, undone: allUndone } = replay(log.groups);
-  // Only the undone steps that touched what a department's rows name (review 3, L-a): the rest were never sent.
-  const undone = allUndone.filter((id) => (byGroup.get(id) ?? []).some(touchesRows));
+  const { inEffect } = replay(log.groups);
+  // Only the undone steps that touched what a department's rows name (review 3, L-a): the rest were never sent. Read by
+  // their own ids, said by the names they were sent under (a replay by its original's, D.6b).
+  const byId = new Map(log.groups.map((g) => [g.id, g]));
+  // A replay of an update (D.6b) counts only when it carried something the departments' rows send (M4): undoing one that
+  // wrote only what stays in the copy (a frame's Priority, a note card) withdraws nothing the project has of its original.
+  // One Sender for every such check (N8), made only when a replay is among the undone.
+  let alone: Sender | null = null;
+  const carried = (id: string): boolean => {
+    const group = byId.get(id);
+    if (group?.kind !== 'edit' || group.targetGroupId === null) return true;
+    alone ??= new Sender(records, entry.departments, log.firsts ?? ordered);
+    return alone.group({ id: group.targetGroupId, at: group.timestamp, author: group.author, applied: id }, byGroup.get(id) ?? [], false).change !== null;
+  };
+  const undone = [
+    ...new Set(
+      undoneGroups(log.groups)
+        .filter((id) => (byGroup.get(id) ?? []).some(touchesRows) && carried(id))
+        .map((id) => {
+          const group = byId.get(id);
+          return group ? sentName(group) : id;
+        }),
+    ),
+  ];
   const changes: CopyChange[] = [];
   let kept = 0;
   let emptied = 0;

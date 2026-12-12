@@ -343,6 +343,53 @@ export async function copyFileRows(file: ProjectFile, keep: CopyFileRows, signal
   return tables;
 }
 
+/** The unique key each stored file's row is known by in its table (D.6b): a row a copy already holds is never written again. */
+const FILE_KEYS: Readonly<Record<string, readonly string[]>> = {
+  media_files: ['sha256'],
+  thumbnails: ['sha256', 'long_edge'],
+  luts: ['sha256'],
+  slate_numbers: ['scene_id', 'number'],
+};
+
+/**
+ * A department's copy taking an update (D.6b, src/core/storage/takeUpdate.ts): the update's stored files the copy doesn't
+ * hold yet, as Import project data writes them (fillStatements' INSERT, one placeholder a column), so the import's door
+ * checks each against its name: pictures, their thumbnails and LUTs, and the slate numbers its scenes hold (a number once
+ * on a slate is never given again). Read from the update as a copy's are (copyFileRows). Nothing the copy holds is taken
+ * away: its History may still show it. A table whose columns differ between the two files is left out.
+ */
+export async function missingFileRows(copy: ProjectFile, update: ProjectFile): Promise<Statement[]> {
+  const theirs = await schemaOf(update);
+  const mine = await schemaOf(copy);
+  const all = async (table: string, column: string): Promise<Set<string>> =>
+    theirs.has(table) ? new Set((await update.query(`SELECT ${quote(column)} AS v FROM ${quote(table)}`)).map((row) => String(row.v))) : new Set();
+  const tables = await copyFileRows(update, { named: await all('media_files', 'sha256'), lutIds: await all('luts', 'id'), sceneIds: await all('slate_numbers', 'scene_id') });
+  const statements: Statement[] = [];
+  for (const [table, data] of Object.entries(tables)) {
+    const keys = Object.hasOwn(FILE_KEYS, table) ? FILE_KEYS[table] : undefined;
+    const own = mine.get(table);
+    if (!keys || !own || own.map((c) => c.name).join() !== data.columns.join()) continue;
+    const blobs = new Set(own.filter((c) => c.blob).map((c) => c.name));
+    const held = new Set(
+      (await copy.query(`SELECT ${['id', ...keys].map(quote).join(', ')} FROM ${quote(table)}`)).flatMap((row) => [`id:${String(row.id)}`, keys.map((k) => String(row[k])).join('\u0000')]),
+    );
+    // A key's cell as text: ids, hashes and numbers, never bytes.
+    const cellOf = (row: readonly JsonValue[], column: string): string => {
+      const value = row[data.columns.indexOf(column)];
+      return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+    };
+    for (const row of data.rows) {
+      if (held.has(`id:${cellOf(row, 'id')}`) || held.has(keys.map((k) => cellOf(row, k)).join('\u0000'))) continue;
+      const params: SqlValue[] = row.map((cell, i) => {
+        if (cell !== null && typeof cell === 'object' && blobs.has(data.columns[i] ?? '')) return fromBase64(cell.base64);
+        return typeof cell === 'object' ? null : cell;
+      });
+      statements.push({ sql: `INSERT INTO ${quote(table)} (${data.columns.map(quote).join(', ')}) VALUES (${data.columns.map(() => '?').join(', ')})`, params });
+    }
+  }
+  return statements;
+}
+
 /** The project as one JSON file's bytes. */
 export async function projectJsonBytes(
   file: ProjectFile,

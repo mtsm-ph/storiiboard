@@ -1,12 +1,14 @@
-import { bounded, copyChanges, groupsInEffect, undoneGroups, type CopyChange, type CopyChanges, type CopyOp, type LogGroup, type LogOp } from '../model/copyChanges';
+import { bounded, copyChanges, groupsInEffect, sentName, startAt, undoneGroups, type CopyChange, type CopyChanges, type CopyOp, type LogOp } from '../model/copyChanges';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { CopyEntry } from '../model/copyEntry';
 import type { JsonValue, SbdRecord } from '../model/record';
 import { cleanText, SUGGESTION_BOUNDS } from '../model/suggestion';
-import { firstOps, opsOfGroups, type LoggedOp } from '../ops/ops';
+import { firstOpsAfter, opsOfGroups, type LoggedOp } from '../ops/ops';
 import { MAX_CHANGE_FILE_BYTES, MAX_KEY, MAX_TEXT, nestsDeeper } from './changeFile';
 import type { ProjectFile } from './driver';
 import { MAX_BODY_DEPTH, MAX_CHANGES, MAX_OP_BYTES, MAX_OPS, signedBodyText, signedFileText, writeSignedChangeFile, type SignedBody } from './signedChangeFile';
+import { liveMarks, logGroups, markPart, partOn, updateFields } from './updateState';
+import { same } from '../model/takeUpdate';
 
 // Send my changes… (D.4c; docs/SBD_FORMAT.md, "Version 2: a department copy's changes", its last paragraph): the copy's
 // work since "Copy made" as a change file of version 2, signed under the copy's own key. Reads the key and the log, makes
@@ -52,30 +54,85 @@ async function copyKey(file: ProjectFile): Promise<string | null> {
   return row !== undefined && isCopyKey(row.value) ? row.value : null;
 }
 
-/** The log's groups, as the replay reads them. */
-async function logGroups(file: ProjectFile): Promise<LogGroup[]> {
-  const rows = await file.query('SELECT id, seq, kind, target_group_id, undo_top, author, timestamp FROM op_groups ORDER BY seq');
-  return rows.map((row) => ({
-    id: String(row.id),
-    seq: Number(row.seq),
-    kind: String(row.kind),
-    targetGroupId: row.target_group_id === null || row.target_group_id === undefined ? null : String(row.target_group_id),
-    author: String(row.author),
-    timestamp: String(row.timestamp),
-    undoTop: row.undo_top === null || row.undo_top === undefined ? null : String(row.undo_top),
-  }));
-}
 
 const asLogOp = (op: LoggedOp): LogOp => ({ groupId: op.groupId, seq: op.seq, recordId: op.recordId, before: op.before, after: op.after });
 
-/** The copy's changes since "Copy made", read from its log and kept to its departments' rows. */
+/**
+ * The copy's changes since "Copy made", or since the latest update it took (D.6b: a new starting point, whose records are
+ * the department's own as that update held them), read from its log and kept to its departments' rows.
+ */
 export async function readCopyChanges(file: ProjectFile, records: Readonly<Record<string, SbdRecord>>, entry: Pick<CopyEntry, 'departments'>): Promise<CopyChanges> {
   const groups = await logGroups(file);
   // The groups in effect, as last applied, and the undone ones, whose writes say whether they touched a row (L-a).
   const applied = [...groupsInEffect(groups).map((g) => g.applied), ...undoneGroups(groups)];
   const ops = (await opsOfGroups(file, applied)).map(asLogOp);
-  const firsts = (await firstOps(file)).map(asLogOp);
+  const firsts = (await firstOpsAfter(file, startAt(groups))).map(asLogOp);
   return copyChanges(records, { groups, ops, firsts }, entry);
+}
+
+const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonValue } => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * A marked field (D.6b, "The director also changed this") goes with the `before` it had before the update, so the project
+ * shows it as changed since and both values side by side: a replay's own `before` is the update's value, which would read
+ * as no clash at all. It goes on the change of the first replay since the start that wrote the part (N1: the one the
+ * project meets first; a later replay's `before` is the copy's own value then), and the value is read from that replay's
+ * original, the copy's own step before the update: its link, or for a fresh replay the original the mark names (N2).
+ */
+async function withMarkedBefores(file: ProjectFile, records: Readonly<Record<string, SbdRecord>>, changes: CopyChange[]): Promise<CopyChange[]> {
+  const { marks } = await liveMarks(file, records);
+  const fields = marks.filter((mark) => mark.field !== null);
+  if (fields.length === 0) return changes;
+  const log = await logGroups(file);
+  const start = startAt(log);
+  const edits = log.filter((g) => g.seq > start && g.kind === 'edit');
+  const bySeq = new Map(edits.map((g) => [g.id, g]));
+  const editOps = (await opsOfGroups(file, edits.map((g) => g.id))).sort((a, b) => a.seq - b.seq);
+  // For each mark: the change it goes on, and the step before the update its value is read from.
+  const placed: { mark: (typeof fields)[number]; change: string; source: string }[] = [];
+  for (const mark of fields) {
+    const part = markPart(mark);
+    const op = editOps.find((o) => o.recordId === mark.record_id && !same(partOn(o.before, part), partOn(o.after, part)));
+    const first = op ? bySeq.get(op.groupId) : undefined;
+    if (!first) continue;
+    // The mark's own original first (R1): a mark set on a fresh replay keeps naming its change after a later take links it.
+    const source = mark.original ?? first.targetGroupId ?? undefined;
+    if (source === undefined) continue;
+    placed.push({ mark, change: sentName(first), source });
+  }
+  if (placed.length === 0) return changes;
+  const firstBefore = new Map<string, SbdRecord | null>();
+  for (const op of await opsOfGroups(file, [...new Set(placed.map((p) => p.source))])) {
+    const key = `${op.groupId}\u0000${op.recordId}`;
+    if (!firstBefore.has(key)) firstBefore.set(key, op.before);
+  }
+  return changes.map((change) => {
+    const mine = placed.filter((p) => p.change === change.group);
+    if (mine.length === 0) return change;
+    const ops = change.ops.map((op) => {
+      const here = mine.filter((p) => p.mark.record_id === op.target.id);
+      if (op.kind !== 'update' || here.length === 0 || !isObject(op.data) || !isObject(op.data.before)) return op;
+      const before: { [key: string]: JsonValue } = { ...op.data.before };
+      for (const { mark, source } of here) {
+        const was = firstBefore.get(`${source}\u0000${mark.record_id}`);
+        if (was === undefined || !Object.hasOwn(before, mark.field ?? '')) continue;
+        const value = partOn(was, markPart(mark));
+        if (mark.field === 'department_status' && mark.part !== null) {
+          // As D.4c sends a frame's own entry: a tick as true or false, a note as its text or null.
+          const department = mark.part.slice(0, mark.part.lastIndexOf('.'));
+          const key = mark.part.slice(mark.part.lastIndexOf('.') + 1);
+          const all = isObject(before.department_status) ? { ...before.department_status } : {};
+          const entry = isObject(all[department]) ? { ...all[department] } : null;
+          if (entry === null || !Object.hasOwn(entry, key)) continue;
+          entry[key] = key === 'note' ? (value ?? null) : value === true;
+          all[department] = entry;
+          before.department_status = all;
+        } else before[mark.field ?? ''] = value ?? null;
+      }
+      return { ...op, data: { ...op.data, before } };
+    });
+    return { ...change, ops };
+  });
 }
 
 /** Whether any string or key anywhere in a value is past version 2's general bounds. */
@@ -144,7 +201,8 @@ export async function copyChangeFile(file: ProjectFile, records: Readonly<Record
   const key = await copyKey(file);
   if (key === null) return { kind: 'no_key' };
   const read = await readCopyChanges(file, records, entry);
-  const { changes, tooLarge } = fittingChanges(read.changes);
+  const { changes, tooLarge } = fittingChanges(await withMarkedBefores(file, records, read.changes));
+  const { onUpdate } = await updateFields(file);
   const counts: SendCounts = { kept: read.kept, emptied: read.emptied, untrashed: read.untrashed, tooLarge };
   // A file of only undone steps still goes: it takes back what an earlier send may have carried.
   if (changes.length === 0 && read.undone.length === 0) return { kind: 'nothing', ...counts };
@@ -159,6 +217,8 @@ export async function copyChangeFile(file: ProjectFile, records: Readonly<Record
     sender: personId !== undefined && personId.length <= SUGGESTION_BOUNDS.id ? { name, personId } : { name },
     changes,
     undone: read.undone,
+    // The update the copy is on (D.6b): the project judges what the sender held from that update's time.
+    ...(onUpdate > 0 ? { update: onUpdate } : {}),
   };
   const bound = bodyBound(body);
   if (bound !== null) return { kind: 'refused', bound };
