@@ -19,6 +19,15 @@ export const trustRecordId = (copyId: string): string => `${TRUST_PREFIX}${copyI
 /** Whether an op's `record_id` is a trust op's. */
 export const isTrustRecordId = (recordId: string): boolean => recordId.startsWith(TRUST_PREFIX);
 
+/** The SQL that holds a read of the log to trust ops' kinds, beside their id range: `o.kind IN (…)`. */
+export const TRUST_KINDS_SQL = `('${COPY_TRUSTED}', '${COPY_UNTRUSTED}')`;
+
+/**
+ * Whether an op is a trust step's (D.5b review): its kind one of the two AND its id behind the prefix. A record a
+ * hand-edited file gives a `copy-trust:` id is an ordinary record, written and read as any other.
+ */
+export const isTrustOp = (op: { recordId: string; kind?: string }): boolean => isTrustRecordId(op.recordId) && (op.kind === COPY_TRUSTED || op.kind === COPY_UNTRUSTED);
+
 /** The copy a trust op's `record_id` names, or null for any other id. */
 export const trustCopyId = (recordId: string): string | null => (isTrustRecordId(recordId) ? recordId.slice(TRUST_PREFIX.length) : null);
 

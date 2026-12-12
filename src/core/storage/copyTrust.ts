@@ -1,4 +1,4 @@
-import { readsTrusted, trustRecordId } from '../model/copyTrust';
+import { readsTrusted, TRUST_KINDS_SQL, trustRecordId } from '../model/copyTrust';
 import { copiesOf, readCopyMeta, twinRefusal } from './departmentCopy';
 import type { ProjectFile } from './driver';
 
@@ -14,7 +14,7 @@ export interface TrustRead {
 /** The copy's newest trust op (ops_by_record) and its group's kind, or null. */
 async function newestTrustOp(file: ProjectFile, copyId: string): Promise<{ id: string; kind: string; groupKind: string } | null> {
   const [row] = await file.query(
-    'SELECT o.id AS id, o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? ORDER BY o.seq DESC LIMIT 1',
+    `SELECT o.id AS id, o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? AND o.kind IN ${TRUST_KINDS_SQL} ORDER BY o.seq DESC LIMIT 1`,
     [trustRecordId(copyId)],
   );
   return row === undefined ? null : { id: String(row.id), kind: String(row.kind), groupKind: String(row.group_kind) };

@@ -1,5 +1,5 @@
 import { COPIES_META_KEY, MAX_COPIES_LENGTH } from '../model/copyKeys';
-import { trustRecordId } from '../model/copyTrust';
+import { TRUST_KINDS_SQL, trustRecordId } from '../model/copyTrust';
 import type { Statement } from './driver';
 
 // The SQL that reads and writes the project's `copies` meta row in place (D.4, D.6a, D.5b), shared by the copy's writer
@@ -79,7 +79,7 @@ export const changedOneRow = (): Statement => ({
  */
 export function copyStillTrusted(copyId: string, opId: string): Statement {
   const holds = `EXISTS (SELECT 1 FROM meta WHERE key = ? AND ${readable(`${LIVE_ENTRY} AND json_type(meta.value, ${ENTRY_PATH} || '.trusted') = 'true'`)})`;
-  const newest = `(SELECT o.id FROM ops o WHERE o.record_id = ? ORDER BY o.seq DESC LIMIT 1)`;
+  const newest = `(SELECT o.id FROM ops o WHERE o.record_id = ? AND o.kind IN ${TRUST_KINDS_SQL} ORDER BY o.seq DESC LIMIT 1)`;
   return {
     sql: `INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, ?, NULL, '', '' WHERE NOT (${holds} AND ${newest} IS ?)`,
     params: [crypto.randomUUID(), `trust-guard-${crypto.randomUUID()}`, COPIES_META_KEY, copyId, copyId, copyId, copyId, trustRecordId(copyId), opId],

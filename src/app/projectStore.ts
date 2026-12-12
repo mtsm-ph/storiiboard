@@ -10,7 +10,6 @@ import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
 import { isCopyGuardFailure } from '../core/storage/departmentCopy';
 import { isCopyTrustGuardFailure } from '../core/storage/copiesSql';
-import { isTrustRecordId } from '../core/model/copyTrust';
 import type { Project } from '../core/storage/project';
 import { loadSeen, markSeenStatement, NO_SEEN, type Seen } from '../core/storage/seen';
 import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNumbers';
@@ -242,9 +241,9 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         const type = (record ?? before[id])?.type;
         return type === 'shot' || type === 'scene';
       });
-      // A trust op (D.5b) names no record: nothing of it is a record in memory.
-      const records = Object.fromEntries(Object.entries(before).filter(([id]) => !touched.has(id) || isTrustRecordId(id)));
-      for (const [id, record] of touched) if (record && !isTrustRecordId(id)) records[id] = record;
+      // A trust op (D.5b) names no record: its id is touched as gone, which no record in memory has.
+      const records = Object.fromEntries(Object.entries(before).filter(([id]) => !touched.has(id)));
+      for (const [id, record] of touched) if (record) records[id] = record;
       const stacks = await history(project.file);
       // Read last, and kept in the same step as it's stored, so a read that fails never skips rows next time.
       const slateNumbers = numbered ? await newSlateNumbers(project) : null;

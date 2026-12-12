@@ -220,6 +220,33 @@ describe('a trust op as an older version leaves it (the probe, kept)', () => {
   });
 });
 
+describe('a record whose id looks like a trust op’s (D.5b review)', () => {
+  it('is written, undone, redone, restored and brought back as any record: only the two kinds make a trust op', async () => {
+    const odd = trustRecordId(WARDROBE);
+    const start = (await log(project.file)).at(-1)?.id ?? null;
+    await apply(project.file, [{ kind: 'create', record: { id: odd, type: 'note', parentId: 'sc4', sortKey: 'b', props: { text: 'Bring a coat' } } }]);
+    expect((await getRecord(project.file, odd))?.props.text).toBe('Bring a coat');
+    await apply(project.file, [{ kind: 'update', id: odd, set: { text: 'Bring two coats' } }]);
+    await undo(project.file);
+    expect((await getRecord(project.file, odd))?.props.text).toBe('Bring a coat');
+    await redo(project.file);
+    expect((await getRecord(project.file, odd))?.props.text).toBe('Bring two coats');
+    const touched = await restoreTo(project.file, start);
+    expect([...(touched?.keys() ?? [])]).toEqual([odd]);
+    expect(await getRecord(project.file, odd)).toBeNull();
+    await undo(project.file);
+    expect((await getRecord(project.file, odd))?.props.text).toBe('Bring two coats');
+    // Bring back the restore's undo: the restore's write comes back, taking the record away again.
+    const back = await bringBack(project.file, (await log(project.file)).at(-1)?.id ?? '');
+    expect(back?.written).toBe(1);
+    expect(back?.deleted).toBe(0);
+    expect(await getRecord(project.file, odd)).toBeNull();
+    // None of it reads as the copy's trust, and History words it as a note.
+    expect(await trusted()).toBe(false);
+    expect((await loadSteps(project.file, 100)).steps.some((step) => lineText(step.line).includes('trust'))).toBe(false);
+  });
+});
+
 describe('reading trust fails closed', () => {
   it('needs the entry, the newest op, a live entry, the project itself: each alone reads as untrusted', async () => {
     await setCopyTrust(project.file, WARDROBE, true);

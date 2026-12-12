@@ -1,3 +1,4 @@
+import { recordsCache } from '../../core/model/recordIndex';
 import type { SbdRecord } from '../../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../../core/model/shotNumbers';
 import { COPY_SOURCE, keptSuggestion, reviewSuggestion, scopeRowFor, type SuggestionReview } from '../../core/model/suggestion';
@@ -144,7 +145,7 @@ export function restoreApplyReview(records: Records, projectId: string, suggesti
 
 // The offer the tile shows, kept per records object, History read and slate numbers (as review.ts keeps a group's
 // reviews), so the tile works it out once per edit for the one suggestion it shows, never on every render.
-const offered = new WeakMap<Records, Map<string, { since: HeldSince; slate: SlateNumbers; offer: RestoreApply | null }>>();
+const offered = recordsCache<Map<string, { since: HeldSince; slate: SlateNumbers; offer: RestoreApply | null }>>();
 
 /** restoreApplyReview, kept per records object, project, suggestion, History read and slate numbers. */
 export function restoreApplyOffer(records: Records, projectId: string, suggestionId: string, since: HeldSince, slate: SlateNumbers): RestoreApply | null {

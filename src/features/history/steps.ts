@@ -6,7 +6,7 @@ import type { ProjectFile } from '../../core/storage/driver';
 import { listVersions, type NamedVersion } from '../../core/storage/versions';
 import { latestTaken } from '../../core/storage/updateState';
 import { byStep, describeGroup, keptText, lineText, moveTarget, peopleDiff, scheduledScene, stepPictures, stepScene, type CopyNames, type Line } from './summary';
-import { isTrustRecordId, trustRecordId } from '../../core/model/copyTrust';
+import { isTrustOp, TRUST_KINDS_SQL, trustRecordId } from '../../core/model/copyTrust';
 import { listedCopies } from '../../core/storage/departmentCopy';
 import { DEPARTMENT_LABELS } from '../../core/model/department';
 import { list, t, tn } from '../../core/i18n';
@@ -140,7 +140,7 @@ async function describeSteps(
   // Only the copy's latest update taken has its number (D.6b, the entry's `on_update`): read once, and only when one shows.
   const taken = groups.some((g) => g.kind === UPDATE_TAKEN) ? await latestTaken(file) : null;
   // A trust step names its copy (D.5b): the project's list read once, and only when one shows.
-  const copies = ops.some((op) => isTrustRecordId(op.recordId)) ? await copyNames(file) : new Map<string, string>();
+  const copies = ops.some(isTrustOp) ? await copyNames(file) : new Map<string, string>();
   for (const group of groups) {
     titles.set(
       group.id,
@@ -430,7 +430,7 @@ export async function itemOps(file: ProjectFile, item: SbdRecord): Promise<Logge
 
 /** Every copy's trust op id the log holds (D.5b), read by range on ops_by_record. */
 async function trustIdsInLog(file: ProjectFile): Promise<string[]> {
-  const rows = await file.query('SELECT DISTINCT record_id AS id FROM ops WHERE record_id >= ? AND record_id < ?', [trustRecordId(''), `${trustRecordId('').slice(0, -1)};`]);
+  const rows = await file.query(`SELECT DISTINCT record_id AS id FROM ops WHERE record_id >= ? AND record_id < ? AND kind IN ${TRUST_KINDS_SQL}`, [trustRecordId(''), `${trustRecordId('').slice(0, -1)};`]);
   return rows.map((row) => String(row.id));
 }
 

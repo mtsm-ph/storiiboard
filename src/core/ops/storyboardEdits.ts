@@ -1,3 +1,4 @@
+import { recordsCache } from '../model/recordIndex';
 import { framesOffCameras } from '../model/cameraLinks';
 import { hiddenFieldNames, withField, withoutField } from '../model/customFields';
 import type { SbdRecord } from '../model/record';
@@ -51,7 +52,7 @@ const itemRecord = (item: BoardItem) => (item.kind === 'shot' ? item.shot.record
  * object for each change, and the records are read-only). Scanning every record once per scene made the board's cost
  * grow with scenes times records: a 120-scene film with 1000 frames redrew slowly on every key (quality pass).
  */
-const childIndex = new WeakMap<Records, Map<string, SbdRecord[]>>();
+const childIndex = recordsCache<Map<string, SbdRecord[]>>();
 
 function childrenByParent(records: Records): Map<string, SbdRecord[]> {
   let index = childIndex.get(records);

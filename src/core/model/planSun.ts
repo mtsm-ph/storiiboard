@@ -3,7 +3,7 @@ import { frameLocationId, locationFields, mapPlace } from './location';
 import { northFields, planFields, sceneRoomId, sunFields, type NorthFields, type SunFields } from './plan';
 import { cameraSetupFrames, itemSetupId } from './planCamera';
 import type { SbdRecord } from './record';
-import { childrenOf } from './recordIndex';
+import { childrenOf, recordsCache } from './recordIndex';
 import { frameDayId, projectShootDays, type ShootDay } from './shootDay';
 import { isTimeZone } from './sunTimes';
 
@@ -18,7 +18,7 @@ type Records = Readonly<Record<string, SbdRecord>>;
 
 const bySortKey = (a: SbdRecord, b: SbdRecord) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-const memos = new WeakMap<Records, Map<string, unknown>>();
+const memos = recordsCache<Map<string, unknown>>();
 
 function memo<T>(records: Records, key: string, make: () => T): T {
   let known = memos.get(records);

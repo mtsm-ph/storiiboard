@@ -1,3 +1,4 @@
+import { recordsCache } from './recordIndex';
 import { t } from '../i18n';
 import { approvalOf, approvalWho, departmentStatuses, isObject, type Approval, type Approver, type JsonObject } from './departmentStatus';
 import { isDepartment } from './department';
@@ -202,7 +203,7 @@ interface SceneContent {
 }
 
 /** Records' children by parent, in sibling order, worked out once per set of records. */
-const childrenCache = new WeakMap<Records, Map<string, SbdRecord[]>>();
+const childrenCache = recordsCache<Map<string, SbdRecord[]>>();
 function childrenByParent(records: Records): Map<string, SbdRecord[]> {
   let byParent = childrenCache.get(records);
   if (!byParent) {
@@ -219,7 +220,7 @@ function childrenByParent(records: Records): Map<string, SbdRecord[]> {
   return byParent;
 }
 
-const contentCache = new WeakMap<Records, Map<string, SceneContent>>();
+const contentCache = recordsCache<Map<string, SceneContent>>();
 function sceneContent(records: Records, sceneId: string): SceneContent | null {
   const scene = records[sceneId];
   if (scene?.type !== 'scene') return null;
@@ -280,7 +281,7 @@ const NOT_OWN = new Set(['priority', 'approvals']);
 const pick = (props: Props, keys: readonly string[]): JsonObject =>
   Object.fromEntries(keys.flatMap((key) => (props[key] === undefined ? [] : [[key, props[key]]])));
 
-const sharedCache = new WeakMap<Records, Map<string, SceneContent>>();
+const sharedCache = recordsCache<Map<string, SceneContent>>();
 /** 3.15's shared part of a scene: the same for every department. */
 function sharedContent(records: Records, sceneId: string): SceneContent | null {
   const scene = records[sceneId];
@@ -322,7 +323,7 @@ const CAST_SCENE_FIELDS = ['character_ids', 'characters'] as const;
 const RIG_FRAME_FIELDS = ['t_stop', 'support', 'height'] as const;
 const RIG_DEPARTMENTS: ReadonlySet<string> = new Set(['camera', 'grip-electric']);
 
-const rigCache = new WeakMap<Records, Map<string, string>>();
+const rigCache = recordsCache<Map<string, string>>();
 /** 3.18's scene-wide parts: the cast, and the frames' rig for the departments it counts for. Hashed once a scene. */
 function sceneExtras(records: Records, sceneId: string, content: SceneContent): { cast: string; rig: string } {
   let byScene = rigCache.get(records);
@@ -415,7 +416,7 @@ export interface SceneApprovalSummary {
   changed: number;
 }
 
-const summaryCache = new WeakMap<Records, Map<string, SceneApprovalSummary>>();
+const summaryCache = recordsCache<Map<string, SceneApprovalSummary>>();
 
 /**
  * A scene's approvals counted by department, the departments this version shows (one a newer version added isn't in

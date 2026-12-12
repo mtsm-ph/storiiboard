@@ -1,7 +1,7 @@
 import { COPIES_META_KEY, readCopies } from '../model/copyKeys';
 import { COMPANY_LOGO_ROLE } from '../model/company';
 import { isRecordType, type Props, type RecordType, type SbdRecord } from '../model/record';
-import { COPY_TRUSTED, COPY_UNTRUSTED, isTrustRecordId, readsTrusted, trustCopyId, trustLeft, trustRecordId } from '../model/copyTrust';
+import { COPY_TRUSTED, COPY_UNTRUSTED, isTrustOp, readsTrusted, TRUST_KINDS_SQL, trustCopyId, trustLeft, trustRecordId } from '../model/copyTrust';
 import { changedOneRow, trustMetaStatement } from '../storage/copiesSql';
 import { forgetSeenStatement } from '../storage/seen';
 import type { ProjectFile, Row, SqlValue, Statement } from '../storage/driver';
@@ -486,9 +486,6 @@ function groupStatements(
   return { groupId, statements };
 }
 
-/** Whether an op is a trust step's (D.5b): no record, its id `copy-trust:<copy id>`. */
-const isTrustOp = (op: Pick<PendingOp, 'recordId'>): boolean => isTrustRecordId(op.recordId);
-
 /**
  * The copies' entries a group's trust ops write, in the group's own transaction (D.5b): one statement per op, in order, so
  * the entry ends as the group's last trust op for that copy leaves it.
@@ -734,7 +731,7 @@ export async function restoreTo(file: ProjectFile, groupId: string | null, optio
   }
   // Every write goes through the log, so a record's first op after the point starts from its state at the point.
   const rows = await file.query(
-    'SELECT record_id, before FROM ops WHERE seq IN (SELECT min(seq) FROM ops WHERE seq > ? GROUP BY record_id) ORDER BY seq',
+    'SELECT record_id, kind, before FROM ops WHERE seq IN (SELECT min(seq) FROM ops WHERE seq > ? GROUP BY record_id) ORDER BY seq',
     [lastSeq],
   );
   // Each record as it is now, read in one query rather than one a record (each is a round trip in the desktop app).
@@ -752,7 +749,7 @@ export async function restoreTo(file: ProjectFile, groupId: string | null, optio
   for (const row of rows) {
     const recordId = String(row.record_id);
     // A trust op (D.5b) names no record: its copy's trust is read below.
-    if (isTrustRecordId(recordId)) continue;
+    if (isTrustOp({ recordId, kind: String(row.kind) })) continue;
     const before = current.get(recordId) ?? null;
     const after = fromSnapshot(row.before);
     if (snapshot(before) !== snapshot(after)) found.push({ recordId, kind: 'revert', before, after });
@@ -886,14 +883,14 @@ async function copyEntries(file: ProjectFile): Promise<Map<string, Readonly<Reco
 
 /** A copy's newest trust op and its group's kind, or null. */
 async function newestTrust(file: ProjectFile, recordId: string): Promise<{ kind: string; groupKind: string } | null> {
-  const [op] = await file.query('SELECT o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? ORDER BY o.seq DESC LIMIT 1', [recordId]);
+  const [op] = await file.query(`SELECT o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? AND o.kind IN ${TRUST_KINDS_SQL} ORDER BY o.seq DESC LIMIT 1`, [recordId]);
   return op === undefined ? null : { kind: String(op.kind), groupKind: String(op.group_kind) };
 }
 
 /** The state a copy's newest trust op in a group at or before `pointSeq` left it (D.5b): untrusted with none. */
 async function trustAt(file: ProjectFile, recordId: string, pointSeq: number): Promise<boolean> {
   const [op] = await file.query(
-    'SELECT o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? AND g.seq <= ? ORDER BY o.seq DESC LIMIT 1',
+    `SELECT o.kind AS kind, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id WHERE o.record_id = ? AND o.kind IN ${TRUST_KINDS_SQL} AND g.seq <= ? ORDER BY o.seq DESC LIMIT 1`,
     [recordId, pointSeq],
   );
   return op !== undefined && trustLeft(String(op.kind), String(op.group_kind));
@@ -908,7 +905,7 @@ async function trustAt(file: ProjectFile, recordId: string, pointSeq: number): P
 async function trustTakenAway(file: ProjectFile, pointSeq: number, fromSeq: number, toSeq: number): Promise<PendingOp[]> {
   const rows = await file.query(
     `SELECT DISTINCT o.record_id AS id FROM ops o JOIN op_groups g ON g.id = o.group_id
-      WHERE o.record_id >= ? AND o.record_id < ? AND g.seq > ? AND g.seq <= ? ORDER BY o.record_id`,
+      WHERE o.record_id >= ? AND o.record_id < ? AND o.kind IN ${TRUST_KINDS_SQL} AND g.seq > ? AND g.seq <= ? ORDER BY o.record_id`,
     [trustRecordId(''), TRUST_END, fromSeq, toSeq],
   );
   if (rows.length === 0) return [];

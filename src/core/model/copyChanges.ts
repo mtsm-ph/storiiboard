@@ -1,5 +1,5 @@
 import { isCopyId } from './copyEntry';
-import { isTrustRecordId } from './copyTrust';
+import { isTrustOp } from './copyTrust';
 import { DEPARTMENT_LABELS, isDepartment, type Department } from './department';
 import { noteOf, noteReadable } from './departmentStatus';
 import type { JsonValue, Props, SbdRecord } from './record';
@@ -53,6 +53,8 @@ export interface LogOp {
   recordId: string;
   before: SbdRecord | null;
   after: SbdRecord | null;
+  /** The op's kind, when read from the log: a trust op (D.5b) is told by it and its id. */
+  kind?: string;
 }
 
 /** A group in effect: its first id, time and author, and the group whose ops it reads (its newest redo, or itself). */
@@ -732,7 +734,7 @@ function touchesRows(op: LogOp): boolean {
 export function copyChanges(records: Records, log: CopyLog, entry: { departments: readonly Department[] }): CopyChanges {
   const byGroup = new Map<string, LogOp[]>();
   // A trust op (D.5b) names no record, and a copy never trusts: one found in a log is no one's write, never sent or counted.
-  const ordered = log.ops.filter((op) => !isTrustRecordId(op.recordId)).sort((a, b) => a.seq - b.seq);
+  const ordered = log.ops.filter((op) => !isTrustOp(op)).sort((a, b) => a.seq - b.seq);
   for (const op of ordered) {
     const list = byGroup.get(op.groupId) ?? [];
     list.push(op);
@@ -741,7 +743,7 @@ export function copyChanges(records: Records, log: CopyLog, entry: { departments
   // The groups written just before an Empty Trash's purge: its step bringing shown pictures out of the Trash.
   const sorted = [...log.groups].sort((a, b) => a.seq - b.seq);
   const beforePurge = new Set(sorted.flatMap((g, i) => (sorted[i + 1]?.kind === 'empty_trash' ? [g.id] : [])));
-  const firsts = log.firsts?.filter((op) => !isTrustRecordId(op.recordId)) ?? ordered;
+  const firsts = log.firsts?.filter((op) => !isTrustOp(op)) ?? ordered;
   const sender = new Sender(records, entry.departments, firsts);
   const { inEffect } = replay(log.groups);
   // Only the undone steps that touched what a department's rows name (review 3, L-a): the rest were never sent. Read by

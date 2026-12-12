@@ -1,3 +1,4 @@
+import { recordsCache } from '../../core/model/recordIndex';
 import { companyLogo } from '../../app/company/companyEdits';
 import { getLocale, t, tn } from '../../core/i18n';
 import { mediaFields } from '../../core/media/store';
@@ -107,7 +108,7 @@ function aspectOf(records: Records, projectId: string | null): number {
 }
 
 /** Every shot's strokes, worked out once per version of the records (the store makes a new object for each change). */
-const strokeIndex = new WeakMap<Records, Map<string, Stroke[]>>();
+const strokeIndex = recordsCache<Map<string, Stroke[]>>();
 const strokesOfShot = (records: Records, shotId: string): Stroke[] => {
   let index = strokeIndex.get(records);
   if (!index) {
@@ -121,7 +122,7 @@ const strokesOfShot = (records: Records, shotId: string): Stroke[] => {
  * What a live card draws, read from the project as it is now. Worked out once per card per version of the records, so the
  * drawing, the live region and the strip share one answer.
  */
-const dataCache = new WeakMap<Records, Map<string, LiveCardData>>();
+const dataCache = recordsCache<Map<string, LiveCardData>>();
 export function liveCardData(records: Records, projectId: string | null, ref: LiveRef, locale: string = getLocale()): LiveCardData {
   let cached = dataCache.get(records);
   if (!cached) {

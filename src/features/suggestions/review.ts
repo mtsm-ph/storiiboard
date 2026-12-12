@@ -5,7 +5,7 @@ import { formatNumber, list, pluralKey, tn, t } from '../../core/i18n';
 import { dayCallsheet } from '../../core/model/callsheet';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from '../../core/model/department';
 import type { JsonValue, SbdRecord } from '../../core/model/record';
-import { keptFor, recordsOfType } from '../../core/model/recordIndex';
+import { keptFor, recordsOfType, recordsCache } from '../../core/model/recordIndex';
 import { dayDateLabel, shootDayFields } from '../../core/model/shootDay';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
 import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard';
@@ -150,7 +150,7 @@ export function decidedSuggestions(records: Records, projectId: string): readonl
 }
 
 // A group's reviews, kept per records object, and by the slate numbers they were made with.
-const reviewed = new WeakMap<Records, Map<string, { slate: SlateNumbers; reviews: ReadonlyMap<string, SuggestionReview> }>>();
+const reviewed = recordsCache<Map<string, { slate: SlateNumbers; reviews: ReadonlyMap<string, SuggestionReview> }>>();
 let groupReviewRuns = 0;
 
 /** How many times a group has been reviewed: for tests, which check it is once per records object. */

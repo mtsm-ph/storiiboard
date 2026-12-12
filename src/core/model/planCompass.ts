@@ -1,3 +1,4 @@
+import { recordsCache } from './recordIndex';
 import { isSun, shownItems, type ShownItem } from './plan';
 import { sceneNorth, type SunMissing } from './planSun';
 import type { SbdRecord } from './record';
@@ -43,7 +44,7 @@ export interface CompassModel {
   reading: SunReadingOf | null;
 }
 
-const memos = new WeakMap<Records, Map<string, CompassModel>>();
+const memos = recordsCache<Map<string, CompassModel>>();
 let made = 0;
 
 /** How many compass models have been worked out: for tests, which check a hover or a pan works none out again. */

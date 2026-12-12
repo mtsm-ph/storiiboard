@@ -30,7 +30,7 @@ import { DEPARTMENT_ROW_PREFIX, SCRIPT_REVISION, type SuggestionKind } from '../
 import { HEIGHT_LABEL, MOVE_LABEL, pageLabel, projectStoryboard, sceneFields, sceneLabel, SHOT_SIZE_LABEL, shotFields, SUPPORT_LABEL } from '../../core/model/storyboard';
 import { letterIndex, lettersOf } from '../../core/model/shotNumbers';
 import { picturesNamed, type GroupKind, type KeptEdit, type LoggedOp, type OpGroup } from '../../core/ops/ops';
-import { COPY_TRUSTED, isTrustRecordId, trustCopyId } from '../../core/model/copyTrust';
+import { COPY_TRUSTED, isTrustOp, trustCopyId } from '../../core/model/copyTrust';
 import { isTrashListedType } from '../trash/listedTypes';
 import { trustedDetails } from '../suggestions/trustedWords';
 import { POSITION_LABEL, POSITIONS } from '../export/watermark';
@@ -2025,7 +2025,7 @@ export type CopyNames = ReadonlyMap<string, string>;
  */
 function trustLine(ops: readonly LoggedOp[], copies: CopyNames): Line | null {
   const first = ops[0];
-  if (first === undefined || !ops.every((op) => isTrustRecordId(op.recordId) && op.recordId === first.recordId)) return null;
+  if (first === undefined || !ops.every((op) => isTrustOp(op) && op.recordId === first.recordId)) return null;
   const last = ops.at(-1) ?? first;
   const trusted = last.kind === COPY_TRUSTED;
   const copy = copies.get(trustCopyId(first.recordId) ?? '');
@@ -2761,7 +2761,7 @@ export function frameRows(ops: readonly LoggedOp[], itemId: string): FrameRow[] 
   const listed = new Set<string>();
   return [...ops].reverse().flatMap((op): FrameRow[] => {
     // A copy's trust step (D.5b), in the project's own history: no record, no field, a line of its own.
-    if (isTrustRecordId(op.recordId)) return [{ key: op.id, op, change: byWay(op.groupKind, KIND_LINE[op.kind]), field: null }];
+    if (isTrustOp(op)) return [{ key: op.id, op, change: byWay(op.groupKind, KIND_LINE[op.kind]), field: null }];
     if (op.recordId !== itemId) {
       const group = children.get(op.groupId);
       if (!group || listed.has(op.groupId)) return [];
