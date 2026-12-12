@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
     window.localStorage.clear();
   });
   await page.reload();
-  page.once('dialog', (dialog) => void dialog.accept('Bey County'));
+  page.once('dialog', (dialog) => void dialog.accept('Harbor Lights'));
   await page.getByRole('button', { name: 'New project…' }).click();
   await skipOnboarding(page);
   await page.getByRole('region', { name: 'Scenes', exact: true }).getByRole('button', { name: '+ New scene' }).click();
@@ -126,7 +126,7 @@ test('only the director or the DP approves a scene, with who, and a change shows
 
   // The role is this person's, on this computer: it's still there after a reload, and the approval is in the file.
   await page.reload();
-  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Bey County/ }).click();
+  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Harbor Lights/ }).click();
   await board(page).locator('[data-shot-id]').first().click();
   await expect(approveBox(page, 'Camera: Approved')).toHaveAttribute('aria-checked', 'true');
   await expect(approveBox(page, 'Camera: Approved')).not.toHaveAttribute('aria-disabled');
@@ -152,7 +152,7 @@ test('a department’s note on a frame is saved on Enter, kept through a reload,
   await expect(note).toHaveValue('Rain coat over the dress');
 
   await page.reload();
-  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Bey County/ }).click();
+  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Harbor Lights/ }).click();
   await board(page).locator('[data-shot-id]').first().click();
   // A frame with a note opens the fold by itself.
   await expect(inspector(page).getByRole('button', { name: 'Department notes', exact: true })).toHaveAttribute('aria-expanded', 'true');
@@ -272,7 +272,7 @@ test('you in Cast and crew: your person’s role approves and their departments 
 
   // Kept on this computer: still you after a reload.
   await page.reload();
-  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Bey County/ }).click();
+  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Harbor Lights/ }).click();
   await sections.getByRole('button', { name: /^Production/ }).click();
   await expect(people.getByRole('list', { name: 'Cast and crew' }).getByRole('button')).toHaveAccessibleName(/^Kevin Matos ?, You /);
 
