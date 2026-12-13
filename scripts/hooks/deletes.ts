@@ -588,7 +588,159 @@ function ghApiSendsBody(args: readonly string[]): boolean {
 /** GraphQL mutations that move or delete refs, merge branches or delete the repo. */
 const GH_GRAPHQL = /deleteRef|updateRefs?|mergeBranch|deleteRepository/i;
 
-function ghApiRefusal(args: readonly string[], all: readonly string[]): string | null {
+/**
+ * The only `gh api` writes this hook lets through (Kevin, Dec 13: every other write is refused), each a POST, matched
+ * against the endpoint with a leading `/` or `https://api.github.com/`, a trailing `/` and a query string taken off.
+ * `OWNER` and `REPO` are one path segment each, gh's `{owner}`/`{repo}` and `:owner`/`:repo` included; `ID` is digits.
+ */
+export const GH_API_WRITES: readonly string[] = [
+  'repos/OWNER/REPO/actions/runs/ID/rerun', // rerun a checkpoint run
+  'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs', // rerun a checkpoint run's failed jobs
+  'repos/OWNER/REPO/actions/jobs/ID/rerun', // rerun one job
+  'repos/OWNER/REPO/actions/runs/ID/cancel', // cancel an outdated run
+  'repos/OWNER/REPO/issues/ID/comments', // a PR comment (a baseline change says what changed)
+];
+
+/** One owner or repo segment: a name GitHub allows (never `.` or `..`), or gh's placeholder for it. */
+const GH_SEGMENT = (placeholder: string): string => `(?:(?!\\.\\.?/)[A-Za-z0-9_.-]+|\\{${placeholder}\\}|:${placeholder})`;
+
+const GH_API_WRITE_PATTERNS: readonly RegExp[] = GH_API_WRITES.map(
+  (entry) => new RegExp(`^${entry.replace('OWNER', GH_SEGMENT('owner')).replace('REPO', GH_SEGMENT('repo')).replace('ID', '[0-9]+')}$`),
+);
+
+/** gh api's long options that take the next word as their value (`--repo` is gh's own, read as ghWords reads it). */
+const GH_API_LONG_VALUES = new Set(['--method', '--field', '--raw-field', '--header', '--input', '--jq', '--template', '--preview', '--hostname', '--cache', '--repo']);
+
+interface GhField {
+  /** `-F`/`--field`: gh reads `@file` and types the value; `-f`/`--raw-field` sends the text as it is. */
+  typed: boolean;
+  value: string;
+}
+
+/**
+ * `gh api`'s words: the positional ones past `api` (the endpoint among them) and its fields (`-f`, `-F`, `--field`,
+ * `--raw-field`, clusters and `=` forms included).
+ */
+function ghApiParts(args: readonly string[]): { positional: string[]; fields: GhField[] } {
+  const positional: string[] = [];
+  const fields: GhField[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '--') {
+      positional.push(...args.slice(k + 1));
+      break;
+    }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const name = eq < 0 ? arg : arg.slice(0, eq);
+      const takes = eq < 0 && GH_API_LONG_VALUES.has(name);
+      const value = eq < 0 ? (takes ? (args[k + 1] ?? '') : null) : arg.slice(eq + 1);
+      if (takes) k++;
+      if ((name === '--field' || name === '--raw-field') && value !== null) fields.push({ typed: name === '--field', value });
+      continue;
+    }
+    if (!/^-./.test(arg)) {
+      positional.push(arg);
+      continue;
+    }
+    const head = arg.slice(1);
+    for (let j = 0; j < head.length; j++) {
+      const c = head.charAt(j);
+      if (c === '=') break;
+      if (c === 'X' || c === 'R' || GH_API_VALUES.includes(c)) {
+        const rest = head.slice(j + 1).replace(/^=/, '');
+        const value = rest === '' ? (args[k + 1] ?? '') : rest;
+        if (rest === '') k++;
+        if (c === 'f' || c === 'F') fields.push({ typed: c === 'F', value });
+        break;
+      }
+    }
+  }
+  const api = positional.findIndex((word) => word.toLowerCase() === 'api');
+  return { positional: positional.slice(api + 1), fields };
+}
+
+/** The endpoint as the allow list reads it: past `https://api.github.com/` or one `/`, without a query or a last `/`. */
+function ghApiPath(endpoint: string): string {
+  let path = endpoint;
+  if (path.toLowerCase().startsWith('https://api.github.com/')) path = path.slice('https://api.github.com/'.length);
+  else if (path.startsWith('/')) path = path.slice(1);
+  const query = path.indexOf('?');
+  if (query >= 0) path = path.slice(0, query);
+  return path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+/**
+ * True when the shell may expand a `$` somewhere in this command's text (one outside single quotes), so a `$` in a word
+ * may be a variable. GraphQL's own `$variables` pass only inside single quotes.
+ */
+function dollarExpands(raw: string, mode: Cmd['mode']): boolean {
+  if (mode === 'cmd') return false;
+  const escape = mode === 'pwsh' ? '`' : '\\';
+  let state: 'plain' | 'single' | 'double' = 'plain';
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw.charAt(k);
+    if (state === 'single') {
+      if (c === "'") state = 'plain';
+      continue;
+    }
+    if (c === escape) {
+      k++;
+      continue;
+    }
+    if (c === '$' || (mode === 'bash' && c === '`')) return true;
+    if (c === '"') state = state === 'double' ? 'plain' : 'double';
+    else if (c === "'" && state === 'plain') state = 'single';
+  }
+  return false;
+}
+
+/** A GraphQL call that writes, or whose query can't be read before it runs, named, or null (Kevin, Dec 13). */
+function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly GhField[]): string | null {
+  if (/\bmutation\b/i.test(args.join(' '))) return 'it runs "gh api graphql" with a mutation, a write on GitHub';
+  if (args.some((arg) => arg === '--input' || arg.startsWith('--input='))) return 'it runs "gh api graphql" with --input, so its query can\'t be read before it runs';
+  for (const field of fields) {
+    const eq = field.value.indexOf('=');
+    const key = eq < 0 ? field.value : field.value.slice(0, eq);
+    const value = eq < 0 ? '' : field.value.slice(eq + 1);
+    if (key.toLowerCase() !== 'query' && !opaque(key, cmd.mode, false)) continue;
+    if (field.typed && value.startsWith('@')) return `it runs "gh api graphql" with ${key}=${value}, a query read from a file as it runs`;
+    if (/[`%]/.test(value) || (value.includes('$') && dollarExpands(cmd.raw, cmd.mode))) {
+      return 'it runs "gh api graphql" with a query that can\'t be read before it runs';
+    }
+  }
+  return null;
+}
+
+/**
+ * A `gh api` write that isn't on `GH_API_WRITES`, named, or null (Kevin, Dec 13). A read is every given method GET or
+ * HEAD, or no method and no body (`-X GET -f x=1` stays a read: the fields become a query). GraphQL is a read unless it
+ * holds a mutation or a query that can't be read first.
+ */
+function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], methods: readonly string[]): string | null {
+  const { positional, fields } = ghApiParts(args);
+  const [endpoint] = positional;
+  const hidden = endpoint !== undefined && opaque(endpoint.replace(/\{(owner|repo|branch)\}/g, ''), cmd.mode, false);
+  if (positional.length === 1 && endpoint !== undefined && !hidden && ghApiPath(endpoint).toLowerCase() === 'graphql') {
+    return ghGraphqlRefusal(cmd, args, fields);
+  }
+  const reads = methods.length > 0 ? methods.every((method) => ['GET', 'HEAD'].includes(method.toUpperCase())) : !ghApiSendsBody(args);
+  if (reads) {
+    // An endpoint that can't be read may be graphql: a mutation sent to it is still a write.
+    if (hidden && /\bmutation\b/i.test(args.join(' '))) return `it runs "gh api ${endpoint}" with a mutation, on an endpoint that can't be read before it runs`;
+    return null;
+  }
+  const said = methods.length > 0 ? methods.join(' then ') : 'POST (it sends a body)';
+  if (positional.length !== 1 || endpoint === undefined) {
+    const found = positional.length === 0 ? 'no endpoint' : 'more than one endpoint';
+    return `it runs "gh api" with ${said} and ${found} the hook can read, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
+  }
+  const post = methods.every((method) => method.toUpperCase() === 'POST');
+  if (post && !hidden && GH_API_WRITE_PATTERNS.some((pattern) => pattern.test(ghApiPath(endpoint)))) return null;
+  return `it runs "gh api ${endpoint}" with ${said}, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
+}
+
+function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean): string | null {
   const methods = ghMethods(args);
   for (const method of methods) {
     if (opaque(method, 'bash', false)) return `it runs "gh api" with a method that can't be read before it runs (${method})`;
@@ -603,7 +755,8 @@ function ghApiRefusal(args: readonly string[], all: readonly string[]): string |
     const mutation = GH_GRAPHQL.exec(args.join(' '));
     if (mutation !== null) return `it runs "gh api graphql" with ${mutation[0]}`;
   }
-  return null;
+  // The write rule (Dec 13) reads only a call whose subcommand is api: `gh pr comment --body api` is no api call.
+  return isApi ? ghApiWriteRefusal(cmd, args, methods) : null;
 }
 
 function ghRefusal(cmd: Cmd, words: readonly string[]): string | null {
@@ -617,7 +770,7 @@ function ghRefusal(cmd: Cmd, words: readonly string[]): string | null {
   if (heads.slice(0, 3).some((word) => word.startsWith('delete') || word.endsWith('-delete'))) return `it runs "${said}"`;
   const has = (word: string): boolean => all.includes(word);
   if (has('api')) {
-    const api = ghApiRefusal(args, all);
+    const api = ghApiRefusal(cmd, args, all, heads[0] === 'api');
     if (api !== null) return api;
   }
   if (has('pr') && (has('merge') || has('close'))) {

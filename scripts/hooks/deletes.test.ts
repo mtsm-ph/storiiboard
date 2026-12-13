@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { check, insideRepo, resolvePath } from './deletes';
+import { check, GH_API_WRITES, insideRepo, resolvePath } from './deletes';
 import { decide, type Tool } from './shell';
 
 // Every check here reads the disk through a seam (`exists`): nothing named in these tests is looked for on the disk.
@@ -498,7 +498,7 @@ describe('deletes.ts', () => {
       'gh api --method Delete repos/harbor/lights/branches/x',
     ])('refuses gh api with the DELETE method: %s', (command) => { refusedEverywhere(command); });
 
-    it.each(['gh api repos/harbor/lights/pulls', 'gh api -X GET repos/harbor/lights/pulls', 'gh api --method POST repos/harbor/lights/issues -f title=x', 'gh api repos/harbor/lights/branches/delete-me'])(
+    it.each(['gh api repos/harbor/lights/pulls', 'gh api -X GET repos/harbor/lights/pulls', 'gh api repos/harbor/lights/branches/delete-me'])(
       'lets gh api %s through',
       (command) => { passes(command); },
     );
@@ -551,6 +551,145 @@ describe('deletes.ts', () => {
 
     it('lets a commit message that names a forced push through', () => {
       passes('git commit -m "never git push --force to v2; gh repo delete is refused"');
+    });
+
+    describe('gh api writes (Kevin, Dec 13): refused unless on the short allow list', () => {
+      const ALLOWED = [
+        'repos/harbor/lights/actions/runs/123/rerun',
+        'repos/harbor/lights/actions/runs/123/rerun-failed-jobs',
+        'repos/harbor/lights/actions/jobs/456/rerun',
+        'repos/harbor/lights/actions/runs/123/cancel',
+        'repos/harbor/lights/issues/3/comments',
+      ];
+
+      it.each([
+        'gh api -X POST repos/harbor/lights/actions/permissions -F enabled=true',
+        'gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'gh api --method PATCH repos/harbor/lights/actions/permissions -F enabled=true',
+        'gh api -X POST repos/harbor/lights/rulesets --input test-results/rules.json',
+        'gh api -X PUT repos/harbor/lights/rulesets/7 -f name=x',
+        'gh api -X PUT repos/harbor/lights/pulls/3/merge',
+        'gh api --method=PUT repos/harbor/lights/pulls/3/merge -f merge_method=squash',
+        'gh api repos/harbor/lights/issues -f title=x',
+        'gh api --method POST repos/harbor/lights/issues -f title=x',
+        'gh api -X POST repos/harbor/lights/labels -f name=x',
+        'gh api -X PATCH repos/harbor/lights/labels/bug -f color=fff',
+        'gh api -X PUT repos/harbor/lights/actions/secrets/TOKEN -f encrypted_value=x',
+        'gh api -X PUT repos/harbor/lights/branches/v2/protection --input test-results/p.json',
+        'gh api repos/harbor/lights/branches/v2/protection --input test-results/p.json',
+        'gh api repos/harbor/lights/labels -F name=1',
+        'gh api repos/harbor/lights/labels -Fname=1',
+        'gh api -X POST -X GET repos/harbor/lights/pulls',
+        'gh api -X POST',
+        'gh api -X POST repos/harbor/lights/issues/3/comments repos/harbor/lights/labels',
+      ])('refuses a write that is not on the list: %s', (command) => { refusedEverywhere(command); });
+
+      it.each(ALLOWED.flatMap((path) => ['PUT', 'PATCH', 'DELETE'].map((method) => `gh api -X ${method} ${path}`)))(
+        'refuses an allowed path with another method: %s',
+        (command) => { refusedEverywhere(command); },
+      );
+
+      it.each([
+        'gh api -X POST repos/harbor/lights/actions/runs/123/rerun/extra',
+        'gh api -X POST repos/harbor/lights/actions/runs/123/rerun/x/..',
+        'gh api -X POST repos/../lights/actions/runs/123/rerun',
+        'gh api -X POST repos/harbor/../actions/runs/123/rerun',
+        'gh api -X POST repos/harbor/lights/actions/runs/../runs/123/rerun',
+        'gh api -X POST repos/harbor%2Flights/x/actions/runs/123/rerun',
+        'gh api -X POST repos/harbor/lights/actions/runs/123%2Frerun',
+        'gh api -X POST repos/harbor/lights/actions/runs/abc/rerun',
+        'gh api -X POST repos/harbor/lights/actions/runs/12a/cancel',
+        'gh api -X POST repos/harbor/lights/issues/$ID/comments',
+        'gh api -X POST repos/harbor/lights/issues/%ID%/comments',
+        'gh api -X POST repos/$OWNER/lights/actions/runs/123/rerun',
+        'gh api -X POST https://example.invalid/repos/harbor/lights/issues/3/comments',
+        'gh api -X POST //repos/harbor/lights/issues/3/comments',
+        'gh api -X POST repos/harbor/lights/issues/3/comments/7',
+        'gh api -X POST repos/harbor/lights/pulls/3/comments',
+      ])('refuses an allowed path bent out of shape: %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }'",
+        "gh api graphql -f query='MUTATION { addComment(input: {}) { clientMutationId } }'",
+        "gh api graphql -F query='mutation { addLabelsToLabelable(input: {}) { clientMutationId } }'",
+        "gh api graphql -X GET -f query='mutation { addStar(input: {}) { clientMutationId } }'",
+        "gh api graphql -f query='mutation($id: ID!) { closePullRequest(input: {pullRequestId: $id}) { clientMutationId } }' -F id=x",
+        "gh api /graphql -f query='Mutation{ addStar(input: {}) { clientMutationId } }'",
+        'gh api graphql -F query=@test-results/q.graphql',
+        'gh api graphql --field query=@test-results/q.graphql',
+        'gh api graphql --field=query=@test-results/q.graphql',
+        'gh api graphql -Fquery=@test-results/q.graphql',
+        'gh api graphql --input test-results/q.json',
+        'gh api graphql --input=test-results/q.json',
+        'gh api graphql -f query="$Q"',
+        'gh api graphql -f query="$(cat test-results/q.graphql)"',
+        'gh api $E -f query=x',
+        'gh api $E -X GET -f query=mutation',
+      ])('refuses a GraphQL call that writes or can\'t be read first: %s', (command) => { refusedEverywhere(command); });
+
+      it('refuses a GraphQL query held in a Bash substitution', () => {
+        expect(on('gh api graphql -f query=`cat test-results/q.graphql`', 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each([
+        'gh api repos/harbor/lights/pulls',
+        'gh api -X GET repos/harbor/lights/pulls -f per_page=100',
+        'gh api --method HEAD repos/harbor/lights/pulls',
+        'gh api --method=head repos/harbor/lights/pulls',
+        "gh api graphql -f query='query { viewer { login } }'",
+        "gh api graphql -X POST -f query='query { viewer { login } }'",
+        "gh api graphql -f query='{ viewer { login } }'",
+        "gh api graphql -f 'query=query($owner: String!) { repository(owner: $owner, name: \"lights\") { id } }' -f owner=harbor",
+        'gh api -X GET repos/harbor/lights/issues -f q=mutation',
+        "gh api repos/harbor/lights/issues/3/comments --jq '.[].body'",
+      ])('lets a read through: %s', (command) => { passes(command); });
+
+      // PowerShell reads an unquoted `(` or `{` as code, so these two forms are Bash's; quoted, they pass in both.
+      it('lets a GraphQL query with its own $variables through in Bash single quotes', () => {
+        expect(on("gh api graphql -f query='query($owner: String!) { repository(owner: $owner, name: \"lights\") { id } }' -f owner=harbor", 'feat/x', 'Bash')).toBeNull();
+      });
+
+      it.each(ALLOWED.map((path) => `gh api -X POST ${path.replace('harbor/lights', '{owner}/{repo}')}`))('lets %s through in Bash', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toBeNull();
+      });
+
+      it.each(
+        ALLOWED.flatMap((path) => [
+          `gh api -X POST ${path}`,
+          `gh api --method=POST ${path}`,
+          `gh api --method post ${path} -f body=x`,
+          `gh api ${path} -f body=x`,
+          `gh api ${path} -F enable_debug_logging=true`,
+          `gh api -X POST '${path.replace('harbor/lights', '{owner}/{repo}')}'`,
+          `gh api -X POST ${path.replace('harbor/lights', ':owner/:repo')}`,
+          `gh api -X POST /${path}`,
+          `gh api -X POST https://api.github.com/${path}`,
+          `gh api -X POST ${path}/`,
+          `gh api -X POST ${path}?per_page=1`,
+        ]),
+      )('lets an allowed write through: %s', (command) => { passes(command); });
+
+      it('names the endpoint, the method and the allow list', () => {
+        const said = on('gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true', 'feat/x');
+        expect(said).toContain('repos/harbor/lights/actions/permissions');
+        expect(said).toContain('PUT');
+        expect(said).toContain("isn't on this hook's short allow list");
+        expect(said).toContain('give Kevin the exact command');
+      });
+
+      it('keeps the allow list to the five writes, each a POST', () => {
+        expect(GH_API_WRITES).toEqual([
+          'repos/OWNER/REPO/actions/runs/ID/rerun',
+          'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs',
+          'repos/OWNER/REPO/actions/jobs/ID/rerun',
+          'repos/OWNER/REPO/actions/runs/ID/cancel',
+          'repos/OWNER/REPO/issues/ID/comments',
+        ]);
+      });
+
+      it('lets a gh call whose subcommand is not api through when a value says api', () => {
+        passes('gh pr comment 5 --body api');
+      });
     });
   });
 
@@ -626,7 +765,7 @@ describe('deletes.ts', () => {
       refused(command);
     });
 
-    it.each(['gh api -i repos/harbor/lights/pulls', 'gh api -f body=-XDELETE repos/harbor/lights/issues', 'gh api -X POST -X GET repos/harbor/lights/pulls'])(
+    it.each(['gh api -i repos/harbor/lights/pulls', 'gh api -f body=-XDELETE repos/harbor/lights/issues/3/comments', 'gh api -X HEAD -X GET repos/harbor/lights/pulls'])(
       'B4: lets %s through',
       (command) => {
         passes(command);
@@ -1022,7 +1161,6 @@ describe('deletes.ts', () => {
     });
 
     it.each([
-      'gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
       'gh api repos/harbor/lights/rulesets',
       'gh api repos/harbor/lights/git/refs/heads/v2',
       'gh api -X GET repos/harbor/lights/git/refs -f per_page=100',
