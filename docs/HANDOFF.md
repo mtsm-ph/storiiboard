@@ -10,17 +10,8 @@ What only Kevin can do or answer, one line each, with what it unblocks. Nothing 
 Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent's widths, GitHub's Mac shortage (a
 line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 
-- **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`) and **the three plans' questions**
-  (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): his next note. Unblocks:
-  building each.
-- **The two settings files (Dec 13):** written whole in his private folder (`settings.json.new`,
-  `settings.local.json.new`, with `.before` copies): PowerShell off and `"onFailure": "block"` on the five hooks. He
-  copies them in; the next chat's first checks and a clean `claude doctor` are the proof, and the committed file then
-  goes in a PR. Unblocks: the `gh api` write refusal (yes, Dec 13; a GraphQL call is a read unless it holds a mutation).
-- **D.7's questions (Dec 13):** one complete copy in the backup store; reorder in v2 change files (folder moves from
-  copies); a History label for roots made for a copy (a format change); Mark-of-the-Web on Save a copy; no reveal for
-  beside files; new files can't come back from a copy; Clean up old pictures and PDF bytes History names; the script
-  switch when a Sensitive folder holds the script back; `read_script`'s refusal words. Unblocks: each, one by one.
+- **The `claude` on PATH:** still 2.1.302 (winget wouldn't upgrade it); `claude doctor` waits until it is 2.1.314 or
+  later. The chat itself runs on the VS Code extension's version (2.1.346 on Dec 13).
 - **Phase 8, the service switch:** read from this repo's raw address, which stops the day the repo goes private; it
   needs an address that doesn't depend on that (Kevin, Dec 13: build nothing now).
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
@@ -379,7 +370,25 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 13, night: D.7 done but Kevin's questions, D.8's notes merged)
+### Next session: start here (Dec 13, late: paused by Kevin; settings in, the gh api work unfinished)
+
+- **First checks passed** on Claude Code 2.1.346 (the VS Code extension's; the `claude` on PATH is 2.1.302, so
+  `claude doctor` was skipped by Kevin's word): each of the five hooks refused a harmless command (merge.ts fed a
+  subagent's call directly, as subagent.ts refuses every real one first), a subagent's call still carries `agent_id` or
+  `agent_type`, the PowerShell tool isn't offered, the write block refused a new file outside the repo, and the builder
+  ran on claude-opus-5-5.
+- **Merged:** #357, `.claude/settings.json` as Kevin copied it (PowerShell off and denied, `"onFailure": "block"` on
+  the five hooks), on its own checks green on `v2`'s head (settings only: no checkpoint job runs it).
+- **Unfinished, unreviewed:** the `gh api` write refusal, on branch `wip/gh-api-writes` (one WIP commit on top of
+  #357's). Done: a builder's partial deletes.ts and deletes.test.ts, as they stood when Kevin paused the session. Not
+  done: the builder's own checks to the end, the review, the reversed tests listed before and after, CLAUDE.md's line,
+  the PR. Kevin's word (Dec 13): the five allowed writes are right (POST only: rerun a run, rerun its failed jobs,
+  rerun a job, cancel a run, a PR comment), and so is the GraphQL rule (a read unless it holds a mutation or its query
+  can't be read); the reversed tests are covered by his yes and are listed, each before and after, when it resumes.
+- **First, next chat:** the first checks; then finish `wip/gh-api-writes` (a builder from a full brief, run its checks,
+  review, PR); then the rest of Kevin's Dec 13 second note in its order (D.5b's redo words next).
+
+### Earlier: start here (Dec 13, night: D.7 done but Kevin's questions, D.8's notes merged)
 
 - **Merged:** #350 (D.7 part 2b) on dec13-f; #352 (part 3a) on dec13-g; #353 (part 3b), #354 (part 4) and #355 (D.8's
   notes) on dec13-h, one after another, each holding `v2`'s head with its own checks green; `v2`'s tree = dec13-h's
