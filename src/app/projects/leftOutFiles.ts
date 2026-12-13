@@ -18,7 +18,7 @@ import { boardTitle } from '../../features/moodboards/boards';
 type Records = Readonly<Record<string, SbdRecord>>;
 
 /** Where a record that holds a stored file sits, as a person finds it: "SC 04 · Frame 4A", "Board · Mood"; '' if nowhere. */
-function placeOf(records: Records, projectId: string, holder: SbdRecord | undefined, seen = 0): string {
+export function placeOf(records: Records, projectId: string, holder: SbdRecord | undefined, seen = 0): string {
   if (!holder || seen > 16) return '';
   const parent = holder.parentId === null ? undefined : records[holder.parentId];
   switch (holder.type) {

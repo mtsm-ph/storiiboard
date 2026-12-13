@@ -15,6 +15,30 @@ import { SCHEMA_VERSION } from '../../src/core/storage/migrations';
 // -shm files beside it, or fail); one call's reads run in one transaction, so they are one snapshot of the file; and
 // SQLite's busy and hot-journal errors are said in words.
 
+/**
+ * A backup in the store's form (D.7 part 4; docs/SBD_FORMAT.md, Backups: the store) has no `meta`: its rows are in
+ * `backup_meta`, and its stored files' bytes in the Backups folder. Refused in the app's own words before the schema is
+ * read (src-tauri/src/store.rs has the same text): only the app's Open backup… puts the files back.
+ */
+export const BACKUP_STORE_FORM = 'This is a backup that keeps its files in its Backups folder. Use Open backup… so they are put back.';
+/** A `backup_store` whose `format` is above 1, or that can't be read. */
+export const BACKUP_NEWER = 'This backup was made by a newer version of Storiiboard. Update Storiiboard to open it.';
+
+/** The store's refusal for a file with `backup_meta`, or null for any other. */
+function backupForm(db: DatabaseSync): ProjectRefused | null {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backup_meta'").all();
+  if (tables.length === 0) return null;
+  let format: unknown = null;
+  try {
+    const row = db.prepare("SELECT value FROM backup_meta WHERE key = 'backup_store'").get();
+    const value = row?.value;
+    if (typeof value === 'string') format = (JSON.parse(value) as { format?: unknown } | null)?.format;
+  } catch {
+    // Read as a newer version's: below.
+  }
+  return new ProjectRefused(format === 1 ? BACKUP_STORE_FORM : BACKUP_NEWER);
+}
+
 /** Refused for every write: the assistant never writes the project. */
 export const READ_ONLY = 'The assistant tools only read the project.';
 
@@ -171,6 +195,9 @@ export function openReadOnly(path: string): ReadOnlyFile {
 function checkSchema(db: DatabaseSync): void {
   let version: number;
   try {
+    // Looked for before the schema is read (D.7 part 4).
+    const refused = backupForm(db);
+    if (refused) throw refused;
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").all();
     if (tables.length === 0) throw new ProjectRefused("This file isn't a Storiiboard project.");
     const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();

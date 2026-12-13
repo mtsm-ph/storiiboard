@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{ffi, Connection};
 
+use crate::store;
+
 /// Pages a full copy takes per step at most: 4 MB at SQLite's 4 KB pages, a few milliseconds on an SSD. The
 /// measurement in sbd.rs (measures_how_long_a_backup_holds_up_an_edit) checks the longest wait an edit sees.
 pub const STEP_PAGES: i32 = 1024;
@@ -267,6 +269,8 @@ impl Copying {
             dest: Some(Connection::open(&path).map_err(text)?),
             path,
             backup_path: dest_path.to_path_buf(),
+            store: None,
+            lock_wait: store::LOCK_WAIT,
         };
         let dest = partial.dest.as_ref().ok_or("The copy isn't open.")?;
         // Nothing reads the copy until it's renamed, so it needs no journal and no syncs on the way; save() syncs it
@@ -306,6 +310,23 @@ impl Copying {
     #[cfg(test)]
     pub fn set_busy_limit(&mut self, limit: Duration) {
         self.busy_limit = limit;
+    }
+
+    /// Keeps this copy's stored files in the store of the backups folder `backups` (store.rs): only a scheduled backup
+    /// made as a full copy, whose backups folder isn't inside a synced folder (the caller decides). `files/` is made only
+    /// when the copy has something to put there.
+    pub fn use_store(&mut self, backups: PathBuf) {
+        if let Some(partial) = self.partial.as_mut() {
+            partial.store = Some(backups);
+        }
+    }
+
+    /// A shorter wait for the store's lock, so a test needn't wait ten seconds.
+    #[cfg(test)]
+    pub fn set_store_lock_wait(&mut self, wait: Duration) {
+        if let Some(partial) = self.partial.as_mut() {
+            partial.lock_wait = wait;
+        }
     }
 
     /// The file the copy is being written to.
@@ -379,16 +400,59 @@ pub struct Partial {
     dest: Option<Connection>,
     path: PathBuf,
     backup_path: PathBuf,
+    /// The backups folder whose store (`files/`) this backup keeps its stored files in (D.7 part 4): None for a migration
+    /// backup and a backups folder inside a synced folder, which stay complete.
+    store: Option<PathBuf>,
+    /// How long it waits for the store's lock before it is made complete instead, this time.
+    lock_wait: Duration,
 }
 
 impl Partial {
     /// Writes the copy to disk and gives it the backup's name. Syncing hundreds of MB takes a while, so it's called
-    /// after letting go of the project, and edits go on meanwhile.
-    pub fn save(mut self) -> Result<PathBuf, String> {
+    /// after letting go of the project, and edits go on meanwhile. A store file the backup names that is gone once it is
+    /// named can't be written again here: the backup fails (`save_with` asks the project). Tests only: the app saves
+    /// through `save_with`.
+    #[cfg(test)]
+    pub fn save(self) -> Result<PathBuf, String> {
+        self.save_with(&mut |_| Ok(None))
+    }
+
+    /// `save`, with `refill` reading a stored file's bytes from the project by SHA-256 (None when it no longer holds
+    /// them), for the check after naming.
+    ///
+    /// For a backup that keeps its files in the store, in this order on the copy's own connection, before it is synced
+    /// and named (docs/SBD_FORMAT.md, Backups: the store): its `file_id`, its stored files put in the store and their
+    /// bytes emptied, `meta` renamed `backup_meta` with `backup_store`, then a VACUUM. The order of the first and the
+    /// third is held by `store_backup_writes_its_file_id_before_renaming_meta` (sbd.rs). The store's lock is held from
+    /// the second step until every file the named backup names is checked, and made fresh before each file, the VACUUM,
+    /// the sync, the rename and the check; one held by another for ten seconds makes this backup complete instead, and one
+    /// lost to another meanwhile fails it. A backup with nothing to store stays complete, and makes no `files/`. A failure
+    /// deletes the copy; store files already written stay for the next backup.
+    pub fn save_with(mut self, refill: &mut store::Refill<'_>) -> Result<PathBuf, String> {
+        let mut stored: Option<(store::StoreLock, Vec<store::Named>, PathBuf)> = None;
         if let Some(dest) = self.dest.take() {
             // Its own file id (D.6b's additions), through the copy's own connection, before it is synced and named.
             give_own_file_id(&dest)?;
+            let files = self
+                .store
+                .clone()
+                .filter(|_| store::can_take_form(&dest) && store::has_files_to_store(&dest))
+                .and_then(|backups| store::prepare_folder(&backups));
+            if let Some(files) = files {
+                if let Some(lock) = store::StoreLock::take(&files, self.lock_wait) {
+                    let named = store::put_files(&dest, &files, &lock)?;
+                    // Nothing could go in the store: the backup stays complete, `meta` and all.
+                    if !named.is_empty() {
+                        store::take_form(&dest, &lock)?;
+                        store::sync_folder(&files);
+                        stored = Some((lock, named, files));
+                    }
+                }
+            }
             dest.close().map_err(|(_, error)| text(error))?;
+        }
+        if let Some((lock, _, _)) = &stored {
+            lock.ensure()?;
         }
         // Opened for writing, as Windows needs to flush a file.
         fs::OpenOptions::new()
@@ -396,7 +460,19 @@ impl Partial {
             .open(&self.path)
             .and_then(|file| file.sync_all())
             .map_err(text)?;
+        if let Some((lock, _, _)) = &stored {
+            lock.ensure()?;
+        }
         rename_new(&self.path, &self.backup_path)?;
+        if let Some((lock, named, files)) = stored {
+            // Checked after naming, still under the lock; one the project no longer holds fails the backup.
+            let checked = store::check_named(&files, &named, &lock, refill);
+            drop(lock);
+            if let Err(error) = checked {
+                let _ = fs::remove_file(&self.backup_path);
+                return Err(error);
+            }
+        }
         Ok(self.backup_path.clone())
     }
 }

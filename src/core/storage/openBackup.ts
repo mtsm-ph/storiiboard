@@ -1,5 +1,5 @@
 import { backupFileName, MAX_COPIES as BACKUPS_A_MINUTE, migrationBackupName } from './backups';
-import type { SqlDriver } from './driver';
+import type { SqlDriver, StoreRebuild } from './driver';
 import { markTwin } from './fileIdentity';
 import { fileStem } from './paths';
 
@@ -69,10 +69,28 @@ export function draftBeside(path: string): string {
  * a failure deletes the draft.
  */
 async function copyToFree(source: string, driver: SqlDriver, pathFor: (attempt: number) => string): Promise<string> {
+  return (await copyToFreeWith(driver, pathFor, async (dest) => {
+    await driver.copy(source, dest);
+    return null;
+  })).path;
+}
+
+/** A backup's copy, and what its rebuild couldn't find (null for a complete backup). */
+export interface BackupCopy {
+  path: string;
+  rebuilt: StoreRebuild | null;
+}
+
+/** copyToFree, with the copy made by `copy` into the draft, whose answer comes back with the path. */
+async function copyToFreeWith(
+  driver: SqlDriver,
+  pathFor: (attempt: number) => string,
+  copy: (draft: string) => Promise<StoreRebuild | null>,
+): Promise<BackupCopy> {
   const draft = draftBeside(pathFor(1));
   // The draft and the copy's names must fit the disk and SQLite, as Open version's do (versionCopyPaths).
   if (!fits(draft) || !fits(pathFor(MAX_COPIES))) throw new Error(COPY_PATH_TOO_LONG);
-  await driver.copy(source, draft);
+  const rebuilt = await copy(draft);
   try {
     const copy = await driver.open(draft);
     try {
@@ -83,7 +101,7 @@ async function copyToFree(source: string, driver: SqlDriver, pathFor: (attempt: 
     } finally {
       await copy.close();
     }
-    return await keepCopyAtFree(draft, driver, pathFor);
+    return { path: await keepCopyAtFree(draft, driver, pathFor), rebuilt };
   } catch (error) {
     await driver.dropCopy(draft).catch(() => undefined);
     throw error;
@@ -93,6 +111,23 @@ async function copyToFree(source: string, driver: SqlDriver, pathFor: (attempt: 
 /** Copies a backup next to its project and returns the copy's path, for the caller to open. */
 export function copyBackup(source: string, driver: SqlDriver, besideFolder?: string): Promise<string> {
   return copyToFree(source, driver, (attempt) => backupCopyPath(source, attempt, besideFolder));
+}
+
+/**
+ * Open backup's copy (D.7 part 4): as copyBackup, and a backup in the store's form is rebuilt complete by the driver
+ * (the desktop app's `copyBackup`, which reads `files/` beside the backup; the page never names it). Returns the copy's
+ * path and what the rebuild couldn't find, for the note once it's open.
+ */
+export function copyBackupRebuilt(source: string, driver: SqlDriver, besideFolder?: string): Promise<BackupCopy> {
+  return copyToFreeWith(
+    driver,
+    (attempt) => backupCopyPath(source, attempt, besideFolder),
+    async (draft) => {
+      if (driver.copyBackup) return driver.copyBackup(source, draft);
+      await driver.copy(source, draft);
+      return null;
+    },
+  );
 }
 
 /** The folder a file is in. */

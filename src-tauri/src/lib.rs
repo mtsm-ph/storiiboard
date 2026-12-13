@@ -34,6 +34,7 @@ mod playback;
 mod region;
 mod sbd;
 mod services;
+mod store;
 mod synced;
 mod tiles;
 mod timezone;
@@ -85,6 +86,9 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             sbd::sbd_compact,
             sbd::sbd_backups,
             sbd::sbd_delete_backup,
+            sbd::sbd_backup_store,
+            sbd::sbd_sweep_backup_store,
+            sbd::sbd_backup_store_status,
             app_data::app_data_read,
             app_data::app_data_write,
             mcp_http::mcp_http_read,

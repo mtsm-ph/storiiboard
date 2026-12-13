@@ -55,6 +55,14 @@ export const appDriver: SqlDriver = {
   createWhole: async (path, fill) => (await resolveDriver()).createWhole(path, fill),
   open: async (path) => (await resolveDriver()).open(path),
   copy: async (source, dest) => (await resolveDriver()).copy(source, dest),
+  // Open backup's copy: the desktop app rebuilds a backup in the store's form (D.7 part 4); the memory build's backups are
+  // all complete.
+  copyBackup: async (source, dest) => {
+    const driver = await resolveDriver();
+    if (driver.copyBackup) return driver.copyBackup(source, dest);
+    await driver.copy(source, dest);
+    return null;
+  },
   keepCopy: async (draft, dest) => (await resolveDriver()).keepCopy(draft, dest),
   dropCopy: async (draft) => (await resolveDriver()).dropCopy(draft),
   lockHolder: async (path) => (await resolveDriver()).lockHolder(path),

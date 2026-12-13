@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKUP_INTERVAL_MS,
   backupFileName,
+  BACKUP_CAP_BYTES,
   backupsOverCap,
   backupsToDelete,
   byNewest,
@@ -115,6 +116,47 @@ describe('the 5 GB cap', () => {
   });
 });
 
+describe('the 5 GB cap with the backup store (D.7 part 4)', () => {
+  const GB = 1e9;
+  const backup = (hour: number, bytes: number) => ({ name: backupFileName('Bey', new Date(2026, 10, 3, hour, 0)), bytes });
+  // Small backups (their records and History) that name stored files kept once in the Backups folder.
+  const backups = [backup(9, 1000), backup(10, 1000), backup(11, 1000), backup(12, 1000), backup(13, 1000), backup(14, 1000)];
+  const names = backups.map((b) => b.name);
+
+  it('counts a stored file several backups name once', () => {
+    // One 4 GB file every backup names, the newest three among them: never deleted, so it doesn't count.
+    const shared = { files: [{ sha256: 'a'.repeat(64), bytes: 4 * GB }], named: Object.fromEntries(names.map((n) => [n, [0]])) };
+    expect(backupsOverCap(backups, 'Bey', BACKUP_CAP_BYTES, shared)).toEqual([]);
+    // Named only by the three oldest: counted once, 4 GB, under the cap.
+    const older = { files: [{ sha256: 'a'.repeat(64), bytes: 4 * GB }], named: Object.fromEntries(names.slice(0, 3).map((n) => [n, [0]])) };
+    expect(backupsOverCap(backups, 'Bey', BACKUP_CAP_BYTES, older)).toEqual([]);
+    // Under a smaller cap the file is freed only with the last backup that names it, so all three go.
+    expect(backupsOverCap(backups, 'Bey', 3 * GB, older)).toEqual(names.slice(0, 3));
+  });
+
+  it('never deletes one of the newest three, whatever they name', () => {
+    const store = {
+      files: [1, 2, 3, 4, 5, 6].map((i) => ({ sha256: String(i).repeat(64), bytes: 2 * GB })),
+      named: Object.fromEntries(names.map((n, i) => [n, [i]])),
+    };
+    // 6 files of 2 GB; the newest three's 6 GB never counts, the oldest three's 6 GB does: deleting the oldest brings
+    // it under.
+    expect(backupsOverCap(backups, 'Bey', BACKUP_CAP_BYTES, store)).toEqual(names.slice(0, 1));
+    expect(backupsOverCap(backups, 'Bey', 0, store)).toEqual(names.slice(0, 3));
+  });
+
+  it('skips a backup whose deletion frees nothing and weighs the next', () => {
+    // The oldest takes no space of its own (a fresh clone) and names only what a later one names too: deleting it frees
+    // nothing. The second names a 6 GB file alone.
+    const store = {
+      files: [{ sha256: 'a'.repeat(64), bytes: 6 * GB }, { sha256: 'b'.repeat(64), bytes: GB }],
+      named: { [names[0] ?? '']: [1], [names[1] ?? '']: [0, 1], [names[2] ?? '']: [1] },
+    };
+    const sized = [backup(9, 0), ...backups.slice(1)];
+    expect(backupsOverCap(sized, 'Bey', BACKUP_CAP_BYTES, store)).toEqual([names[1]]);
+  });
+});
+
 describe('the 5-minute schedule', () => {
   let folder: TestFolder;
   let file: ProjectFile;
@@ -144,6 +186,35 @@ describe('the 5-minute schedule', () => {
     // A run still in progress is returned as is; otherwise this one finds nothing new and writes nothing.
     await schedule.runNow();
   }
+
+  it('leaves a backup it couldn’t delete for the next pruning, and says nothing of it (D.7 part 4)', async () => {
+    const errors: unknown[] = [];
+    let held = true;
+    const old = 'Bey 2026-11-02 09-05.sbd';
+    const busy: ProjectFile = {
+      ...file,
+      // Windows' os error 32 while something else has the file open.
+      deleteBackup: async (name) => {
+        if (name === old && held) throw new Error('The process cannot access the file because it is being used by another process. (os error 32)');
+        await file.deleteBackup(name);
+      },
+      sweepBackupStore: () => Promise.resolve(),
+    };
+    const schedule = await startBackups(busy, { now: () => clock, keep: { recent: 1, days: 0 }, onError: (error) => errors.push(error) });
+    await edit('1A');
+    await fiveMinutes(schedule, 5);
+    await edit('1B');
+    clock = new Date(2026, 10, 2, 9, 10);
+    await expect(schedule.runNow()).resolves.toEqual({ created: 'Bey 2026-11-02 09-10.sbd', deleted: [] });
+    expect(await names(file)).toEqual([old, 'Bey 2026-11-02 09-10.sbd']);
+    // Let go of: the next pruning takes it.
+    held = false;
+    await edit('1C');
+    clock = new Date(2026, 10, 2, 9, 15);
+    await expect(schedule.runNow()).resolves.toEqual({ created: 'Bey 2026-11-02 09-15.sbd', deleted: ['Bey 2026-11-02 09-10.sbd', old] });
+    expect(errors).toEqual([]);
+    schedule.stop();
+  });
 
   it('backs up only when the project changed since the last backup', async () => {
     const schedule = await startBackups(file, { now: () => clock });
