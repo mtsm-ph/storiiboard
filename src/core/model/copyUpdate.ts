@@ -171,3 +171,19 @@ function later(a: TakenChange, b: TakenChange): boolean {
   if (af !== bf) return af > bf;
   return a.sortKey > b.sortKey;
 }
+
+/**
+ * When each listed copy last took the project in (D.7 review, L6): its `made_at`, or its newest update's time when it
+ * has one. A record made after that time can't be one the copy holds. Entries out of shape are left out.
+ */
+export function copyHeldThrough(read: CopiesRead): Map<string, string> {
+  const out = new Map<string, string>();
+  if (read.kind !== 'list') return out;
+  for (const entry of read.copies) {
+    if (!isCopyId(entry.copy_id) || out.has(entry.copy_id)) continue;
+    const times = [entry.made_at, ...(updateTimesOf(entry.update_times) ?? [])].filter((at): at is string => typeof at === 'string' && !Number.isNaN(Date.parse(at)));
+    const newest = times.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
+    if (newest !== undefined) out.set(entry.copy_id, newest);
+  }
+  return out;
+}

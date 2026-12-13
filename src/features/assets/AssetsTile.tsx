@@ -15,6 +15,7 @@ import { Select, TextField } from '../../ui/fields';
 import { useScrollLane } from '../../ui/scrollLane';
 import { addPdfs, attachmentName, newLink, renameAttachment, savePdfCopy, saveScriptCopy, trashAttachment } from './attachmentEdits';
 import { FileFolderSelect, FoldersPanel } from './FoldersPanel';
+import { SharingControl, sharingKey } from './SharingControl';
 
 // The Assets tile (3.11), in the Assets workspace: the project's PDFs and links, on the project itself or on a scene,
 // a frame, a location or a person, grouped by what they're on. A PDF is kept inside the project (at most 50 MB) and
@@ -252,6 +253,7 @@ function ScriptRow({ item, records, projectId }: RowProps) {
       >
         {t('assets.delete')}
       </Button>
+      <SharingControl key={sharingKey(record)} records={records} projectId={projectId} record={record} name={name} />
     </li>
   );
 }
@@ -297,6 +299,7 @@ function FileRow({ item, records, projectId }: RowProps) {
       >
         {t('assets.delete')}
       </Button>
+      <SharingControl key={sharingKey(record)} records={records} projectId={projectId} record={record} name={name} />
     </li>
   );
 }
@@ -399,6 +402,7 @@ function FileOrLinkRow({ item, records, projectId }: RowProps) {
       >
         {t('assets.delete')}
       </Button>
+      <SharingControl key={sharingKey(record)} records={records} projectId={projectId} record={record} name={name} />
     </li>
   );
 }

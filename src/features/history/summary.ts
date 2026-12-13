@@ -8,6 +8,7 @@ import { focalLabel, GEAR_KIND_LABEL, gearKind, lensFields } from '../../core/mo
 import { modeLabel } from '../../core/model/sensorModes';
 import { attachmentFields } from '../../core/model/attachment';
 import { isKeptScript } from '../../core/model/keptScript';
+import { sharingValueLabel } from '../../core/model/sharing';
 import { localDateTime } from '../../app/format';
 import { stretchLabel, stretchOf } from '../../core/model/availability';
 import { countryName } from '../../core/model/countries';
@@ -108,6 +109,9 @@ const FIELD: Readonly<Record<string, string>> = labels({
   setup_id: 'history.field.setup',
   // The folder a file is in (D.7).
   folder_id: 'history.field.folder',
+  // Who a file or a folder is shared with in department copies (D.7 part 2a).
+  sharing: 'history.field.sharing',
+  sharing_departments: 'history.field.sharingDepartments',
   date: 'history.field.date',
   call_time: 'history.field.callTime',
   wrap_time: 'history.field.wrapTime',
@@ -328,6 +332,11 @@ export function valueText(prop: string, value: JsonValue | undefined): string {
   if (prop === 'shoot_day_id') return t('history.aShootDay');
   if (prop === 'setup_id') return t('history.aSetup');
   if (prop === 'folder_id') return t('history.aFolder');
+  // Sharing (D.7 part 2a): its value and its departments in words, never their stored ids.
+  if (prop === 'sharing' && typeof value === 'string') return sharingValueLabel(value);
+  if (prop === 'sharing_departments' && Array.isArray(value)) {
+    return value.map((d) => (isDepartment(d) ? DEPARTMENT_LABELS[d] : typeof d === 'string' ? d : '')).filter((d) => d !== '').join(', ') || '—';
+  }
   if (prop === 'lens_id') return t('history.aLens');
   if (prop === 'room_id') return t('history.aRoom');
   if (prop === 'wall_id') return t('history.aWall');

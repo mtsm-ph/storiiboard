@@ -1,5 +1,6 @@
 import { isDepartment, type Department } from './department';
 import { departmentRecords } from './departmentSettings';
+import { isFolderFile, MAX_FOLDER_DEPTH } from './folder';
 import { isRecordType, type JsonValue, type Props, type RecordType, type SbdRecord } from './record';
 
 // What an AI assistant may read of a project (7.5, Phase 7 decisions 14 and 16, questions 20 and departments 14). Whatever
@@ -26,9 +27,9 @@ import { isRecordType, type JsonValue, type Props, type RecordType, type SbdReco
 //   no, the assistant can't touch, except for the director and people given permission): `DepartmentAccess`. The flag
 //   is stored (`assistant_may_read: false` on a `department` record, Kevin, Dec 6), `departmentFlagsOf` reads it and
 //   the server passes it to every tool. A hidden department hides its files and folders only (Kevin, Dec 6: "files and
-//   folders only"), what sits under them, and a suggestion whose target is one (`departmentFileOf`). No record is a
-//   department's file or folder yet (they come with departments by file), so nothing is hidden today: a gear item, a
-//   frame or a suggestion that carries or names a department is given as before (docs/MCP.md, "Department flags").
+//   folders only"), what sits under them, and a suggestion whose target is one (`departmentFileOf`). From D.7 those are
+//   a department's folders in Assets and the files in them; a gear item, a frame or a suggestion that carries or names a
+//   department is given as before (docs/MCP.md, "Department flags").
 //
 // Two readings come out. `given` holds the visible records with only the props given: what tools return fields from.
 // `scoped` holds the same visible records with all their props: only for the app's own readers that work a value out
@@ -202,6 +203,9 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       imported_at: 'file',
       // D.7 part 1: the folder a file is in. No tool returns a folder.
       folder_id: 'file',
+      // D.7 part 2a: who a file is shared with in department copies.
+      sharing: 'file',
+      sharing_departments: 'file',
     },
   },
   location: {
@@ -391,8 +395,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
   availability: all('not_read', ['from', 'to', 'state', 'note']),
   // This computer's look and layout (6.5.8): never production data.
   settings_preset: all('look', ['name', 'settings']),
-  // A folder in Assets (D.7 part 1): no tool returns folders.
-  folder: all('not_read', ['name', 'department']),
+  // A folder in Assets (D.7): no tool returns folders.
+  folder: all('not_read', ['name', 'department', 'sharing', 'sharing_departments']),
 };
 
 /**
@@ -476,10 +480,33 @@ export interface DepartmentAccess {
 
 /**
  * The department whose file or folder a record is, or null: the one test of "a department's files and folders" (Kevin,
- * Dec 6). No record type is one yet: files and folders come with the departments-by-file plan, which adds their record
- * types here. Until then every record is null, so a department marked no hides nothing.
+ * Dec 6). From D.7: a folder is its department's (its root's), a file in Assets its folder's department's; one in no
+ * department's folder, and every other record, none. Read against `records` and the project they were opened as; with
+ * no records, nothing is a department's.
  */
-export const departmentFileOf: (record: SbdRecord) => string | null = () => null;
+export function departmentFileOf(record: SbdRecord, records?: Records, projectId: string | null = records ? rootProjectId(records) : null): string | null {
+  if (!records || projectId === null) return null;
+  if (record.type === 'folder') return rawFolderDepartment(records, projectId, record.id);
+  if (record.type !== 'media' || !isFolderFile(records, record)) return null;
+  const folderId = record.props.folder_id;
+  return typeof folderId === 'string' ? rawFolderDepartment(records, projectId, folderId) : null;
+}
+
+/**
+ * A folder's department by its raw parents, folders in the Trash included (review L4), so a hidden department's folder
+ * or file in the Trash stays hidden: walk up to the folder under the project, and read its `department`. A walk that
+ * meets anything but a folder, passes 32 folders or loops names none.
+ */
+function rawFolderDepartment(records: Records, projectId: string, folderId: string): string | null {
+  const seen = new Set<string>();
+  let at = Object.hasOwn(records, folderId) ? records[folderId] : undefined;
+  while (at && at.type === 'folder' && !seen.has(at.id) && seen.size <= MAX_FOLDER_DEPTH) {
+    seen.add(at.id);
+    if (at.parentId === projectId) return isDepartment(at.props.department) ? at.props.department : null;
+    at = at.parentId !== null && Object.hasOwn(records, at.parentId) ? records[at.parentId] : undefined;
+  }
+  return null;
+}
 
 export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt: new Set() };
 
@@ -488,7 +515,7 @@ export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt
  * department whose live `department` record says `assistant_may_read: false`, and `exempt` is empty, so flagged files
  * stay unread. The MCP server is such a reader: it opens the file read-only, and who is at the assistant (This is me)
  * is this computer's setting, not the file's, so a person's `assistant_all_departments` can't count there. The server
- * passes them to every tool; they hide nothing until a record is a department's file (`departmentFileOf`).
+ * passes them to every tool; they hide a department's folders and the files in them (`departmentFileOf`, D.7).
  */
 export function departmentFlagsOf(records: Records, projectId: string | null = rootProjectId(records)): DepartmentAccess {
   const hidden = new Set<Department>();
@@ -1027,7 +1054,7 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
   const { includeTrashed = false, departments = NO_DEPARTMENT_FLAGS } = options;
   const projectId = options.projectId ?? rootProjectId(records);
   const contacts = contactDetailsAllowed(records, projectId);
-  const hidden: HiddenFiles = { hidden: hiddenFor(departments), fileOf: departments.fileOf ?? departmentFileOf };
+  const hidden: HiddenFiles = { hidden: hiddenFor(departments), fileOf: departments.fileOf ?? ((record) => departmentFileOf(record, records, projectId)) };
   const scoped: Record<string, SbdRecord> = {};
   const given: Record<string, SbdRecord> = {};
   for (const record of Object.values(records)) {

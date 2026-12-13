@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { contactDetailsAllowed } from '../model/assistantView';
 import { copyContents, type CopyChoice } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
+import { scriptSensitiveFor } from '../model/sharing';
 import { apply, loadRecords, log, restoreTo } from '../ops/ops';
 import { describeGroup } from '../../features/history/summary';
 import { readCopyState } from '../../features/department/copyOpen';
@@ -252,17 +253,18 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     expect(found(readFileSync(vacuumed))).toEqual([]);
   });
 
-  it('holds no folder, no folder’s name and no file, even in its own department’s folder (D.7 part 1)', async () => {
+  it('carries its own department’s folders and files, and never the project’s own folders or another department’s (D.7 part 2a)', async () => {
+    // What goes: wardrobe's own root, its folder by name, the PDF and the file in it.
+    const GOES = { ownFolder: 'MARKER-FOLDER-OWN', pdfName: 'MARKER-FOLDER-PDF-NAME', pdfBytes: 'MARKER-FOLDER-PDF-BYTES', file: 'MARKER-FOLDER-FILE' } as const;
+    // What stays out: the project's own folder and its subfolder, a link in it, and camera's folder and the file in it.
     const FOLDERS = {
-      ownFolder: 'MARKER-FOLDER-OWN',
       projectFolder: 'MARKER-FOLDER-PROJECT',
       subfolder: 'MARKER-FOLDER-SUB',
-      pdfName: 'MARKER-FOLDER-PDF-NAME',
-      pdfBytes: 'MARKER-FOLDER-PDF-BYTES',
       link: 'MARKER-FOLDER-LINK',
-      file: 'MARKER-FOLDER-FILE',
+      cameraFolder: 'MARKER-FOLDER-CAMERA',
+      cameraFile: 'MARKER-FOLDER-CAMERA-FILE',
     } as const;
-    const bytes = new TextEncoder().encode(`%PDF-1.7 fitting sizes ${FOLDERS.pdfBytes}`);
+    const bytes = new TextEncoder().encode(`%PDF-1.7 fitting sizes ${GOES.pdfBytes}`);
     const sha = await sha256(bytes);
     await project.file.tx([storeFile('ff', sha, 'application/pdf', bytes)]);
     const create = (id: string, type: string, parentId: string, props: Record<string, unknown>) =>
@@ -273,35 +275,153 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
       [
         // Wardrobe's own root and a folder in it, the project's own folder and a subfolder, a PDF, a link and a file.
         create('wroot', 'folder', root, { name: null, department: 'wardrobe' }),
-        create('wfit', 'folder', 'wroot', { name: FOLDERS.ownFolder }),
+        create('wfit', 'folder', 'wroot', { name: GOES.ownFolder }),
         create('pf', 'folder', root, { name: FOLDERS.projectFolder }),
         create('psub', 'folder', 'pf', { name: FOLDERS.subfolder }),
-        create('fpdf', 'media', root, { kind: 'pdf', file: sha, source_name: `${FOLDERS.pdfName}.pdf`, byte_size: bytes.length, folder_id: 'wfit' }),
+        create('croot', 'folder', root, { name: null, department: 'camera' }),
+        create('cfold', 'folder', 'croot', { name: FOLDERS.cameraFolder }),
+        create('fpdf', 'media', root, { kind: 'pdf', file: sha, source_name: `${GOES.pdfName}.pdf`, byte_size: bytes.length, folder_id: 'wfit' }),
         create('flink', 'media', 'sc1', { kind: 'link', url: `https://example.com/${FOLDERS.link}`, title: 'Coat', folder_id: 'psub' }),
-        create('ffile', 'media', 's1', { kind: 'file', source_name: `${FOLDERS.file}.mov`, byte_size: 10, folder_id: 'wfit' }),
+        create('ffile', 'media', 's1', { kind: 'file', source_name: `${GOES.file}.mov`, byte_size: 10, folder_id: 'wfit' }),
+        create('cfile', 'media', 's1', { kind: 'file', source_name: `${FOLDERS.cameraFile}.mov`, byte_size: 10, folder_id: 'cfold' }),
       ],
       { author: 'Robin Vale', now: at },
     );
     const copyPath = folder.path('Harbor Lights Wardrobe folders.sbd');
     await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at });
     await project.close();
-    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), FOLDERS)).toEqual(Object.values(FOLDERS));
+    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), { ...GOES, ...FOLDERS })).toEqual([...Object.values(GOES), ...Object.values(FOLDERS)]);
     const copy = readFileSync(copyPath);
     expect(found(copy, FOLDERS)).toEqual([]);
-    // The copy isn't empty by mistake: the frame the file is attached to went.
-    expect(copy.includes(Buffer.from('EXT. PIER', 'utf8'))).toBe(true);
+    expect(found(copy, GOES)).toEqual(Object.values(GOES));
     const vacuumed = folder.path('folders vacuumed.sbd');
     const db = new DatabaseSync(copyPath);
     try {
-      // No folder record, none of the files (an issued sheet's PDF on the copy's day goes, as before), no folder_id.
-      expect(db.prepare("SELECT id FROM records WHERE type = 'folder'").all()).toEqual([]);
-      expect(db.prepare("SELECT id FROM records WHERE id IN ('fpdf', 'flink', 'ffile') OR json_extract(props, '$.folder_id') IS NOT NULL").all()).toEqual([]);
-      expect({ ...db.prepare('SELECT count(*) AS n FROM media_files WHERE sha256 = ?').get(sha) }).toEqual({ n: 0 });
+      // Wardrobe's root and its folder, by name; its PDF with its bytes and its file; nothing of the project's own folders
+      // or of camera's.
+      expect(db.prepare("SELECT id, json_extract(props, '$.name') AS name FROM records WHERE type = 'folder' ORDER BY id").all().map((r) => ({ ...r }))).toEqual([
+        { id: 'wfit', name: GOES.ownFolder },
+        { id: 'wroot', name: null },
+      ]);
+      expect(db.prepare("SELECT id FROM records WHERE id IN ('fpdf', 'flink', 'ffile', 'cfile') ORDER BY id").all().map((r) => ({ ...r }))).toEqual([{ id: 'ffile' }, { id: 'fpdf' }]);
+      expect({ ...db.prepare('SELECT count(*) AS n FROM media_files WHERE sha256 = ?').get(sha) }).toEqual({ n: 1 });
       db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
     } finally {
       db.close();
     }
     expect(found(readFileSync(vacuumed), FOLDERS)).toEqual([]);
+  });
+
+  it('holds none of what sharing leaves out of a wardrobe copy, nor of its update (D.7 part 2a, the gate’s new cases)', async () => {
+    const pdf = (marker: string) => new TextEncoder().encode(`%PDF-1.7 ${marker}`);
+    const FILES = {
+      cameraOwn: 'MARKER-SHARE-CAMERA-OWN',
+      sensitiveDirection: 'MARKER-SHARE-SENSITIVE-DIRECTION',
+      insideSensitive: 'MARKER-SHARE-INSIDE-SENSITIVE',
+      onTrashedFrame: 'MARKER-SHARE-ON-TRASHED-FRAME',
+      onCameraBoard: 'MARKER-SHARE-ON-CAMERA-BOARD',
+    } as const;
+    const markers: Record<string, string> = {};
+    const stores = [];
+    const shas: Record<string, string> = {};
+    for (const [key, marker] of Object.entries(FILES)) {
+      const bytes = pdf(`${marker}-BYTES`);
+      const sha = await sha256(bytes);
+      shas[key] = sha;
+      stores.push(storeFile(`f-${key}`, sha, 'application/pdf', bytes));
+      // Its name, a marker in its bytes, and its SHA-256 in hex.
+      markers[`${key}Name`] = `${marker}-NAME`;
+      markers[`${key}Bytes`] = `${marker}-BYTES`;
+      markers[`${key}Sha`] = sha;
+    }
+    markers.sensitiveFolder = 'MARKER-SHARE-SENSITIVE-FOLDER';
+    markers.cameraSubfolder = 'MARKER-SHARE-CAMERA-SUBFOLDER';
+    markers.dialogue = MARKERS.dialogue;
+    await project.file.tx(stores);
+    const create = (id: string, type: string, parentId: string, props: Record<string, unknown>) =>
+      ({ kind: 'create', record: { id, type, parentId, sortKey: id, props } }) as Parameters<typeof apply>[1][number];
+    const file = (id: string, key: keyof typeof FILES, parentId: string, props: Record<string, unknown>) =>
+      create(id, 'media', parentId, { kind: 'pdf', file: shas[key], source_name: `${FILES[key]}-NAME.pdf`, byte_size: 30, ...props });
+    const root = project.projectId;
+    await apply(
+      project.file,
+      [
+        create('wroot', 'folder', root, { name: null, department: 'wardrobe' }),
+        create('croot', 'folder', root, { name: null, department: 'camera' }),
+        create('csub', 'folder', 'croot', { name: markers.cameraSubfolder }),
+        create('secret', 'folder', 'wroot', { name: markers.sensitiveFolder, sharing: 'sensitive', sharing_departments: ['direction'] }),
+        // A camera file left at My department.
+        file('g1', 'cameraOwn', root, { folder_id: 'croot' }),
+        // A Sensitive file for direction only, in wardrobe's own folder.
+        file('g2', 'sensitiveDirection', root, { folder_id: 'wroot', sharing: 'sensitive', sharing_departments: ['direction'] }),
+        // An Everybody file inside the Sensitive folder.
+        file('g3', 'insideSensitive', root, { folder_id: 'secret', sharing: 'everybody' }),
+        // Everybody files on a frame in the Trash and on a record the copy doesn't hold (camera's board).
+        file('g4', 'onTrashedFrame', 's2', { folder_id: 'wroot', sharing: 'everybody' }),
+        file('g5', 'onCameraBoard', 'cboard', { folder_id: 'wroot', sharing: 'everybody' }),
+        // An Everybody link in camera's subfolder: it goes, the subfolder's name doesn't.
+        create('g6', 'media', root, { kind: 'link', url: 'https://example.com/lookbook', title: 'Camera lookbook', folder_id: 'csub', sharing: 'everybody' }),
+        // The script Sensitive for direction: its dialogue stays out with the switch left on.
+        { kind: 'update', id: 'script', set: { sharing: 'sensitive', sharing_departments: ['direction'] } },
+      ],
+      { author: 'Robin Vale', now: at },
+    );
+    const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    expect(scriptSensitiveFor(records, root, WARDROBE.departments)).toBe(true);
+    const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe shared.sbd'), project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at });
+    await apply(project.file, [{ kind: 'update', id: 'coat', set: { name: 'Rain coat, lined' } }], { author: 'Robin Vale', now: at });
+    await writeCopyUpdate(nodeDriver, folder.path('Harbor Lights Wardrobe shared update 1.sbd'), project.file, { copyId: written.meta.copy_id, madeBy: null, author: 'Robin Vale', now: at });
+    await project.close();
+    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), markers)).toEqual(Object.values(markers));
+    for (const name of ['Harbor Lights Wardrobe shared.sbd', 'Harbor Lights Wardrobe shared update 1.sbd']) {
+      const path = folder.path(name);
+      const bytes = readFileSync(path);
+      expect(found(bytes, markers), name).toEqual([]);
+      // Not empty by mistake: the link in camera's subfolder went, with the subfolder unnamed on its path.
+      expect(bytes.includes(Buffer.from('Camera lookbook', 'utf8')), name).toBe(true);
+      const db = new DatabaseSync(path);
+      const vacuumed = folder.path(`${name} vacuumed.sbd`);
+      try {
+        expect({ ...db.prepare("SELECT props FROM records WHERE id = 'csub'").get() }).toEqual({ props: '{}' });
+        db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+      } finally {
+        db.close();
+      }
+      expect(found(readFileSync(vacuumed), markers), name).toEqual([]);
+    }
+  });
+
+  it('takes stored files only from the props that name one, never a hash typed in a link’s address (D.7 part 2a, review L3)', async () => {
+    const bytes = new TextEncoder().encode('%PDF-1.7 MARKER-HASH-IN-URL-BYTES');
+    const sha = await sha256(bytes);
+    await project.file.tx([storeFile('fh', sha, 'application/pdf', bytes)]);
+    const create = (id: string, type: string, parentId: string, props: Record<string, unknown>) =>
+      ({ kind: 'create', record: { id, type, parentId, sortKey: id, props } }) as Parameters<typeof apply>[1][number];
+    const root = project.projectId;
+    await apply(
+      project.file,
+      [
+        create('croot', 'folder', root, { name: null, department: 'camera' }),
+        // Camera's own file, held back from a wardrobe copy, and an Everybody link whose address holds its SHA-256.
+        create('held', 'media', root, { kind: 'pdf', file: sha, source_name: 'Lens chart.pdf', byte_size: bytes.length, folder_id: 'croot' }),
+        create('hashLink', 'media', root, { kind: 'link', url: `https://example.com/files/${sha}`, title: 'Hash link', sharing: 'everybody', folder_id: 'croot' }),
+      ],
+      { author: 'Robin Vale', now: at },
+    );
+    const copyPath = folder.path('Harbor Lights Wardrobe hash.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at });
+    await project.close();
+    const copy = readFileSync(copyPath);
+    expect(found(copy, { bytes: 'MARKER-HASH-IN-URL-BYTES', name: 'Lens chart' })).toEqual([]);
+    const db = new DatabaseSync(copyPath);
+    try {
+      // The link went, as typed; no stored file and no thumbnail is named by the hash in it.
+      expect(db.prepare("SELECT id FROM records WHERE id IN ('held', 'hashLink') ORDER BY id").all().map((r) => ({ ...r }))).toEqual([{ id: 'hashLink' }]);
+      expect({ ...db.prepare('SELECT count(*) AS n FROM media_files WHERE sha256 = ?').get(sha) }).toEqual({ n: 0 });
+      expect({ ...db.prepare('SELECT count(*) AS n FROM thumbnails WHERE sha256 = ?').get(sha) }).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
   });
 
   it('with "Leave out contact details" on, holds no contact either: a location’s, an on-day crew phone, the on-day issued sheet, a scout photo’s place and time', async () => {

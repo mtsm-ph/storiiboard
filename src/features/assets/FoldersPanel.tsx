@@ -9,6 +9,7 @@ import { canMoveFolder, fileToFolder, moveFolder, newFolder, newFolderRefusal, o
 import { Button } from '../../ui/Button';
 import { Select, TextField } from '../../ui/fields';
 import { useCopyView } from '../department/copyOpen';
+import { SharingControl, sharingKey } from './SharingControl';
 
 // Folders in the Assets tile (docs/SBD_FORMAT.md, Folders (D.7, part 1)): the departments' folders, then the project's
 // own, as one tree. A folder is made with a name inside the Assets root or another folder, renamed in place, moved with
@@ -269,6 +270,7 @@ function FolderRow({
       >
         {t('folders.delete')}
       </Button>
+      <SharingControl key={sharingKey(folder)} records={records} projectId={projectId} record={folder} name={title} />
     </li>
   );
 }

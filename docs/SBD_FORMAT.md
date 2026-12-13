@@ -2658,7 +2658,8 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   (a `pdf` under a `callsheet`) as issued, only for a day with someone from one of the copy's departments on it and
   never with "Leave out contact details", since it prints the phone numbers its day's sheet showed. Nothing else: the
   kept script (7.7: the script file itself is never in a department's copy), Assets' PDFs and links, or a kind a later
-  version adds.
+  version adds. From D.7 part 2a: Assets' PDFs, links and files go by their sharing, and their folders with them;
+  the kept script still never goes (Sharing (D.7, part 2a), What a department's copy carries).
 - Never: suggestions, comments, designs.
 - Availability (D.3c, Kevin Dec 8): the `availability` records of the copy's own people (a live person whose
   `departments` holds one of the copy's departments, for a cast copy one whose `role` is `cast`, for a client copy one whose `role` is `client`),
@@ -2699,7 +2700,9 @@ are its own, never the project's), and `slate_numbers_unknown` when the project 
   no space at either end, no control or bidi character, and no segment that is `..` or holds a colon (a drive, a scheme,
   a stream). An absolute one names the computer's folders and never goes, and a video without it is relinked in the
   copy. Its `url` (a video's cloud link) never goes; its `source_name` does. A board item's `source_path` (a board
-  picture's original) never goes either; the item keeps its stored picture and its `source_name`.
+  picture's original) never goes either; the item keeps its stored picture and its `source_name`. For a file in Assets
+  (an Assets PDF, link or file), D.7 part 2a's rules hold instead: its `source_path` never goes, and `url` goes only on
+  `kind: link` (Sharing (D.7, part 2a), What a department's copy carries).
 - "Leave out dialogue and action" takes a frame's `action` and `dialogue` out; frames keep their pictures, shot data and
   headings. A scene approved before the copy was made then reads "Changed since approval" in the copy, since an approval
   covers its frames' action and dialogue.
@@ -3195,6 +3198,8 @@ sheet) takes it: on those it is kept as it is and never read.
 - A department's copy (D.1) holds no folder, no folder's name and no `folder_id`: `folder` is left out of every partial
   copy, and the copy still carries no Assets PDF, link, kept script or `file` (`mediaGoes` stays an allow-list). The
   raw-bytes gate holds folder names among its markers (src/core/storage/departmentCopy.test.ts).
+  Part 2a changes this: files and folders go by their sharing (Sharing (D.7, part 2a), What a department's copy
+  carries).
 - The assistant: `folder` is in its table with every prop left out, and `folder_id` too (`ASSISTANT_PROPS`,
   src/core/model/assistantView.ts). No MCP tool returns a folder.
 
@@ -3205,6 +3210,130 @@ readers list a `file` attached to a location as a photo. So it refuses the file:
 version of Storiiboard (file format 17; this version reads up to 16). Update Storiiboard to open it." A department's
 copy made from such a project is at 17 too. No table changes; the change file's format and the `copy` and `copies`
 entries don't change.
+
+### Sharing (D.7, part 2a)
+
+Departments decisions 10 and 11 (Nov 16) with Kevin's answers 10 and 12. No schema change: schema 17 (Folders, D.7 part
+1) covers these props. Part 2a adds sharing on files and folders, and changes what a department's copy and its updates
+carry (D.1's Which records; D.6a's updates are fresh copies). The readers: src/core/model/sharing.ts (`sharingOf`, the
+inherited value; `whoGets`, who gets it), both kept per records object; the copy's rules in
+src/core/model/departmentCopy.ts (`copyContents`, `mediaGoes`).
+
+#### The `folder` record
+
+Part 2a's parts of it: its sharing (Files, below, has the two props), the roots the project makes before a copy or an
+update, and a folder in a broken chain read as Sensitive.
+
+- **A department's root** is made in the project, never in a copy, never ahead: the first time that department's folder
+  is opened in Assets, and whenever the project writes a department's copy or an update for departments that lack one.
+  Each is a `create` op in an op group of its own, written before the copy or update is built (the Department copy…
+  window, src/features/export/copyRoots.ts, which says "Made the Assets folder of Wardrobe for this copy."), so the copy
+  carries its roots and never makes one. One in the Trash is restored rather than made twice ("Restored the Assets
+  folder of Wardrobe from the Trash for this copy."). A root the project can't write stops the copy: nothing is written,
+  and the window says which.
+- **A folder's department** is its root's. A walk that meets a record that isn't a live folder before the project,
+  passes 32 folders or loops reads as no department and as Sensitive with no departments: left out of every copy.
+
+#### Files
+
+| Prop | Value | Notes |
+|---|---|---|
+| sharing | `everybody`, `department` or `sensitive` | On a `folder` and on a file (an Assets `pdf` not under a `callsheet`, a `link`, the kept `script`, a `file`). Missing: inherited (Sharing, below). Anything else reads as `sensitive` with no departments |
+| sharing_departments | array of text | With `sharing` `sensitive` only: the departments it is for, each once, in the call sheet's order. Ids this version doesn't know are kept and match no copy. Missing or not a list of text: none |
+
+- No other media record (a frame's or a location's picture, a video, a board picture, an issued call sheet) takes them:
+  those go into copies by D.1's rules, as now, and the props are kept as they are and never read on them.
+- **A live file in a trashed or missing folder:** a `folder_id` that names nothing, a record that isn't a folder, a
+  folder in the Trash or a folder whose chain is broken reads as in no folder, and the file as Sensitive with no
+  departments, whatever its own `sharing` says.
+
+#### Sharing
+
+Each file and folder has one of three values, its own or inherited:
+- `everybody`: in every department's copy; anyone outside its department sees it view only.
+- `department` ("My department"): only in the copies of its own department (its folder's department, above). A file or
+  folder in no department's folder with this value is in no partial copy: only the complete project holds it.
+- `sensitive`: only in copies for one of `sharing_departments`. Left out, the record, its name and its bytes, of every
+  copy not for them (and of the web page export, Phase 8).
+
+Inherited: a record without `sharing` takes the value, and the departments, of the nearest folder above it that has
+one; with none all the way up, `department`. So every file and folder that exists before D.7 reads as `department` in
+no department: kept out of partial copies, as D.1 kept Assets' PDFs and links out.
+
+"Roles" in this file are departments: a copy is made for departments (D.1), so a Sensitive file names the departments it
+is for, `cast` and `client` among them. A person's `role` (director, DP) doesn't enter it: the complete project holds
+everything, and who sees what there is a focus view.
+
+**Who gets it:** the set of departments whose copies would carry a file, or, for a folder, the file or folder and
+everything below it, each by the rules of What a department's copy carries. It is read from the copy's own reader
+(`whoGets`, src/core/model/departmentCopy.ts, kept per records object), so the two never disagree.
+
+**Marking something Sensitive** (or narrowing who gets it) says how many listed, unrevoked copies already hold it (a
+copy holds a record only if it was made by the copy's `made_at` or its newest update's time):
+"3 copies already hold this file. They keep it until they take their next update." Its next update leaves it out, as
+an update is a fresh copy. An update keeps the switches its copy's entry records (D.6a): marking the script Sensitive
+never turns "Leave out dialogue and action" on in a copy that exists, and the window says so: "Existing copies keep
+their switches: their updates still carry the dialogue and action." The Assets tile sets sharing on each file's and
+folder's row: As its folder (inherited), My department, Everybody or Sensitive with its departments, chosen in a list and
+set with Set (src/features/assets/SharingControl.tsx), one `update` op; History names the two props "sharing" and
+"sensitive for", their values in words. A row whose own value is Everybody or My department, held back by a Sensitive
+folder above it, says so: "Held back by the Sensitive folder Leads: it goes only to the copies Leads is for."
+
+#### What a department's copy carries (changes D.1's Which records)
+
+For a copy whose departments are D:
+- **A file goes** when its record parent goes (a file attached to a frame in the Trash, or to a record the copy
+  doesn't hold, doesn't), its sharing (own or inherited) lets D have it (`everybody`; `department` with its department
+  in D; `sensitive` with a department of D in its list), and no folder above it is `sensitive` (own value) without a
+  department of D. A Sensitive folder not for D holds everything below it back, whatever their own values say: an
+  Everybody file inside it doesn't go.
+- **A folder goes** when no folder at or above it is Sensitive without a department of D, and either its own sharing
+  lets D have it or something below it goes. So the copy's own roots and their trees go, empty folders included.
+  A folder that goes only as the path to something that goes goes unnamed: its `name` left out, read in the copy as
+  "Folder" (a root keeps its department, which names it). That is another department's folder, and also one of the
+  project's own folders on such a path.
+- **Never:** another department's `department` files and folders, a Sensitive one not for D, and anything a Sensitive
+  folder not for D holds: no record, no name, no stored bytes (`media_files` and `thumbnails` hold only what a chosen
+  record names, as now: the writer reads a hash only from the props that hold one, `file` and `poster` on media and board
+  items, never from typed text such as a link's address), and no SHA-256 of theirs in any prop that names a stored file. The one exception is a hash a going record
+  carries in its own right: a picture that is a Sensitive file and also a frame's or a board's picture goes as that
+  picture, by D.1's rules. Placing a Sensitive file's picture on a frame or a board warns first: "This picture is
+  Sensitive in Assets. On a frame it goes in every copy that holds the frame." (`sensitivePictureWarning`.)
+- The copy's own departments' files and folders are its own; everything else that goes is view only, as another
+  department's gear is.
+- Links and PDFs go by sharing like any file. The kept script still never goes (D.1, decision 12): a script marked
+  Sensitive only changes the switch below.
+- **A Sensitive script** (the project's kept script, Sensitive by its own value or inherited, or held back by a
+  Sensitive folder above it not for the copy's departments): "Leave out dialogue and
+  action" starts on for every new copy none of whose departments is in its list (answer 12). The person can turn it
+  off; the window then says "The script is marked Sensitive. With this off, the frames' dialogue and action go in this
+  copy." As before, the switch as chosen is recorded in the copy's entry, and its updates keep it.
+- **Props of a file or a folder that goes:** every prop above, with D.7's stricter rules:
+  - `source_path` never goes from the project, relative or not, on any file (a picture's original included);
+  - `url` goes only on `kind: link`; a video's cloud link stays out, as D.1 has it;
+  - `folder_id`, `sharing` and `sharing_departments` go on a file only, never on another media record.
+- **"Leave out contact details"** on: before the copy is written, the window names each file that goes kept byte for
+  byte and may carry where and when it was made (a picture other than a JPEG or PNG, a video, a PDF), by its name:
+  "These files are kept as they came and may hold where and when they were made: Recce.heic, Fittings.pdf."
+
+The raw-bytes gate (D.1, src/core/storage/departmentCopy.test.ts) gains, in a copy for wardrobe:
+- a camera file left at My department: its name, a marker in its bytes, its SHA-256 in hex;
+- a Sensitive file for direction only, in wardrobe's own folder: the same three;
+- a Sensitive folder's name, and an Everybody file inside that folder (the same three);
+- an Everybody file attached to a frame in the Trash, and one attached to a record the copy doesn't hold (the same
+  three);
+- the name of a camera subfolder on the path to an Everybody file;
+- a Sensitive script's dialogue, with the switch left on.
+None is found, in UTF-8 or UTF-16LE, before or after VACUUM INTO; the project holds every marker. An update (D.6a) is
+read the same way.
+
+#### The assistant (what D.7 needs)
+
+- `sharing` and `sharing_departments` are left out on `folder` and on `media` (`ASSISTANT_PROPS`,
+  src/core/model/assistantView.ts). No tool returns a folder or a file.
+- `departmentFileOf` names its first records: a folder is its department's; a file is its folder's department's; in
+  no department, none. So a department's "The assistant may read this department's files" (`assistant_may_read:
+  false`) now hides that department's folders and files, and a suggestion on one.
 
 ## Project data as JSON (2.9)
 

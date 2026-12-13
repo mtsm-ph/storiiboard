@@ -5,10 +5,12 @@ import { ASSISTANT_PROPS, contactDetailsAllowed, holdsPhoneOrEmail } from './ass
 import { addStretch } from './availability';
 import {
   CONTACT_PROPS,
+  COPY_DEPARTMENTS,
   COPY_TYPES,
   SHAPES,
   SORT_KEY_PROP,
   copyContents,
+  keptByteForByte,
   dayLocations,
   hospitalPhones,
   KEPT_EITHER_WAY,
@@ -18,8 +20,10 @@ import {
   TYPED_TEXT_PROPS,
   typedContacts,
   typedPlaces,
+  whoGets,
   type CopyChoice,
 } from './departmentCopy';
+import { isFolderFile } from './folder';
 import { cameraBody } from './planCamera';
 import { RECORD_TYPES, type Props, type RecordType, type SbdRecord } from './record';
 
@@ -111,7 +115,8 @@ describe('the copy table (D.1)', () => {
       'suggestion:never',
       'availability:shared',
       'settings_preset:shared',
-      'folder:never',
+      // D.7 part 2a: by its sharing (goingFolders), never by D.1's shared rule alone.
+      'folder:shared',
     ]);
   });
 
@@ -805,5 +810,131 @@ describe('strings kept as stored, read by shape (round 4: fail closed)', () => {
     expect(hospitalPhones(copyContents(records, 'p', NO_CONTACTS))).toBe(3);
     // Said on the hospital's line, never as a typed text.
     expect(texts(records)).toEqual([]);
+  });
+});
+
+describe('files and folders in a copy (D.7 part 2a)', () => {
+  const at = '2026-12-11T10:00:00.000Z';
+  const extra = [
+    record('sc', 'scene', 'p', { number: '1' }),
+    record('s1', 'shot', 'sc', { number: '1A' }),
+    record('s2', 'shot', 'sc', { number: '1B' }, at),
+    record('wroot', 'folder', 'p', { name: null, department: 'wardrobe' }),
+    record('wfit', 'folder', 'wroot', { name: 'Fittings' }),
+    record('croot', 'folder', 'p', { name: null, department: 'camera' }),
+    record('ctest', 'folder', 'croot', { name: 'Lens tests' }),
+    record('cdeep', 'folder', 'ctest', { name: 'Day 2' }),
+    record('own', 'folder', 'p', { name: 'Permits' }),
+    record('secret', 'folder', 'wroot', { name: 'Leads', sharing: 'sensitive', sharing_departments: ['direction'] }),
+    record('fit', 'media', 'p', { kind: 'pdf', file: 'b'.repeat(64), source_name: 'Fittings.pdf', folder_id: 'wfit', source_path: 'Fittings.pdf', url: 'https://example.com/x' }),
+    record('look', 'media', 'p', { kind: 'link', url: 'https://example.com/lookbook', title: 'Lookbook', folder_id: 'cdeep', sharing: 'everybody' }),
+    record('lens', 'media', 'p', { kind: 'pdf', source_name: 'Lens chart.pdf', folder_id: 'ctest' }),
+    record('trashedOn', 'media', 's2', { kind: 'pdf', source_name: 'Old.pdf', folder_id: 'wfit' }),
+    record('inSecret', 'media', 'p', { kind: 'pdf', source_name: 'Lead.pdf', folder_id: 'secret', sharing: 'everybody' }),
+    record('recce', 'media', 's1', { kind: 'file', mime: 'image/heic', source_name: 'Recce.heic', folder_id: 'wfit', source_path: 'C:/Users/robin/Pictures/Recce.heic' }),
+    record('coat', 'media', 's1', { kind: 'file', mime: 'image/jpeg', source_name: 'Coat.jpg', folder_id: 'wfit' }),
+    record('pic', 'media', 's1', { kind: 'image', file: 'a'.repeat(64), folder_id: 'wfit', sharing: 'sensitive' }),
+    record('script', 'media', 'p', { kind: 'script', source_name: 'Harbor Lights.fountain', folder_id: 'wfit', sharing: 'everybody' }),
+  ];
+
+  it('carries its own tree by name, another department’s folder on the path to something unnamed, and nothing held back', () => {
+    const contents = copyContents(harbor(extra), 'p', WARDROBE);
+    const copy = byId(contents);
+    // Wardrobe's own root and folder, named; camera's folders only as the path to the Everybody link, unnamed; camera's root
+    // keeps its department, which names it.
+    expect(copy.get('wfit')?.props).toEqual({ name: 'Fittings' });
+    expect(copy.get('wroot')?.props).toEqual({ name: null, department: 'wardrobe' });
+    expect(copy.get('ctest')?.props).toEqual({});
+    expect(copy.get('cdeep')?.props).toEqual({});
+    expect(copy.get('croot')?.props).toEqual({ department: 'camera' });
+    expect([...contents.pathFolders].sort()).toEqual(['cdeep', 'croot', 'ctest']);
+    // Never: the project's own folder, camera's file, the Sensitive folder and the Everybody file inside it, a file on a
+    // frame in the Trash, the kept script.
+    for (const id of ['own', 'lens', 'secret', 'inSecret', 'trashedOn', 's2', 'script']) expect(copy.has(id), id).toBe(false);
+    // The link goes with its address; a PDF never has one, nor a path from the project.
+    expect(copy.get('look')?.props).toEqual({ kind: 'link', url: 'https://example.com/lookbook', title: 'Lookbook', folder_id: 'cdeep', sharing: 'everybody' });
+    expect(copy.get('fit')?.props).toEqual({ kind: 'pdf', file: 'b'.repeat(64), source_name: 'Fittings.pdf', folder_id: 'wfit' });
+    expect(copy.get('recce')?.props).toEqual({ kind: 'file', mime: 'image/heic', source_name: 'Recce.heic', folder_id: 'wfit' });
+    // A frame's picture is no file: it goes by D.1's rule, without a folder or a sharing value.
+    expect(copy.get('pic')?.props).toEqual({ kind: 'image', file: 'a'.repeat(64) });
+  });
+
+  it('names each file kept byte for byte that may hold where and when it was made: a PDF, a video, a picture but a JPEG or PNG', () => {
+    const contents = copyContents(harbor(extra), 'p', { ...WARDROBE, leaveOutContacts: true });
+    expect(contents.keptAsCame).toEqual(['Fittings.pdf', 'Recce.heic']);
+    // In a camera copy only camera's PDF; the link holds no bytes.
+    expect(copyContents(harbor(extra), 'p', { ...WARDROBE, departments: ['camera'] }).keptAsCame).toEqual(['Lens chart.pdf']);
+  });
+
+  it('carries a Sensitive folder and what it holds to a copy for one of its departments', () => {
+    const copy = byId(copyContents(harbor(extra), 'p', { ...WARDROBE, departments: ['direction'] }));
+    expect(copy.get('secret')?.props).toMatchObject({ name: 'Leads', sharing: 'sensitive', sharing_departments: ['direction'] });
+    expect(copy.has('inSecret')).toBe(true);
+    // Wardrobe's root goes as its path: it keeps its department; its Fittings folder isn't direction's.
+    expect(copy.get('wroot')?.props).toEqual({ department: 'wardrobe' });
+    expect(copy.has('wfit')).toBe(false);
+  });
+});
+
+describe('files kept byte for byte (D.7 part 2a, review M2)', () => {
+  it('lists a file when its type or its name says it may hold where and when it was made', () => {
+    expect(keptByteForByte({ kind: 'file', mime: 'application/mxf', source_name: 'A001.bin' })).toBe(true);
+    expect(keptByteForByte({ kind: 'file', mime: 'application/octet-stream', source_name: 'A001_C003.braw' })).toBe(true);
+    for (const name of ['a.mxf', 'a.r3d', 'a.ari', 'a.crm', 'a.dng', 'a.cr2', 'a.cr3', 'a.arw', 'a.nef', 'a.raf', 'a.heic', 'a.mov']) {
+      expect(keptByteForByte({ kind: 'file', mime: 'application/octet-stream', source_name: name }), name).toBe(true);
+    }
+    expect(keptByteForByte({ kind: 'file', mime: 'image/jpeg', source_name: 'Coat.jpg' })).toBe(false);
+    expect(keptByteForByte({ kind: 'file', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', source_name: 'Notes.docx' })).toBe(false);
+    expect(keptByteForByte({ kind: 'link', url: 'https://example.com/a.mov' })).toBe(false);
+    expect(keptByteForByte({ kind: 'pdf' })).toBe(true);
+  });
+});
+
+describe('one rule for what a copy carries (D.7 part 2a, review L1 and L2)', () => {
+  const at = '2026-12-11T10:00:00.000Z';
+  const fixture = () =>
+    harbor([
+      record('sc', 'scene', 'p', { number: '1' }),
+      record('s1', 'shot', 'sc', { number: '1A' }),
+      record('s2', 'shot', 'sc', { number: '1B' }, at),
+      record('wroot', 'folder', 'p', { name: null, department: 'wardrobe' }),
+      record('wfit', 'folder', 'wroot', { name: 'Fittings' }),
+      record('croot', 'folder', 'p', { name: null, department: 'camera' }),
+      record('ctest', 'folder', 'croot', { name: 'Lens tests' }),
+      record('own', 'folder', 'p', { name: 'Permits', sharing: 'everybody' }),
+      record('secret', 'folder', 'wroot', { name: 'Leads', sharing: 'sensitive', sharing_departments: ['direction', 'cast'] }),
+      record('cb', 'board', 'p', { kind: 'board', department: 'camera' }),
+      record('fit', 'media', 'p', { kind: 'pdf', source_name: 'Fittings.pdf', folder_id: 'wfit' }),
+      record('look', 'media', 'p', { kind: 'link', url: 'https://example.com/lookbook', folder_id: 'ctest', sharing: 'everybody' }),
+      record('lens', 'media', 's1', { kind: 'pdf', source_name: 'Lens chart.pdf', folder_id: 'ctest' }),
+      record('onBoard', 'media', 'cb', { kind: 'pdf', source_name: 'Board.pdf', folder_id: 'own' }),
+      record('onTrashed', 'media', 's2', { kind: 'pdf', source_name: 'Old.pdf', folder_id: 'wfit', sharing: 'everybody' }),
+      record('inSecret', 'media', 'loc', { kind: 'file', source_name: 'Lead.mov', folder_id: 'secret' }),
+      record('permit', 'media', 'p', { kind: 'pdf', source_name: 'Permit.pdf', folder_id: 'own' }),
+      record('gone', 'folder', 'wroot', { name: 'Old' }, at),
+      record('inGone', 'media', 'p', { kind: 'pdf', source_name: 'Gone.pdf', folder_id: 'gone', sharing: 'everybody' }),
+      // A hand-edited file: a PDF whose record parent is a folder (review L1).
+      record('odd', 'media', 'wfit', { kind: 'pdf', source_name: 'Odd.pdf', folder_id: 'wfit' }),
+    ]);
+
+  it('never loops on a file whose record parent is a folder: the copy is written', () => {
+    const records = fixture();
+    for (const department of COPY_DEPARTMENTS) expect(() => copyContents(records, 'p', { ...WARDROBE, departments: [department] }), department).not.toThrow();
+    expect(byId(copyContents(records, 'p', WARDROBE)).has('wfit')).toBe(true);
+  });
+
+  it('gives who gets it exactly what each department’s copy carries, for every file and folder', () => {
+    const records = fixture();
+    const items = Object.values(records).filter((r) => r.type === 'folder' || r.type === 'media');
+    for (const department of COPY_DEPARTMENTS) {
+      const copy = byId(copyContents(records, 'p', { ...WARDROBE, departments: [department] }));
+      for (const item of items) {
+        // Files only: an issued call sheet's PDF and a picture go by D.1's rules, and are no one's file.
+        if (item.type === 'media' && !isFolderFile(records, item)) continue;
+        expect(whoGets(records, 'p', item).includes(department), `${item.id} for ${department}`).toBe(copy.has(item.id));
+      }
+    }
+    // Who gets it is kept per records object: the same list, not worked out again.
+    expect(whoGets(records, 'p', records.look as SbdRecord)).toBe(whoGets(records, 'p', records.look as SbdRecord));
   });
 });

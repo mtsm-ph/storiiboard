@@ -3,12 +3,15 @@ import { isOwnPerson } from './availability';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
 import { cleanBrandColors, cleanBrandFonts } from './company';
 import { isObject } from './departmentStatus';
+import { fileFolderId, folderChain, folderSubtree, folderTree, isFolderFile, isLiveFolder } from './folder';
 import { isKeptScript } from './keptScript';
 import { contactOnSheet } from './person';
 import type { JsonValue, Props, RecordType, SbdRecord } from './record';
 import { sheetFrames } from './callsheet';
 import { dayPeople, locationsOfFrames } from './schedule';
+import { keptFor, recordsOfType } from './recordIndex';
 import { projectShootDays } from './shootDay';
+import { fileSharing, folderSharing, sharedWith } from './sharing';
 import { sceneLabel } from './storyboard';
 import { t, tn } from '../i18n';
 
@@ -61,6 +64,10 @@ export type CopyProp =
   | 'relative_path'
   /** Dialogue or action: out with "Leave out dialogue and action" (decision 12). */
   | 'script_text'
+  /** A folder's name (D.7): left out when the folder goes only as the path to something that goes, read there as "Folder". */
+  | 'folder_name'
+  /** A media record's address (D.7): only on `kind: link`; a video's cloud link opens it for anyone, so it stays out. */
+  | 'link_url'
   /** An object by department id: only the copy's departments' entries. */
   | 'by_department'
   /** Never in a partial copy. */
@@ -103,8 +110,8 @@ export const COMPANY_KEYS = ['name', 'profile_id', 'logo_id', 'logo_source', 'br
  * Every record type and every prop (docs/SBD_FORMAT.md describes each). D.1's choices where the decisions are silent:
  * free boards and decks are left out (only a department's own board goes, with that department); every gear item goes,
  * the copy's own departments' as their own, every other one as view only, without its day rate, owner and notes: another
- * department's (round 2's ruling) and gear with no department (Kevin, Dec 8, overruling D.1's "shared"); Assets' PDFs and
- * links, the kept script (7.7) and suggestions are left out, and availability but the copy's own people's dates (D.3c,
+ * department's (round 2's ruling) and gear with no department (Kevin, Dec 8, overruling D.1's "shared"); Assets' PDFs,
+ * links and files go by their sharing, and their folders with them (D.7); the kept script (7.7) and suggestions are left out, and availability but the copy's own people's dates (D.3c,
  * ownStretch); the client's contact is left out (no call
  * sheet prints it); "Let the assistant read contact details" never travels (Kevin, Dec 8): a copy starts with it off.
  */
@@ -147,7 +154,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   character: { class: 'shared', props: kept(['name', 'cast_id']) },
   stroke: { class: 'shared', props: kept(['tool', 'points', 'width', 'pressures']) },
   // By allow-list (mediaGoes): pictures and videos follow what they sit in, and an issued call sheet's PDF goes on the
-  // copy's days; nothing else (a kept script, Assets' PDFs and links, a kind a later version adds). A file's path on the
+  // copy's days, and Assets' PDFs, links and files by their sharing (D.7); nothing else (a kept script, a kind a later
+  // version adds). A file's path on the
   // computer it came from names that computer's user folders, and a video's cloud link opens it for anyone: both left out.
   media: {
     class: 'shared',
@@ -156,11 +164,14 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       ...kept(['role', 'duration_frames', 'fps', 'start_timecode', 'sar', 'rotation', 'codec', 'has_audio', 'hdr', 'bit_depth']),
       ...kept(['poster', 'lut', 'from_video', 'taken_offset', 'issue_version', 'issued_at', 'issued_by', 'issued_zone']),
       ...kept(['fingerprint', 'fingerprint_version', 'format', 'imported_at']),
-      // D.7 part 1: the folder a file is in. No folder goes in a partial copy (`folder` below), nor an Assets file (mediaGoes).
-      folder_id: 'left_out',
-      // Kept only relative to the project (a video beside it); an absolute path names that computer's folders.
+      // D.7: a file's folder and sharing, on a file only (copyProps): a file goes only with its folder's path (part 2a).
+      folder_id: 'keep',
+      sharing: 'keep',
+      sharing_departments: 'keep',
+      // Kept only relative to the project (a video beside it); an absolute path names that computer's folders. Never on a
+      // file (D.7, copyProps): the only path a copy's file holds is one its writer sets.
       source_path: 'relative_path',
-      url: 'left_out',
+      url: 'link_url',
       taken_at: 'place_switch',
       gps_latitude: 'place_switch',
       gps_longitude: 'place_switch',
@@ -369,8 +380,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   availability: { class: 'shared', props: { from: k, to: k, state: k, note: 'left_out' } },
   // This computer's look and layout, carried in the project (decision 16: presets travel in every copy).
   settings_preset: { class: 'shared', props: kept(['name', 'settings']) },
-  // Folders in Assets (D.7 part 1): none goes in a partial copy, and so no folder's name.
-  folder: { class: 'never', props: { name: 'left_out', department: 'left_out' } },
+  // Folders in Assets (D.7 part 2a): by their sharing alone (copyContents, goingFolders), never by D.1's shared rule.
+  folder: { class: 'shared', props: { name: 'folder_name', department: 'keep', sharing: 'keep', sharing_departments: 'keep' } },
 };
 
 /** The prop rules that are about contact details. */
@@ -466,6 +477,13 @@ export interface CopyContents {
   readonly places: ReadonlySet<string>;
   /** Videos that go without the path to their file (an absolute one, left out): relinked in the copy. */
   readonly videosWithoutPath: number;
+  /** Folders that go only as the path to something that goes (D.7): unnamed in the copy. */
+  readonly pathFolders: ReadonlySet<string>;
+  /**
+   * Files that go kept byte for byte and may hold where and when they were made (D.7): a picture other than a JPEG or a
+   * PNG, a video, a PDF; by name, in the copy's order.
+   */
+  readonly keptAsCame: readonly string[];
 }
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -522,16 +540,22 @@ export function dayLocations(records: Records, projectId: string, days: Readonly
 /** The kinds of media a partial copy can hold: pictures and videos (round 2, L4). An issued call sheet's PDF is mediaGoes's. */
 const MEDIA_KINDS: ReadonlySet<string> = new Set(['image', 'video']);
 
+/** The kinds of file Assets holds that go by their sharing (D.7): never the kept script. */
+const FILE_KINDS: ReadonlySet<string> = new Set(['pdf', 'link', 'file']);
+
 /**
- * Whether a media record goes, given that what it sits in goes. By allow-list: a picture or a video, or an issued call
+ * Whether a media record goes, given that what it sits in goes. By allow-list: a picture or a video; an issued call
  * sheet's PDF (a `pdf` under a `callsheet`) for one of the copy's days and never with "Leave out contact details", since
- * it prints the phone numbers its day's sheet showed. Nothing else: never a kept script (7.7, decision 12: the script
- * file itself is never in a department's copy), an Assets PDF or link, or a kind a later version adds.
+ * it prints the phone numbers its day's sheet showed; and (D.7) an Assets PDF, link or file whose sharing lets the copy
+ * have it (`shared`: sharedWith, no Sensitive folder above it holding it back). Nothing else: never a kept script (7.7,
+ * decision 12: the script file itself is never in a department's copy), or a kind a later version adds.
  */
-function mediaGoes(record: SbdRecord, parent: SbdRecord, days: ReadonlySet<string>, choice: CopyChoice): boolean {
+function mediaGoes(record: SbdRecord, parent: SbdRecord, days: ReadonlySet<string>, choice: CopyChoice, shared: (file: SbdRecord) => boolean): boolean {
   const kind = record.props.kind;
   if (parent.type === 'callsheet') return kind === 'pdf' && !choice.leaveOutContacts && parent.parentId !== null && days.has(parent.parentId);
-  return typeof kind === 'string' && MEDIA_KINDS.has(kind) && !isKeptScript(record);
+  if (typeof kind !== 'string' || isKeptScript(record)) return false;
+  if (MEDIA_KINDS.has(kind)) return true;
+  return FILE_KINDS.has(kind) && shared(record);
 }
 
 /**
@@ -550,7 +574,14 @@ interface PropContext {
   locations: ReadonlySet<string>;
   days: ReadonlySet<string>;
   viewOnly: ReadonlySet<string>;
+  /** Assets files that go (D.7): only they keep their folder and sharing, and never a path. */
+  files: ReadonlySet<string>;
+  /** Folders that go only as the path to something that goes: their name left out. */
+  pathFolders: ReadonlySet<string>;
 }
+
+/** A file's props kept on files alone (D.7): on any other media record they are never read, so they never go. */
+const FILE_ONLY_PROPS: ReadonlySet<string> = new Set(['folder_id', 'sharing', 'sharing_departments']);
 
 /**
  * A path relative to the project (F5): not absolute, no drive (`C:`), no leading slash or backslash, no `..` segment and
@@ -582,11 +613,17 @@ function companyCopy(value: { [key: string]: JsonValue }): { [key: string]: Json
 }
 
 /** A record's props as they go in the copy. */
-function copyProps(record: SbdRecord, { choice, contacts, locations, days, viewOnly }: PropContext): Props {
+function copyProps(record: SbdRecord, { choice, contacts, locations, days, viewOnly, files, pathFolders }: PropContext): Props {
   const rule = COPY_TYPES[record.type];
   const wanted = new Set<string>(choice.departments);
   const out: Props = {};
+  const file = record.type === 'media' && files.has(record.id);
   const ruleFor = (prop: string): CopyProp | undefined => {
+    if (record.type === 'media') {
+      // D.7: a file's folder and sharing only on a file; a file's path never from the project (relative or not).
+      if (FILE_ONLY_PROPS.has(prop) && !file) return 'left_out';
+      if (prop === 'source_path' && file) return 'left_out';
+    }
     if (viewOnly.has(record.id) && rule.viewOnlyProps && Object.hasOwn(rule.viewOnlyProps, prop)) return rule.viewOnlyProps[prop];
     return Object.hasOwn(rule.props, prop) ? rule.props[prop] : undefined;
   };
@@ -621,6 +658,12 @@ function copyProps(record: SbdRecord, { choice, contacts, locations, days, viewO
         break;
       case 'script_text':
         if (!choice.leaveOutText) out[prop] = value;
+        break;
+      case 'folder_name':
+        if (!pathFolders.has(record.id)) out[prop] = value;
+        break;
+      case 'link_url':
+        if (record.props.kind === 'link') out[prop] = value;
         break;
       case 'by_department':
         if (isObject(value)) {
@@ -660,7 +703,40 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
   const own = new Set<string>();
   const viewOnly = new Set<string>();
   let issuedSheets = 0;
+  // D.7: a file goes only by its sharing, and no Sensitive folder above it names none of the copy's departments.
+  const shared = (file: SbdRecord): boolean => isFolderFile(records, file) && sharedWith(fileSharing(records, projectId, file), wanted);
+  let folders: { going: Set<string>; path: Set<string> } | null = null;
+  // Review L1: while the folders are being worked out, a file whose record parent is a folder (only a hand-edited file
+  // holds one) asks about that folder; it reads as not going then, never as a loop.
+  let workingOutFolders = false;
+  // Worked out once, on the first folder asked about: the folders whose own sharing lets the copy have them, then every
+  // folder above them or above a file that goes (the path to it), unnamed unless its own sharing lets the copy have it.
+  const goingFolders = (): { going: Set<string>; path: Set<string> } => {
+    if (folders) return folders;
+    workingOutFolders = true;
+    const named = new Set<string>();
+    const going = new Set<string>();
+    const path = new Set<string>();
+    const up = (folderId: string) => {
+      for (const folder of folderChain(records, projectId, folderId) ?? []) {
+        if (going.has(folder.id)) break;
+        going.add(folder.id);
+        if (!named.has(folder.id)) path.add(folder.id);
+      }
+    };
+    const tree = folderTree(records, projectId);
+    for (const { folder } of tree) if (sharedWith(folderSharing(records, projectId, folder.id), wanted)) named.add(folder.id);
+    for (const { folder } of tree) if (named.has(folder.id)) up(folder.id);
+    for (const media of recordsOfType(records, 'media')) {
+      const folderId = fileFolderId(records, projectId, media);
+      if (folderId !== null && isFolderFile(records, media) && goes(media)) up(folderId);
+    }
+    folders = { going, path };
+    workingOutFolders = false;
+    return folders;
+  };
   const goes = (record: SbdRecord, depth = 0): boolean => {
+    if (record.type === 'folder' && workingOutFolders) return false;
     const known = decided.get(record.id);
     if (known !== undefined) return known;
     let answer = false;
@@ -671,7 +747,14 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
         if (parent && goes(parent, depth + 1)) {
           const rule = COPY_TYPES[record.type];
           if (rule.class === 'shared') {
-            answer = record.type === 'media' ? mediaGoes(record, parent, days, choice) : record.type === 'availability' ? ownStretch(parent, choice) : true;
+            answer =
+              record.type === 'media'
+                ? mediaGoes(record, parent, days, choice, shared)
+                : record.type === 'availability'
+                  ? ownStretch(parent, choice)
+                  : record.type === 'folder'
+                    ? goingFolders().going.has(record.id)
+                    : true;
           }
           else if (rule.class === 'department') {
             const department = ownDepartment(record, records);
@@ -693,6 +776,8 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
     decided.set(record.id, answer);
     return answer;
   };
+  // The folders first, so every file is decided against them once (review L1).
+  goingFolders();
   const chosen = Object.values(records).filter((record) => goes(record));
   // Parents before children (by depth), then by sort key and id, so the file reads the same way every time.
   const depthOf = (record: SbdRecord): number => {
@@ -705,8 +790,11 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
     return depth;
   };
   chosen.sort((a, b) => depthOf(a) - depthOf(b) || byText(a.sortKey, b.sortKey) || byText(a.id, b.id));
-  const context: PropContext = { choice, contacts: eligible, locations, days, viewOnly };
+  const files = new Set(chosen.filter((r) => r.type === 'media' && r.parentId !== null && records[r.parentId]?.type !== 'callsheet' && isFolderFile(records, r)).map((r) => r.id));
+  const pathFolders = goingFolders().path;
+  const context: PropContext = { choice, contacts: eligible, locations, days, viewOnly, files, pathFolders };
   const copied = chosen.map((record) => ({ ...record, props: copyProps(record, context) }));
+  const keptAsCame = copied.filter((r) => files.has(r.id) && keptByteForByte(r.props)).map((r) => (typeof r.props.source_name === 'string' ? r.props.source_name : ''));
   // What the list counts is what goes: a person or a location with a contact set, in the copy as written.
   const contacts = new Set(copied.filter((r) => r.type === 'person' && eligible.has(r.id) && holdsAny(r.props, ['phone', 'email', 'notes', 'custom'])).map((r) => r.id));
   const locationContacts = new Set(copied.filter((r) => r.type === 'location' && holdsAny(r.props, ['contact_name', 'contact_phone'])).map((r) => r.id));
@@ -714,7 +802,77 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
   const ownFields = new Set(copied.filter((r) => (r.type === 'shot' || r.type === 'location') && holdsAny(r.props, ruled(r, 'contact_switch'))).map((r) => r.id));
   const places = new Set(copied.filter((r) => holdsAny(r.props, ruled(r, 'place_switch'))).map((r) => r.id));
   const videosWithoutPath = copied.filter((r) => r.type === 'media' && r.props.kind === 'video' && r.props.source_path === undefined && typeof records[r.id]?.props.source_path === 'string' && records[r.id]?.props.source_path !== '').length;
-  return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets, ownFields, places, videosWithoutPath };
+  return { records: copied, own, viewOnly, contacts, locationContacts, days, issuedSheets, ownFields, places, videosWithoutPath, pathFolders, keptAsCame };
+}
+
+/** The departments' copies' carried files and folders, kept per records object and departments (review L2). */
+function carried(records: Records, projectId: string, departments: readonly string[]): ReadonlySet<string> {
+  const picked = DEPARTMENTS.filter((d) => departments.includes(d));
+  return keptFor(records, `copy.carried:${projectId}:${picked.join(',')}`, () => {
+    const contents = copyContents(records, projectId, { departments: picked, leaveOutContacts: false, leaveOutText: false });
+    return new Set(contents.records.filter((r) => r.type === 'folder' || (r.type === 'media' && isFolderFile(records, r))).map((r) => r.id));
+  });
+}
+
+/**
+ * The ids of a file, or of a folder and everything below it, that a copy for these departments carries: read from
+ * copyContents itself, so who gets it and what a copy holds never disagree (review L2).
+ */
+export function reachedIds(records: Records, projectId: string, record: SbdRecord, departments: ReadonlySet<string>): Set<string> {
+  const ids = carried(records, projectId, [...departments]);
+  if (record.type !== 'folder') return new Set(record.type === 'media' && ids.has(record.id) ? [record.id] : []);
+  if (!isLiveFolder(records, projectId, record.id)) return new Set();
+  const tree = new Set(folderSubtree(records, projectId, record.id).map((f) => f.id));
+  const out = new Set([...tree].filter((id) => ids.has(id)));
+  for (const media of recordsOfType(records, 'media')) {
+    const folderId = fileFolderId(records, projectId, media);
+    if (folderId !== null && tree.has(folderId) && ids.has(media.id)) out.add(media.id);
+  }
+  return out;
+}
+
+/**
+ * Who gets it (Sharing, D.7): the departments whose copies (one department each) carry the file, or the folder or
+ * something below it. Kept per records object.
+ */
+export function whoGets(records: Records, projectId: string, record: SbdRecord): Department[] {
+  return keptFor(records, `copy.whoGets:${projectId}:${record.id}`, () => DEPARTMENTS.filter((d) => reachedIds(records, projectId, record, new Set([d])).size > 0));
+}
+
+/**
+ * The props that name a stored file by its SHA-256 (review L3): the writer takes `media_files` and `thumbnails` from these
+ * alone, never from a 64-digit run in free text (a link's address, a note).
+ */
+export const FILE_HASH_PROPS: Readonly<Partial<Record<RecordType, readonly string[]>>> = { media: ['file', 'poster'], board_item: ['file', 'poster'] };
+
+/** The stored files a record in a copy names, by FILE_HASH_PROPS. */
+export function fileHashesOf(record: Pick<SbdRecord, 'type' | 'props'>): string[] {
+  return (FILE_HASH_PROPS[record.type] ?? []).flatMap((prop) => {
+    const value = record.props[prop];
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? [value] : [];
+  });
+}
+
+/** Pictures a copy keeps redrawn and cleaned, never byte for byte (What a stored picture carries). */
+const REDRAWN = new Set(['image/jpeg', 'image/png']);
+
+/**
+ * By name: the kinds that may hold where and when they were made, camera originals and raw stills among them (a type a
+ * computer stores for them, application/octet-stream, says nothing).
+ */
+const PLACE_TIME_EXTENSIONS = /\.(pdf|heic|heif|gif|webp|tiff?|mov|mp4|m4v|avi|mkv|mts|mxf|braw|r3d|ari|crm|dng|cr2|cr3|arw|nef|raf)$/i;
+
+/**
+ * Whether a file kept byte for byte may hold where and when it was made (D.7): a PDF, a video, or a picture other than
+ * a JPEG or a PNG (those are redrawn from their pixels). A link holds no bytes.
+ */
+export function keptByteForByte(props: Props): boolean {
+  if (props.kind === 'pdf') return true;
+  if (props.kind !== 'file') return false;
+  // Either says so: the type it was stored with, or its name.
+  const mime = typeof props.mime === 'string' ? props.mime.toLowerCase() : '';
+  const byType = mime === 'application/pdf' || mime === 'application/mxf' || mime.startsWith('video/') || (mime.startsWith('image/') && !REDRAWN.has(mime));
+  return byType || (typeof props.source_name === 'string' && PLACE_TIME_EXTENSIONS.test(props.source_name));
 }
 
 /**
@@ -750,7 +908,7 @@ export function countsByType(contents: CopyContents): ReadonlyMap<RecordType, { 
 // location's nearest hospital's phone goes, which it always does (every call sheet prints it): that is said too.
 
 /** Copy rules under which a prop goes whatever the contact switch says (as stored, or the part of it that goes). */
-export const KEPT_EITHER_WAY: ReadonlySet<CopyProp> = new Set(['keep', 'company', 'day_notes', 'script_text', 'by_department', 'relative_path', 'contact_public']);
+export const KEPT_EITHER_WAY: ReadonlySet<CopyProp> = new Set(['keep', 'company', 'day_notes', 'script_text', 'by_department', 'relative_path', 'contact_public', 'folder_name', 'link_url']);
 
 /** Why a prop a copy keeps either way holds no text people type (NOT_TYPED). */
 export type NotTypedReason = 'id' | 'choice' | 'number' | 'slate' | 'look' | 'time' | 'hash' | 'hospital';
@@ -808,6 +966,8 @@ export const TYPED_TEXT_PROPS: Readonly<Record<string, TypedPick>> = {
       ...['shoot_day.notes', 'callsheet.notes', 'callsheet.safety_notes', 'plan.name', 'plan_item.name', 'board.name'],
       ...['board_item.text', 'board_item.title', 'board_item.label', 'board_item.source_name', 'board_item.url', 'board_item.name'],
       ...['settings_preset.name'],
+      // D.7: a folder's name and a link's address, typed.
+      ...['folder.name', 'media.url'],
     ].map((name) => [name, 'all' as const]),
   ),
   // Every string key but the ones read by shape (round 4): an extra key, or brand fonts typed by hand, are read.
@@ -832,6 +992,7 @@ export const NOT_TYPED: Readonly<Record<string, NotTypedReason>> = Object.fromEn
       'plan.location_id', 'plan_item.wall_id', 'plan_item.body_id', 'plan_item.shot_ids', 'plan_item.shown_shot_id', 'plan_item.lens_id',
       'plan_item.gear_id', 'plan_item.character_id', 'plan_item.camera_id', 'plan_item.media_id', 'plan_item.copied_from', 'board.scene_ids',
       'board.location_ids', 'board.character_ids', 'board_item.media_id', 'board_item.shot_id', 'board_item.scene_id', 'media.from_video',
+      'media.folder_id',
     ],
     // A word of the app's own: a kind, a state, a department, a unit, a zone, a code.
     choice: [
@@ -842,6 +1003,8 @@ export const NOT_TYPED: Readonly<Record<string, NotTypedReason>> = Object.fromEn
       'plan_item.kind', 'plan_item.icon', 'plan_item.hinge', 'plan_item.swing', 'board.kind', 'board.department', 'board.page_format',
       'board.page_orientation', 'board_item.kind', 'board_item.font_family', 'board_item.align', 'board_item.field', 'board_item.orientation',
       'board_item.start_head', 'board_item.end_head', 'board_item.route', 'board_item.format', 'availability.state',
+      // D.7: a file's and a folder's sharing, and a root's department.
+      'media.sharing', 'media.sharing_departments', 'folder.department', 'folder.sharing', 'folder.sharing_departments',
     ],
     // A number, a switch, a size or a place on a canvas or a map.
     number: [
