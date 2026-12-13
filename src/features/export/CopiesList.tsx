@@ -22,11 +22,13 @@ export function CopiesList({
   projectId,
   disabled,
   updateOff = null,
+  updateOffRows,
   trusted = new Set(),
   canTrust = false,
   onUpdate,
   onRevoke,
   onTrust = () => undefined,
+  onAdopt,
 }: {
   rows: CopiesShown;
   records: Readonly<Record<string, SbdRecord>>;
@@ -34,6 +36,8 @@ export function CopiesList({
   disabled: boolean;
   /** Why Update copy… is off here (D.6b: a twin of the project), or null. Said once, and the button takes no press. */
   updateOff?: string | null;
+  /** The rows Update copy… is off for (D.6b's additions: their entries name another file); every row when absent. */
+  updateOffRows?: ReadonlySet<string>;
   onUpdate: (row: CopyRow) => void;
   onRevoke: (row: CopyRow) => void;
   /** The copies that read as trusted (D.5b), by id. */
@@ -42,6 +46,8 @@ export function CopiesList({
   canTrust?: boolean;
   /** Trust this copy… (true) or Stop trusting (false). */
   onTrust?: (row: CopyRow, trusted: boolean) => void;
+  /** Update copies from this file… (D.6b's additions): offered where the list names another file. */
+  onAdopt?: (() => void) | undefined;
 }) {
   return (
     <section aria-labelledby="department-copy-copies" className="flex flex-col gap-2 border-[1.5px] border-text p-3" data-department-copies="">
@@ -52,6 +58,13 @@ export function CopiesList({
         <p id="department-copy-update-off" className="text-[12px]" data-copy-update-off="">
           {updateOff}
         </p>
+      )}
+      {updateOff !== null && onAdopt !== undefined && (
+        <div>
+          <Button aria-describedby="department-copy-update-off" disabled={disabled} onClick={onAdopt} data-copy-adopt="">
+            {t('departmentCopy.adopt')}
+          </Button>
+        </div>
       )}
       {rows === null ? null : rows === 'unreadable' ? (
         <p className="text-[13px]">{t('departmentCopy.copiesUnreadable')}</p>
@@ -75,6 +88,7 @@ export function CopiesList({
                   : null;
             const described = `department-copy-row-${row.copyId}`;
             const isTrusted = !row.revoked && trusted.has(row.copyId);
+            const off = updateOff !== null && (updateOffRows === undefined || updateOffRows.has(row.copyId));
             return (
               <li
                 key={row.copyId}
@@ -115,12 +129,12 @@ export function CopiesList({
                 )}
                 {isUpdatable(row) && (
                   <Button
-                    aria-describedby={updateOff !== null ? `${described} department-copy-update-off` : described}
+                    aria-describedby={off ? `${described} department-copy-update-off` : described}
                     disabled={disabled}
-                    // Off in a twin (D.6b), but still reachable, so its reason is read with it.
-                    aria-disabled={updateOff !== null || undefined}
+                    // Off for a row whose entry names another file (D.6b's additions), but still reachable, so its reason is read with it.
+                    aria-disabled={off || undefined}
                     onClick={() => {
-                      if (updateOff === null) onUpdate(row);
+                      if (!off) onUpdate(row);
                     }}
                   >
                     {t('departmentCopy.update')}
@@ -154,6 +168,23 @@ export async function confirmTrust(row: CopyRow, trusted: boolean): Promise<bool
     choices: [
       { id: 'cancel', label: t('common.cancel') },
       { id: 'act', label: t(trusted ? 'departmentCopy.trustConfirm' : 'departmentCopy.stopTrustingConfirm'), variant: 'primary' },
+    ],
+    cancel: 'cancel',
+  });
+  return answer === 'act';
+}
+
+/**
+ * The one question (D.6b's additions), in plain words: what may go wrong when a file that isn't the one the copies are
+ * updated from starts updating them, and that Yes takes trust off every copy.
+ */
+export async function confirmAdopt(): Promise<boolean> {
+  const answer = await ask({
+    title: t('departmentCopy.adoptTitle'),
+    text: t('departmentCopy.adoptText'),
+    choices: [
+      { id: 'cancel', label: t('common.cancel') },
+      { id: 'act', label: t('departmentCopy.adoptConfirm'), variant: 'primary' },
     ],
     cancel: 'cancel',
   });

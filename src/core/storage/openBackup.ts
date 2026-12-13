@@ -1,5 +1,6 @@
 import { backupFileName, MAX_COPIES as BACKUPS_A_MINUTE, migrationBackupName } from './backups';
 import type { SqlDriver } from './driver';
+import { markTwin } from './fileIdentity';
 import { fileStem } from './paths';
 
 // Open backup (CLAUDE.md, The .sbd project file): a backup opens as a separate project and never replaces the
@@ -41,9 +42,52 @@ async function putAtFree(pathFor: (attempt: number) => string, put: (dest: strin
   throw new Error('There are many copies of this project here already; move some of them first.');
 }
 
-/** Copies `source` to the first free path `pathFor` gives, and returns it. */
-function copyToFree(source: string, driver: SqlDriver, pathFor: (attempt: number) => string): Promise<string> {
-  return putAtFree(pathFor, (dest) => driver.copy(source, dest));
+/** Said when a copy's draft or name beside the project would be too long a path (`error.copyPathTooLong`). */
+export const COPY_PATH_TOO_LONG = 'This project’s folder path is too long to put a copy beside it. Move the project to a folder with a shorter path, then try again.';
+
+/** Said when the file to copy isn't a project (`error.notAProject`). */
+const NOT_A_PROJECT = "This file isn't a Storiiboard project.";
+
+/** What starts every draft of Open backup and Open a copy: a marker no version's draft or project name can make. */
+export const COPY_DRAFT_MARKER = '.~sbd-draft-';
+
+/**
+ * A hidden draft beside `path`, `.~sbd-draft-0a1b2c3d <name>.sbd` (D.6b's additions). Open version's drafts begin with
+ * the project's own name (versionCopyPaths), so the marker keeps the two apart: the leftover sweep (sbd.rs,
+ * is_copy_draft_name) can never take a version's draft for one of these.
+ */
+export function draftBeside(path: string): string {
+  const separator = path[lastSeparator(path)] ?? '/';
+  return `${folderOf(path)}${separator}${COPY_DRAFT_MARKER}${crypto.randomUUID().slice(0, 8)} ${fileStem(path)}.sbd`;
+}
+
+/**
+ * Copies `source` to the first free path `pathFor` gives, and returns it. The copy is a separate project, a twin of the one
+ * copied (D.6b's additions): written first as a hidden draft beside its place, given a file id of its own there (every
+ * `copies` entry lacking `file_id` null, or no `copies` row when that wouldn't fit) on its own connection, and only then
+ * named, as createWhole makes a file whole. A crash never leaves a copy holding the project's id under a project's name;
+ * a failure deletes the draft.
+ */
+async function copyToFree(source: string, driver: SqlDriver, pathFor: (attempt: number) => string): Promise<string> {
+  const draft = draftBeside(pathFor(1));
+  // The draft and the copy's names must fit the disk and SQLite, as Open version's do (versionCopyPaths).
+  if (!fits(draft) || !fits(pathFor(MAX_COPIES))) throw new Error(COPY_PATH_TOO_LONG);
+  await driver.copy(source, draft);
+  try {
+    const copy = await driver.open(draft);
+    try {
+      // A SQLite file that isn't a project has no meta table: refused in the app's own words, never SQLite's.
+      const [meta] = await copy.query("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'meta'");
+      if (meta === undefined) throw new Error(NOT_A_PROJECT);
+      await markTwin(copy);
+    } finally {
+      await copy.close();
+    }
+    return await keepCopyAtFree(draft, driver, pathFor);
+  } catch (error) {
+    await driver.dropCopy(draft).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Copies a backup next to its project and returns the copy's path, for the caller to open. */

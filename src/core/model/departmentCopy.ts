@@ -356,6 +356,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
         'copy_id',
         'copy_group',
         'withdrawn_at',
+        // D.6b's additions: the update a copy's suggestion was sent from.
+        'copy_update',
       ].map((p) => [p, 'left_out' as const]),
     ),
   },

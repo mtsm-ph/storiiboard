@@ -32,7 +32,7 @@ import {
   type ListedCopies,
 } from './copyGroups';
 import { applyNotice, applyOutcome, applyRest, rejectOne, rejectRest, restoreApplyOutcome, runNotice } from './decide';
-import { readHeld, restoreApplyCopy, restoreApplyOffer, restoredIds, type HeldRead, type RestoreApply } from './restoreApply';
+import { readHeld, restoreApplyCopy, restoreApplyUpdate, restoreApplyOffer, restoredIds, type HeldRead, type RestoreApply } from './restoreApply';
 import { AFTER_DECISION, focusAfterDecision, focusWhenOfferLands, shownOffer } from './decisionFocus';
 import {
   authorName,
@@ -218,11 +218,12 @@ function Review() {
   // edit, only while that suggestion could be one, and the offer is shown only from a read made for these records.
   const file = project?.file ?? null;
   const restoreCopy = selected === null ? null : restoreApplyCopy(records, selected.suggestion.id);
+  const restoreUpdate = selected === null ? 0 : restoreApplyUpdate(records, selected.suggestion.id);
   const [heldRead, setHeldRead] = useState<{ records: Records; copyId: string; suggestionId: string; read: HeldRead } | null>(null);
   useEffect(() => {
     if (file === null || restoreCopy === null || selectedId === null) return;
     let current = true;
-    readHeld(file, restoreCopy)
+    readHeld(file, restoreCopy, restoreUpdate)
       .then((read) => {
         if (current) setHeldRead({ records, copyId: restoreCopy, suggestionId: selectedId, read });
       })
@@ -230,7 +231,7 @@ function Review() {
     return () => {
       current = false;
     };
-  }, [file, restoreCopy, records, selectedId]);
+  }, [file, restoreCopy, restoreUpdate, records, selectedId]);
   const shownHeld = heldRead !== null && heldRead.records === records && heldRead.copyId === restoreCopy && heldRead.suggestionId === selectedId ? heldRead.read : null;
   const freshOffer = selected === null || shownHeld === null ? null : restoreApplyOffer(records, projectId, selected.suggestion.id, shownHeld.since, slate);
   // While a new read is on its way (L2), the last offer shown for this suggestion stays, not pressable: no flicker, and

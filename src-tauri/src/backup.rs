@@ -25,6 +25,84 @@ const BUSY_LIMIT: Duration = Duration::from_secs(10);
 /// The pause between steps, so an edit waiting for the project gets it before the next step does.
 pub const STEP_PAUSE: Duration = Duration::from_millis(2);
 
+/// A fresh file id (D.6b's additions): a random v4 UUID from the system's random source (ring's SystemRandom, already
+/// built for the network), lowercase as the page's `crypto.randomUUID` writes one, with nothing of this computer, a path
+/// or a person in it.
+pub fn fresh_file_id() -> Result<String, String> {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "No random number could be made for the backup.".to_string())?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
+/// Gives a backup a `meta.file_id` of its own, and null `file_id` in its entries lacking one (D.6b's additions), through a connection on the backup alone, never the
+/// project: a backup is then a twin of the project for its department copies, and asks before it updates one. The
+/// project's own id, and so its local backups folder, never changes.
+pub fn give_own_file_id(conn: &Connection) -> Result<(), String> {
+    // A file with no meta table isn't a project (only this module's tests make one): there is no id to give.
+    let has_meta: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(text)?;
+    if !has_meta {
+        return Ok(());
+    }
+    let id = fresh_file_id()?;
+    let changed = conn
+        .execute("UPDATE meta SET value = ?1 WHERE key = 'file_id'", [&id])
+        .map_err(text)?;
+    if changed == 0 {
+        // A file opened before 1.4 that never got one: the project would have written it on open, so this is rare.
+        conn.execute(
+            "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES (?1, 'file_id', ?2, '', '')",
+            [&fresh_file_id()?, &id],
+        )
+        .map_err(text)?;
+    }
+    // Null `file_id` in every `copies` entry still lacking one, in the same write, so an entry listed before these
+    // additions names another file here too; within the row's bound, and the row is never dropped.
+    let at: String = conn
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
+            row.get(0)
+        })
+        .map_err(text)?;
+    conn.execute(
+        BACKUP_FILE_IDS_SQL,
+        rusqlite::params![rusqlite::types::Null, at, "copies", rusqlite::types::Null],
+    )
+    .map_err(text)?;
+    Ok(())
+}
+
+/// The statement every backup runs to write null `file_id` into its entries lacking one: the page's own text
+/// (src/core/storage/copiesSql.ts, BACKUP_FILE_IDS_SQL), checked equal by copiesSqlFixture.test.ts.
+pub const BACKUP_FILE_IDS_SQL: &str = include_str!("../sql/backup_file_ids.sql");
+
+/// Opens a backup copy at `path` (not yet under its name) and gives it its own file id, then closes it.
+pub fn give_file_own_id(path: &Path) -> Result<(), String> {
+    let conn = Connection::open(path).map_err(text)?;
+    // Nothing reads the copy until it's named, so it needs no journal (as Copying::start's copy).
+    conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
+        .map_err(text)?;
+    give_own_file_id(&conn)?;
+    conn.close().map_err(|(_, error)| text(error))
+}
+
 /// Clones `source` to `dest`. Only APFS can, and only within one volume; any other case fails, as does a `dest` that
 /// already exists. Taken between transactions, the clone is as consistent as the file: nothing is half-written.
 #[cfg(target_os = "macos")]
@@ -123,12 +201,17 @@ pub fn flush(file: &fs::File) {
 /// after letting go of the project (back_up) writes nothing new for a while, but it isn't a leftover yet.
 pub const IN_USE: Duration = Duration::from_secs(10 * 60);
 
-/// Whether a file was written in the last ten minutes, or claims a time still to come (a clock set back, or another
-/// computer's ahead, in a synced folder), so it may still be in use.
-pub fn recently_written(path: &Path) -> bool {
+/// Whether a file was written within `age`, or claims a time still to come (a clock set back, or another computer's
+/// ahead, in a synced folder), so it may still be in use.
+pub fn written_within(path: &Path, age: Duration) -> bool {
     fs::metadata(path)
         .and_then(|meta| meta.modified())
-        .is_ok_and(|at| at.elapsed().map_or(true, |age| age < IN_USE))
+        .is_ok_and(|at| at.elapsed().map_or(true, |elapsed| elapsed < age))
+}
+
+/// Whether a file was written in the last ten minutes (IN_USE), so it may still be in use.
+pub fn recently_written(path: &Path) -> bool {
+    written_within(path, IN_USE)
 }
 
 /// Where a full copy is written until it's complete.
@@ -303,6 +386,8 @@ impl Partial {
     /// after letting go of the project, and edits go on meanwhile.
     pub fn save(mut self) -> Result<PathBuf, String> {
         if let Some(dest) = self.dest.take() {
+            // Its own file id (D.6b's additions), through the copy's own connection, before it is synced and named.
+            give_own_file_id(&dest)?;
             dest.close().map_err(|(_, error)| text(error))?;
         }
         // Opened for writing, as Windows needs to flush a file.

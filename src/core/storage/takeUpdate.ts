@@ -1,4 +1,4 @@
-import { groupsInEffectAt, sentName, type CopyChange } from '../model/copyChanges';
+import { groupsInEffectAt, sentName, undoneNames, type CopyChange } from '../model/copyChanges';
 import { copyEntry, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
 import type { SbdRecord } from '../model/record';
@@ -8,6 +8,7 @@ import { isTrustOp } from '../model/copyTrust';
 import { firstOps, loadRecords, opsOfGroups, recordWrite, takeUpdateStatements } from '../ops/ops';
 import type { ProjectFile, Statement } from './driver';
 import { setMeta } from './migrate';
+import { layPending, pendingRowOf, pendingStatement, readPendingGroups, waitingGroupIds, type PendingRead } from './pendingGroups';
 import { missingFileRows } from './projectJson';
 import { fittingChanges, readCopyChanges } from './sendChanges';
 import { liveMarks, logGroups, markPart, marksStatement, partOn, storedCopyEntry, storedMarks, updateFieldsOf } from './updateState';
@@ -53,6 +54,22 @@ export interface TakeDone {
   directorChanged: number;
   /** Whether the project had taken in any of the copy's changes (`sent_through` names one the copy holds). */
   taken: boolean;
+  /**
+   * The changes the project took in but hasn't decided (D.6b's additions), when the update carries them (absent for one
+   * written before the additions): how many are kept as waiting, how many couldn't come, and how many listed before are
+   * no longer waiting with this update.
+   */
+  waiting?: TakenWaiting;
+}
+
+/** The waiting changes a take found (D.6b's additions), counted apart as the words say them. */
+export interface TakenWaiting {
+  /** Kept here as the copy made them: laid on its records. */
+  laid: number;
+  /** Waiting in the project, not shown here: listed only. */
+  listed: number;
+  couldNotCome: number;
+  noLonger: number;
 }
 
 export type TakeResult = { ok: true; done: TakeDone } | { ok: false; refusal: TakeRefusal };
@@ -94,6 +111,19 @@ export async function checkUpdate(
   return { ok: true, entry: mine, number: fields.update, takenThrough: fields.takenThrough };
 }
 
+/** What a take says of the waiting changes: kept, couldn't come, and listed before but no longer waiting. */
+function waitingDone(before: readonly string[], now: PendingRead, laidGroups: ReadonlySet<string>): TakenWaiting {
+  const listed = new Set([...now.groups.map((g) => g.group), ...now.leftOut]);
+  // A change laid on the records is kept as made; any other waiting change is only listed, waiting in the project.
+  const laid = now.groups.filter((g) => laidGroups.has(g.group) && g.ops.length > 0).length;
+  return {
+    laid,
+    listed: now.groups.length - laid,
+    couldNotCome: now.leftOut.length + now.unreadable,
+    noLonger: before.filter((group) => !listed.has(group)).length,
+  };
+}
+
 /** Each group's writes, record by record: its first write's before and its last write's after. */
 function touchesOf(ops: readonly { groupId: string; recordId: string; kind: string; before: SbdRecord | null; after: SbdRecord | null }[]): Map<string, Map<string, Touch>> {
   const byGroup = new Map<string, Map<string, Touch>>();
@@ -123,10 +153,16 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
   if (!checked.ok) return checked;
   const now = (options.now ?? (() => new Date()))();
   const copyRecords = Object.fromEntries((await loadRecords(copy)).map((r) => [r.id, r]));
-  const updateRecords = Object.fromEntries((await loadRecords(update)).map((r) => [r.id, r]));
+  const asWritten = Object.fromEntries((await loadRecords(update)).map((r) => [r.id, r]));
+  // The changes waiting in the project (D.6b's additions), read as untrusted and held to this copy's own rows; only plain
+  // field updates that still match are laid on the update's records, before the replay, outside the log.
+  // A waiting change the copy's own log holds as undone is never laid, only listed (M1).
+  const groups = await logGroups(copy);
+  const pending = readPendingGroups(await pendingRowOf(update), checked.entry.departments, asWritten);
+  const lay = layPending(asWritten, pending, new Set(undoneNames(groups)));
+  const updateRecords = lay.records;
 
   // The copy's groups in effect since its latest start, each with what it touched, and what D.4c would send of them now.
-  const groups = await logGroups(copy);
   const inEffect = groupsInEffectAt(groups);
   const touches = touchesOf(await opsOfGroups(copy, inEffect.map((g) => g.applied)));
   const touched: TouchedGroup[] = inEffect.map((g) => ({ name: g.id, seq: g.seq, touches: touches.get(g.applied) ?? new Map() }));
@@ -191,10 +227,21 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
     now: () => now,
   });
   statements.push(setMeta('copy', entryText, now), marksStatement(marks, now));
+  // What was waiting before, to say which no longer are.
+  const before = waitingGroupIds(await pendingRowOf(copy));
+  // Always written, empty when the update carries none, so what was waiting before never lingers.
+  statements.push(pendingStatement(pending, now));
   // Through the import's door: the update's stored files are written as they came, each checked against its name.
   await copy.tx(statements, { imported: true });
   return {
     ok: true,
-    done: { update: checked.number, replayed: plan.replays.length, needLook: plan.looks.length, directorChanged: plan.marks.length, taken: plan.sentFound },
+    done: {
+      update: checked.number,
+      replayed: plan.replays.length,
+      needLook: plan.looks.length,
+      directorChanged: plan.marks.length,
+      taken: plan.sentFound,
+      ...(pending.present ? { waiting: waitingDone(before, pending, lay.laidGroups) } : {}),
+    },
   };
 }

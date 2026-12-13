@@ -7,7 +7,9 @@ import type { SbdRecord } from '../model/record';
 import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
-import { ENTRY_PATH, MAX, readable, REVOKE_ROOM, UNREVOKED } from './copiesSql';
+import { ENTRY_PATH, MAX, readable, REVOKE_ROOM, UNREVOKED, withFileIds } from './copiesSql';
+import { ensureFileId, entryNamesThisFile } from './fileIdentity';
+import { pendingGroupsFor, pendingSources, PENDING_GROUPS_META_KEY, type PendingGroups } from './pendingGroups';
 import { isTwin } from './settings';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
@@ -58,48 +60,19 @@ export const COPY_REVOKED_NO_UPDATE = 'That copy was revoked, so it gets no upda
 export const COPIES_FULL_NO_REVOKE = 'This project’s list of its copies is full, so the copy wasn’t revoked.';
 
 /**
- * Said when Update copy… is asked of a twin of the project (D.6b, `error.copyUpdateTwin`): a file in a Backups folder, or
- * one this computer opened as a backup's or a version's copy or a Full archive. Its list of updates may be older than the
- * project's, so it could write a number already used. Until Kevin answers on a project's identity.
+ * Said when Update copy… is asked of a file the copy's entry doesn't name (D.6b's additions, `error.copyUpdateTwin`): a
+ * backup, a named version's, a backup's or a copy's copy, or an imported archive. Its record of updates may be older
+ * than the project's, so it could write a number already used; the one question lets it update (updateCopiesFromThisFile).
  */
-export const COPY_UPDATE_TWIN = 'This project was opened from a backup, a named version or a Full archive, so it makes no update: its list of updates may be older than the project’s.';
-
-/** Said when Update copy… is asked of a file in a backups folder (D.6b, N4; `error.copyUpdateInBackups`). */
-export const COPY_UPDATE_IN_BACKUPS = 'This file sits in a backups folder: Update copy… is off here.';
+export const COPY_UPDATE_TWIN = 'This file isn’t the one these copies are updated from: it may be a backup, a named version, a copy or an imported archive.';
 
 /**
- * Whether names compare without case where this file is: Windows paths (a drive or a share) and a Mac's (APFS and HFS+
- * by default) do; Linux's don't. As the system compares them, so `backups` is a Backups folder only where it is one.
+ * Why Update copy… is off for this copy here (D.6b's additions): its entry names another file than this one (its
+ * `file_id`, or, for an entry from before them, this computer's memory of twins); null when it names this file.
  */
-function caseless(path: string): boolean {
-  if (/^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\') || path.startsWith('//')) return true;
-  const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
-  return !/Linux/.test(agent) || /Android/.test(agent);
+export async function twinRefusal(file: ProjectFile, copyId: string): Promise<string | null> {
+  return (await entryNamesThisFile(file, copyId)) ? null : COPY_UPDATE_TWIN;
 }
-
-/**
- * Whether a project file sits where backups are kept (N4), so it is a backup, or a copy made in its folder: any folder on
- * its path named `Backups` (the one beside a project, and the app's own root for a synced project's, sbd.rs's
- * local_backups_root: `<app data>/Backups/<Project> <key>/`), or a pre-migration copy's name
- * (`<Project>.sbd.bak-v<N>-YYYY-MM-DD HH-mm`, backups.ts migrationBackupName).
- */
-export function inBackupsFolder(path: string): boolean {
-  const parts = path.split(/[\\/]/);
-  const name = parts.at(-1) ?? '';
-  const folders = parts.slice(0, -1);
-  const fold = caseless(path);
-  if (folders.some((folder) => (fold ? folder.toLowerCase() === 'backups' : folder === 'Backups'))) return true;
-  return /\.bak-v\d+-\d{4}-\d{2}-\d{2} \d{2}-\d{2}$/.test(name);
-}
-
-/** Why Update copy… is off for this file (D.6b): in a backups folder, or remembered here as a twin; null when it isn't. */
-export function twinRefusal(path: string): string | null {
-  if (inBackupsFolder(path)) return COPY_UPDATE_IN_BACKUPS;
-  return isTwin(path) ? COPY_UPDATE_TWIN : null;
-}
-
-/** Whether a project file is a twin of its project: twinRefusal says why. */
-export const isTwinFile = (path: string): boolean => twinRefusal(path) !== null;
 
 /** Said when counting an update would take the `copies` row past its bound (`error.copiesFullNoUpdate`). */
 export const COPIES_FULL_NO_UPDATE = 'This project’s list of its copies is full, so no update was made.';
@@ -154,6 +127,8 @@ export interface CopyRun {
 export interface CopyWritten {
   meta: CopyMeta;
   contents: CopyContents;
+  /** An update's waiting changes (D.6b's additions): how many groups went with it, and how many couldn't. */
+  pending?: { carried: number; leftOut: number };
 }
 
 /** What was written, and what the import's door left out (a stored file whose bytes aren't the ones its name says). */
@@ -251,6 +226,14 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
     [COPY_KEY_META_KEY, key],
     ...(slateFlag ? [[SLATE_NUMBERS_UNKNOWN, String(slateFlag.value)] as [string, string]] : []),
   ];
+  // An update carries the changes the project took in from this copy but hasn't decided (D.6b's additions), rebuilt field
+  // by field against the update's own records, read in the same pass as them.
+  let pending: PendingGroups | null = null;
+  if (identity) {
+    const held: Record<string, SbdRecord> = Object.fromEntries(contents.records.map((r) => [r.id, r]));
+    pending = pendingGroupsFor(await pendingSources(file, projectId, identity.copyId), held, run.choice.departments, run.choice);
+    metaRows.push([PENDING_GROUPS_META_KEY, JSON.stringify(pending)]);
+  }
   tables.meta = rowsFor(columnsOf('meta'), metaRows.map(([key, value]) => ({ id: crypto.randomUUID(), key, value, created_at: at, updated_at: at })));
   tables.records = rowsFor(
     columnsOf('records'),
@@ -303,7 +286,7 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
     contents: 'project_data',
     tables,
   };
-  return { data, key, meta, contents };
+  return { data, key, meta, contents, ...(pending ? { pending: { carried: pending.groups.length, leftOut: pending.left_out.length } } : {}) };
 }
 
 /** A table's rows from objects by column, in the schema's column order; a column an object lacks is null. */
@@ -343,13 +326,22 @@ async function refusal(file: ProjectFile): Promise<Error> {
 export async function listCopy(file: ProjectFile, entry: CopyListed, now: Date): Promise<void> {
   const at = now.toISOString();
   const asked = Date.parse(entry.made_at);
-  const listed: CopyListed = { ...entry, made_at: await copyListedAt(file, Number.isNaN(asked) ? now : new Date(asked)) };
+  // The entry names this file (D.6b's additions): its id is written first when it has none, before any stamp.
+  const fileId = await ensureFileId(file, now);
+  const listed: CopyListed = { ...entry, made_at: await copyListedAt(file, Number.isNaN(asked) ? now : new Date(asked)), file_id: fileId };
   const json = JSON.stringify(listed);
+  // Entries listed before these additions are given this file's id in the same write, never in a file this computer
+  // remembers as a twin, and only while the row with every stamp keeps its room; else they are left as they are.
+  const stamp = !isTwin(file.path);
+  const plain = `json_insert(meta.value, '$.copies[#]', json(?))`;
+  const stamped = stamp ? `json_insert(${withFileIds('lacking')}, '$.copies[#]', json(?))` : plain;
+  const stampedParams = stamp ? [fileId, json] : [json];
+  const fits = (value: string) => `length(${value}) + ${String(REVOKE_ROOM)} * (${UNREVOKED} + 1) <= ${MAX}`;
   await file.tx([
     {
-      sql: `UPDATE meta SET value = json_insert(value, '$.copies[#]', json(?)), updated_at = ?
-        WHERE key = ? AND ${readable(`length(json_insert(meta.value, '$.copies[#]', json(?))) + ${String(REVOKE_ROOM)} * (${UNREVOKED} + 1) <= ${MAX}`)}`,
-      params: [json, at, COPIES_META_KEY, json],
+      sql: `UPDATE meta SET value = CASE WHEN ${fits(stamped)} THEN ${stamped} ELSE ${plain} END, updated_at = ?
+        WHERE key = ? AND ${readable(fits(plain))}`,
+      params: [...stampedParams, ...stampedParams, json, at, COPIES_META_KEY, json],
     },
     {
       sql: `INSERT INTO meta (id, key, value, created_at, updated_at)
@@ -479,21 +471,31 @@ async function reserveUpdate(file: ProjectFile, copyId: string, now: Date): Prom
     const plan = updatePlan(await copiesOf(file), copyId, stored === undefined ? undefined : typeof stored.kind === 'string' ? stored.kind : null);
     if (!plan.ok) throw planRefusal(plan.why);
     const at = await copyListedAt(file, now);
+    const fileId = await ensureFileId(file, now);
     const times = JSON.stringify([...plan.times, at]);
     // CAST: a driver may hand a whole number over as a real, which JSON would keep as 1.0.
     const value = `json_set(json_set(meta.value, ${ENTRY_PATH} || '.updates', CAST(? AS INTEGER)), ${ENTRY_PATH} || '.update_times', json(?))`;
     const valueParams = [copyId, plan.update, copyId, times];
+    // Entries listed before D.6b's additions are given this file's id in the same write (never in a remembered twin),
+    // only while the row with every stamp keeps its room; else the reservation goes on without them.
+    const stamp = !isTwin(file.path);
+    const stampedValue = stamp ? value.replace(/^json_set\(json_set\(meta\.value,/, `json_set(json_set(${withFileIds('lacking')},`) : value;
+    const stampedParams = stamp ? [fileId, ...valueParams] : valueParams;
+    const room = (text: string) => `length(${text}) + ${String(REVOKE_ROOM)} * ${UNREVOKED} <= ${MAX}`;
+    // The entry must still name this file (or be one from before these additions): a twin never reserves a number.
+    const named = `(json_type(meta.value, ${ENTRY_PATH} || '.file_id') IS NULL OR json_extract(meta.value, ${ENTRY_PATH} || '.file_id') IS ?)`;
     const count = `${ENTRY_PATH} || '.updates'`;
     try {
       await file.tx([
         {
-          sql: `UPDATE meta SET value = ${value}, updated_at = ?
+          sql: `UPDATE meta SET value = CASE WHEN ${room(stampedValue)} THEN ${stampedValue} ELSE ${value} END, updated_at = ?
             WHERE key = ? AND ${readable(
               `${ENTRY_PATH} IS NOT NULL AND coalesce(json_type(meta.value, ${ENTRY_PATH} || '.revoked_at'), 'null') = 'null'
                 AND coalesce((CASE WHEN json_type(meta.value, ${count}) = 'integer' THEN json_extract(meta.value, ${count}) END), 0) = ?
-                AND length(${value}) + ${String(REVOKE_ROOM)} * ${UNREVOKED} <= ${MAX}`,
+                AND ${named}
+                AND ${room(value)}`,
             )}`,
-          params: [...valueParams, at, COPIES_META_KEY, copyId, copyId, copyId, copyId, plan.update - 1, ...valueParams],
+          params: [...stampedParams, ...stampedParams, ...valueParams, at, COPIES_META_KEY, copyId, copyId, copyId, copyId, plan.update - 1, copyId, copyId, fileId, ...valueParams],
         },
         // The update's own count of rows changed: a null key, which the table refuses, unless it is exactly one.
         { sql: "INSERT INTO meta (id, key, value, created_at, updated_at) SELECT ?, NULL, '', '', '' WHERE changes() <> 1", params: [crypto.randomUUID()] },
@@ -521,13 +523,13 @@ async function reserveUpdate(file: ProjectFile, copyId: string, now: Date): Prom
  */
 export async function writeCopyUpdate(driver: SqlDriver, path: string, file: ProjectFile, run: UpdateRun): Promise<CopyWriteResult> {
   run.signal?.throwIfAborted();
-  // Never from a twin of the project (D.6b): refused before a number is reserved, so nothing is written.
-  const twin = twinRefusal(file.path);
+  // Never from a file the copy's entry doesn't name (D.6b's additions): refused before a number is reserved.
+  const twin = await twinRefusal(file, run.copyId);
   if (twin !== null) throw new Error(twin);
   const now = (run.now ?? (() => new Date()))();
   const { plan, at } = await reserveUpdate(file, run.copyId, now);
   const copyRun: CopyRun = { choice: updateChoice(plan.row), madeBy: run.madeBy, author: run.author, ...(run.now ? { now: run.now } : {}), ...(run.signal ? { signal: run.signal } : {}) };
-  const { data, meta, contents } = await copyData(file, copyRun, { copyId: plan.row.copyId, key: plan.key, update: plan.update, madeAt: at });
+  const { data, meta, contents, pending } = await copyData(file, copyRun, { copyId: plan.row.copyId, key: plan.key, update: plan.update, madeAt: at });
   run.signal?.throwIfAborted();
   const report = await importProjectJson(driver, path, data, now, {
     copyKey: true,
@@ -540,7 +542,7 @@ export async function writeCopyUpdate(driver: SqlDriver, path: string, file: Pro
       if (again.times[plan.update - 1] !== at) throw new Error(COPY_NOT_UPDATABLE);
     },
   });
-  return { meta, contents, report };
+  return { meta, contents, report, ...(pending ? { pending } : {}) };
 }
 
 /**

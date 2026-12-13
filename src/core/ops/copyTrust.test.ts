@@ -1,4 +1,3 @@
-import { mkdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { loadSteps, readItemLog, undoRedoLines } from '../../features/history/steps';
@@ -12,9 +11,10 @@ import { canTrustHere, copyTrustOf, trustedCopies } from '../storage/copyTrust';
 import { COPY_META_KEY, copiesOf } from '../storage/departmentCopy';
 import type { Statement } from '../storage/driver';
 import { nodeDriver } from '../storage/nodeDriver';
-import { createProject, type Project } from '../storage/project';
+import { fileIdOf } from '../storage/fileIdentity';
+import { createProject, openProject, type Project } from '../storage/project';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
-import { apply, bringBack, emptyTrash, getRecord, loadRecords, log, redo, restoreTo, setCopyTrust, undo } from './ops';
+import { apply, bringBack, emptyTrash, getRecord, loadRecords, log, redo, restoreTo, setCopyTrust, undo, updateCopiesFromThisFile } from './ops';
 
 // A trusted copy (D.5b; docs/SBD_FORMAT.md, "A trusted copy"): Trust this copy… and Stop trusting are one op group whose
 // one op names no record (`copy-trust:<copy id>`, before and after null) and writes the copy's entry in the project's
@@ -280,15 +280,25 @@ describe('reading trust fails closed', () => {
     expect(await trusted()).toBe(false);
   });
 
-  it('reads a twin of the project (a file in a Backups folder) as untrusted', async () => {
+  it('reads a twin of the project (a backup, with a file id of its own) as untrusted until the question is answered', async () => {
     await setCopyTrust(project.file, WARDROBE, true);
+    // The project's entries name the project's own file (D.6b's additions).
+    const projectFile = await fileIdOf(project.file);
+    await setCopies(entry(WARDROBE, ['wardrobe'], { trusted: true, file_id: projectFile }), entry(ART, ['art'], { file_id: projectFile }));
+    expect(await trusted()).toBe(true);
+    await project.file.backup('scheduled', 'Harbor Lights 2026-12-09 10-00.sbd');
     await project.close();
-    mkdirSync(folder.path('Backups'));
-    await open(folder.path('Backups', 'Harbor Lights 2026-12-09 10-00.sbd'));
-    await setCopies(entry(WARDROBE, ['wardrobe'], { trusted: true }));
-    await insertGroup(trustRecordId(WARDROBE), COPY_TRUSTED, null, null);
+    // The backup opened directly, as a person might from its folder: its own file id names another file.
+    project = await openProject(folder.path('Backups', 'Harbor Lights 2026-12-09 10-00.sbd'), { driver: nodeDriver, backups: false });
+    expect(await fileIdOf(project.file)).not.toBe(projectFile);
     expect(await entrySays()).toBe(true);
     expect(await canTrustHere(project.file)).toBe(false);
+    expect(await trusted()).toBe(false);
+    expect(await trustedCopies(project.file)).toEqual(new Set());
+    // Yes to the one question: this file's id in every entry, and trust off every copy.
+    expect(await updateCopiesFromThisFile(project.file)).toBe(true);
+    expect(await entrySays()).toBe(false);
+    expect(await canTrustHere(project.file)).toBe(true);
     expect(await trusted()).toBe(false);
   });
 

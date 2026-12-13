@@ -35,7 +35,8 @@ export interface CopyRead {
  */
 export async function readCopyState(file: ProjectFile): Promise<CopyRead> {
   try {
-    const rows = await file.query(`SELECT key, substr(value, 1, ${String(MAX_COPY_ENTRY_LENGTH + 1)}) AS value FROM meta WHERE key IN (?, 'file_id')`, [
+    // The file id whole (never cut short, as everywhere it is read); the entry only to one past its bound.
+    const rows = await file.query(`SELECT key, CASE WHEN key = 'file_id' THEN value ELSE substr(value, 1, ${String(MAX_COPY_ENTRY_LENGTH + 1)}) END AS value FROM meta WHERE key IN (?, 'file_id')`, [
       COPY_META_KEY,
     ]);
     const raw = rows.find((r) => r.key === COPY_META_KEY)?.value;

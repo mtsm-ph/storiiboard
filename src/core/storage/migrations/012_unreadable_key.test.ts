@@ -62,23 +62,40 @@ async function read(path: string): Promise<{ version: string; records: unknown[]
   }
 }
 
-/** Everything a file holds: its schema and every table's rows, as text. */
-function contents(path: string): string {
+/**
+ * Everything a file holds: its schema and every table's rows, as text. `exceptFileId` leaves out the meta `file_id` row,
+ * which every backup has of its own (D.6b's additions).
+ */
+function contents(path: string, exceptFileId = false): string {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const schema = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").all();
     const tables = schema.filter((entry) => entry.type === 'table').map((entry) => String(entry.name));
-    const rows = tables.map((table) => [table, db.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all()]);
+    const rows = tables.map((table) => [table, db.prepare(`SELECT * FROM "${table}"${table === 'meta' && exceptFileId ? " WHERE key <> 'file_id'" : ''} ORDER BY 1`).all()]);
     return JSON.stringify({ schema, rows }, (_key, value: unknown) => (value instanceof Uint8Array ? Buffer.from(value).toString('hex') : typeof value === 'bigint' ? String(value) : value));
   } finally {
     db.close();
   }
 }
 
+/** A file's `meta.file_id`, or null when it has none. */
+function fileIdIn(path: string): string | null {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'file_id'").get();
+    return row === undefined ? null : String(row.value);
+  } finally {
+    db.close();
+  }
+}
+
+const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 describe('schema 12 on a file whose last character’s sort key can’t be read (6.25)', () => {
   it('refuses to open, and leaves the file byte for byte as it was, with the backup made before it', async () => {
     const path = await v11File();
     const before = bytes(path);
+    const projectFileId = fileIdIn(path);
     const was = await read(path);
     expect(was.version).toBe('11');
     // Reading it changed nothing.
@@ -94,7 +111,12 @@ describe('schema 12 on a file whose last character’s sort key can’t be read 
     expect(beside()).toEqual([NAME, backup]);
     // The backup holds everything the file does: every table, row for row, and the same schema. (This driver writes a
     // backup with VACUUM INTO, as a compacted copy, so its bytes are not the file's; what it holds is.)
-    expect(contents(join(folder.dir, backup))).toBe(contents(path));
+    // Every row but meta `file_id`: the backup has its own (D.6b's additions), a v4 id, never the project's, whose own is
+    // unchanged.
+    expect(contents(join(folder.dir, backup), true)).toBe(contents(path, true));
+    expect(fileIdIn(join(folder.dir, backup))).toMatch(V4);
+    expect(fileIdIn(join(folder.dir, backup))).not.toBe(fileIdIn(path));
+    expect(fileIdIn(path)).toBe(projectFileId);
     expect(contents(path)).toContain('"key":"schema_version","value":"11"');
   });
 
@@ -115,14 +137,20 @@ describe('schema 12 on a file whose last character’s sort key can’t be read 
     const path = await v11File(10);
     const was = await read(path);
     expect(was.version).toBe('10');
-    const original = contents(path);
+    const original = contents(path, true);
+    const projectFileId = fileIdIn(path);
 
     await expect(openProject(path, { driver: nodeDriver, backups: false, now: () => new Date('2026-11-16T12:00:00') })).rejects.toThrow();
 
     expect((await read(path)).records).toEqual(was.records);
     const backup = `${NAME}.bak-v10-2026-11-16 12-00`;
     expect(beside()).toContain(backup);
-    expect(contents(join(folder.dir, backup))).toBe(original);
+    // Every row but meta `file_id`: the backup has its own (D.6b's additions), a v4 id, never the project's, whose own is
+    // unchanged.
+    expect(contents(join(folder.dir, backup), true)).toBe(original);
+    expect(fileIdIn(join(folder.dir, backup))).toMatch(V4);
+    expect(fileIdIn(join(folder.dir, backup))).not.toBe(fileIdIn(path));
+    expect(fileIdIn(path)).toBe(projectFileId);
     // Again, later: refused again, the records still as they were.
     await expect(openProject(path, { driver: nodeDriver, backups: false, now: () => new Date('2026-11-16T12:01:00') })).rejects.toThrow();
     expect((await read(path)).records).toEqual(was.records);

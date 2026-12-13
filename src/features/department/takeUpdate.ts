@@ -43,7 +43,17 @@ export function takenWords(done: TakeDone): string {
     ...(done.replayed > 0 ? [tn('takeUpdate.replayed', done.replayed)] : []),
     ...(done.needLook > 0 ? [tn('takeUpdate.needLook', done.needLook)] : []),
     ...(done.directorChanged > 0 ? [tn('takeUpdate.directorChanged', done.directorChanged)] : []),
-    ...(done.taken ? [t('takeUpdate.undecided')] : []),
+    // An update from before D.6b's additions carries no waiting changes: they leave the copy until the project applies them.
+    ...(done.waiting === undefined
+      ? done.taken
+        ? [t('takeUpdate.undecided')]
+        : []
+      : [
+          ...(done.waiting.laid > 0 ? [tn('takeUpdate.waitingLaid', done.waiting.laid)] : []),
+          ...(done.waiting.listed > 0 ? [tn('takeUpdate.waitingListed', done.waiting.listed)] : []),
+          ...(done.waiting.couldNotCome > 0 ? [tn('takeUpdate.waitingCouldNotCome', done.waiting.couldNotCome)] : []),
+          ...(done.waiting.noLonger > 0 ? [tn('takeUpdate.waitingNoLonger', done.waiting.noLonger)] : []),
+        ]),
   ].join(' ');
 }
 

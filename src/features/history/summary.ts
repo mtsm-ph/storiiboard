@@ -2542,6 +2542,9 @@ export function describeGroup(
     case 'update_taken':
       // A copy taking an update (D.6b): only the latest one's number is kept (the copy's `on_update`).
       return update === null ? [t('history.tookAnUpdate')] : [t('history.tookUpdate', { n: update })];
+    case 'file_adopted':
+      // The one question's Yes (D.6b's additions): this file updates the project's copies, and no copy is trusted.
+      return [t('history.fileAdopted')];
     default:
       // A kind a later version adds, read from its file: this version can't word it, but undo and redo still work on it.
       return [t('history.aStep')];
@@ -2662,6 +2665,7 @@ const FIELD_HOW: Readonly<Record<GroupKind, MessageKey>> = {
   bring_back: 'history.how.broughtBack',
   copy_made: 'history.how.edit',
   update_taken: 'history.how.edit',
+  file_adopted: 'history.how.edit',
 };
 
 /** A step's own wording of a whole-record change, by the way it went through History; a kind a later version adds reads as an edit's. */

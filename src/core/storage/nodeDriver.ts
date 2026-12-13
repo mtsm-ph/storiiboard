@@ -3,7 +3,9 @@ import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdi
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { COPIES_META_KEY } from '../model/copyKeys';
 import { isBackupName, isMigrationBackupName, isReplacedName } from './backups';
+import { BACKUP_FILE_IDS_SQL } from './copiesSql';
 import { blobOf, CHANGED_ON_DISK, fillWhole, NOT_REPLACED, refuseBytes, STAGED_NAME_TAKEN, stagedName, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
 import { fileStem } from './paths';
 
@@ -43,6 +45,26 @@ function toValue(value: unknown, column: string): Row[string] {
  * a later column of the same name (`SELECT bytes AS v, id AS v`) are refused as Rust refuses them; then by name, the
  * later of two same-named columns winning, as Rust's map insert does.
  */
+/**
+ * Gives a backup copy a `meta.file_id` of its own, and null `file_id` in its entries lacking one (D.6b's additions), as
+ * sbd.rs's give_own_file_id does: through a
+ * connection on the copy alone, before it takes its backup's name; a file with no meta table (not a project) is left be.
+ */
+function giveOwnFileId(path: string): void {
+  const db = new DatabaseSync(path);
+  try {
+    const meta = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
+    if (meta === undefined) return;
+    const id = randomUUID();
+    const changed = db.prepare("UPDATE meta SET value = ? WHERE key = 'file_id'").run(id).changes;
+    if (Number(changed) === 0) db.prepare("INSERT INTO meta (id, key, value, created_at, updated_at) VALUES (?, 'file_id', ?, '', '')").run(randomUUID(), id);
+    // Null `file_id` in every entry still lacking one, within the row's bound; the row is never dropped.
+    db.prepare(BACKUP_FILE_IDS_SQL).run(null, new Date().toISOString(), COPIES_META_KEY, null);
+  } finally {
+    db.close();
+  }
+}
+
 function queryRows(db: DatabaseSync, sql: string, params: readonly SqlValue[]): Row[] {
   const statement = db.prepare(sql);
   statement.setReturnArrays(true);
@@ -452,7 +474,16 @@ function nodeFile(
         checkUnchanged();
         const dest = backupPath(kind, name);
         if (existsSync(dest)) throw new Error(`A backup named "${name}" already exists.`);
-        db.prepare('VACUUM INTO ?').run(dest);
+        // At `<backup>.partial`, given its own file id, then named (D.6b's additions), as sbd.rs makes every backup.
+        const partial = `${dest}.partial`;
+        rmSync(partial, { force: true });
+        try {
+          db.prepare('VACUUM INTO ?').run(partial);
+          giveOwnFileId(partial);
+          linkSync(partial, dest);
+        } finally {
+          rmSync(partial, { force: true });
+        }
       }),
     compact: () =>
       settle(() => {
@@ -541,6 +572,8 @@ function nodeFile(
         try {
           machine.midWrite?.(path);
           db.prepare('VACUUM INTO ?').run(draft);
+          // Its own file id (D.6b's additions), as every backup has.
+          giveOwnFileId(draft);
           const written = openSync(draft, 'r+');
           try {
             fsyncSync(written);
@@ -751,7 +784,11 @@ export function nodeDriverFor(machine: NodeMachine): SqlDriver {
     create: (path) => openFile(path, true, machine, drafts, open),
     createWhole: (path, fill) => createWhole(path, fill, machine, drafts, open),
     open: (path) => openFile(path, false, machine, drafts, open),
-    copy: (source, dest) => copyFile(source, dest),
+    // A draft of this driver's, as sbd.rs's copy: named with keepCopy or deleted with dropCopy (D.6b's additions).
+    copy: (source, dest) =>
+      copyFile(source, dest).then(() => {
+        drafts.add(dest);
+      }),
     keepCopy: (draft, dest) =>
       settle(() => {
         checkExtension(dest);

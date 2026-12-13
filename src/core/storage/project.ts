@@ -10,6 +10,8 @@ import { fileName, fileStem, isSameFile } from './paths';
 import { rememberRecent } from './recent';
 import { MIGRATIONS } from './migrations';
 import { untakenUpdate } from './updateState';
+import { fileIdOf, fileIdsStatement } from './fileIdentity';
+import { isTwin } from './settings';
 
 /** Said when an update not yet taken is from another schema (D.6b, N3; `error.updateOtherVersion`): it opens unchanged or not at all. */
 export const UPDATE_OTHER_VERSION = 'This update was made by another version of Storiiboard: ask for a new update.';
@@ -243,6 +245,8 @@ async function closed(
  */
 async function ensureProjectRecord(file: ProjectFile, name: string, now: () => Date): Promise<string> {
   const [existing] = await file.query("SELECT id FROM records WHERE type = 'project' AND parent_id IS NULL LIMIT 1");
+  const known = await fileIdOf(file);
+  const fileId = known ?? crypto.randomUUID();
   const at = now().toISOString();
   const id = existing ? String(existing.id) : crypto.randomUUID();
   await file.tx([
@@ -258,13 +262,12 @@ async function ensureProjectRecord(file: ProjectFile, name: string, now: () => D
         ]),
     setMeta('app_version', appVersion, now()),
     // An id for the file itself, so a synced project's local backup folder belongs to this file and no copy of it.
-    ...(await hasMeta(file, 'file_id') ? [] : [setMeta('file_id', crypto.randomUUID(), now())]),
+    ...(known === null ? [setMeta('file_id', fileId, now())] : []),
+    // Its copies' entries listed before D.6b's additions name this file from now on, written once, after its id, and only
+    // when they fit the row's bound; never in a file this computer remembers as a twin of the project.
+    ...(isTwin(file.path) ? [] : [fileIdsStatement('lacking', fileId, false, now().toISOString())]),
   ]);
   return id;
-}
-
-async function hasMeta(file: ProjectFile, key: string): Promise<boolean> {
-  return (await file.query('SELECT 1 FROM meta WHERE key = ?', [key])).length > 0;
 }
 
 /** The project's state, for the Recent list, which shows it without opening every file. */

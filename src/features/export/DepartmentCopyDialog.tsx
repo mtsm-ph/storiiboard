@@ -10,7 +10,8 @@ import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType } from '../../core/model/record';
-import { inBackupsFolder, isTwinFile, listedCopies } from '../../core/storage/departmentCopy';
+import { listedCopies } from '../../core/storage/departmentCopy';
+import { copiesNamingAnotherFile } from '../../core/storage/fileIdentity';
 import { canTrustHere, trustedCopies } from '../../core/storage/copyTrust';
 import { forgetListedCopies } from '../suggestions/copiesListed';
 import { projectStore } from '../../app/projectStore';
@@ -18,7 +19,7 @@ import { fileName } from '../../core/storage/paths';
 
 import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
-import { confirmRevoke, confirmTrust, CopiesList, type CopiesShown } from './CopiesList';
+import { confirmAdopt, confirmRevoke, confirmTrust, CopiesList, type CopiesShown } from './CopiesList';
 import { revokeListed, rowDepartments, trustRefusedWords } from './copyRevoke';
 import { copyUpdateName, departmentCopyName, departmentsLabel } from './departmentCopyFormat';
 import { closeExportDialog } from './exportStore';
@@ -71,6 +72,10 @@ export function DepartmentCopyDialog() {
   // Which copies read as trusted, and whether this file may trust one (D.5b): read with the list.
   const [trusted, setTrusted] = useState<ReadonlySet<string>>(new Set());
   const [canTrust, setCanTrust] = useState(false);
+  // Whether the list names another file than this one (D.6b's additions): Update copy… is then off, and the one question
+  // offered.
+  const [otherRows, setOtherRows] = useState<ReadonlySet<string>>(new Set());
+  const otherFile = otherRows.size > 0;
   // A trust step is written with the list (meta, not records): ⌘Z and ⌘⇧Z of one change no record, so the list is read
   // again whenever a change reaches the file.
   const savedAt = useProject((s) => s.savedAt);
@@ -82,12 +87,14 @@ export function DepartmentCopyDialog() {
       listedCopies(file).catch((): 'unreadable' => 'unreadable'),
       trustedCopies(file).catch(() => new Set<string>()),
       canTrustHere(file).catch(() => false),
-    ]).then(([rows, trustedNow, here]) => {
+      copiesNamingAnotherFile(file).catch(() => new Set<string>()),
+    ]).then(([rows, trustedNow, here, other]) => {
       // Closed, or another project opened meanwhile: its list is its own.
       if (!live) return;
       setCopies(rows);
       setTrusted(trustedNow);
       setCanTrust(here);
+      setOtherRows(other);
     });
     return () => {
       live = false;
@@ -141,8 +148,8 @@ export function DepartmentCopyDialog() {
   /** Save copy… for the departments picked, or Update copy… for a listed copy (D.6a): the same Save dialog and writer. */
   const save = async (update?: CopyRow) => {
     if (busy.current || (none && update === undefined)) return;
-    // Never from a twin of the project (D.6b): its list of updates may be older than the project's.
-    if (update !== undefined && isTwinFile(project.file.path)) return;
+    // Never from a file the list doesn't name (D.6b's additions): its record of updates may be older than the project's.
+    if (update !== undefined && otherRows.has(update.copyId)) return;
     busy.current = true;
     setFailed(null);
     setRunning(t('export.choosing'));
@@ -162,7 +169,7 @@ export function DepartmentCopyDialog() {
       const self = projectSelfStore.getState()[project.projectId] ?? null;
       const person = self ? records[self] : undefined;
       const madeBy = person?.type === 'person' && person.trashedAt === null && person.parentId === project.projectId ? person.id : null;
-      const { what, warning } = await format.run({
+      const { what, warning, note } = await format.run({
         records,
         projectId: project.projectId,
         title,
@@ -183,7 +190,7 @@ export function DepartmentCopyDialog() {
         },
       });
       closeExportDialog();
-      const said = t('export.done', { what, label: fileName(path) });
+      const said = [t('export.done', { what, label: fileName(path) }), ...(note ? [note] : [])].join(' ');
       // A stored file left out as damaged: a warning, so it reads as one and stays until it's dismissed.
       if (warning) showNotice(t('export.doneWarning', { said, warning }));
       else showInfo(said);
@@ -196,6 +203,29 @@ export function DepartmentCopyDialog() {
       if (stopper.current === controller) stopper.current = null;
       busy.current = false;
       setRunning(null);
+    }
+  };
+
+  /**
+   * The one question (D.6b's additions): Update copies from this file…, asked once, in plain words. Yes writes this file's
+   * id into every entry and takes trust off every copy; never an op.
+   */
+  const adopt = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setFailed(null);
+    try {
+      if (!(await confirmAdopt())) return;
+      const done = await projectStore.getState().adoptFile();
+      setCopiesRead((n) => n + 1);
+      forgetListedCopies();
+      if (done) showInfo(t('departmentCopy.adoptDone'), { step: true });
+      else setFailed(t('departmentCopy.adoptFull'));
+    } catch (error) {
+      // Said in words, never left unhandled.
+      setFailed(t('export.failed', { reason: localizeError(error instanceof Error ? error.message : String(error)) }));
+    } finally {
+      busy.current = false;
     }
   };
 
@@ -335,7 +365,9 @@ export function DepartmentCopyDialog() {
         records={records}
         projectId={project.projectId}
         disabled={running !== null}
-        updateOff={inBackupsFolder(project.file.path) ? t('departmentCopy.updateOffBackups') : isTwinFile(project.file.path) ? t('departmentCopy.updateOffTwin') : null}
+        updateOff={otherFile ? t('departmentCopy.updateOffTwin') : null}
+        updateOffRows={otherRows}
+        onAdopt={otherFile ? () => void adopt() : undefined}
         trusted={trusted}
         canTrust={canTrust}
         onUpdate={(row) => void save(row)}

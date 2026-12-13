@@ -1,5 +1,7 @@
 import type { Database, SqlJsStatic, SqlJsValue } from 'sql.js';
+import { COPIES_META_KEY } from '../model/copyKeys';
 import { isBackupName, isMigrationBackupName } from './backups';
+import { BACKUP_FILE_IDS_SQL } from './copiesSql';
 import { blobOf, doorVerdict, fillWhole, refuseBytes, refuseMisnamedLuts, refuseMisnamedPictures, refuseUncleanPictures, STAGED_NAME_TAKEN, stagedName, type BackupKind, type ProjectFile, type Row, type SqlDriver, type Statement } from './driver';
 import { fileName, fileStem } from './paths';
 import { isListedShape, statementShape } from './pictureStatements';
@@ -18,6 +20,31 @@ function reportUnlisted(statements: readonly Statement[]): void {
     if (doorVerdict(sql, 'ordinary') === 'none') continue;
     const shape = statementShape(sql);
     if (!isListedShape(shape)) console.error(`A statement naming media_files, thumbnails or luts isn’t on src-tauri/testdata/picture-statements.json: ${shape}`);
+  }
+}
+
+/**
+ * A backup's bytes with a `meta.file_id` of its own (D.6b's additions), as sbd.rs's give_own_file_id writes it: through a
+ * database on the copy alone; a file with no meta table (not a project) is left as it is.
+ */
+function withOwnFileId(SQL: SqlJsStatic, bytes: Uint8Array): Uint8Array {
+  const db = new SQL.Database(bytes);
+  try {
+    const found = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'");
+    const hasMeta = found.step();
+    found.free();
+    if (!hasMeta) return bytes;
+    const id = crypto.randomUUID();
+    // Upserted: the row, as every project has it since 1.4, or a new one.
+    db.run(
+      "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES (?, 'file_id', ?, '', '') ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      [crypto.randomUUID(), id],
+    );
+    // Null `file_id` in every entry still lacking one, within the row's bound; the row is never dropped.
+    db.run(BACKUP_FILE_IDS_SQL, [null, new Date().toISOString(), COPIES_META_KEY, null]);
+    return db.export();
+  } finally {
+    db.close();
   }
 }
 
@@ -244,7 +271,8 @@ export async function createMemoryDriver({ wasm, storage }: MemoryDriverOptions)
         settle(() => {
           const dest = backupPath(kind, name);
           if (files.has(dest)) throw new Error(`A backup named "${name}" already exists.`);
-          files.set(dest, exportBytes());
+          // With a file id of its own (D.6b's additions), as sbd.rs gives every backup, never the project's.
+          files.set(dest, withOwnFileId(SQL, exportBytes()));
           persist();
         }),
       compact: () =>
@@ -341,6 +369,8 @@ export async function createMemoryDriver({ wasm, storage }: MemoryDriverOptions)
         if (files.has(dest)) throw new Error('A file already exists at that path.');
         files.set(dest, saved);
         persist();
+        // A draft, as sbd.rs's copy: named with keepCopy or deleted with dropCopy (D.6b's additions).
+        drafts.add(dest);
       }),
     keepCopy: (draft, dest) =>
       settle(() => {

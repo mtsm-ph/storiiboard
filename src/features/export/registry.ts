@@ -114,6 +114,8 @@ export interface ExportResult {
   what: string;
   /** What went out short, for the person to see: frames whose picture the file no longer holds. */
   warning?: string;
+  /** A sentence said after it (D.6b's additions: an update's waiting changes, how many went and how many couldn't). */
+  note?: string;
 }
 
 export const FORMATS: readonly ExportFormat[] = [pdfStoryboard, shotListCsvFormat, pngFrames, planScenePdf, projectJsonFormat, fullArchiveFormat];

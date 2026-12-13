@@ -5,7 +5,7 @@ import { ALREADY_OPEN, type LockHolder, type SqlDriver } from '../core/storage/d
 import { copyBeside } from '../core/storage/openBackup';
 import { fileName, fileStem, isSameFile } from '../core/storage/paths';
 import { anyStillClosing, createProject, openProject, type Project } from '../core/storage/project';
-import { rememberCloseBackupFailure, takeCloseBackupFailure } from '../core/storage/settings';
+import { rememberCloseBackupFailure, rememberTwin, takeCloseBackupFailure } from '../core/storage/settings';
 import { forgetOpenNote, showInfo, showNotice, withOpenNote } from './notice';
 import { whileOpeningProject } from './openingProject';
 import type { ProjectState } from './projectStore';
@@ -113,7 +113,10 @@ async function openUnlocked(path: string, options: OpenFileOptions, closeOld: Cl
   let target = path;
   if (choice === 'copy') {
     try {
+      // A twin of the project (D.6b's additions): its own file id, made by copyBeside, and remembered here for entries from
+      // before the additions, so it never writes an update of a copy the live file updates.
       target = await copyBeside(path, 'copy', options.driver);
+      rememberTwin(target);
     } catch (error) {
       throw new OpenFileError(path, error);
     }

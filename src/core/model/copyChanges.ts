@@ -150,6 +150,14 @@ export function groupsInEffectAt(groups: readonly LogGroup[]): InEffectAt[] {
   return replay(groups).inEffect;
 }
 
+/**
+ * The copy's groups since "Copy made" that are undone now, by the names they were sent under (sentName): a change the
+ * project holds as waiting that the copy's own log holds as not in effect is never laid on its records (D.6b's additions).
+ */
+export function undoneNames(groups: readonly LogGroup[]): string[] {
+  return replay(groups).undone;
+}
+
 /** A schema upgrade's rewrite: an `edit` whose `undo_top` is stored as none (LogGroup.undoTop). */
 const isRewrite = (group: LogGroup): boolean => group.kind === 'edit' && group.undoTop === null;
 

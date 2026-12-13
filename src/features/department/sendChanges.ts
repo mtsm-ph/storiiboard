@@ -2,6 +2,7 @@ import { list, t, tn } from '../../core/i18n';
 import { copySelf, type CopyEntry } from '../../core/model/copyEntry';
 import { DEPARTMENT_LABELS } from '../../core/model/department';
 import { chooseExportFile } from '../../core/storage/exportFiles';
+import { waitingCount } from '../../core/storage/pendingGroups';
 import { copyChangeFile, sendStamp, type SendBound, type SendCounts, type SendRead } from '../../core/storage/sendChanges';
 import { isTauriApp } from '../../app/fileAccess';
 import { showInfo, showNotice } from '../../app/notice';
@@ -77,8 +78,11 @@ export async function sendMyChanges(): Promise<void> {
     const read = await copyChangeFile(project.file, records, entry, { projectName: title, sender, now: () => now });
     if (projectStore.getState().project !== project) return;
     const words = sendWords(read, entry);
+    // Changes waiting in the project (D.6b's additions) are counted apart: never sent again, the project holds them.
+    const waiting = await waitingCount(project.file);
+    const waitingLine = waiting > 0 ? ` ${tn('sendChanges.waiting', waiting)}` : '';
     if (read.kind !== 'ready') {
-      if (read.kind === 'nothing') showInfo(words ?? '');
+      if (read.kind === 'nothing') showInfo(`${words ?? ''}${waitingLine}`);
       else showNotice(new Error(words ?? ''));
       return;
     }
@@ -89,7 +93,7 @@ export async function sendMyChanges(): Promise<void> {
     } finally {
       await target.end?.();
     }
-    showInfo(sentWords(read, entry, target.label));
+    showInfo(`${sentWords(read, entry, target.label)}${waitingLine}`);
   } catch (error) {
     showNotice(error);
   } finally {

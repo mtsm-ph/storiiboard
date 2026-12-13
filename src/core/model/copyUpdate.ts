@@ -89,6 +89,8 @@ export const KNOWN_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   'updates',
   'update_times',
   'trusted',
+  // D.6b's additions: the file that may update the copy.
+  'file_id',
 ]);
 
 /** An update's times as stored (`update_times`): absent reads as none; anything but a list of texts is out of shape (null). */

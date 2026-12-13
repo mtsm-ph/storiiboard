@@ -269,6 +269,8 @@ export const KNOWN_PROPS: ReadonlySet<string> = new Set([
   'copy_id',
   'copy_group',
   'withdrawn_at',
+  // D.6b's additions: the update the copy was on when it sent, set only by its bring-in.
+  'copy_update',
 ]);
 
 const DATA_KEYS: Readonly<Record<SuggestionKind, readonly string[]>> = {

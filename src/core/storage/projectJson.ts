@@ -1,8 +1,9 @@
 import { version as appVersion } from '../../../package.json';
-import { COPY_KEY_META_KEY, SECRET_META_KEYS } from '../model/copyKeys';
+import { COPIES_META_KEY, COPY_KEY_META_KEY, readCopies, SECRET_META_KEYS } from '../model/copyKeys';
 import { loadRecords, purgeIds } from '../ops/ops';
 import type { ProjectFile, Row, SqlDriver, SqlValue, Statement } from './driver';
-import { migrate, NewerProjectError } from './migrate';
+import { twinStatements } from './fileIdentity';
+import { migrate, NewerProjectError, setMeta } from './migrate';
 import { MIGRATIONS } from './migrations';
 
 // The project as JSON (2.9, CLAUDE.md: JSON export must round-trip without data loss): the .sbd, table by table and
@@ -242,6 +243,17 @@ async function projectDataRows(file: ProjectFile): Promise<(table: string, row: 
   };
 }
 
+/**
+ * The `copies` row as a Full archive writes it (D.6b's additions): each entry's `file_id` null, never the project's id.
+ * A row that isn't a list this version reads is written as it is: no entry in it can be told apart.
+ */
+function withoutFileIds(value: SqlValue | undefined | null): SqlValue | null {
+  if (typeof value !== 'string') return value ?? null;
+  const read = readCopies(value);
+  if (read.kind !== 'list') return value;
+  return JSON.stringify({ ...read.row, copies: read.copies.map((entry) => ({ ...entry, file_id: null })) });
+}
+
 async function readChunks(
   file: ProjectFile,
   now: Date,
@@ -251,7 +263,9 @@ async function readChunks(
 ): Promise<string[]> {
   const schema = await schemaOf(file);
   const [version] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
-  const keep = contents === 'project_data' ? await projectDataRows(file) : () => true;
+  const kept = contents === 'project_data' ? await projectDataRows(file) : () => true;
+  // The project's identity is never in an export (D.6b's additions): no `file_id` row, in either export.
+  const keep = (table: string, row: Row) => !(table === 'meta' && row.key === 'file_id') && kept(table, row);
   const header = {
     format: PROJECT_JSON_FORMAT,
     format_version: PROJECT_JSON_VERSION,
@@ -279,7 +293,9 @@ async function readChunks(
           values.push(bytes === null ? null : { base64: toBase64(bytes) });
         } else {
           const value = row[column.name] ?? null;
-          values.push(value instanceof Uint8Array ? { base64: toBase64(value) } : value);
+          // A Full archive keeps the list of copies, but each entry's `file_id` as null (D.6b's additions).
+          const cell = table === 'meta' && column.name === 'value' && row.key === COPIES_META_KEY ? withoutFileIds(value) : value;
+          values.push(cell instanceof Uint8Array ? { base64: toBase64(cell) } : cell);
         }
       }
       chunks.push(`${index === 0 ? '' : ','}\n${JSON.stringify(values)}`);
@@ -712,6 +728,11 @@ export async function importProjectJson(driver: SqlDriver, path: string, json: P
     // which has no `contents`) keeps them: it is the .sbd as JSON.
     const secret = (key: string) => json.contents === 'project_data' && !(options.copyKey === true && key === COPY_KEY_META_KEY);
     const statements = fillStatements(data, await schemaOf(file), secret);
+    // A new file is never the old one (D.6b's additions): its own `file_id` always, whether the JSON held the row or not.
+    // A Full archive keeps the project's list of copies, so the new file is a twin of the project: every entry lacking
+    // `file_id` gets null, or the list is left out when that wouldn't fit its bound.
+    if (json.contents === 'project_data') statements.push(setMeta('file_id', crypto.randomUUID(), now));
+    else statements.push(...twinStatements(now));
     try {
       // Imported: the pictures as the project stored them, an older build's included (their SHA-256 is their name), so
       // past the door every other write keeps (driver.ts, TxOptions).

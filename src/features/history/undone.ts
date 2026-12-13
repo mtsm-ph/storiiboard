@@ -1,4 +1,4 @@
-import { stepBefore, undoRun, type OpGroup } from '../../core/ops/ops';
+import { stepBefore, undoRun, UPDATE_TAKEN, type OpGroup } from '../../core/ops/ops';
 
 // Undoing from History (item 7, Kevin, Nov 18): one sign at a time, all worked out from the log, nothing stored.
 // - The newest run of undos (⌘Z pressed five times is one run; an edit between ends it) or the newest restore is
@@ -29,6 +29,11 @@ export interface UndoneFacts {
   } | null;
   /** By the step just before each restore: that restore's id. */
   marks: ReadonlyMap<string, string>;
+  /**
+   * The copy's latest update taken (D.6b), its place in the log, or 0: a run at or before it can't be brought back
+   * (bringBack leaves its steps out), so it never shows, as a settled one doesn't.
+   */
+  startSeq?: number;
 }
 
 export const NO_UNDONE: UndoneFacts = { run: null, marks: new Map() };
@@ -39,6 +44,7 @@ export const SETTLE_AFTER_STEPS = 3;
 /** The newest run and the marks, from the whole log, oldest first. */
 export function undoneFacts(groups: readonly OpGroup[]): UndoneFacts {
   const marks = new Map<string, string>();
+  const startSeq = groups.reduce((at, g) => (g.kind === UPDATE_TAKEN && g.seq > at ? g.seq : at), 0);
   for (const group of groups) {
     // The previous group in the log (stepBefore: the one rule "Brought back: …" reads too).
     const before = group.kind === 'restore' ? stepBefore(groups, group.seq) : undefined;
@@ -55,7 +61,7 @@ export function undoneFacts(groups: readonly OpGroup[]): UndoneFacts {
   const run = index < 0 ? null : undoRun(groups, index);
   const target = groups[index];
   // A redo after it: a step it undid is in effect again, so the run has ended.
-  if (!run || !target || groups.slice(index + 1).some((g) => g.kind === 'redo')) return { run: null, marks };
+  if (!run || !target || groups.slice(index + 1).some((g) => g.kind === 'redo')) return { run: null, marks, startSeq };
   const undone = new Set<string>();
   if (target.kind === 'restore') {
     // Every step after the point it went back to (the project as created: every step before it).
@@ -75,6 +81,7 @@ export function undoneFacts(groups: readonly OpGroup[]): UndoneFacts {
       broughtBack: groups.some((g) => g.kind === 'bring_back' && g.targetGroupId === target.id),
     },
     marks,
+    startSeq,
   };
 }
 
@@ -82,8 +89,10 @@ export function undoneFacts(groups: readonly OpGroup[]): UndoneFacts {
  * The run that shows now: none once it's settled (by `settledThrough`, a place in the log), brought back or three steps
  * old. Undos at or before the settled place never join it: they settled for good, and bringBack leaves them out too.
  */
-export function shownRun(facts: UndoneFacts, settledThrough: number): UndoneFacts['run'] {
+export function shownRun(facts: UndoneFacts, settled: number): UndoneFacts['run'] {
   const { run } = facts;
+  // Nothing at or before the copy's latest update taken (D.6b) comes back either: it reads as settled.
+  const settledThrough = Math.max(settled, facts.startSeq ?? 0);
   if (!run || run.broughtBack || run.later >= SETTLE_AFTER_STEPS || run.seq <= settledThrough) return null;
   if (run.restore !== null || run.undos.every((u) => u.seq > settledThrough)) return run;
   const undos = run.undos.filter((u) => u.seq > settledThrough);
