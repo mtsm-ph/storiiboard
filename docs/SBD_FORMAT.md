@@ -1,6 +1,6 @@
 # The .sbd file format
 
-**Status:** schema v17 (D.7, part 1: folders); sections marked planned aren't built yet. Every
+**Status:** schema v17 (D.7: folders, sharing and stored files; part 4, the backup store); sections marked planned aren't built yet. Every
 schema change is recorded here, and the schema changes only with Kevin's approval (CLAUDE.md).
 
 ## The file
@@ -41,7 +41,8 @@ project's own file from its twins when it updates its copies (see D.6b's additio
 with nothing of this computer, a path or a person in it; from those additions every backup and every twin the app
 makes gets its own, and no export carries it. v1 files written by 0.5 also had
 `undo_cursor`; schema 2 removes it, since the undo position now lives in op_groups. A department's copy (D.1) has
-`copy` too (see A department's copy).
+`copy` too (see A department's copy). From D.7 part 4: a full-copy backup in the store's form has no `meta` table;
+its rows are in `backup_meta`, with `backup_store` (Backups: the store (D.7, part 4)).
 
 ### records
 
@@ -1811,6 +1812,9 @@ the board again.
 - A copy that finds the file held by another program for about ten seconds stops with "Another program is using the
   project file, so the backup stopped."; the next one tries again.
 - Either way the file is never copied with a raw file copy, and each backup is a complete .sbd that opens on its own.
+  From D.7 part 4: a scheduled full copy keeps each stored file's bytes once, in `files/<sha-256>` in the backups
+  folder, and is then no longer complete on its own: Open backup puts the bytes back (Backups: the store (D.7, part 4)).
+  A clone, a migration backup and a backups folder inside a synced folder stay complete.
 - Measured Nov 3 on a 614 MB project (1000 frames), with an edit every 5 ms on this Mac, where a commit takes about
   14 ms: a clone took under 15 ms and held an edit at most 29 ms; a full copy took about 3 s and held an edit at most
   25 ms. `VACUUM INTO`, used before, held an edit for 1.2 s. The test is `measures_how_long_a_backup_holds_up_an_edit`
@@ -1829,12 +1833,15 @@ the board again.
 - Pruning touches only this project's own backups, never other files in the folder: names are made and parsed in
   src/core/storage/backups.ts, and the Rust side refuses to write or delete any name that isn't this project's.
 - "Open backup" opens a copy of the backup as a separate project. The original is never overwritten without asking.
-  There is no restore of a backup over the project: Open backup is the app's only way back to one.
+  There is no restore of a backup over the project: Open backup is the app's only way back to one. From D.7 part 4:
+  for a backup in the store's form it rebuilds a complete .sbd, and says which files it couldn't find; pruning also
+  deletes stored files no backup names, and the cap counts each stored file once.
 - From D.6b's additions every scheduled backup and every migration backup gets a `meta.file_id` of its own, written
   into the backup before it carries its name (into `<backup>.partial` through the copy's connection for a full copy,
   into a clone made at `<backup>.partial` on a Mac, then renamed), never into the project, with null `file_id` in each of its `copies`
   entries still lacking one (within the row's bound, the row never dropped); it is the one write the app makes into a
-  backup, and the rest of the file is as it was. The project itself gives its own entries its id when it opens. The project's id, and so its local backups folder, never changes. So
+  backup, and the rest of the file is as it was (from D.7 part 4: a full copy's store form also takes its stored
+  files' bytes out, changing no value). The project itself gives its own entries its id when it opens. The project's id, and so its local backups folder, never changes. So
   a backup is a twin of the project for its department copies: opened directly, or put back over the project by hand,
   it asks one question before it updates a copy, and reads every copy as untrusted until it is answered. Open backup's
   copy gets another id of its own. Before these additions a backup, and Open backup's copy, kept the project's id: a
@@ -3565,6 +3572,137 @@ Where files are added (the Assets tile's foot, and the window that adds files): 
 - For the file being added: "Adds 12.4 MB"; "Already in this project: adds nothing" (same SHA-256); "Over 50 MB: kept
   beside the project, adds nothing to it". A picture reads "Adds about 2.1 MB" (its file's size) until it is prepared.
 
+### Backups: the store (D.7, part 4)
+
+Departments decisions 10 and 11 (Nov 16) with Kevin's answer 10. No schema change: the store's form is a backup's form,
+not a schema (Change log, 17). Built in src-tauri/src/store.rs, with the full copy's writer in backup.rs and its use in
+sbd.rs; the cap in src/core/storage/backups.ts (`backupsOverCap`).
+
+The store saves disk space, not time: a full copy still reads and writes the whole project once (the online backup API
+copies pages), and the store step then adds its own work.
+
+Which backups use it: the step is told the backup's kind (`BackupKind`, src-tauri/src/sbd.rs) and runs only for a
+scheduled backup made as a full copy (Windows, exFAT and other drives that aren't APFS, a backups folder on another
+volume, a Mac whose clone failed). Compact project's backup is a scheduled one. Never:
+- a clone: on a Mac a backup is an APFS clone, which shares the project's blocks, so its files cost nothing again; it
+  keeps every byte inline, as the project does;
+- a migration backup (never pruned), and a replaced version kept after a sync (VACUUM INTO): complete files;
+- a backups folder inside a synced folder (the setting that keeps a synced project's backups next to it): a store
+  there would sync file by file and be pruned from two computers, so those backups stay complete.
+
+- **Where:** `files/<sha-256>` in the backups folder: `Backups/files/` beside the project, or
+  `Backups/<Project> <key>/files/` on this computer for a synced project. The name is exactly 64 lowercase hex digits,
+  the file's SHA-256, no extension, checked before any file operation; the bytes are exactly a `media_files` row's
+  `bytes`. The app reads, writes and deletes only such names there, its own `<sha-256>.partial-<8 hex digits>` (a file
+  being written), `<sha-256>.sweep-<8 hex digits>` (a file the sweep set aside to delete), its lock and a lock set aside
+  to be taken over or let go of (`.lock.stale-<8 hex digits>`), never a link, never anything else.
+- **Shared by the folder:** two projects in one folder share `Backups/`, so they share the store, and a file both hold
+  is stored once.
+- **The lock:** `files/.lock`, made with create-new around every write to the store, every sweep and every Open
+  backup's rebuild, holding a random token of its holder's (compared as raw bytes). Its modified time is set by the
+  holder's own clock right after the token is written, then made fresh as the work goes on (before each file of the
+  store step, the VACUUM, the sync, the rename, the check after naming, and Open backup's VACUUM INTO) and by the
+  holder's own thread every minute until it lets go. One last made fresh more than 10 minutes ago, or dated more than a
+  day ahead, is stale and taken over: renamed first to a name of the taker's own (`.lock.stale-<8 hex digits>`),
+  checked to be the stale lock it saw (its bytes, or for one that can't be read its length and time, and still stale),
+  and only then deleted, so two takers never both hold it. A fresh lock set aside by mistake is put back only by an
+  exclusive rename, never over a lock made meanwhile; one that can't go back is deleted only once stale, never while
+  live. Its holder lets it go the same way: set aside, its token checked, then deleted, or put back if it was
+  another's. A holder whose first read finds no lock reads once more after about 100 ms (a taker may have it set aside
+  for a moment). Every lock's time comes from a computer's clock, so computers that share a backups folder (a network
+  share) need clocks that agree: one set more than 10 minutes behind another can take over its live lock. A holder that
+  finds its token gone stops: a backup fails ("Another backup took over the Backups folder's files while this one was
+  being made, so it stopped."). The sweep sets each file aside (`<sha-256>.sweep-<8 hex digits>`), then makes its lock
+  fresh, and only then deletes it; one that finds its lock taken puts the file back (or, when the file was written again
+  meanwhile, deletes the copy set aside) and stops. A backup that finds it held for 10
+  seconds is made complete this time (bytes inline); a sweep that finds it held waits for the next pruning. Something
+  that isn't a readable file at the lock's name (a folder, a link, a file that can't be read) is never touched: every
+  backup in that folder stays complete,
+  and Settings → Backups says so: "Backups here keep their files inside each backup: something named .lock in the
+  Backups folder's files folder isn't a file, so its files folder can't be shared safely."
+- **Made:** the full copy is made as now (the online backup API into `<backup>.partial`, a step at a time). Then, on the
+  copy's own connection, before it is synced and renamed, in this order:
+  1. its `file_id` is written into `meta` (D.6b's additions);
+  2. under the lock, for each `media_files` row with `byte_size` above 0, by itself: its bytes' SHA-256 is checked
+     against the row's name, and a row whose bytes don't match (a file damaged before) keeps them inline in this
+     backup. A store file of that name is reused only when its own SHA-256 checks, and its modified time is then set to
+     now. Otherwise (none there, another size, or bytes that don't check) the bytes are written to
+     `files/<sha-256>.partial-<8 hex digits>`, synced, and renamed into place (over a damaged one, the only file ever
+     replaced: content-addressed, so the new bytes are the right ones). The row's `bytes` then become an empty blob
+     (`x''`), in Rust's own fixed statements on the copy's connection, never the page's door, which still refuses an
+     UPDATE of `media_files` in a project;
+  3. `meta` is renamed `backup_meta`, which gains `backup_store` = `{"format": 1}`;
+  4. the copy is vacuumed in place, so it takes only what its records and History take. `thumbnails` and `luts` stay
+     inline.
+  A test holds the order of 1 and 3: `store_backup_writes_its_file_id_before_renaming_meta`. Partials a crash left are
+  deleted at the start of step 2, under the lock, unless written in the last 10 minutes. A backup with nothing the
+  store could keep (no row with bytes of its `byte_size`, within 52,428,800), or whose files all stayed inline, stays
+  complete: `meta` kept, no store form, and no `files/` made for it. After the store step the `files/` folder is synced
+  once (macOS and Linux), before the backup is synced and renamed, so the names it uses are on disk first. A failure at
+  any point deletes the copy, as a cut-off copy is now; store files already written stay for the next backup to use.
+- **Checked after naming:** once the backup has its name, still under the lock, every store file it names is checked
+  to be there with its size; one that isn't is written again from the project's own row. One the project no longer
+  holds fails the backup: the backup is deleted, as a failed one is, and the next is made. A link or a folder at a
+  file's name is never touched, and fails the backup with its own reason: "Something other than a stored file has a
+  file's name in the Backups folder, so the backup was deleted. The next one keeps that file inside itself." A failed
+  backup is deleted before the lock is let go of, tried once more after a moment, then renamed back to its partial name;
+  one that can't be either says so: "The failed backup "<name>" couldn't be deleted: delete it from the Backups
+  folder."
+- **A backup in the store's form** is one whose `backup_meta` holds `backup_store`. In it, a `media_files` row whose
+  `bytes` are empty and whose `byte_size` is above 0 is in the store under its `sha256`; every other row holds its bytes.
+  Its other columns are the project's, unchanged. A `backup_store` whose `format` is above 1, or that can't be read, is
+  refused as made by a newer version: "This backup was made by a newer version of Storiiboard. Update Storiiboard to
+  open it."
+- **Why `meta` is renamed:** a file without a `meta` table is no project to every version (Migrations), so no version,
+  older or later, can open such a backup as if it were complete. This version looks for `backup_meta` before it reads
+  the schema (before migrate, in Rust's open and in the MCP server alike), so opened directly with Open…, a
+  double-click, or the MCP server, it says "This is a backup that keeps its files in its Backups folder. Use Open
+  backup… so they are put back." An older version says "This file isn't a Storiiboard project."; from D.6b's
+  additions its Open backup… refuses it before naming a copy (it checks for `meta` first). An earlier version's Open
+  backup may leave a copy beside the project, which no version opens either.
+- **Its `file_id`** (D.6b's additions) still holds: written into `meta` before the rename, so it is the backup's own,
+  never the project's. It is still the one change to what the backup records: the store's form takes bytes out and
+  puts them back, and changes no value.
+- **Open backup** rebuilds a complete .sbd. For a backup in the store's form it holds the store's lock, waiting for it
+  as a backup does, from before its copy until the rebuild ends (made fresh file by file), so no sweep takes a file it
+  names meanwhile; one that stays held is read without it, and a file gone is then said as not found. It copies the
+  backup into its hidden draft as now (VACUUM INTO). For a
+  backup in the store's form, Rust then reads each stored file from `files/` beside the backup that was opened (the page
+  never names the path): a regular file of exactly `byte_size` bytes, at most 52,428,800, whose SHA-256 is the row's
+  name. For each, the row's thumbnails are taken out, the row is deleted and inserted again with its bytes (at the
+  import's door, which checks hashes), and the thumbnails go back, since a thumbnail must name a row. A row whose file
+  is missing, of another size or damaged is deleted with its thumbnails, so no row in the copy is ever empty. Then
+  `backup_meta` becomes `meta` without `backup_store`, the draft gets its own `file_id` and nulls (D.6b's additions),
+  and it is named, as now. A failure deletes the draft. When any file was missing it opens the rest and says which, by
+  the records that used them, as Import project data does: "2 of this backup's 240 stored files weren't found, so the
+  copy opened without them: Location contract.pdf (SC 04) and a picture on frame 4A. They show as missing where
+  they're used. Keep the Backups folder whole: a backup's files are in its files folder."
+- **Pruning** (after each backup, as now: keep, then the cap) deletes this project's backups by the same rules. A
+  backup it can't delete (on Windows, a file another program has open a moment) is left for the next pruning, which
+  chooses it again; it is never an error notice. Then,
+  under the lock, the sweep: a stored file is deleted when no backup in the folder names it. "A backup in the folder"
+  is every `*.sbd` directly in it, under any name and of any project, read only (never deleted for another project).
+  One that can't be read stops the sweep: nothing is deleted, and Settings → Backups says so with a count: "A file in
+  the Backups folder couldn't be read, so 14 stored files no backup uses (230 MB) were kept." A store file modified in
+  the last 10 minutes is never deleted either.
+- **The cap counts a file once:** a project's total is its backups' own sizes (as now: all of a full copy, a clone's
+  private blocks) plus each stored file any of its kept backups names, once, except a stored file one of its 3 newest
+  backups names: those are never deleted, so they don't count. Over 5 GB, the oldest backup goes first, never one of
+  the newest 3, and only when deleting it frees something (its own size, or a stored file no other kept backup of this
+  project names); one that frees nothing is kept and the next is weighed. A file shared with another project's backup
+  counts for each, and stays while either names it.
+- **Show backups** is today's reveal of the backups folder, and Settings → Backups gains one line where the store is in
+  use: "Backups here share one files folder. Copy or move the Backups folder whole, never one backup alone."
+- **One complete copy** (answer 10 left whether the newest backup of each day is kept complete). Pending Kevin: not
+  built.
+- **Older backups and a mixed folder:** a backup made before D.7, a clone and a complete copy hold `meta` and their
+  bytes inline: each is complete, opens as now, and names no stored file. A backups folder can hold both forms, and two
+  projects' backups; each backup is read by its own form. A version before D.7 prunes only its own project's backups
+  by name, never `files/`; its cap counts store-form backups at their own small size. Stored files no backup names are
+  deleted at this version's next sweep.
+- **In an older version:** a backup in the store's form has no `meta` table, whichever schema it holds: every version,
+  older or later, refuses to open it as a project (above), and only this version's Open backup rebuilds it.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects
@@ -3691,6 +3829,9 @@ merge a database, so two guards sit around every open project:
 |---|---|---|---|
 | `<Project>.sbd` | The project | 0.4 | |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd`, `… HH-mm (2).sbd` to `(99)` | Automatic backups (a minute's later copies numbered, 1.28; a copy Windows Explorer's "Keep both" names `(2)` counts as one too) (APFS clones on a Mac, full copies elsewhere), for a project in an ordinary folder. A project in a synced folder keeps them in the app's data folder on this computer instead, in `Backups/<Project> <key>/`, where `<key>` is 8 hex digits of an FNV-1a hash of its `file_id` and path, so copies of a project never share a folder. Settings → Backups can keep them next to the project. The key reads the open project's own `file_id`, never a backup's; from D.6b's additions each backup has a `file_id` of its own | 0.4, 1.4, 1.10b | 12 plus one a day for 14 days; within 5 GB, the newest 3 always |
+| `Backups/files/<sha-256>` | One stored file's bytes, named by exactly the 64 lowercase hex digits of their SHA-256, kept once for every scheduled full-copy backup in the folder that names it (any project's: projects in one folder share it). In `Backups/<Project> <key>/files/` for a synced project's local backups; never in a backups folder inside a synced folder | D.7 | Deleted by the sweep once no `*.sbd` in the folder names it, every one could be read, and it hasn't been used for 10 minutes |
+| `Backups/files/<sha-256>.partial-<8 hex digits>`, `Backups/files/<sha-256>.sweep-<8 hex digits>` | A stored file being written, renamed once synced; a stored file the sweep set aside to delete | D.7 | Deleted at once; one a crash left, at the start of the next backup's store step, under the lock, unless written in the last 10 minutes |
+| `Backups/files/.lock`, `Backups/files/.lock.stale-<8 hex digits>` | Held, made with create-new and holding its holder's random token, while a backup writes to the store, a sweep deletes from it, or Open backup rebuilds from it; made fresh as the work goes on and every minute. The `.stale-` name is a lock set aside to be taken over or let go of | D.7 | Deleted after, only by its holder; stale after 10 minutes (or dated a day ahead), then set aside and deleted at once; one set aside that a crash left goes, once stale, at the next backup's store step |
 | `<Copy name> Files/` | Beside a department's copy: the files over 50 MB ticked to go with it, which the copy points at by relative path. Made new (`… Files 2/` when the name is taken); deleted with what it holds if the copy fails | D.7 part 3b | Like any project's files |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd.partial` (or `… (2).sbd.partial`), `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm.partial` | A full copy being made, renamed to its backup name once complete. The migration one sits beside the project, so in a synced folder it uploads while it's written | 1.10b | Deleted when cut off, or when the next backup starts |
 | `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm` | Copy made before a migration, with a `file_id` of its own from D.6b's additions. Open… and Open backup… list only `.sbd` files, so it opens only once renamed | 0.4 | Never pruned |
@@ -3725,7 +3866,7 @@ merge a database, so two guards sit around every open project:
 | 14 | 6.1 | Phase 6's props (bodies and lenses on `gear_item`, a frame's `lens_id`, and the props plans write on `scene`, `plan` and `plan_item`; see Schema v14). No table change, nothing rewritten |
 | 15 | 6.5.5 | 6.5 canvas polish's props (a sun path's `own_latitude`, `own_longitude` and `own_date`; the `settings_preset` record type; see Schema v15). No table change, nothing rewritten |
 | 16 | 6.27 | Scout photos' props, and the 6.6 build-mode milestones' after them (a location's photo's `taken_at`, `taken_offset`, `gps_latitude` and `gps_longitude`; a location's `light_photo_id`; a sun path's `at_photo`; see Schema v16). No table change, nothing rewritten |
-| 17 | D.7 part 1 | Folders: the `folder` record type; a file's `folder_id` on `media`; the `file` kind's readers. No table change, nothing rewritten (Folders, D.7 part 1) |
+| 17 | D.7 | Folders and files: the `folder` record type; on `media`, `folder_id`, `sharing` and `sharing_departments`; the `file` kind. No table change, nothing rewritten (Folders, D.7 part 1; Sharing, D.7 part 2a; Files kept inside the project, D.7 part 3a). A full-copy backup's store form (`backup_meta`, `Backups/files/`) is a backup's form, not a schema (Backups: the store, D.7 part 4) |
 
 Project props (`state`, `theme`, `watermark`) and suggestion records need no table change, so they have no schema
 number. Nor do unavailable dates (7.3): `availability` records under a `person`, with `from`, `to`, `state` and `note`

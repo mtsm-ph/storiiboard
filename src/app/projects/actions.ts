@@ -1,7 +1,8 @@
 import type { ProjectState } from '../../core/model/project';
 import { CHANGED_ON_DISK } from '../../core/storage/driver';
 import { appDataDir } from '@tauri-apps/api/path';
-import { copyBackup, folderOfPath } from '../../core/storage/openBackup';
+import { copyBackupRebuilt, folderOfPath, type BackupCopy } from '../../core/storage/openBackup';
+import { storeNotFoundNote } from './backupStoreNote';
 import { importProjectJson, ProjectJsonError, projectJsonText, projectJsonTitle, readProjectJson, type ImportReport, type ProjectJson } from '../../core/storage/projectJson';
 import { leftOutNote } from './leftOutFiles';
 import { chooseProjectJson } from '../projectJsonFile';
@@ -256,14 +257,15 @@ export async function openRecent(path: string): Promise<void> {
  * beside the open project, wherever its backups are kept.
  */
 export async function openBackup(path: string, projectPath: string): Promise<void> {
-  let copy = '';
+  // An object, so the check after the closure sees what the closure set.
+  const made: { copy: BackupCopy | null } = { copy: null };
   const worked = await attempt(async () => {
-    copy = await copyBackup(path, appDriver, folderOfPath(projectPath));
+    made.copy = await copyBackupRebuilt(path, appDriver, folderOfPath(projectPath));
     // A twin of the project (D.6b): Update copy… is off in it.
-    rememberTwin(copy);
-    await openProjectFile(copy, files);
+    rememberTwin(made.copy.path);
+    await openProjectFile(made.copy.path, files);
   });
-  if (worked) announceBackupCopy(copy);
+  if (worked && made.copy !== null) announceBackupCopy(made.copy);
 }
 
 /** Open version (1.23, src/app/openVersion.ts): a copy restored to the version's step, opened as a separate project. */
@@ -293,8 +295,18 @@ export async function openVersion(version: NamedVersion): Promise<void> {
  * A backup's copy keeps the project's title, so the notice says which file is open and that the original is safe; with
  * what the copy's open said itself after it (notice.ts, withOpenNote).
  */
-function announceBackupCopy(copy: string): void {
-  showInfo(withOpenNote(t('backups.openedCopy', { name: fileStem(copy) })));
+function announceBackupCopy(copy: BackupCopy): void {
+  const opened = t('backups.openedCopy', { name: fileStem(copy.path) });
+  // A backup in the store's form that opened without some of its files says which (D.7 part 4), worked out once the
+  // copy is open, so the uses read the records as the person now sees them.
+  const { project, records } = projectStore.getState();
+  const note = project ? storeNotFoundNote(records, project.projectId, copy.rebuilt) : '';
+  if (note === '') {
+    showInfo(withOpenNote(opened));
+    return;
+  }
+  const every = project ? storeNotFoundNote(records, project.projectId, copy.rebuilt, true) : note;
+  showInfo(withOpenNote(`${opened} ${note}`), { copy: `${opened} ${every}` });
 }
 
 /**
@@ -303,15 +315,15 @@ function announceBackupCopy(copy: string): void {
  */
 export async function openBackupWithDialog(): Promise<void> {
   // An object, so the check after the closure sees what the closure set.
-  const opened: { copy: string | null } = { copy: null };
+  const opened: { copy: BackupCopy | null } = { copy: null };
   const worked = await attempt(async () => {
     const path = await pickBackupToOpen();
     if (path === null) return;
     const local = isTauriApp && path.startsWith(await appDataDir());
     const beside = local ? await projectsFolderForNew() : undefined;
-    opened.copy = await copyBackup(path, appDriver, beside);
-    rememberTwin(opened.copy);
-    await openProjectFile(opened.copy, files);
+    opened.copy = await copyBackupRebuilt(path, appDriver, beside);
+    rememberTwin(opened.copy.path);
+    await openProjectFile(opened.copy.path, files);
   });
   if (worked && opened.copy !== null) announceBackupCopy(opened.copy);
 }

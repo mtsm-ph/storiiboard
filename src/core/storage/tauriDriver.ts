@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { fillWhole, type BackupFile, type LockHolder, type ProjectFile, type Row, type SqlDriver, type Statement } from './driver';
+import { fillWhole, type BackupFile, type BackupStoreStatus, type BackupStoreUse, type LockHolder, type ProjectFile, type Row, type SqlDriver, type Statement, type StoreRebuild } from './driver';
 
 /**
  * Calls a Rust command. The commands reject with a plain message string; this turns it into an Error. Bytes as the
@@ -74,6 +74,9 @@ function tauriFile(handle: number, path: string): ProjectFile {
     placeBackups: (nextToProject) => command<string>('sbd_place_backups', { handle, nextToProject }),
     backupsFolder: () => command<string>('sbd_backups_folder', { handle }),
     showBackups: () => command('sbd_show_backups', { handle }),
+    backupStore: () => command<BackupStoreUse>('sbd_backup_store', { handle }),
+    sweepBackupStore: () => command('sbd_sweep_backup_store', { handle }),
+    backupStoreStatus: () => command<BackupStoreStatus>('sbd_backup_store_status', { handle }),
     saveCopy: (dest) => command('sbd_save_copy', { handle, dest }),
     keepReplaced: (fileName) => command('sbd_keep_replaced', { handle, fileName }),
     refreshLock: () => command('sbd_lock_refresh', { handle }),
@@ -101,7 +104,10 @@ export const tauriDriver: SqlDriver = {
     );
   },
   open: async (path) => tauriFile(await command<number>('sbd_open', { path }), path),
-  copy: (source, dest) => command('sbd_copy', { source, dest }),
+  copy: async (source, dest) => {
+    await command('sbd_copy', { source, dest });
+  },
+  copyBackup: (source, dest) => command<StoreRebuild | null>('sbd_copy', { source, dest }),
   keepCopy: (draft, dest) => command('sbd_keep_copy', { draft, dest }),
   dropCopy: (draft) => command('sbd_drop_copy', { draft }),
   lockHolder: (path) => command<LockHolder | null>('sbd_lock_holder', { path }),

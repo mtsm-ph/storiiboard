@@ -18,6 +18,7 @@ use tauri::State;
 use crate::backup::{self, Copying, Partial};
 use crate::lock::{self, Holder, Lock, Machine};
 use crate::picture_door;
+use crate::store;
 
 /// The refusal when a sync replaced or rewrote the file while it was open. src/core/storage/driver.ts has the same
 /// text, so the page can tell this apart from any other failure and reopen the new version.
@@ -438,6 +439,10 @@ impl Drop for OnDrop {
 
 #[cfg(test)]
 thread_local! {
+    /// Tests only: how long Open backup waits for the store's lock (store::LOCK_WAIT in the app).
+    static OPEN_BACKUP_LOCK_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(store::LOCK_WAIT) };
+    /// Tests only: runs in Open backup's copy between its VACUUM INTO and its rebuild, with the backups folder.
+    static OPEN_BACKUP_MID: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
     /// Tests only: runs in `SbdFile::open` after SQLite opened the file and before its identity is taken, so a test can
     /// rename another file over the project at exactly that moment. Per thread, as each test runs on its own.
     static MID_OPEN: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
@@ -547,6 +552,11 @@ pub struct SbdFile {
     /// Where scheduled backups go when it isn't `Backups/` beside the file: a folder on this computer, for a project
     /// in a synced folder (place_backups).
     local_backups: Option<PathBuf>,
+    /// Whether a full-copy scheduled backup keeps its stored files in the backups folder's store (D.7 part 4): set by
+    /// `sbd_place_backups`, never for a backups folder inside a synced folder; off until the page places the backups.
+    store_ok: bool,
+    /// What the last sweep of the store kept because a backup in the folder couldn't be read (Settings → Backups).
+    store_kept: Option<store::Kept>,
 }
 
 impl SbdFile {
@@ -601,6 +611,10 @@ impl SbdFile {
         for _ in 0..2 {
             let before = stable_identity(path);
             let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+            // A backup in the store's form (D.7 part 4) is no project: refused before anything else reads or sets it.
+            if let Some(refusal) = store::refusal(&conn) {
+                return Err(refusal.into());
+            }
             #[cfg(test)]
             MID_OPEN.with(|hook| {
                 if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -622,7 +636,11 @@ impl SbdFile {
     /// VACUUM INTO, so a copy is consistent even if another program has the source open. Refuses to overwrite. The copy
     /// is a hidden draft (D.6b's additions): the page gives it its own file id, then names it (keep_copy), so a crash
     /// never leaves a copy holding the project's id under a project's name; one cut off by an error is deleted.
-    pub fn copy(source: &Path, dest: &Path) -> Result<(), String> {
+    ///
+    /// A backup in the store's form (D.7 part 4) is rebuilt complete in the draft (store::rebuild), from `files/` beside
+    /// the backup copied, and what the rebuild couldn't find is returned; None for any other file. One in a newer form
+    /// is refused, and its draft deleted.
+    pub fn copy(source: &Path, dest: &Path) -> Result<Option<store::Rebuilt>, String> {
         check_extension(source)?;
         check_extension(dest)?;
         if !source.is_file() {
@@ -634,11 +652,28 @@ impl SbdFile {
         let conn =
             Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
         let dest_text = dest.to_str().ok_or("The copy's path isn't valid text.")?;
+        // A backup in the store's form (D.7 part 4): the store's lock is held, waiting for it as a backup does, from
+        // before its copy until its rebuild ends, so no sweep takes a file it names meanwhile. One that stays held is
+        // read without it: a file a sweep took is then said as not found, never lost silently.
+        let backups = source.parent().unwrap_or(Path::new(""));
+        #[cfg(not(test))]
+        let wait = store::LOCK_WAIT;
+        #[cfg(test)]
+        let wait = OPEN_BACKUP_LOCK_WAIT.with(|wait| wait.get());
+        let store_lock = match store::form(&conn) {
+            Ok(store::Form::Store) => store::existing_folder(backups)
+                .and_then(|files| store::StoreLock::take(&files, wait)),
+            _ => None,
+        };
         // Made new, empty and hidden first, refusing a file there; VACUUM INTO accepts an empty file.
         create_draft(dest).map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => "A file already exists at that path.".to_string(),
             _ => text(error),
         })?;
+        // Made fresh just before the copy, so a wait for it never leaves it close to stale.
+        if let Some(lock) = &store_lock {
+            lock.refresh();
+        }
         let copied = conn
             .execute("VACUUM INTO ?1", [dest_text])
             .map(|_| ())
@@ -648,10 +683,35 @@ impl SbdFile {
                 }
                 _ => text(error),
             });
-        if copied.is_err() {
+        let rebuilt = copied.and_then(|()| {
+            let draft = Connection::open(dest).map_err(text)?;
+            // Nothing reads the draft until it's named, so it needs no journal (as a backup's copy).
+            draft
+                .pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
+                .map_err(text)?;
+            let rebuilt = match store::form(&draft).map_err(text)? {
+                store::Form::Complete => None,
+                store::Form::Newer => return Err(store::NEWER_BACKUP.into()),
+                store::Form::Store => {
+                    // A backup with no folder (a root) has no store beside it: every file then reads as not found.
+                    let files = backups.join(store::FOLDER);
+                    #[cfg(test)]
+                    OPEN_BACKUP_MID.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().as_mut() {
+                            hook(backups);
+                        }
+                    });
+                    Some(store::rebuild(&draft, &files, store_lock.as_ref())?)
+                }
+            };
+            draft.close().map_err(|(_, error)| text(error))?;
+            Ok(rebuilt)
+        });
+        drop(store_lock);
+        if rebuilt.is_err() {
             let _ = fs::remove_file(dest);
         }
-        copied
+        rebuilt
     }
 
     /// Open version (1.23): a consistent copy of this open project, made through its own connection. A second
@@ -846,6 +906,8 @@ impl SbdFile {
             path: path.to_path_buf(),
             lock: None,
             local_backups: None,
+            store_ok: false,
+            store_kept: None,
         })
     }
 
@@ -1342,8 +1404,35 @@ impl SbdFile {
         }
         // SAFETY: the copy is kept in self.copying, declared before self.conn so it drops first, and both are only
         // reached through this file's own mutex in OpenFiles.
-        self.copying = Some(unsafe { Copying::start(&self.conn, &dest)? });
+        let mut copying = unsafe { Copying::start(&self.conn, &dest)? };
+        // The store (D.7 part 4): only a scheduled full copy, never a migration backup, and never in a backups folder
+        // inside a synced folder (`store_ok`). A store folder that can't be made, or isn't a plain folder, leaves the
+        // backup complete.
+        if kind == BackupKind::Scheduled && self.store_ok {
+            if let Some(backups) = dest.parent() {
+                copying.use_store(backups.to_path_buf());
+            }
+        }
+        self.copying = Some(copying);
         Ok(None)
+    }
+
+    /// A stored file's bytes in this project, by SHA-256 (the store's check after naming); None when it holds none.
+    pub fn stored_bytes(&self, sha: &str) -> Result<Option<Vec<u8>>, String> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .query_row(
+                "SELECT bytes FROM media_files WHERE sha256 = ?1",
+                [sha],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(text)
+    }
+
+    /// Whether a full-copy scheduled backup may use the backups folder's store (sbd_place_backups decides).
+    pub fn set_store(&mut self, on: bool) {
+        self.store_ok = on;
     }
 
     /// Deletes copies a crash or a quit cut off before they were finished: `<backup>.partial` files under this
@@ -1451,7 +1540,7 @@ impl SbdFile {
         }
         loop {
             if let Some(partial) = self.step_backup()? {
-                return partial.save();
+                return partial.save_with(&mut |sha| self.stored_bytes(sha));
             }
         }
     }
@@ -2116,7 +2205,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> Option<String> {
 /// picture, not its own bytes, so `thumbnails` rows are named by their picture's row. Any other statement that names
 /// either table is refused too, but DELETE FROM and a thumbnail's plain INSERT (`plain_insert`): UPDATE, REPLACE,
 /// WITH …, INSERT … SELECT.
-fn refuse_misnamed_pictures(statements: &[Bound]) -> Result<(), String> {
+pub(crate) fn refuse_misnamed_pictures(statements: &[Bound]) -> Result<(), String> {
     for (sql, params) in statements {
         let refused = || IMPORT_PICTURE_MISNAMED.to_string();
         match door_verdict(sql, Door::Import) {
@@ -3059,14 +3148,14 @@ impl OpenFiles {
 
     /// Copies a closed .sbd to a hidden draft (SbdFile::copy) and remembers it as one of this app's drafts, to be named
     /// with keep_copy or deleted with drop_copy (D.6b's additions).
-    pub fn copy(&self, source: &Path, dest: &Path) -> Result<(), String> {
-        SbdFile::copy(source, dest)?;
+    pub fn copy(&self, source: &Path, dest: &Path) -> Result<Option<store::Rebuilt>, String> {
+        let rebuilt = SbdFile::copy(source, dest)?;
         self.0
             .lock()
             .map_err(|_| "Project storage is unavailable.")?
             .drafts
             .insert(dest.to_path_buf());
-        Ok(())
+        Ok(rebuilt)
     }
 
     /// Gives a finished draft its name. Refuses a file that isn't one of this app's drafts, one still open, and a
@@ -3454,6 +3543,8 @@ pub async fn sbd_place_backups<R: tauri::Runtime>(
         files.with(handle, |file| {
             let synced = crate::synced::service(&file.path, &home).is_some();
             let root = (synced && !next_to_project).then_some(local_root.as_path());
+            // A synced project's backups kept next to it are inside the synced folder: they stay complete (D.7 part 4).
+            file.set_store(!(synced && next_to_project));
             let dir = file.place_backups(root)?;
             dir.to_str()
                 .map(str::to_owned)
@@ -3527,7 +3618,7 @@ pub async fn sbd_copy<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source: String,
     dest: String,
-) -> Result<(), String> {
+) -> Result<Option<store::Rebuilt>, String> {
     on_files(app, move |files| {
         files.copy(Path::new(&source), Path::new(&dest))
     })
@@ -3747,7 +3838,8 @@ fn back_up(
         if let Some(partial) = files.with(handle, |file| file.step_backup())? {
             // Closed first: Windows won't rename a file that's open.
             drop(written);
-            partial.save()?;
+            // The store's check after naming reads a gone file's bytes from the project, under its lock for that read.
+            partial.save_with(&mut |sha| files.with(handle, |file| file.stored_bytes(sha)))?;
             return Ok(false);
         }
         if let Some(written) = &written {
@@ -3792,6 +3884,86 @@ pub async fn sbd_backups<R: tauri::Runtime>(
     on_files(app, move |files| files.with(handle, |file| file.backups()))
         .await
         .map_err(text)?
+}
+
+/// The store's use by this project's backups (D.7 part 4), for the cap (backups.ts, backupsOverCap): each stored file
+/// they name, once, with its size. Read with the file let go of, so edits never wait for it.
+#[tauri::command]
+pub async fn sbd_backup_store<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<store::StoreUse, String> {
+    on_files(app, move |files| {
+        let (dir, names) = files.with(handle, |file| {
+            let names = file
+                .backups()?
+                .into_iter()
+                .map(|backup| backup.name)
+                .collect::<Vec<_>>();
+            Ok((file.backups_dir()?, names))
+        })?;
+        Ok(store::store_use(&dir, &names))
+    })
+    .await
+    .map_err(text)?
+}
+
+/// The sweep after pruning (D.7 part 4): stored files no backup in the folder names go. Run with the file let go of;
+/// what a sweep kept because a backup couldn't be read is remembered for Settings → Backups.
+#[tauri::command]
+pub async fn sbd_sweep_backup_store<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<(), String> {
+    on_files(app, move |files| {
+        let (dir, on) = files.with(handle, |file| Ok((file.backups_dir()?, file.store_ok)))?;
+        // Never in a backups folder inside a synced folder.
+        if !on {
+            return Ok(());
+        }
+        let kept = match store::sweep(&dir)? {
+            store::Swept::Unread(kept) => Some(kept),
+            store::Swept::Done { .. } | store::Swept::NoStore => None,
+            // Held: the last word stands until the next sweep.
+            store::Swept::Held => return Ok(()),
+        };
+        files.with(handle, |file| {
+            file.store_kept = kept;
+            Ok(())
+        })
+    })
+    .await
+    .map_err(text)?
+}
+
+/// What Settings → Backups says of the store: whether this project's backups folder has one, and what the last sweep
+/// kept because a backup in the folder couldn't be read.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreStatus {
+    pub in_use: bool,
+    /// Something that isn't a file has the lock's name: the store is off for that folder.
+    pub blocked: bool,
+    pub kept: Option<store::Kept>,
+}
+
+#[tauri::command]
+pub async fn sbd_backup_store_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<StoreStatus, String> {
+    on_files(app, move |files| {
+        files.with(handle, |file| {
+            let backups = file.backups_dir()?;
+            Ok(StoreStatus {
+                in_use: store::in_use(&backups),
+                blocked: store::lock_blocked(&backups),
+                kept: file.store_kept.clone().filter(|kept| kept.count > 0),
+            })
+        })
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
@@ -8709,5 +8881,540 @@ mod tests {
             "op {acked} was acknowledged but the file stops at {top}"
         );
         assert_eq!(count, top, "every op up to the last is there, with no gaps");
+    }
+}
+
+/// The backup store as a backup uses it (D.7 part 4; docs/SBD_FORMAT.md, Backups: the store): made, opened directly,
+/// rebuilt by Open backup, and never used where it mustn't be. store.rs tests its own parts.
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sbd-storebk-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const PROJECT_ID: &str = "0b6e2d0a-1111-4222-8333-444455557777";
+    const CONTRACT: &[u8] = b"%PDF-1.7 Harbor Lights location contract";
+    const NOTES: &[u8] = b"%PDF-1.7 Harbor Lights recce notes";
+
+    /// A project shaped as the page makes one, as far as the store reads it: `meta` with its `file_id`, and two stored
+    /// files in `media_files`, one with a thumbnail.
+    fn store_project(dir: &Path) -> SbdFile {
+        let path = dir.join("Harbor Lights.sbd");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
+             CREATE TABLE media_files (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, byte_size INTEGER NOT NULL, color_space TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, bytes BLOB NOT NULL) STRICT;
+             CREATE TABLE thumbnails (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL REFERENCES media_files (sha256), long_edge INTEGER NOT NULL, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, bytes BLOB NOT NULL, UNIQUE (sha256, long_edge)) STRICT;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meta VALUES ('m1', 'file_id', ?1, '', '')",
+            [PROJECT_ID],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meta VALUES ('m2', 'schema_version', '17', '', '')",
+            [],
+        )
+        .unwrap();
+        for (id, bytes) in [("f1", CONTRACT), ("f2", NOTES)] {
+            conn.execute(
+                "INSERT INTO media_files VALUES (?1, ?2, 'application/pdf', 0, 0, ?3, '', '', '', ?4)",
+                rusqlite::params![id, sha256_hex(bytes).unwrap(), bytes.len() as i64, bytes],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO thumbnails VALUES ('t1', ?1, 320, 'image/jpeg', 32, 18, '', '', x'0102')",
+            [sha256_hex(CONTRACT).unwrap()],
+        )
+        .unwrap();
+        drop(conn);
+        SbdFile::open(&path).unwrap()
+    }
+
+    /// A full copy, a step at a time, as the app makes one where it can't clone.
+    fn full_copy(
+        file: &mut SbdFile,
+        name: &str,
+        wait: Option<Duration>,
+    ) -> Result<PathBuf, String> {
+        assert!(file
+            .start_backup(BackupKind::Scheduled, name, false)?
+            .is_none());
+        if let Some(wait) = wait {
+            file.copying.as_mut().unwrap().set_store_lock_wait(wait);
+        }
+        loop {
+            if let Some(partial) = file.step_backup()? {
+                return partial.save_with(&mut |sha| file.stored_bytes(sha));
+            }
+        }
+    }
+
+    fn read_only(path: &Path) -> Connection {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+    }
+
+    fn value_of(conn: &Connection, table: &str, key: &str) -> Option<String> {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            &format!("SELECT value FROM {table} WHERE key = ?1"),
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    fn empty_rows(path: &Path) -> i64 {
+        read_only(path)
+            .query_row(
+                "SELECT count(*) FROM media_files WHERE length(bytes) = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn store_backup_writes_its_file_id_before_renaming_meta() {
+        let dir = temp_dir("order");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        let conn = read_only(&backup);
+        // No `meta`: the backup's rows are in `backup_meta`, with the store's form.
+        assert!(!store::has_table(&conn, "meta").unwrap());
+        assert_eq!(
+            value_of(&conn, "backup_meta", "backup_store").as_deref(),
+            Some("{\"format\":1}")
+        );
+        // Its own id, written while `meta` was still `meta`: had the rename come first there would be no id to give,
+        // and the backup would carry the project's.
+        let id = value_of(&conn, "backup_meta", "file_id").unwrap();
+        assert_ne!(id, PROJECT_ID);
+        assert_eq!(id.len(), 36);
+        drop(conn);
+        // Both files in the store, their rows empty; the thumbnail inline.
+        let files = dir.join("Backups").join(store::FOLDER);
+        for bytes in [CONTRACT, NOTES] {
+            assert_eq!(
+                fs::read(files.join(sha256_hex(bytes).unwrap())).unwrap(),
+                bytes
+            );
+        }
+        assert_eq!(empty_rows(&backup), 2);
+        let thumb: Vec<u8> = read_only(&backup)
+            .query_row("SELECT bytes FROM thumbnails", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(thumb, vec![1, 2]);
+        // No lock and no partial left.
+        let left: Vec<String> = fs::read_dir(&files)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !store::is_store_name(name))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        // The project itself is as it was.
+        assert_eq!(
+            file.query("SELECT value FROM meta WHERE key = 'file_id'", &[])
+                .unwrap()[0]["value"],
+            PROJECT_ID
+        );
+        assert_eq!(
+            file.query(
+                "SELECT count(*) AS n FROM media_files WHERE length(bytes) > 0",
+                &[]
+            )
+            .unwrap()[0]["n"],
+            2
+        );
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opened_directly_a_store_backup_is_refused_in_words() {
+        let dir = temp_dir("direct");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        assert_eq!(
+            SbdFile::open(&backup).err().as_deref(),
+            Some(store::STORE_FORM)
+        );
+        // A newer form is refused as a newer version's.
+        let conn = Connection::open(&backup).unwrap();
+        conn.execute(
+            "UPDATE backup_meta SET value = '{\"format\":2}' WHERE key = 'backup_store'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            SbdFile::open(&backup).err().as_deref(),
+            Some(store::NEWER_BACKUP)
+        );
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        assert_eq!(
+            SbdFile::copy(&backup, &draft).err().as_deref(),
+            Some(store::NEWER_BACKUP)
+        );
+        assert!(!draft.exists(), "the draft goes with the refusal");
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_backup_rebuilds_a_whole_project_and_names_what_it_couldnt_find() {
+        let dir = temp_dir("rebuild");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        // Complete: every file found.
+        let whole =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &whole).unwrap().unwrap();
+        assert_eq!(
+            rebuilt,
+            store::Rebuilt {
+                stored_files: 2,
+                not_found: Vec::new()
+            }
+        );
+        let opened = SbdFile::open(&whole).unwrap();
+        assert_eq!(
+            opened.query("PRAGMA integrity_check", &[]).unwrap()[0]["integrity_check"],
+            "ok"
+        );
+        assert_eq!(
+            opened
+                .query(
+                    "SELECT count(*) AS n FROM media_files WHERE length(bytes) = byte_size",
+                    &[]
+                )
+                .unwrap()[0]["n"],
+            2
+        );
+        assert_eq!(
+            opened
+                .query("SELECT count(*) AS n FROM thumbnails", &[])
+                .unwrap()[0]["n"],
+            1
+        );
+        // A whole .sbd: `meta` again, no `backup_store`, the backup's own id (never the project's) until the page gives
+        // the named copy one of its own (markTwin).
+        assert!(opened
+            .query("SELECT value FROM meta WHERE key = 'backup_store'", &[])
+            .unwrap()
+            .is_empty());
+        let id = opened
+            .query("SELECT value FROM meta WHERE key = 'file_id'", &[])
+            .unwrap()[0]["value"]
+            .clone();
+        assert_ne!(id, serde_json::json!(PROJECT_ID));
+        drop(opened);
+        // One file gone from the store: the copy opens without it and says which.
+        let files = dir.join("Backups").join(store::FOLDER);
+        fs::remove_file(files.join(sha256_hex(NOTES).unwrap())).unwrap();
+        let partly =
+            dir.join(".~sbd-draft-0a1b2c3e Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &partly).unwrap().unwrap();
+        assert_eq!(
+            rebuilt,
+            store::Rebuilt {
+                stored_files: 2,
+                not_found: vec![sha256_hex(NOTES).unwrap()]
+            }
+        );
+        let opened = SbdFile::open(&partly).unwrap();
+        assert_eq!(
+            opened
+                .query(
+                    "SELECT count(*) AS n FROM media_files WHERE length(bytes) = 0",
+                    &[]
+                )
+                .unwrap()[0]["n"],
+            0
+        );
+        drop(opened);
+        // The backup itself is never changed by Open backup.
+        assert_eq!(empty_rows(&backup), 2);
+        // A complete file (a project, an older backup) copies as before, with nothing to say.
+        let plain = dir.join(".~sbd-draft-0a1b2c3f Harbor Lights (copy).sbd");
+        assert_eq!(
+            SbdFile::copy(&dir.join("Harbor Lights.sbd"), &plain).unwrap(),
+            None
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_made_while_the_lock_is_held_is_complete() {
+        let dir = temp_dir("held");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        fs::create_dir(dir.join("Backups")).unwrap();
+        let files = store::prepare_folder(&dir.join("Backups")).unwrap();
+        let held = store::StoreLock::take(&files, Duration::ZERO).unwrap();
+        // The app waits ten seconds; here a moment.
+        let backup = full_copy(
+            &mut file,
+            "Harbor Lights 2026-12-13 09-00.sbd",
+            Some(Duration::from_millis(100)),
+        )
+        .unwrap();
+        let conn = read_only(&backup);
+        assert!(store::has_table(&conn, "meta").unwrap());
+        assert!(!store::has_table(&conn, "backup_meta").unwrap());
+        drop(conn);
+        assert_eq!(empty_rows(&backup), 0);
+        drop(held);
+        assert_eq!(fs::read_dir(&files).unwrap().count(), 0);
+        // With the lock let go, the next one uses the store.
+        let next = full_copy(&mut file, "Harbor Lights 2026-12-13 09-05.sbd", None).unwrap();
+        assert_eq!(empty_rows(&next), 2);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_migration_backup_and_a_synced_folders_backups_never_use_the_store() {
+        let dir = temp_dir("never");
+        let mut file = store_project(&dir);
+        // A backups folder inside a synced folder (kept next to a synced project): never the store.
+        file.set_store(false);
+        let synced = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        assert_eq!(empty_rows(&synced), 0);
+        assert!(!dir.join("Backups").join(store::FOLDER).exists());
+        // A migration backup: complete, wherever the store may be used.
+        file.set_store(true);
+        assert!(file
+            .start_backup(
+                BackupKind::Migration,
+                "Harbor Lights.sbd.bak-v16-2026-12-13 09-01",
+                false
+            )
+            .unwrap()
+            .is_none());
+        let migration = loop {
+            if let Some(partial) = file.step_backup().unwrap() {
+                break partial
+                    .save_with(&mut |sha| file.stored_bytes(sha))
+                    .unwrap();
+            }
+        };
+        assert_eq!(empty_rows(&migration), 0);
+        assert!(store::has_table(&read_only(&migration), "meta").unwrap());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_with_nothing_to_store_stays_complete_and_makes_no_files_folder() {
+        let dir = temp_dir("nothing");
+        let mut file = store_project(&dir);
+        file.tx(&[Statement {
+            sql: "DELETE FROM thumbnails".into(),
+            params: vec![],
+        }])
+        .unwrap();
+        file.tx(&[Statement {
+            sql: "DELETE FROM media_files".into(),
+            params: vec![],
+        }])
+        .unwrap();
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        let conn = read_only(&backup);
+        assert!(store::has_table(&conn, "meta").unwrap());
+        assert!(!store::has_table(&conn, "backup_meta").unwrap());
+        drop(conn);
+        assert!(!dir.join("Backups").join(store::FOLDER).exists());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_backup_holds_the_stores_lock_while_it_rebuilds() {
+        let dir = temp_dir("open-lock");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        // A crash's leftover lock: Open backup takes it over (only a taker removes it), and lets go once rebuilt.
+        let lock = dir.join("Backups").join(store::FOLDER).join(".lock");
+        fs::write(&lock, "a crash's leftover").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60 * 60))
+            .unwrap();
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &draft).unwrap().unwrap();
+        assert!(rebuilt.not_found.is_empty());
+        assert!(!lock.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_lost_before_the_rename_fails_the_backup_and_leaves_nothing() {
+        let dir = temp_dir("lost");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        // Just before the last check before the rename, another takes the lock over.
+        let files = dir.join("Backups").join(store::FOLDER);
+        let taken: std::rc::Rc<std::cell::RefCell<Option<store::StoreLock>>> =
+            std::rc::Rc::default();
+        let keep = taken.clone();
+        let hook_files = files.clone();
+        backup::BEFORE_RENAME.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                let lock = hook_files.join(".lock");
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&lock)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(60 * 60))
+                    .unwrap();
+                *keep.borrow_mut() = store::StoreLock::take(&hook_files, Duration::ZERO);
+            }))
+        });
+        let made = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None);
+        backup::BEFORE_RENAME.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(made, Err(store::LOCK_LOST.to_string()));
+        assert!(taken.borrow().is_some());
+        let backups: Vec<String> = fs::read_dir(dir.join("Backups"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != store::FOLDER)
+            .collect();
+        assert!(
+            backups.is_empty(),
+            "no backup named and no partial left: {backups:?}"
+        );
+        drop(taken);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_backups_lock_is_held_against_a_sweep() {
+        let dir = temp_dir("open-vs-sweep");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        let swept: Arc<Mutex<Option<store::Swept>>> = Arc::default();
+        let seen = swept.clone();
+        OPEN_BACKUP_MID.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |backups: &Path| {
+                *seen.lock().unwrap() = Some(store::sweep(backups).unwrap());
+            }))
+        });
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &draft);
+        OPEN_BACKUP_MID.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(swept.lock().unwrap().as_ref(), Some(&store::Swept::Held));
+        assert!(rebuilt.unwrap().unwrap().not_found.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_made_without_the_lock_says_which_files_it_didnt_find() {
+        let dir = temp_dir("open-no-lock");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        let files = dir.join("Backups").join(store::FOLDER);
+        // Another holds the lock past Open backup's wait (a moment here), and a file goes meanwhile.
+        let held = store::StoreLock::take(&files, Duration::ZERO).unwrap();
+        fs::remove_file(files.join(sha256_hex(NOTES).unwrap())).unwrap();
+        OPEN_BACKUP_LOCK_WAIT.with(|wait| wait.set(Duration::from_millis(100)));
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &draft);
+        OPEN_BACKUP_LOCK_WAIT.with(|wait| wait.set(store::LOCK_WAIT));
+        assert_eq!(
+            rebuilt.unwrap(),
+            Some(store::Rebuilt {
+                stored_files: 2,
+                not_found: vec![sha256_hex(NOTES).unwrap()]
+            })
+        );
+        assert!(held.still_held());
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_backup_that_cant_be_deleted_is_said_by_name() {
+        let dir = temp_dir("discard");
+        let (named, partial) = (
+            dir.join("Harbor Lights 2026-12-13 09-00.sbd"),
+            dir.join("Harbor Lights 2026-12-13 09-00.sbd.partial"),
+        );
+        fs::write(&named, "failed").unwrap();
+        assert_eq!(backup::discard_named(&named, &partial), Ok(()));
+        assert!(!named.exists() && !partial.exists());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::write(&named, "failed").unwrap();
+            // Held open by another program that shares nothing: neither deleted nor renamed.
+            let open = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&named)
+                .unwrap();
+            assert_eq!(
+                backup::discard_named(&named, &partial),
+                Err("Harbor Lights 2026-12-13 09-00.sbd".to_string())
+            );
+            drop(open);
+            assert_eq!(
+                backup::not_deleted("Harbor Lights 2026-12-13 09-00.sbd"),
+                "The failed backup \"Harbor Lights 2026-12-13 09-00.sbd\" couldn't be deleted: delete it from the Backups folder."
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On a Mac a backup is an APFS clone, which shares the project's blocks: it keeps every byte inline.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_clone_never_uses_the_store() {
+        let dir = temp_dir("clone");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let clone = file
+            .start_backup(
+                BackupKind::Scheduled,
+                "Harbor Lights 2026-12-13 09-00.sbd",
+                true,
+            )
+            .unwrap();
+        let clone = clone.expect("the temp folder is on APFS");
+        assert_eq!(empty_rows(&clone), 0);
+        assert!(store::has_table(&read_only(&clone), "meta").unwrap());
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
