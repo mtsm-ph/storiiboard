@@ -87,10 +87,25 @@ describe('the English file', () => {
       .join('\n');
     // Keys the code builds from an id: a tile's title, a drop zone, a status count, a field's error.
     const built = [/^tile\.\w+\.(title|note)$/, /^dock\.zone\./, /^dock\.edge\./, /^board\.counts\./, /^error\./];
+    // The text between each quote and the next of the same kind, read in one pass. For a text holding no such quote,
+    // `code.includes(quote + text + quote)` is true exactly when the text is one of these: its closing quote is the
+    // first after its opening one. A text that holds the quote is searched for as before.
+    const between = (quote: string): Set<string> => {
+      const out = new Set<string>();
+      for (let at = code.indexOf(quote); at !== -1; ) {
+        const end = code.indexOf(quote, at + 1);
+        if (end === -1) break;
+        out.add(code.slice(at + 1, end));
+        at = end;
+      }
+      return out;
+    };
+    const texts = { "'": between("'"), '"': between('"') };
+    const quotedIn = (text: string, quote: "'" | '"'): boolean => (text.includes(quote) ? code.includes(`${quote}${text}${quote}`) : texts[quote].has(text));
     const unused = keys.filter((key) => {
       if (built.some((pattern) => pattern.test(key))) return false;
       const literal = key.replace(/\.(one|other)$/, '');
-      return ![`'${literal}'`, `'${key}'`, `"${key}"`].some((quoted) => code.includes(quoted));
+      return !(quotedIn(literal, "'") || quotedIn(key, "'") || quotedIn(key, '"'));
     });
     expect(unused).toEqual([]);
   });

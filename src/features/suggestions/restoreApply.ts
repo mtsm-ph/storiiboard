@@ -75,7 +75,8 @@ export async function readHeld(file: ProjectFile, copyId: string, update = 0): P
   let since = HELD_UNKNOWN;
   if (held.ok) {
     historyReads += 1;
-    since = await gearSince(file, madeAt);
+    // This copy's own applied changes are no move (D.7 part 2b review round 2, M-b), as the bring-in reads them.
+    since = await gearSince(file, madeAt, copyId);
   }
   byCopy.set(cacheKey, { mark, madeAt, ok: held.ok, since });
   return { mark, since };

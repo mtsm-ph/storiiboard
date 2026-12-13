@@ -54,6 +54,21 @@ describe('Send my changes…', () => {
     expect(sendWords({ kind: 'nothing', ...NONE }, WARDROBE)).toBe('No hay cambios para enviar desde que se hizo esta copia.');
   });
 
+  it('names each stored file made in the copy, which stays there (D.7 part 2b)', () => {
+    const file = 'Harbor Lights Wardrobe changes 2026-12-08 14-05.sbdchanges';
+    expect(sentWords({ kind: 'ready', text: '', changes: 1, undone: 0, ...NONE, kept: 2, storedFiles: ['Fittings.pdf'] }, WARDROBE, file)).toBe(
+      `1 change saved to send, in “${file}”. 2 edits outside what Wardrobe can change stay in this copy. Fittings.pdf stays in this copy: its file can’t come back in a change file yet.`,
+    );
+    // One with no name reads "a file" (L2).
+    expect(sendWords({ kind: 'nothing', ...NONE, storedFiles: [''] }, WARDROBE)).toBe(
+      'No changes to send since this copy was made. A file stays in this copy: its file can’t come back in a change file yet.',
+    );
+    setLocale('es');
+    expect(sendWords({ kind: 'nothing', ...NONE, storedFiles: ['Notas.pdf'] }, WARDROBE)).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. Notas.pdf se queda en esta copia: su archivo aún no puede volver en un archivo de cambios.',
+    );
+  });
+
   it('has Empty Trash’s confirm say to send first, in a copy only', () => {
     expect(emptyTrashMessage({}, 1)).not.toContain('Send your changes first');
     expect(emptyTrashMessage({}, 1, 0, false, 0, true)).toContain('Send your changes first: what you empty here can’t be sent.');

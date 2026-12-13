@@ -28,6 +28,8 @@ export interface SendCounts {
   untrashed: number;
   /** Ops past a bound of their own (a text past 10,000 characters, 256 KB as JSON): left out, the rest sent (M3). */
   tooLarge: number;
+  /** Stored files made here in the departments' folders (D.7 part 2b), by name: they stay in the copy. Absent when none. */
+  storedFiles?: string[];
 }
 
 /** What a send found: the file's text, ready to save, or why there's none. */
@@ -203,7 +205,7 @@ export async function copyChangeFile(file: ProjectFile, records: Readonly<Record
   const read = await readCopyChanges(file, records, entry);
   const { changes, tooLarge } = fittingChanges(await withMarkedBefores(file, records, read.changes));
   const { onUpdate } = await updateFields(file);
-  const counts: SendCounts = { kept: read.kept, emptied: read.emptied, untrashed: read.untrashed, tooLarge };
+  const counts: SendCounts = { kept: read.kept, emptied: read.emptied, untrashed: read.untrashed, tooLarge, ...(read.storedFiles ? { storedFiles: read.storedFiles } : {}) };
   // A file of only undone steps still goes: it takes back what an earlier send may have carried.
   if (changes.length === 0 && read.undone.length === 0) return { kind: 'nothing', ...counts };
   const name = bounded(cleanText(options.sender.name, SUGGESTION_BOUNDS.name), SUGGESTION_BOUNDS.name);

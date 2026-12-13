@@ -7,7 +7,8 @@ import { workspaceStore } from '../../app/shell/workspaceStore';
 import { formatNumber, list, t, tn } from '../../core/i18n';
 import type { SbdRecord } from '../../core/model/record';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
-import { COPY_SOURCE, reviewFlagWords, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { COPY_SOURCE, folderHistoryAsk, reviewFlagWords, reviewSuggestion, type Suggestion, type SuggestionReview } from '../../core/model/suggestion';
+import { folderHistorySince, type FolderHistory } from '../../core/ops/copyHistory';
 import { Button } from '../../ui/Button';
 import { cx } from '../../ui/cx';
 import { ReviewMarkGlyph } from '../../ui/glyphs';
@@ -212,7 +213,32 @@ function Review() {
   const selectedId = chosen !== null && waiting.some((g) => g.pending.includes(chosen)) ? chosen : (waiting[0]?.pending[0] ?? null);
   const openGroup = waiting.find((g) => selectedId !== null && g.pending.includes(selectedId)) ?? null;
   // Only the open group is reviewed, once per records object (review.ts).
-  const reviews = openGroup ? groupReviews(records, projectId, openGroup, slate) : new Map<string, SuggestionReview>();
+  const groupReviewed = openGroup ? groupReviews(records, projectId, openGroup, slate) : new Map<string, SuggestionReview>();
+  // A copy's folder trash (D.7 part 2b review round 3, M-a) is read with the project's History since it came in: what a
+  // step other than the copy's own applied changes wrote below the folder. Read after each edit for the one suggestion
+  // shown, and used only from a read made for these records; until then it reads as the strict rule has it.
+  const historyFile = project?.file ?? null;
+  const historyAsk = selectedId === null ? null : folderHistoryAsk(records, selectedId);
+  const askCopy = historyAsk?.copyId ?? null;
+  const askSince = historyAsk?.since ?? null;
+  const [folderRead, setFolderRead] = useState<{ records: Records; suggestionId: string; history: FolderHistory } | null>(null);
+  useEffect(() => {
+    if (historyFile === null || askCopy === null || askSince === null || selectedId === null) return;
+    let current = true;
+    folderHistorySince(historyFile, askCopy, askSince)
+      .then((history) => {
+        if (current) setFolderRead({ records, suggestionId: selectedId, history });
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [historyFile, askCopy, askSince, records, selectedId]);
+  const folderReview =
+    folderRead !== null && folderRead.records === records && folderRead.suggestionId === selectedId && groupReviewed.has(selectedId)
+      ? reviewSuggestion(records, projectId, selectedId, slate, 'full', folderRead.history)
+      : null;
+  const reviews = folderReview === null || selectedId === null ? groupReviewed : new Map(groupReviewed).set(selectedId, folderReview);
   const selected = selectedId === null ? null : (reviews.get(selectedId) ?? null);
   // Restore and apply (D.5a), for the one suggestion shown: what its copy held is read from History (readHeld) after each
   // edit, only while that suggestion could be one, and the offer is shown only from a read made for these records.

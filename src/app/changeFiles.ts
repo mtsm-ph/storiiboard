@@ -159,7 +159,7 @@ async function bringInCopy(opened: Project, file: SignedChangeFile, untrusted = 
       return { changes: [] };
     }
     // The project's gear and plan items since the copy was made, from History: whose they are, as the copy held them.
-    const since = await heldSince(opened.file, held.madeAt, createIdsOf(file));
+    const since = await heldSince(opened.file, held.madeAt, createIdsOf(file), file.copyId);
     // A trusted copy (D.5b), as this file reads it now: only the complete project, never a twin or a copy.
     trust = untrusted ? { trusted: false, opId: null } : await copyTrustOf(opened.file, file.copyId);
     // The records as they are now: the reads above may have waited.

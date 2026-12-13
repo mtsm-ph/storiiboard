@@ -3,7 +3,8 @@ import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { t, tn } from '../../core/i18n';
 import type { SbdRecord } from '../../core/model/record';
 import type { SlateNumbers } from '../../core/model/shotNumbers';
-import { flagAllowsApply, reviewFlagWords, reviewSuggestion, type SuggestionFlag, type SuggestionReview } from '../../core/model/suggestion';
+import { flagAllowsApply, folderHistoryAsk, reviewFlagWords, reviewSuggestion, type SuggestionFlag, type SuggestionReview } from '../../core/model/suggestion';
+import { folderHistorySince, type FolderHistory } from '../../core/ops/copyHistory';
 import type { Change } from '../../core/ops/ops';
 import { applySuggestionChanges, rejectSuggestionChanges } from '../../core/ops/suggestions';
 import { logMark, restoreApplyChanges, type HeldRead } from './restoreApply';
@@ -27,6 +28,11 @@ export interface DecisionQueue {
   project: () => object | null;
   projectId: () => string | null;
   by: () => string;
+  /**
+   * A copy's folder trash (D.7 part 2b review round 3, M-a): the project's History since it came in, read before the
+   * turn. Absent (a queue of tests' own): not read, and the strict rule holds.
+   */
+  folderHistory?: (suggestionId: string) => Promise<FolderHistory | undefined>;
 }
 
 const appQueue: DecisionQueue = {
@@ -34,6 +40,11 @@ const appQueue: DecisionQueue = {
   project: () => projectStore.getState().project,
   projectId: () => projectStore.getState().project?.projectId ?? null,
   by: () => editAuthor(profileStore.getState()),
+  folderHistory: async (suggestionId) => {
+    const { project, records } = projectStore.getState();
+    const asked = project === null ? null : folderHistoryAsk(records, suggestionId);
+    return project === null || asked === null ? undefined : await folderHistorySince(project.file, asked.copyId, asked.since);
+  },
 };
 
 /**
@@ -83,10 +94,13 @@ export async function applyOutcome(
   if (opened === null || projectId === null || queue.project() !== opened) return { kind: 'elsewhere' };
   // Set inside the build, at its turn (cast, so the compiler doesn't narrow it to this first value).
   let outcome = { kind: 'elsewhere' } as ApplyOutcome;
+  // Read before the turn: a step written meanwhile is past what the read saw (`through`), so it reads as unseen: a stale
+  // read can only hold back, never let through.
+  const history = await queue.folderHistory?.(id);
   const written = await queue.applyWith((records, slate) => {
     // Another file opened meanwhile (a copy keeps the id): nothing goes into it.
     if (queue.project() !== opened) return { changes: [] };
-    const review = reviewSuggestion(records, projectId, id, slate);
+    const review = reviewSuggestion(records, projectId, id, slate, 'full', history);
     const flag = review?.flags.find((f) => stops(f, strict)) ?? null;
     if (!review || flag !== null || (strict && review.flags.length > 0)) {
       if (before) {
@@ -96,7 +110,7 @@ export async function applyOutcome(
       } else outcome = { kind: flag !== null && !CHANGED_FLAGS.has(flag.kind) ? 'as_is' : 'changed', flag };
       return { changes: [] };
     }
-    const { changes } = applySuggestionChanges(records, projectId, id, { by: queue.by(), slate });
+    const { changes } = applySuggestionChanges(records, projectId, id, { by: queue.by(), slate }, history);
     outcome = changes === null ? { kind: 'changed', flag: null } : { kind: 'done' };
     return { changes: changes ?? [] };
   });

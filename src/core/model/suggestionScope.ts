@@ -1,5 +1,9 @@
 import { list, t, type MessageKey } from '../i18n';
+import { ATTACHED_TO, linkUrl } from './attachment';
 import { lineWithinRule, MAX_LINE, MAX_LINES, unreadableLines } from './breakdown';
+import { folderDepartment, folderName, MAX_FOLDER_NAME } from './folder';
+import { isPlainFileName } from './keptScript';
+import { SHARING_VALUES } from './sharing';
 import { CAMERA_LETTERS, frameLens, freeLetters, gearKind, isFocal, isSensorSize, isSqueeze } from './cameraGear';
 import { wallNeeds } from './openings';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from './department';
@@ -154,6 +158,11 @@ export interface ScopeType {
   owns?: (records: Records, record: OwnedRecord, department: Department) => boolean;
   /** For a department's row: what its line says the type is limited to ("only its own gear"), with `{department}`. */
   limit?: MessageKey;
+  /**
+   * Kinds the row reads but its line doesn't offer (D.7 part 2b): a folder's move, which no copy can send yet (version 2
+   * of the change file carries no `reorder`), so the words never say a copy can move one.
+   */
+  unsaid?: readonly SuggestionKind[];
 }
 
 /** What `owns` reads of a record: its id (null for one a create would make), its parent and its props. */
@@ -1015,6 +1024,156 @@ const AVAILABILITY_ENTRY: ScopeType = {
   fields: AVAILABILITY_FIELDS,
 };
 
+// Its folder (D.7 part 2b, docs/SBD_FORMAT.md "What a department may change in its folder"): the folders below its root
+// and the files in its tree, each checked as it is and as it would be after the change (`owns`), so nothing moves into
+// or out of the department by the change itself. Its root takes its sharing only, and a copy never makes a root: a
+// folder is made under a folder of its tree, never under the project. A file is made only as a link. What else a change
+// can't do (a root renamed, moved or trashed; a stored file made in the copy; sharing more widely; a folder's trash
+// while it holds what the copy never saw; a move into itself or past 32 deep) is the engine's (suggestion.ts,
+// folderFlags), since it reads more than one record. Never the kept script, the project's own folders, another
+// department's tree, a `source_path`, a `file`, a `byte_size` or a `mime`: none is a field here, and `owns` keeps the rest out.
+
+/** The kinds of file a department's folder holds as files (an Assets PDF, link or `file`): never the kept script. */
+export const FOLDER_FILE_KINDS: readonly string[] = ['pdf', 'link', 'file'];
+
+/** Longest file name a change gives, and longest address: as Open takes one. */
+const MAX_FILE_NAME = 255;
+const MAX_URL = 2048;
+
+/** A folder's department as a record says it is, or would be: a root's own, else its parent folder's. */
+export function folderOwner(records: Records, record: OwnedRecord): Department | null {
+  const projectId = projectOf(records);
+  if (projectId === null || record.parentId === null) return null;
+  if (record.parentId === projectId) return isDepartment(record.props.department) ? record.props.department : null;
+  return folderDepartment(records, projectId, record.parentId);
+}
+
+/**
+ * A file's department as a record says it is, or would be: an Assets PDF, link or `file` (never the kept script, never an
+ * issued call sheet's PDF) in a folder of a department's tree, by its `folder_id`. None in no folder.
+ */
+export function fileOwner(records: Records, record: OwnedRecord): Department | null {
+  const projectId = projectOf(records);
+  const kind = record.props.kind;
+  if (projectId === null || typeof kind !== 'string' || !FOLDER_FILE_KINDS.includes(kind)) return null;
+  const parent = record.parentId !== null && Object.hasOwn(records, record.parentId) ? records[record.parentId] : undefined;
+  if (parent?.type === 'callsheet') return null;
+  const folderId = record.props.folder_id;
+  return typeof folderId === 'string' && folderId.length <= MAX_ID ? folderDepartment(records, projectId, folderId) : null;
+}
+
+/** A folder's name, as the Assets tile keeps one: trimmed, 1 to 200 characters. */
+const folderNameShape = (value: JsonValue): ValueProblem | null => {
+  if (value === null) return 'empty';
+  if (typeof value !== 'string') return 'type';
+  if (value.trim() === '') return 'empty';
+  if (Array.from(value).length > MAX_FOLDER_NAME) return 'too_long';
+  return folderName(value) === value ? null : 'choice';
+};
+const folderNameField: ScopeField = {
+  label: 'history.field.name',
+  check: folderNameShape,
+  shape: folderNameShape,
+  stored: { kind: 'text', max: MAX_FOLDER_NAME * 2 },
+  takesOff: () => false,
+};
+
+/** A file's or a folder's own sharing: one of the three, or null to take it off, so it inherits again. */
+const sharingField = choice('history.field.sharing', SHARING_VALUES, true);
+
+/** Who a Sensitive file or folder is for: departments this version knows, each once; null or [] takes it off. */
+const sharingDepartmentsShape = (value: JsonValue): ValueProblem | null => {
+  if (value === null) return null;
+  if (!Array.isArray(value)) return 'type';
+  if (value.length > DEPARTMENTS.length) return 'too_many';
+  if (value.some((d) => typeof d !== 'string')) return 'type';
+  if (new Set(value).size !== value.length) return 'repeated';
+  return value.every((d) => isDepartment(d)) ? null : 'choice';
+};
+const sharingDepartmentsField: ScopeField = {
+  label: 'history.field.sharingDepartments',
+  check: sharingDepartmentsShape,
+  shape: sharingDepartmentsShape,
+  stored: { kind: 'ids', most: STORED_IDS },
+  takesOff: (value) => value === null || (Array.isArray(value) && value.length === 0),
+};
+
+/** A PDF's or a file's name: one a file can have on every computer; a PDF's ends `.pdf`. Never on a link. */
+const sourceNameShape = (value: JsonValue): ValueProblem | null => {
+  if (value === null) return 'empty';
+  if (typeof value !== 'string') return 'type';
+  if (value.length > MAX_FILE_NAME) return 'too_long';
+  return value.trim() === value && isPlainFileName(value) ? null : 'choice';
+};
+const sourceNameField: ScopeField = {
+  label: 'suggestionScope.field.fileName',
+  check: (value, { record }) => {
+    const problem = sourceNameShape(value);
+    if (problem || typeof value !== 'string') return problem;
+    const kind = record?.props.kind;
+    if (kind === 'link') return 'choice';
+    return kind === 'pdf' && !/\.pdf$/i.test(value) ? 'choice' : null;
+  },
+  shape: sourceNameShape,
+  stored: { kind: 'text', max: MAX_FILE_NAME },
+  takesOff: () => false,
+};
+
+/** A link's address, as the Assets tile keeps one (linkUrl's own form); only on a link. */
+const urlShape = (value: JsonValue): ValueProblem | null => {
+  if (value === null) return 'empty';
+  if (typeof value !== 'string') return 'type';
+  if (value.length > MAX_URL) return 'too_long';
+  return linkUrl(value) === value ? null : 'choice';
+};
+const urlField: ScopeField = {
+  label: 'history.field.url',
+  check: (value, { record }) => urlShape(value) ?? (record !== null && record.props.kind !== 'link' ? 'choice' : null),
+  shape: urlShape,
+  stored: { kind: 'text', max: MAX_URL },
+  takesOff: () => false,
+};
+
+/** A link's title ('' for none); only on a link. */
+const linkTitleBase = text('history.field.title', SHORT_TEXT, false, STORED_TEXT);
+const linkTitleField: ScopeField = {
+  ...linkTitleBase,
+  check: (value, context) => linkTitleBase.check(value, context) ?? (context.record !== null && context.record.props.kind !== 'link' ? 'choice' : null),
+};
+
+const ownFolder = (records: Records, record: OwnedRecord, department: Department): boolean => folderOwner(records, record) === department;
+const ownFile = (records: Records, record: OwnedRecord, department: Department): boolean => fileOwner(records, record) === department;
+
+/** The folders of a department's tree (D.7 part 2b). */
+const FOLDER_ENTRY: ScopeType = {
+  label: 'suggestionScope.type.folder',
+  kinds: ['create', 'update', 'trash', 'reorder'],
+  parents: ['folder'],
+  owns: ownFolder,
+  limit: 'suggestionScope.limit.ownFolders',
+  unsaid: ['reorder'],
+  fields: { name: folderNameField, sharing: sharingField, sharing_departments: sharingDepartmentsField },
+};
+
+/** The files of a department's tree (D.7 part 2b): made only as a link. */
+const FILE_ENTRY: ScopeType = {
+  label: 'suggestionScope.type.file',
+  kinds: ['create', 'update', 'trash'],
+  parents: ATTACHED_TO,
+  owns: ownFile,
+  limit: 'suggestionScope.limit.ownFiles',
+  fields: {
+    // Given on a create only: the engine takes a link alone, and says a stored file can't come back yet (folderFlags).
+    kind: { ...choice('history.field.kind', FOLDER_FILE_KINDS, false), createOnly: true },
+    source_name: sourceNameField,
+    folder_id: idOf('history.field.folder', 'folder', true),
+    sharing: sharingField,
+    sharing_departments: sharingDepartmentsField,
+    url: urlField,
+    title: linkTitleField,
+  },
+};
+
 /** The departments whose rows hold availability only (Kevin, Dec 8): none of D.3a's ticks, settings, gear or day lines. */
 const AVAILABILITY_ONLY: ReadonlySet<Department> = new Set(['cast', 'client']);
 
@@ -1060,6 +1219,9 @@ export function departmentRow(department: Department): ScopeRow {
       },
       // D.3c: its own people's unavailable dates.
       availability: AVAILABILITY_ENTRY,
+      // D.7 part 2b: the folders and files of its tree.
+      folder: FOLDER_ENTRY,
+      media: FILE_ENTRY,
       // D.3b: its plan items, for a department with a layer of its own.
       ...(hasPlanLayer(department)
         ? {
@@ -1119,7 +1281,7 @@ export function scopeWords(row: ScopeRow): { title: string; lines: string[] } {
   const lines = Object.values(row.types).map((entry) => {
     const parts = {
       type: t(entry.label),
-      kinds: list(entry.kinds.map((kind) => t(KIND_WORD[kind]))),
+      kinds: list(entry.kinds.filter((kind) => !(entry.unsaid ?? []).includes(kind)).map((kind) => t(KIND_WORD[kind]))),
       // Each name once (D.3b review, L4): a plan item's x and y are both its position, a wall's and an opening's width both width.
       fields: list([...new Set(Object.values(entry.fields).map((field) => t(field.label)))]),
     };

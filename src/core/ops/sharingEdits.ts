@@ -1,9 +1,13 @@
+import { list, t, tn } from '../i18n';
 import type { CopyRow } from '../model/copyUpdate';
-import type { Department } from '../model/department';
-import { departmentRoot, isFolderFile, isLiveFolder } from '../model/folder';
+import { DEPARTMENT_LABELS, DEPARTMENTS, type Department } from '../model/department';
+import { attachmentHolder } from '../model/attachment';
+import { departmentRoot, folderSubtree, isFolderFile, isLiveFolder } from '../model/folder';
+import { recordsOfType } from '../model/recordIndex';
+import { fileOwner, folderOwner } from '../model/suggestionScope';
 import type { SbdRecord } from '../model/record';
 import { reachedIds } from '../model/departmentCopy';
-import { orderedDepartments, ownSharing, scriptSensitiveFor, type Sharing } from '../model/sharing';
+import { orderedDepartments, ownSharing, scriptSensitiveFor, subtreeReach, type Sharing } from '../model/sharing';
 import type { Change } from './ops';
 import { openDepartmentFolder } from './folderEdits';
 
@@ -69,6 +73,78 @@ export function withChanges(records: Records, changes: readonly Change[]): Recor
     out[change.id] = { ...record, props };
   }
   return out;
+}
+
+/**
+ * A file or a folder as Move to would leave it (D.7 part 2b): a folder under `to`, a file in folder `to` (or in no
+ * folder, `to` the project). Null when it can't be moved there.
+ */
+function movedTo(records: Records, projectId: string, record: SbdRecord, to: string): SbdRecord | null {
+  if (record.type === 'folder') return to === record.id ? null : { ...record, parentId: to };
+  if (record.type !== 'media' || !isFolderFile(records, record)) return null;
+  if (to === projectId) {
+    return { ...record, props: Object.fromEntries(Object.entries(record.props).filter(([prop]) => prop !== 'folder_id')) };
+  }
+  return isLiveFolder(records, projectId, to) ? { ...record, props: { ...record.props, folder_id: to } } : null;
+}
+
+/**
+ * What a move says before it is made (D.7 part 2b, docs/SBD_FORMAT.md "What a department may change in its folder"): a
+ * move changes what the moved files are and inherit, so the line says whose they will be when that changes ("These 4
+ * files will be Camera's"), and who will get them when the move shares them more widely, into a folder that shares
+ * more widely or out of a Sensitive one ("These 4 files will go to every department's copy"). Null when neither changes.
+ */
+export function moveWords(records: Records, projectId: string, record: SbdRecord, to: string): string | null {
+  const after = movedTo(records, projectId, record, to);
+  if (after === null) return null;
+  // The files it moves: itself, or the live files a folder holds anywhere below it, never counting a kept script.
+  const files = record.type === 'folder' ? filesBelow(records, projectId, record.id) : 1;
+  const lines: string[] = [];
+  // Whose it is: read from the folders above it, which the move doesn't change.
+  const owner = (item: SbdRecord): Department | null =>
+    item.type === 'folder' ? folderOwner(records, { id: item.id, parentId: item.parentId, props: item.props }) : fileOwner(records, { id: item.id, parentId: item.parentId, props: item.props });
+  const was = owner(record);
+  const now = owner(after);
+  if (was !== now) {
+    if (files > 0) lines.push(now === null ? tn('folders.moveNoDepartment', files) : tn('folders.moveDepartment', files, { department: DEPARTMENT_LABELS[now] }));
+    else lines.push(now === null ? t('folders.moveFolderNoDepartment') : t('folders.moveFolderDepartment', { department: DEPARTMENT_LABELS[now] }));
+  }
+  // Who gets it, from its sharing alone (subtreeReach), before and after: never a copy's whole contents.
+  const before = subtreeReach(records, projectId, record);
+  const reach = subtreeReach(records, projectId, after);
+  const newly = (department: Department, kinds: readonly string[]) =>
+    [...(reach.get(department) ?? [])].filter(([id, how]) => kinds.includes(how) && !(before.get(department)?.has(id) ?? false));
+  // Departments that would get a file they don't now; else a folder they don't now; else a folder's name they had
+  // only as a path to something (review round 2, L5).
+  const fileWider = DEPARTMENTS.filter((d) => newly(d, ['file']).length > 0);
+  const folderWider = DEPARTMENTS.filter((d) => !fileWider.includes(d) && newly(d, ['named', 'path']).length > 0);
+  const named = DEPARTMENTS.filter(
+    (d) => !fileWider.includes(d) && !folderWider.includes(d) && [...(reach.get(d) ?? [])].some(([id, how]) => how === 'named' && before.get(d)?.get(id) === 'path'),
+  );
+  const names = (departments: readonly Department[]) => list(departments.map((d) => DEPARTMENT_LABELS[d]));
+  if (fileWider.length > 0) {
+    // Every department's copy only when every file goes to every one of them.
+    const everyone = files > 0 && DEPARTMENTS.every((d) => [...(reach.get(d) ?? [])].filter(([, how]) => how === 'file').length >= files);
+    lines.push(everyone ? tn('folders.moveEveryone', files) : tn('folders.moveWider', files, { departments: names(fileWider) }));
+  }
+  if (folderWider.length > 0) {
+    const everyone = fileWider.length === 0 && DEPARTMENTS.every((d) => reach.get(d)?.get(after.id) === 'named');
+    lines.push(everyone ? t('folders.moveFolderEveryone') : t('folders.moveFolderWider', { departments: names(folderWider) }));
+  }
+  if (named.length > 0) lines.push(t('folders.moveFolderNamed', { departments: names(named) }));
+  return lines.length > 0 ? lines.join(' ') : null;
+}
+
+/** How many live files a folder holds anywhere below it, as the Assets tile lists them, a kept script left out. */
+function filesBelow(records: Records, projectId: string, folderId: string): number {
+  const tree = new Set(folderSubtree(records, projectId, folderId).map((folder) => folder.id));
+  const counted = (media: SbdRecord): boolean =>
+    media.props.kind !== 'script' &&
+    typeof media.props.folder_id === 'string' &&
+    tree.has(media.props.folder_id) &&
+    attachmentHolder(records, projectId, media) !== undefined &&
+    isFolderFile(records, media);
+  return recordsOfType(records, 'media').filter(counted).length;
 }
 
 /** What a sharing change says about copies that exist, for the Assets tile to show. */

@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { showInfo } from '../../app/notice';
 import { projectStore, useProject } from '../../app/projectStore';
-import { t, tn } from '../../core/i18n';
+import { getLocale, t, tn } from '../../core/i18n';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from '../../core/model/department';
 import { fileFolderId, folderFileCount, folderName, folderPlaces, folderTitle, folderTree, isRootFolder } from '../../core/model/folder';
 import type { SbdRecord } from '../../core/model/record';
 import { canMoveFolder, fileToFolder, moveFolder, newFolder, newFolderRefusal, openDepartmentFolder, renameFolder, trashFolder } from '../../core/ops/folderEdits';
+import { moveWords } from '../../core/ops/sharingEdits';
 import { Button } from '../../ui/Button';
 import { Select, TextField } from '../../ui/fields';
 import { useCopyView } from '../department/copyOpen';
@@ -252,6 +253,7 @@ function FolderRow({
           >
             {t('folders.move')}
           </Button>
+          <MoveLine records={records} projectId={projectId} record={folder} to={to} here={here} />
         </>
       )}
       <Button
@@ -314,6 +316,23 @@ export function FileFolderSelect({ records, projectId, file, name }: { records: 
       >
         {t('assets.moveToFolder')}
       </Button>
+      <MoveLine records={records} projectId={projectId} record={file} to={to} here={current} />
     </>
+  );
+}
+
+/**
+ * What a move will change, said before it is made (D.7 part 2b): whose the files will be, and who will get them when the
+ * move shares them more widely. Read only once a place other than its own is chosen.
+ */
+function MoveLine({ records, projectId, record, to, here }: { records: Records; projectId: string; record: SbdRecord; to: string; here: string }) {
+  // Worked out once per records, record and place (and language, since it is words), never on every render.
+  const locale = getLocale();
+  const { line } = useMemo(() => ({ locale, line: to === here ? null : moveWords(records, projectId, record, to) }), [records, projectId, record, to, here, locale]);
+  if (line === null) return null;
+  return (
+    <p data-move-line="" aria-live="polite" className="w-full text-[13px]">
+      {line}
+    </p>
   );
 }
