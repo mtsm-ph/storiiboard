@@ -1,5 +1,6 @@
 import { isDepartment, type Department } from './department';
 import { departmentRecords } from './departmentSettings';
+import { noteOf } from './departmentStatus';
 import { isFolderFile, MAX_FOLDER_DEPTH } from './folder';
 import { isRecordType, type JsonValue, type Props, type RecordType, type SbdRecord } from './record';
 
@@ -29,7 +30,8 @@ import { isRecordType, type JsonValue, type Props, type RecordType, type SbdReco
 //   the server passes it to every tool. A hidden department hides its files and folders only (Kevin, Dec 6: "files and
 //   folders only"), what sits under them, and a suggestion whose target is one (`departmentFileOf`). From D.7 those are
 //   a department's folders in Assets and the files in them; a gear item, a frame or a suggestion that carries or names a
-//   department is given as before (docs/MCP.md, "Department flags").
+//   department is given as before (docs/MCP.md, "Department flags"), less the hidden department's own notes on a frame
+//   (Kevin, Dec 12; `withoutHiddenNotesIn`).
 //
 // Two readings come out. `given` holds the visible records with only the props given: what tools return fields from.
 // `scoped` holds the same visible records with all their props: only for the app's own readers that work a value out
@@ -461,10 +463,13 @@ export function rootProjectId(records: Records): string | null {
 /**
  * A department's "no" (Kevin, Nov 21). What it covers (Kevin, Dec 6): "files and folders only", the records
  * `departmentFileOf` names. A frame's per-department statuses (`department_status`), a call sheet's department calls
- * (`department_calls`), a plan's layers, a gear item's `department` aren't files: they are given whatever the flag.
+ * (`department_calls`), a plan's layers, a gear item's `department` aren't files: they are given whatever the flag. One
+ * exception (Kevin, Dec 12): a department's own note on a frame (D.3d) is its words, so its "no" hides that note, and
+ * everything but its ticks in its entry (`withoutHiddenNotesIn`), on the frame and in a suggestion's data, in both
+ * readings.
  */
 export interface DepartmentAccess {
-  /** Departments whose files and folders the assistant may not read. */
+  /** Departments whose files and folders, and notes on frames (D.8), the assistant may not read. */
   readonly hidden: ReadonlySet<Department>;
   /**
    * The departments whose "no" doesn't hold for this reader: every department for the director, and each department
@@ -513,9 +518,10 @@ export const NO_DEPARTMENT_FLAGS: DepartmentAccess = { hidden: new Set(), exempt
 /**
  * The department flags as a reader that can't tell who is asking builds them (Kevin, Dec 6): `hidden` is every
  * department whose live `department` record says `assistant_may_read: false`, and `exempt` is empty, so flagged files
- * stay unread. The MCP server is such a reader: it opens the file read-only, and who is at the assistant (This is me)
+ * and notes stay unread. The MCP server is such a reader: it opens the file read-only, and who is at the assistant (This is me)
  * is this computer's setting, not the file's, so a person's `assistant_all_departments` can't count there. The server
- * passes them to every tool; they hide a department's folders and the files in them (`departmentFileOf`, D.7).
+ * passes them to every tool; they hide a department's folders and the files in them (`departmentFileOf`, D.7), and its
+ * notes on frames (`withoutHiddenNotesIn`, D.8).
  */
 export function departmentFlagsOf(records: Records, projectId: string | null = rootProjectId(records)): DepartmentAccess {
   const hidden = new Set<Department>();
@@ -547,6 +553,80 @@ function hiddenByDepartment(records: Records, record: SbdRecord, { hidden, fileO
     at = at.parentId ? records[at.parentId] : undefined;
   }
   return false;
+}
+
+/** What a hidden department's entry in a frame's `department_status` keeps (L2: a keep list): its ticks and approvals. */
+const HIDDEN_ENTRY_KEEPS: ReadonlySet<string> = new Set(['priority', 'working', 'done', 'approvals']);
+
+/**
+ * A frame's `department_status` (or a suggestion's for one) less what every department still hidden from this reader
+ * wrote there (Kevin, Dec 12: a department's "the assistant may not read" covers its notes on frames too, with the same
+ * exemptions): its entry keeps only its ticks and approvals, which aren't its words (HIDDEN_ENTRY_KEEPS). An entry left
+ * empty goes, and so does the prop when nothing is left, so a suggestion whose only field was a hidden department's
+ * note reads as one without that field. An entry that isn't a map (a hand-edited file's) goes whole for a hidden
+ * department, and the prop goes whole when it isn't a map at all and any department is hidden: a note can't be told
+ * apart in it, so it fails closed. Returns the props unchanged (the same object) when nothing is hidden.
+ */
+function withoutHiddenNotes(props: Props, hidden: ReadonlySet<string>): Props {
+  if (hidden.size === 0 || !Object.hasOwn(props, 'department_status')) return props;
+  const { department_status: value, ...rest } = props;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return rest;
+  const kept: Record<string, JsonValue> = {};
+  for (const [department, entry] of Object.entries(value)) {
+    if (!hidden.has(department)) {
+      kept[department] = entry;
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    const ticks = Object.entries(entry).filter(([key]) => HIDDEN_ENTRY_KEEPS.has(key));
+    if (ticks.length > 0) kept[department] = Object.fromEntries(ticks);
+  }
+  return Object.keys(kept).length === 0 ? rest : { ...rest, department_status: kept };
+}
+
+/**
+ * A frame's record, or a suggestion's on a frame (its `data.props` and `data.before`), less the hidden departments'
+ * notes (withoutHiddenNotes): what both readings hold, so a review of a suggestion (list_suggestions' flags) never reads
+ * a hidden note either, and judges it as if those fields weren't there. Any other record as it is.
+ */
+function withoutHiddenNotesIn(records: Records, record: SbdRecord, hidden: ReadonlySet<string>): SbdRecord {
+  if (hidden.size === 0) return record;
+  if (record.type === 'shot') {
+    const props = withoutHiddenNotes(record.props, hidden);
+    return props === record.props ? record : { ...record, props };
+  }
+  const data = record.props.data;
+  if (record.type !== 'suggestion' || suggestionType(records, record) !== 'shot' || typeof data !== 'object' || data === null || Array.isArray(data)) return record;
+  const part = (value: JsonValue | undefined) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? withoutHiddenNotes(value, hidden) : value);
+  const props = part(data.props);
+  const before = part(data.before);
+  if (props === data.props && before === data.before) return record;
+  return { ...record, props: { ...record.props, data: { ...data, ...(props === undefined ? {} : { props }), ...(before === undefined ? {} : { before }) } } };
+}
+
+/**
+ * A suggestion's department notes on a frame as given (L5): each within the app's bound (`noteOf`: text of at most
+ * NOTE_MAX characters; null, taking one off, as it is), and none at all in its `before` while the frame is in the Trash
+ * (or its scene is), as list_shots gives no notes of a frame there.
+ */
+function boundedNotes(props: Props, keepNotes: boolean): Props {
+  const value = props.department_status;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return props;
+  const entries = Object.entries(value).map(([department, entry]): [string, JsonValue] => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry) || !Object.hasOwn(entry, 'note')) return [department, entry];
+    const note = entry.note;
+    const keep = keepNotes && (note === null || noteOf(note) !== '');
+    return [department, keep ? entry : Object.fromEntries(Object.entries(entry).filter(([key]) => key !== 'note'))];
+  });
+  return { ...props, department_status: Object.fromEntries(entries) };
+}
+
+/** Whether a frame is in the Trash, or sits in a scene that is. */
+function frameInTrash(records: Records, id: JsonValue | undefined): boolean {
+  const frame = typeof id === 'string' && Object.hasOwn(records, id) ? records[id] : undefined;
+  if (!frame) return false;
+  const scene = frame.parentId !== null && Object.hasOwn(records, frame.parentId) ? records[frame.parentId] : undefined;
+  return frame.trashedAt !== null || (scene?.type === 'scene' && scene.trashedAt !== null);
 }
 
 // ---- Free text ---------------------------------------------------------------------------------------------------
@@ -985,11 +1065,16 @@ export function suggestionType(records: Records, record: SbdRecord): string {
  * The fields of a suggestion's `data` (`props`, `before`) as given by the type of the record it acts on, every value
  * through the free-text rule whatever its own rule (a suggestion's value is typed by whoever sent it).
  */
-function suggestionData(type: string, data: JsonValue): JsonValue {
+function suggestionData(type: string, data: JsonValue, targetInTrash = false): JsonValue {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return {};
   const out: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(data)) {
-    if (key === 'props' || key === 'before') out[key] = typeof value === 'object' && value !== null && !Array.isArray(value) ? viewText(givenProps(type, value)) : {};
+    if (key === 'props' || key === 'before') {
+      const props = typeof value === 'object' && value !== null && !Array.isArray(value) ? givenProps(type, value) : {};
+      // A frame's department notes (D.8): a hidden department's are gone already (withoutHiddenNotesIn); the rest are
+      // bounded, and a frame in the Trash keeps its own (the `before`) in.
+      out[key] = viewText(type === 'shot' ? boundedNotes(props, !(key === 'before' && targetInTrash)) : props);
+    }
     // A type, only as text of at most 100 characters, or null (round 3); two ids, only as ids (round 4: a canonical
     // UUID, or null). Anything else is left out.
     else if (key === 'type') {
@@ -1061,15 +1146,19 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
     if (!includeTrashed && record.trashedAt !== null) continue;
     if (hiddenByDepartment(records, record, hidden)) continue;
     if (record.type === 'suggestion' && hiddenSuggestion(records, record, hidden)) continue;
-    scoped[record.id] = record;
+    // A hidden department's notes on frames (D.8) are out of both readings: no reader, nor any review, reads them.
+    const visible = withoutHiddenNotesIn(records, record, hidden.hidden);
+    scoped[record.id] = visible;
     // A suggestion is read without the switch, its data and its words: it came from a change file anyone could have
     // written, and a suggestion never touches contact details (decision 4). Round 4: of the project records, only the
     // one opened has its client and company opened; round 5: only its own people and locations theirs.
     const opens = contacts && record.type !== 'suggestion' && inOpenedProject(record, projectId);
-    const props = givenProps(record.type, record.props, opens);
-    if (record.type === 'suggestion' && record.props.data !== undefined) props.data = suggestionData(suggestionType(records, record), record.props.data);
+    const props = givenProps(visible.type, visible.props, opens);
+    if (visible.type === 'suggestion' && visible.props.data !== undefined) {
+      props.data = suggestionData(suggestionType(records, visible), visible.props.data, frameInTrash(records, visible.props.target_id));
+    }
     // Who trashed it is a name the op log keeps, as an author is; given with the time.
-    given[record.id] = { ...record, props };
+    given[record.id] = { ...visible, props };
   }
   return { given, scoped, contacts };
 }
