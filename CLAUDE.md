@@ -513,8 +513,15 @@
   (`madeInCopyOnly`), cast and client rows availability only.
 - D.3d and D.5a (Dec 9): a department's own `note` on a frame (in the Inspector under one "Department notes" fold); a
   copy's file reviewed as one group ("Changes to review", then "Changes applied" or "Changes rejected"), with Restore
-  and apply for a target in the Trash. Applying on import for a trusted copy waits for Kevin.
+  and apply for a target in the Trash.
 - D.6a (merged Dec 12): the project's list of its copies, Revoke, Update copy… and the sent-through marker.
+- D.5b (merged Dec 12): Trust this copy… (`trusted` on the copy's entry in `copies`, only in the complete project, off
+  by default, never travelling in a copy, an update or a change file): a trusted copy's clean changes apply on import
+  in the same group (docs/SBD_FORMAT.md, "A trusted copy (D.5b)").
+- D.6b's additions (merged Dec 12): an update carries the copy's undecided changes (`pending_groups`); each file has
+  its own `meta.file_id`, so a twin (a backup, Open version, Open a copy, an imported archive) updates a copy only
+  after one question; a suggestion records the update it came from (`copy_update`). Backups are told apart by their
+  own id, never by a folder named Backups.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
