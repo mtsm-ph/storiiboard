@@ -2788,6 +2788,8 @@ D.3d (Kevin's answers of Dec 8) adds a department's own note on a frame, `note` 
   typed after an approval turns that department's approval "Changed since approval", never another's.
 
 Later rows, each with Kevin's answer first where it changes the format: its board and its items, files in its folder (D.7).
+From D.7 part 2b: folders below its root and the files in its tree, not yet a new stored or beside file (What a
+department may change in its folder (D.7, part 2b)).
 
 ## A copy's key and the project's copies (D.4)
 
@@ -3334,6 +3336,87 @@ read the same way.
 - `departmentFileOf` names its first records: a folder is its department's; a file is its folder's department's; in
   no department, none. So a department's "The assistant may read this department's files" (`assistant_may_read:
   false`) now hides that department's folders and files, and a suggestion on one.
+
+### What a department may change in its folder (D.7, part 2b)
+
+Departments decisions 10 and 11 (Nov 16). No schema change: schema 17 (Folders, D.7 part 1) covers these props, and the
+change file's format, the `copy` and `copies` entries don't change. Part 2b adds a department's files and folders to its
+D.3 row (`folder` and `media` in `departmentRow`, src/core/model/suggestionScope.ts, every department's but Cast's and
+Client's, which hold availability alone), and `read_script`'s refusal. What the row can't say alone, since it reads more
+than one record, is the engine's (src/core/model/suggestion.ts: `folderCreateFlags`, `folderUpdateFlags`,
+`folderTrash`, `folderMove`, `sharesWider`).
+
+#### A D.3 row
+
+A department's row gains files and folders in its own tree, each checked as it is before the change and as it would be
+after it, so nothing moves into or out of the department by the change itself (`folderOwner`, `fileOwner`):
+- **Folders below its root:** create (under a folder of its tree), `name`, `sharing`, `sharing_departments`, move within
+  its tree, trash. Its root: `sharing` and `sharing_departments` only; never its `name`, `department`, place or Trash. A
+  copy never creates a root: a create of a folder with `department`, or under the project, is outside the scope.
+- **Files in its tree:** `source_name`, `folder_id` (within its tree), `sharing`, `sharing_departments`, a link's
+  `url` and `title` (on a link only), trash. `kind` is given on a create only, and only as `link`: no change makes an
+  existing file another kind. A change to a file applies only while the department's copy still carries it, else it is
+  outside the scope. Create: a link only; never a restore (a create naming a folder or a file in the Trash is outside the
+  scope: the row offers its trash, not its restore). A stored or beside file made in the copy can't come back in D.7: its
+  bytes don't fit a change file (5 MB at most) and a path names the sender's computer. Such a create is outside the
+  scope, listed with "Its file can't come back in a change file yet", and the file stays in the copy: Send my changes…
+  never sends it and names it once ("Fittings.pdf stays in this copy: its file can't come back in a change file yet.";
+  one with no name reads "A file stays in this copy…"), not also among the edits outside the row, and not once it is
+  moved out of the department's folders.
+- **Never wider:** a change that would grow who gets a file, or anything below a folder (Sharing, above), is outside
+  the scope: "Only the project can share this more widely." Who gets it is worked out before and after, over the file
+  or the folder and everything below it, one department at a time, from the sharing alone (`subtreeReach`,
+  src/core/model/sharing.ts, which gives the copies' own answers without making a copy's contents; a test holds the two
+  equal over every department and every change of a varied project): a sharing change, a move (into a folder that shares
+  more widely, or out of a Sensitive one) and a change to its root's sharing alike. A folder a copy carried only as the
+  path to something, unnamed, that it would carry by its name is wider too. The one exception is what the copy made
+  itself: each file or folder made new by a create of this copy applied here, while it is still shared as this copy's
+  own applied changes left it (`copyMadeIds`); one the project has re-shared since, and anything else below (a file the
+  project or a change of the copy filed there), is not. Such a change is listed as refused, never applied, trusted or
+  not.
+- **Trash:** a folder's trash from a copy is outside the scope while anything below it is something the copy didn't
+  hold (a file or a folder another department, or the project, has put there since): "This folder holds things your
+  copy hasn't seen." At bring-in everything below it must be the department's own as the copy held it, else the change
+  comes in with `scope` `outside`, as any op none of the copy's departments owns; at Apply, each must still go to the
+  department's copy and be unchanged since the change came in. Reviewed, such an `outside` trash of a department's folder
+  says the folder trash's words when the records show why (something below it that department's copy doesn't carry, or
+  written since it came in, as Apply reads it); what only History shows (made, moved or re-shared after the copy and
+  before the change came in) keeps the words for outside the scope.
+- **A holder the reading can't tell:** a file attached through a record other than a scene, a frame, a location or a
+  person (only a hand-edited file holds one) can't be read for who gets it, so a change from a copy to it, or to a folder
+  at or above it, is outside the scope.
+- **A move** is a `reorder` (its parent and place). At Apply it is checked again against the project as it is then: no
+  loop (never into itself or below itself: "Can't be applied: a folder can't go into itself or into a folder below
+  it."), the depth over the whole moved subtree ("Can't be applied: folders go at most 32 deep."), and who gets it; it
+  goes to the end of its new folder, as the Assets tile's Move puts it. Version 2's change file carries only `create`,
+  `update` and `trash` ops (Version 2: a department copy's changes), so a copy doesn't send a folder's move yet: Send my
+  changes… counts it among the edits that stay in the copy.
+- **Never:** the kept script, the project's own folders, another department's tree, any `source_path`, `file`,
+  `byte_size` or `mime`.
+- The assistant's row and the script revision's are unchanged: no folder or file is in them.
+- Bringing one in (D.4d), a folder or a file is the department's own only as the copy held it: in the project when the
+  copy was made, and neither it nor any folder above it made (but by this copy), moved or re-shared since (a folder's
+  parent, `department`, `sharing` or `sharing_departments`; a file's `folder_id`, `kind`, parent, `sharing` or
+  `sharing_departments`), read from History as gear is (`heldSince`); a change a file or a folder inherits from a folder
+  above it is caught by that folder's own. A pending create of an earlier bring-in is its scope's department. A new folder or
+  link is the department's whose folder it is made in, as held, or a pending create of the same copy's.
+- What a copy is sent (`copySendsProp`, held to every field of a change from it) includes a folder's `name` and a link's
+  `url` on the department's own folders and links: the only ones the row reaches, which never go as a path alone.
+- Send my changes… and a later undo: a step that touched a folder, or an Assets PDF, link or file, counts among those
+  the project withdraws once undone in the copy.
+- What the department may change, in words: the Folders line offers no move (none can be sent yet).
+- **Move to** (the Assets tile, a folder's and a file's): once a place is chosen it says what the move changes before it
+  is made: "These 4 files will be Camera's" when it changes their department, and when it shares them more widely,
+  "These 4 files will go to every department's copy" or "These 4 files will also go to the copies of Camera and Art"
+  (`moveWords`, src/core/ops/sharingEdits.ts).
+
+#### The assistant
+
+`read_script` reads the project's newest kept script over every record, never the assistant's view alone, so one filed
+where the assistant can't read is never answered by an older script or one in the Trash in its place. It refuses, as a
+tool refusal (an error answer), a script that is Sensitive (own value or inherited, or held back by a Sensitive folder)
+or in the folder of a department the project marks "may not read": "The project's script isn't open to the
+assistant." (docs/MCP.md, read_script). No tool is added, removed or renamed, and no tool's input changes.
 
 ## Project data as JSON (2.9)
 

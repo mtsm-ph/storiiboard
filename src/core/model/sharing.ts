@@ -1,9 +1,9 @@
 import { t } from '../i18n';
-import { DEPARTMENTS, type Department } from './department';
-import { fileFolderId, folderDepartment, folderParentId, folderTree, isFolderFile } from './folder';
+import { DEPARTMENTS, isDepartment, type Department } from './department';
+import { childFolders, fileFolderId, folderDepartment, folderParentId, folderTree, isFolderFile, isInSubtree, isLiveFolder } from './folder';
 import { projectScript } from './keptScript';
 import type { JsonValue, Props, SbdRecord } from './record';
-import { keptFor } from './recordIndex';
+import { keptFor, recordsOfType } from './recordIndex';
 
 // Sharing (docs/SBD_FORMAT.md, Sharing (D.7, part 2a)): each file and folder in Assets is for everybody, for its own
 // department ("My department") or Sensitive, for the departments it names; its own value, or the nearest folder's above
@@ -172,6 +172,173 @@ export function inheritedSharing(records: Records, projectId: string, record: Sb
   if (record.props.folder_id === undefined) return DEFAULT_SHARING;
   const folderId = fileFolderId(records, projectId, record);
   return folderId === null ? NO_ONE : folderSharing(records, projectId, folderId).sharing;
+}
+
+// What a department's copy carries of a file, or of a folder and everything below it (D.7 part 2b), read from the
+// sharing alone, one department at a time, without making a copy's contents: the same answers as departmentCopy.ts's
+// copyContents (its `goingFolders` and `mediaGoes`), which sharing.test.ts holds them to over every department and every
+// change of a varied project. A change from a copy is held to it before and after (suggestion.ts, sharesWider), and Move
+// to's words read it (sharingEdits.ts, moveWords).
+
+/** How a copy carries something: a folder by its name, a folder only as the path to something (unnamed), or a file. */
+export type Reach = 'named' | 'path' | 'file';
+
+/** The kinds of file a copy carries by their sharing: never the kept script. */
+const CARRIED_KINDS: ReadonlySet<string> = new Set(['pdf', 'link', 'file']);
+/** The record types an attachment's holder chain may pass through, each going whenever it is live (D.1's `shared`). */
+const HOLDER_TYPES: ReadonlySet<string> = new Set(['scene', 'shot', 'location', 'person']);
+
+/**
+ * Whether a file's holder goes in every copy: it and every record above it live, up to the project (`yes`, `no`). A
+ * chain through any other kind of record (only a hand-edited file holds one) is `odd`: whether it goes depends on rules
+ * this reading doesn't follow, so it can't be told here, and every check that reads the file or a folder above it refuses
+ * (subtreeReachRead's `odd`).
+ */
+function holderGoes(records: Records, projectId: string, file: SbdRecord): 'yes' | 'no' | 'odd' {
+  let at = file.parentId;
+  for (let depth = 0; at !== null && depth < 256; depth += 1) {
+    if (at === projectId) {
+      const project = records[at];
+      return project?.type === 'project' && project.parentId === null && project.trashedAt === null ? 'yes' : 'no';
+    }
+    const record = Object.hasOwn(records, at) ? records[at] : undefined;
+    if (!record || record.trashedAt !== null) return 'no';
+    if (!HOLDER_TYPES.has(record.type)) return 'odd';
+    at = record.parentId;
+  }
+  return 'no';
+}
+
+/** The project's Assets files by the folder their `folder_id` names, kept per records object. */
+function filesByFolder(records: Records): ReadonlyMap<string, readonly SbdRecord[]> {
+  return keptFor(records, 'sharing.filesByFolder', () => {
+    const out = new Map<string, SbdRecord[]>();
+    for (const media of recordsOfType(records, 'media')) {
+      const folderId = media.props.folder_id;
+      if (typeof folderId !== 'string') continue;
+      const list = out.get(folderId);
+      if (list) list.push(media);
+      else out.set(folderId, [media]);
+    }
+    return out;
+  });
+}
+
+/** A file's or a folder's reading below a folder read as `above`: the sharing index's own rule. */
+function readBelow(own: Sharing | null, above: SharingRead, id: string): SharingRead {
+  return {
+    sharing: own ?? above.sharing,
+    department: above.department,
+    holds: own?.value === 'sensitive' ? [...above.holds, own.departments] : above.holds,
+    holders: own?.value === 'sensitive' ? [...above.holders, id] : above.holders,
+    own: own !== null,
+  };
+}
+
+/**
+ * Whether a file is one a copy can carry: an Assets PDF, link or `file`, live, on a holder that goes; `odd` on a holder
+ * chain this reading can't tell (read as carried, and the whole reading marked odd).
+ */
+function carriable(records: Records, projectId: string, file: SbdRecord): 'yes' | 'no' | 'odd' {
+  if (file.trashedAt !== null || typeof file.props.kind !== 'string' || !CARRIED_KINDS.has(file.props.kind) || !isFolderFile(records, file)) return 'no';
+  return holderGoes(records, projectId, file);
+}
+
+/** What subtreeReachRead gives: the reach, and whether any file in it sits on a holder chain it can't tell. */
+export interface SubtreeReach {
+  readonly reach: Map<Department, Map<string, Reach>>;
+  /** A file of it hangs from an odd holder chain (holderGoes): every check that reads it must refuse. */
+  readonly odd: boolean;
+}
+
+/**
+ * What each department's copy carries of `record` (a file, or a folder and everything below it), with `record` read as
+ * given (as stored, or as a change would leave it: its props and its parent) and every other record as stored. A folder
+ * that would sit in a broken chain, under itself or under a folder below it carries nothing.
+ */
+export function subtreeReach(records: Records, projectId: string, record: SbdRecord): Map<Department, Map<string, Reach>> {
+  return subtreeReachRead(records, projectId, record).reach;
+}
+
+/** subtreeReach, and whether it holds a file on an odd holder chain, which a check must refuse rather than read. */
+export function subtreeReachRead(records: Records, projectId: string, record: SbdRecord): SubtreeReach {
+  const flags = { odd: false };
+  const reach = reachOf(records, projectId, record, flags);
+  return { reach, odd: flags.odd };
+}
+
+function reachOf(records: Records, projectId: string, record: SbdRecord, flags: { odd: boolean }): Map<Department, Map<string, Reach>> {
+  const out = new Map<Department, Map<string, Reach>>(DEPARTMENTS.map((d) => [d, new Map<string, Reach>()]));
+  if (record.type === 'media') {
+    const can = carriable(records, projectId, record);
+    if (can === 'odd') flags.odd = true;
+    if (can === 'no') return out;
+    const read = fileSharing(records, projectId, record);
+    for (const d of DEPARTMENTS) if (sharedWith(read, new Set([d]))) out.get(d)?.set(record.id, 'file');
+    return out;
+  }
+  if (record.type !== 'folder' || record.trashedAt !== null || record.parentId === null) return out;
+  const stored = Object.hasOwn(records, record.id) ? records[record.id] : undefined;
+  // Where it sits: as the tree reads it while its parent is as stored (a second root under the first), else its new parent.
+  const parentId = stored && stored.parentId === record.parentId ? folderParentId(records, projectId, stored) : record.parentId;
+  let top: SharingRead;
+  const own = ownSharing(record.props);
+  if (parentId === projectId) {
+    const department = isDepartment(record.props.department) ? record.props.department : null;
+    top = { sharing: own ?? DEFAULT_SHARING, department, holds: own?.value === 'sensitive' ? [own.departments] : [], holders: own?.value === 'sensitive' ? [record.id] : [], own: own !== null };
+  } else {
+    if (parentId === null || parentId === record.id || !isLiveFolder(records, projectId, parentId) || isInSubtree(records, projectId, record.id, parentId)) return out;
+    top = readBelow(own, folderSharing(records, projectId, parentId), record.id);
+  }
+  // Every folder below and every file in them, read from the top down by the index's rule.
+  const folders: { id: string; read: SharingRead; children: string[]; files: { id: string; read: SharingRead }[] }[] = [];
+  const byFolder = filesByFolder(records);
+  const seen = new Set<string>();
+  const walk = (id: string, read: SharingRead): number => {
+    const at = folders.length;
+    seen.add(id);
+    const entry = { id, read, children: [] as string[], files: [] as { id: string; read: SharingRead }[] };
+    folders.push(entry);
+    for (const file of byFolder.get(id) ?? []) {
+      const can = carriable(records, projectId, file);
+      if (can === 'odd') flags.odd = true;
+      if (can === 'no') continue;
+      // As fileSharing reads a file in a live folder: its own value, else its folder's; the folder's holds.
+      const mine = ownSharing(file.props);
+      entry.files.push({ id: file.id, read: { sharing: mine ?? read.sharing, department: read.department, holds: read.holds, holders: read.holders, own: mine !== null } });
+    }
+    for (const child of childFolders(records, projectId, id)) {
+      if (seen.has(child.id) || seen.size > 100_000) continue;
+      entry.children.push(child.id);
+      walk(child.id, readBelow(ownSharing(child.props), read, child.id));
+    }
+    return at;
+  };
+  walk(record.id, top);
+  const index = new Map(folders.map((f) => [f.id, f]));
+  for (const d of DEPARTMENTS) {
+    const only = new Set<string>([d]);
+    const reach = out.get(d);
+    if (!reach) continue;
+    // Below first: a folder goes when it is named for the copy, or something below it goes.
+    const goes = (id: string): boolean => {
+      const folder = index.get(id);
+      if (!folder) return false;
+      let below = false;
+      for (const file of folder.files) {
+        if (!sharedWith(file.read, only)) continue;
+        reach.set(file.id, 'file');
+        below = true;
+      }
+      for (const child of folder.children) if (goes(child)) below = true;
+      const named = sharedWith(folder.read, only);
+      if (named) reach.set(id, 'named');
+      else if (below) reach.set(id, 'path');
+      return named || below;
+    };
+    goes(record.id);
+  }
+  return out;
 }
 
 /** A sharing value in words: Everybody, My department, Sensitive; a value this version doesn't know as stored. */

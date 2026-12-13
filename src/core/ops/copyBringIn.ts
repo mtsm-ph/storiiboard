@@ -5,13 +5,15 @@ import { BOTH_SWITCHES_ON, copySendsProp, type CopySwitches } from '../model/dep
 import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { COPY_SOURCE, KNOWN_PROPS } from '../model/suggestion';
 import { isOwnPerson } from '../model/availability';
-import { DEPARTMENT_ROW_PREFIX, DEPARTMENT_ROWS, planItemDepartment, scopeField, scopeType } from '../model/suggestionScope';
+import { DEPARTMENT_ROW_PREFIX, DEPARTMENT_ROWS, fileOwner, folderOwner, planItemDepartment, scopeField, scopeType } from '../model/suggestionScope';
+import { folderChain } from '../model/folder';
+import { trashFolder } from './folderEdits';
 import type { ChangeFileRefusal } from '../storage/changeFile';
 import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
 import type { ProjectFile } from '../storage/driver';
 import { readAnyChangeFile, type AnyChangeFileRead, type SignedChangeFile, type SignedOp } from '../storage/signedChangeFile';
 import { apply, applyToRecords, loadRecords, recordsAfter, type Change, type OpOptions } from './ops';
-import { writeInPlace } from '../model/recordIndex';
+import { recordsOfType, writeInPlace } from '../model/recordIndex';
 import type { SlateNumbers } from '../model/shotNumbers';
 import { reviewSuggestion } from '../model/suggestion';
 import { copyStillTrusted } from '../storage/copiesSql';
@@ -191,8 +193,11 @@ const LOGGED_SLICE = 500;
 export const createIdsOf = (file: SignedChangeFile): string[] =>
   file.changes.flatMap((change) => change.ops.flatMap((op) => (op.kind === 'create' && typeof op.target.id === 'string' ? [op.target.id] : [])));
 
-/** The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches). */
-const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability']);
+/**
+ * The record types whose being a department's own is read as the copy held it (D.3c: people and their stretches; D.7
+ * part 2b: folders, and the Assets files among media).
+ */
+const HELD_TYPES: ReadonlySet<string> = new Set(['gear_item', 'plan_item', 'person', 'availability', 'folder', 'media']);
 /**
  * Frames and their scenes (D.3d review): whether the copy held one is read from the first step since alone, so no other
  * row of theirs is read (frames are edited far more than anything else).
@@ -215,6 +220,8 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
           WHEN 'gear_item' THEN ${changed('$.props.department')}
           WHEN 'person' THEN (${changed('$.props.departments')} OR ${changed('$.props.role')} OR ${changed('$.trashed_at')})
           WHEN 'availability' THEN ${changed('$.parent_id')}
+          WHEN 'folder' THEN (${changed('$.parent_id')} OR ${changed('$.props.department')} OR ${changed('$.props.sharing')} OR ${changed('$.props.sharing_departments')})
+          WHEN 'media' THEN (${changed('$.props.folder_id')} OR ${changed('$.props.kind')} OR ${changed('$.parent_id')} OR ${changed('$.props.sharing')} OR ${changed('$.props.sharing_departments')})
           ELSE (${changed('$.parent_id')} OR ${changed('$.props.kind')} OR ${changed('$.props.icon')} OR ${changed('$.props.camera_id')})
         END AS moved,
         json_extract(coalesce(o.after, o.before), '$.type') AS type,
@@ -222,6 +229,7 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
         json_extract(o.before, '$.trashed_at') IS NOT NULL AS was_trashed
       FROM ops o JOIN op_groups g ON g.id = o.group_id
       WHERE g.timestamp > ? AND json_extract(coalesce(o.after, o.before), '$.type') IN (${[...HELD_TYPES].map((type) => `'${type}'`).join(', ')})
+        AND (json_extract(coalesce(o.after, o.before), '$.type') <> 'media' OR json_extract(coalesce(o.after, o.before), '$.props.kind') IN ('pdf', 'link', 'file'))
       ORDER BY o.seq`,
     [new Date(madeAt).toISOString()],
   );
@@ -306,6 +314,12 @@ interface PendingCreate {
 /** A pending create's department as its suggestion's data gives it: the prop, or for a plan item its layer's (D.3b). */
 function createdDepartment(records: Records, type: JsonValue | undefined, data: JsonValue | undefined, id: string | null): JsonValue | undefined {
   if (!isObject(data) || !isObject(data.props)) return undefined;
+  // D.7 part 2b: a folder's or a file's, the folder it would be made in (a create naming none reads as no department's).
+  if (type === 'folder' || type === 'media') {
+    const parentId = typeof data.parent_id === 'string' ? data.parent_id : null;
+    const owner = type === 'folder' ? folderOwner(records, { id, parentId, props: data.props }) : fileOwner(records, { id, parentId, props: data.props });
+    return owner ?? undefined;
+  }
   if (type !== 'plan_item') return data.props.department;
   const parentId = typeof data.parent_id === 'string' ? data.parent_id : null;
   return planItemDepartment(records, { id, parentId, props: data.props }) ?? undefined;
@@ -337,8 +351,55 @@ class Splitter {
    * the copy was made and hasn't moved since (its department; a plan item's plan, kind, icon or camera link), or this
    * copy made it, through a create applied here: as the copy held it.
    */
+  /** The project these records are, for the folder readers (D.7 part 2b). */
+  private projectId(): string | null {
+    return recordsOfType(this.records, 'project').find((r) => r.parentId === null)?.id ?? null;
+  }
+
+  /** Whether a folder or a file is as the copy held it: in the project then, not moved since, or made by this copy. */
+  private heldAsWas(record: SbdRecord): boolean {
+    if (this.since.unknown || this.since.moved.has(record.id)) return false;
+    if (this.since.made.has(record.id) && !this.copyMade.has(record.id)) return false;
+    // In the Trash now and untouched since: in it when the copy was made, so never held.
+    return record.trashedAt === null || this.since.touched.has(record.id);
+  }
+
+  /**
+   * A folder's or a file's department as the copy held it (D.7 part 2b): its own, and every folder above it, as it was
+   * when the copy was made or as this copy made it, so a folder moved into the department's tree since, or a file filed
+   * in one, is never the department's own here. Null otherwise, or for one in no department.
+   */
+  private folderDepartmentOf(record: SbdRecord): Department | null {
+    const projectId = this.projectId();
+    if (projectId === null || !this.heldAsWas(record)) return null;
+    const folderId = record.type === 'folder' ? (record.parentId === projectId ? null : record.parentId) : record.props.folder_id;
+    if (folderId !== null) {
+      if (typeof folderId !== 'string') return null;
+      const chain = folderChain(this.records, projectId, folderId);
+      if (chain === null || !chain.every((folder) => this.heldAsWas(folder))) return null;
+    }
+    const owner = record.type === 'folder' ? folderOwner(this.records, record) : fileOwner(this.records, record);
+    return ownedBy(owner, this.departments);
+  }
+
+  /**
+   * A create's department in a folder (D.7 part 2b): the folder it would be made in (a folder's parent, a file's
+   * `folder_id`), as the copy held it, or a pending create of this copy's. A folder made under the project (a root) is
+   * none: a copy never makes one.
+   */
+  private createdInFolder(type: string, data: JsonValue): Department | null {
+    if (!isObject(data)) return null;
+    const at = type === 'folder' ? data.parent_id : isObject(data.props) ? data.props.folder_id : undefined;
+    if (typeof at !== 'string') return null;
+    const folder = recordOf(this.records, at);
+    if (folder !== null) return folder.type === 'folder' && folder.trashedAt === null ? this.folderDepartmentOf(folder) : null;
+    const made = this.creates.get(at);
+    return made ? ownedBy(made.department, this.departments) : null;
+  }
+
   private departmentOf(id: JsonValue | undefined): Department | null {
     const record = recordOf(this.records, id);
+    if (record?.type === 'folder' || record?.type === 'media') return this.folderDepartmentOf(record);
     if (record?.type === 'gear_item' || record?.type === 'plan_item') {
       if (this.since.unknown || this.since.moved.has(record.id)) return null;
       if (this.since.made.has(record.id) && !this.copyMade.has(record.id)) return null;
@@ -458,6 +519,29 @@ class Splitter {
       }
       if (op.kind === 'create' && (stored?.type !== 'availability' || !isObject(data) || data.parent_id !== stored.parentId)) return [{ department: null, data }];
       return [{ department: this.stretchDepartment(op.target.id), data }];
+    }
+    if (type === 'folder' || type === 'media') {
+      // D.7 part 2b: a new folder or link is the department's whose folder it is made in; one naming a record the project
+      // holds is read as that record, as the copy held it.
+      const stored = recordOf(this.records, op.target.id);
+      const pending = typeof op.target.id === 'string' ? this.creates.get(op.target.id) : undefined;
+      const department =
+        stored === null
+          ? op.kind === 'create'
+            ? this.createdInFolder(type, data)
+            : // A change to what a create of this copy makes, still pending: that create's department.
+              ownedBy(pending?.department, this.departments)
+          : stored.type === type
+            ? this.departmentOf(op.target.id)
+            : null;
+      // A folder's Trash takes everything below it: each must be the department's own as the copy held it, or the whole
+      // trash is outside.
+      const projectId = this.projectId();
+      if (type === 'folder' && op.kind === 'trash' && department !== null && projectId !== null && typeof op.target.id === 'string') {
+        const swept = trashFolder(this.records, projectId, op.target.id).flatMap((change) => (change.kind === 'trash' && change.id !== op.target.id ? [change.id] : []));
+        if (swept.some((id) => this.departmentOf(id) !== department)) return [{ department: null, data }];
+      }
+      return [{ department, data }];
     }
     if (type === 'gear_item' || type === 'department' || type === 'plan_item') {
       // A create of a new id is the department its fields give (a plan item's: the layer and plan it would be made in);
@@ -655,7 +739,8 @@ function copySuggestions(
     if (props.kind === 'create' && props.status === 'pending' && typeof props.target_id === 'string') {
       // A stretch's (D.3c) is its scope's: its person's department, as held when it came in.
       const scoped = typeof props.scope === 'string' && props.scope.startsWith(DEPARTMENT_ROW_PREFIX) ? props.scope.slice(DEPARTMENT_ROW_PREFIX.length) : undefined;
-      const department = props.target_type === 'availability' ? scoped : createdDepartment(records, props.target_type, props.data, props.target_id);
+      const department =
+        props.target_type === 'availability' || props.target_type === 'folder' || props.target_type === 'media' ? scoped : createdDepartment(records, props.target_type, props.data, props.target_id);
       creates.set(props.target_id, { suggestionId: record.id, department });
     }
     if (props.kind === 'create' && props.status === 'approved' && typeof props.created_id === 'string') copyMade.add(props.created_id);

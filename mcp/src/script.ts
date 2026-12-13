@@ -1,10 +1,12 @@
-import { withoutContacts } from '../../src/core/model/assistantView';
+import { departmentFileOf, NO_DEPARTMENT_FLAGS, withoutContacts } from '../../src/core/model/assistantView';
+import { isDepartment } from '../../src/core/model/department';
 import { keptScriptFields, projectScript } from '../../src/core/model/keptScript';
-import type { JsonValue } from '../../src/core/model/record';
+import type { JsonValue, SbdRecord } from '../../src/core/model/record';
+import { fileSharing } from '../../src/core/model/sharing';
 import { keptScriptBody, type KeptFormat, type SceneAt } from '../../src/core/script/keptText';
 import { isFdxText } from '../../src/core/script/parse';
 import { guardText } from './guard';
-import { read, type ToolContext } from './tools';
+import { ToolError, type ToolContext } from './tools';
 
 // read_script (7.7, Phase 7 decisions 8 and 16; docs/MCP.md): the script the project keeps (docs/SBD_FORMAT.md "The
 // kept script"), a part at a time, with each scene heading the import's own parser finds in it and where it starts.
@@ -100,12 +102,31 @@ export function cutText(text: string, askedOffset: number, limit: number): { off
   return { offset, end };
 }
 
+/** read_script's refusal (D.7 part 2b): a Sensitive script, or one in a department's folder the assistant may not read. */
+export const SCRIPT_NOT_OPEN = "The project's script isn't open to the assistant.";
+
+/**
+ * Whether the kept script is closed to the assistant (D.7 part 2b, docs/SBD_FORMAT.md "The assistant (what D.7 needs)"):
+ * Sensitive by its own value or inherited, held back by a Sensitive folder above it, or in the folder of a department
+ * the project marks "may not read" (its folder's department, read by its raw parents as the assistant's view reads them).
+ */
+export function scriptClosed(context: ToolContext, record: SbdRecord): boolean {
+  const { records, projectId } = context.data;
+  const sharing = fileSharing(records, projectId, record);
+  if (sharing.sharing.value === 'sensitive' || sharing.holds.length > 0) return true;
+  const access = context.departments ?? NO_DEPARTMENT_FLAGS;
+  const department = departmentFileOf(record, records, projectId);
+  return department !== null && isDepartment(department) && access.hidden.has(department) && !access.exempt.has(department);
+}
+
 export function readScript(context: ToolContext, args: { offset?: number; limit?: number; include_trashed?: boolean }): Obj {
   const withTrashed = args.include_trashed === true;
-  const r = read(context, withTrashed);
-  const record = projectScript(r.scoped, r.projectId, { includeTrashed: withTrashed });
+  // The newest kept script over every record, never the scoped view (D.7 part 2b): one filed where the assistant can't
+  // read drops out of the view, and an older or trashed one must never be answered in its place. It is refused instead.
+  const record = projectScript(context.data.records, context.data.projectId, { includeTrashed: withTrashed });
   // One in the Trash is left out unless asked for, as every read leaves the Trash out: then there is none to read.
   if (!record) return { kept: false, note: NO_SCRIPT };
+  if (scriptClosed(context, record)) throw new ToolError(SCRIPT_NOT_OPEN);
   const fields = keptScriptFields(record.props);
   const stored = fields ? (context.data.scriptTexts?.get(fields.file) ?? null) : null;
   if (!fields || stored === null) return { kept: false, note: NO_TEXT };

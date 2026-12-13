@@ -101,6 +101,11 @@ export interface CopyChanges {
    * sent before, so the project withdraws any of them it took in, for a person to review (D.4d).
    */
   undone: string[];
+  /**
+   * Stored files (a PDF, a `file`) made in the copy in its departments' own folders, by name (D.7 part 2b): never sent,
+   * since their bytes can't come back in a change file yet, so they stay in the copy, each listed. Absent when none.
+   */
+  storedFiles?: string[];
 }
 
 /** The copy's log, as copyChanges reads it. */
@@ -447,9 +452,46 @@ class Sender {
     return as.every((record) => record === null || rowOwns(row, entry, this.records, owned(record)));
   }
 
+  /**
+   * A stored or beside file made in the copy, in the departments' own folders (D.7 part 2b): its bytes don't fit a change
+   * file and a path names the sender's computer, so it is never sent, and stays in the copy. By id, its name.
+   */
+  private readonly stored = new Map<string, string>();
+
+  /** Whether a record is a file of the departments' own folders that isn't a link: a PDF or a `file`. */
+  private storedFile(record: SbdRecord): boolean {
+    if (record.type !== 'media' || record.trashedAt !== null || (record.props.kind !== 'pdf' && record.props.kind !== 'file')) return false;
+    return this.rows.some((row) => {
+      const entry = scopeType(row, 'media');
+      return entry !== null && rowOwns(row, entry, this.records, owned(record));
+    });
+  }
+
+  /**
+   * The stored files made here that stay in the copy, by id: in the departments' own folders now, live (L2: one since
+   * moved out of them, trashed or gone isn't listed).
+   */
+  private listedStored(): string[] {
+    return [...this.stored.keys()].filter((id) => {
+      const now = recordOf(this.records, id);
+      return now !== null && this.storedFile(now);
+    });
+  }
+
+  /** Their names, in the order they were met ('' for one with no name). */
+  storedFiles(): string[] {
+    return this.listedStored().map((id) => this.stored.get(id) ?? '');
+  }
+
   /** A row that takes this record as a create: its type made under its parent's type, and the departments' own. */
   private createRow(record: SbdRecord): { row: ScopeRow; entry: ScopeType } | null {
     if (record.trashedAt !== null) return null;
+    // A file is made only as a link (D.7 part 2b): a stored file made here is listed, never sent.
+    if (record.type === 'media' && record.props.kind !== 'link') {
+      if (this.storedFile(record)) this.stored.set(record.id, bounded(cleanText(record.props.source_name, SUGGESTION_BOUNDS.label), SUGGESTION_BOUNDS.label));
+      else this.stored.delete(record.id);
+      return null;
+    }
     const parent = record.parentId === null ? null : this.atTime(record.parentId);
     for (const row of this.rows) {
       const entry = scopeType(row, record.type);
@@ -713,8 +755,10 @@ class Sender {
 
   /** The groups folded into records the copy made that never became the departments' own: kept, each. */
   finish(): number {
+    // A stored file listed by its name (L2) isn't counted again among the edits outside the rows.
+    const listed = new Set(this.listedStored());
     let kept = 0;
-    for (const n of this.folded.values()) kept += n;
+    for (const [id, n] of this.folded) if (!listed.has(id)) kept += n;
     return kept;
   }
 }
@@ -729,6 +773,9 @@ function touchesRows(op: LogOp): boolean {
   if (before === null && after === null) return true;
   const type = (after ?? before)?.type;
   if (type === 'gear_item' || type === 'department' || type === 'plan_item' || type === 'availability') return true;
+  // D.7 part 2b: a folder, and an Assets PDF, link or file (whose folder says whose it is).
+  if (type === 'folder') return true;
+  if (type === 'media' && [before, after].some((record) => record !== null && (record.props.kind === 'pdf' || record.props.kind === 'link' || record.props.kind === 'file'))) return true;
   const prop = type === 'shot' ? 'department_status' : type === 'shoot_day' ? 'gear_ids' : null;
   return prop !== null && !same(before ? propOf(before.props, prop) : undefined, after ? propOf(after.props, prop) : undefined);
 }
@@ -788,5 +835,6 @@ export function copyChanges(records: Records, log: CopyLog, entry: { departments
     emptied += read.emptied;
     untrashed += read.untrashed;
   }
-  return { changes, kept: kept + sender.finish(), emptied, untrashed, undone };
+  const storedFiles = sender.storedFiles();
+  return { changes, kept: kept + sender.finish(), emptied, untrashed, undone, ...(storedFiles.length > 0 ? { storedFiles } : {}) };
 }

@@ -762,6 +762,12 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
   there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
   names a script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say):
   the type and the stored length are asked of the file before any byte is read.
+- From D.7 part 2b: the script read is the project's newest kept script over every record, never only those the
+  assistant's view gives, so a script filed where the assistant can't read is never answered by an older one or one in
+  the Trash in its place. It is refused, as an error answer, "The project's script isn't open to the assistant.", when
+  it is Sensitive (its own `sharing` or the one it inherits from its folder), held back by a Sensitive folder above it,
+  or in the folder of a department the project marks "may not read" (`assistant_may_read: false`, its folder's
+  department read by its raw parents, Trash included). Nothing is read of its text first.
 - Nothing in the answer, its refusals or its timing depends on comparing what the call sent with the project: `offset`
   and `limit` only cut the text, and every call scrubs and parses the whole text.
 - Left out: the text's hash (`file`) and anything not above; the text itself goes nowhere else (no other tool returns

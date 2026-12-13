@@ -445,6 +445,12 @@ export function copySendsProp(type: string, prop: string, switches: CopySwitches
     case 'contact_public':
     case 'by_department':
       return true;
+    // D.7 part 2b: a folder's name goes but on a folder that goes only as the path to something (another department's,
+    // or the project's own), and a link's address goes on a link: the department's own folders and links, all its row
+    // reaches, always go with them, whatever the switches.
+    case 'folder_name':
+    case 'link_url':
+      return true;
     case 'contact_switch':
     case 'place_switch':
       return !switches.leaveOutContacts;
@@ -694,7 +700,13 @@ function isSet(value: JsonValue | undefined): boolean {
  * What a partial copy for `choice` holds: one function, so what the Export window lists is what the file gets. Only the
  * project's own tree: a record goes when it, and everything it sits in, goes; nothing in the Trash or under it.
  */
+let contentsMade = 0;
+
+/** How many times a copy's contents have been worked out: for tests, which check a review makes none (D.7 part 2b). */
+export const copyContentsMade = (): number => contentsMade;
+
 export function copyContents(records: Records, projectId: string, choice: CopyChoice): CopyContents {
+  contentsMade += 1;
   const wanted = new Set<string>(choice.departments.filter(isDepartment));
   const days = departmentDays(records, projectId, choice.departments);
   const eligible = personContacts(records, projectId, days, choice.leaveOutContacts);

@@ -113,6 +113,9 @@ describe('the departments’ rows', () => {
         // D.3b: the plan layer row, for exactly the departments with a layer of their own.
         ...(LAYERED.includes(row.department ?? '') ? { plan_item: { kinds: ['create', 'update', 'trash'], fields: PLAN_ITEM_FIELDS } } : {}),
         availability,
+        // D.7 part 2b: the folders and files of its tree.
+        folder: { kinds: ['create', 'update', 'trash', 'reorder'], fields: ['name', 'sharing', 'sharing_departments'] },
+        media: { kinds: ['create', 'update', 'trash'], fields: ['kind', 'source_name', 'folder_id', 'sharing', 'sharing_departments', 'url', 'title'] },
       });
     }
   });
@@ -431,6 +434,8 @@ describe('What a department can change, in words', () => {
         'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes and watts.',
         'Shoot days (only lines of Wardrobe’s own gear): change. Fields: gear list lines.',
         'Unavailable dates (only those of Wardrobe’s own people): add, change and move to the Trash. Fields: from, to, state and note (only on dates added in the copy).',
+        'Folders (only those in Wardrobe’s folder): add, change and move to the Trash. Fields: name, sharing and sensitive for.',
+        'Files (only those in Wardrobe’s folder): add, change and move to the Trash. Fields: kind, file name, folder, sharing, sensitive for, address and title.',
       ],
     },
   };
@@ -456,7 +461,7 @@ describe('What a department can change, in words', () => {
         expect(words.title, `${locale} ${d}`).toBe(t('suggestionScope.department', { department: name }));
         expect(words.title, `${locale} ${d}`).toContain(name);
         // D.3c: the availability line, alone in Cast's and Client's rows.
-        expect(words.lines, `${locale} ${d}`).toHaveLength(AVAILABILITY_ONLY.includes(d) ? 1 : LAYERED.includes(d) ? 6 : 5);
+        expect(words.lines, `${locale} ${d}`).toHaveLength(AVAILABILITY_ONLY.includes(d) ? 1 : LAYERED.includes(d) ? 8 : 7);
         for (const line of [words.title, ...words.lines]) {
           expect(line, `${locale} ${d}`).not.toMatch(/suggestionScope\.|history\.field\.|\{/);
         }
@@ -466,6 +471,9 @@ describe('What a department can change, in words', () => {
     setLocale('es');
     expect(scopeWords(WARDROBE).title).toBe('Lo que puede cambiar Vestuario');
     expect(scopeWords(WARDROBE).lines[0]).toBe('Cuadros (solo la entrada propia de Vestuario): cambiar. Campos: En proceso, Listo y su nota.');
+    // D.7 part 2b: folders are "las", files "los".
+    expect(scopeWords(WARDROBE).lines[5]).toMatch(/^Carpetas \(solo las de la carpeta de Vestuario\)/);
+    expect(scopeWords(WARDROBE).lines[6]).toMatch(/^Archivos \(solo los de la carpeta de Vestuario\)/);
   });
 
   it('names a field only a department’s row has by its name, not as the suggestion’s data', () => {

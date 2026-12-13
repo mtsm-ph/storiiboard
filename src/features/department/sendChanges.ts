@@ -40,6 +40,8 @@ const keptWords = (counts: SendCounts, entry: Pick<CopyEntry, 'departments'>): s
     ...(counts.untrashed > 0 ? [tn('sendChanges.untrashed', counts.untrashed)] : []),
     ...(counts.tooLarge > 0 ? [tn('sendChanges.tooLargeKept', counts.tooLarge)] : []),
     ...(counts.emptied > 0 ? [tn('sendChanges.emptied', counts.emptied)] : []),
+    // D.7 part 2b: a stored file made here stays in the copy, each by its name.
+    ...(counts.storedFiles ?? []).map((name) => (name === '' ? t('sendChanges.storedFileUnnamed') : t('sendChanges.storedFile', { name }))),
   ]
     .map((words) => ` ${words}`)
     .join('');
