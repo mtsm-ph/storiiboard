@@ -1,9 +1,10 @@
 import type { JsonValue, SbdRecord } from '../model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../model/shotNumbers';
-import { APP_SOURCE, readSuggestion, reviewSuggestion, sharedAuthor, type SuggestionReview } from '../model/suggestion';
+import { APP_SOURCE, folderHistoryAsk, readSuggestion, reviewSuggestion, sharedAuthor, type SuggestionReview } from '../model/suggestion';
 import { readChangeFile, type ChangeFile, type ChangeFileRefusal } from '../storage/changeFile';
 import type { ProjectFile } from '../storage/driver';
 import { loadSlateNumbers } from '../storage/slateNumbers';
+import { folderHistorySince, type FolderHistory } from './copyHistory';
 import { apply, loadRecords, type Change, type OpOptions } from './ops';
 import { keyAfter, keyAfterKeys } from './order';
 
@@ -34,8 +35,9 @@ export function applySuggestionChanges(
   projectId: string,
   suggestionId: string,
   decision: SuggestionDecision,
+  history?: FolderHistory,
 ): { changes: Change[] | null; review: SuggestionReview | null } {
-  const review = reviewSuggestion(records, projectId, suggestionId, decision.slate ?? NO_SLATE_NUMBERS);
+  const review = reviewSuggestion(records, projectId, suggestionId, decision.slate ?? NO_SLATE_NUMBERS, 'full', history);
   if (!review?.canApply) return { changes: null, review };
   const set: Record<string, JsonValue> = { status: 'approved', decided_by: decision.by };
   if (review.createdId !== null) set.created_id = review.createdId;
@@ -68,7 +70,10 @@ export async function applySuggestion(
   options: OpOptions = {},
 ): Promise<{ applied: boolean; review: SuggestionReview | null }> {
   const records = await recordsOf(file);
-  const { changes, review } = applySuggestionChanges(records, projectId, suggestionId, { by: options.author ?? 'local', slate: await loadSlateNumbers(file) });
+  // A copy's folder trash is read with History since it came in (D.7 part 2b review round 3, M-a).
+  const ask = folderHistoryAsk(records, suggestionId);
+  const history = ask === null ? undefined : await folderHistorySince(file, ask.copyId, ask.since);
+  const { changes, review } = applySuggestionChanges(records, projectId, suggestionId, { by: options.author ?? 'local', slate: await loadSlateNumbers(file) }, history);
   if (!changes) return { applied: false, review };
   await apply(file, changes, options);
   return { applied: true, review };

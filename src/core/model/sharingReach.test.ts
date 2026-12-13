@@ -154,17 +154,18 @@ function fromContents(records: Record<string, SbdRecord>, target: SbdRecord, dep
 const sorted = (map: ReadonlyMap<string, Reach> | undefined) => [...(map ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 describe('subtreeReach, the copies’ own reading of a file’s or a folder’s sharing (M5)', () => {
-  // In two halves, folders and files, so neither runs long.
+  // In two halves, folders and files, so neither runs long; together they hold the run to over 10,000 comparisons and
+  // over 6,000 carried (each half's own counts, measured: folders 4,191 and 4,636, files 6,006 and 1,721).
   it('carries what copyContents carries, for every department and every change of every folder', () => {
-    compare(harbor(), (r) => r.type === 'folder', 2000, 800);
+    compare(harbor(), (r) => r.type === 'folder', 4100, 4600);
   });
 
   it('carries what copyContents carries, for every department and every change of every file', () => {
-    compare(harbor(), (r) => r.type === 'media', 2500, 800);
+    compare(harbor(), (r) => r.type === 'media', 6000, 1700);
   });
 
   it('reads no deeper than the tree: a chain 33 deep, its last folders and their files changed and moved (round 2, L3)', () => {
-    compare(harbor(true), (r) => DEEP_READ.has(r.id) || r.id === 'dl31' || r.id === 'dl32' || r.id === 'WE' || r.id === 'wl2', 300, 100);
+    compare(harbor(true), (r) => DEEP_READ.has(r.id) || r.id === 'dl31' || r.id === 'dl32' || r.id === 'WE' || r.id === 'wl2', 2100, 2700);
   });
 });
 

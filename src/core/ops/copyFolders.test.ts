@@ -4,16 +4,18 @@ import { COPIES_META_KEY } from '../model/copyKeys';
 import { copyContentsMade } from '../model/departmentCopy';
 import { subtreeReach } from '../model/sharing';
 import type { JsonValue, Props, SbdRecord } from '../model/record';
-import { proposedChange, reviewFlagWords, reviewSuggestion, sharesWider, type SuggestionFlag } from '../model/suggestion';
+import { folderHistoryAsk, proposedChange, reviewFlagWords, reviewSuggestion, sharesWider, type SuggestionFlag } from '../model/suggestion';
 import { DEPARTMENT_ROWS, scopeType, type ScopeRow } from '../model/suggestionScope';
 import { nodeDriver } from '../storage/nodeDriver';
 import { createProject, type Project } from '../storage/project';
 import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
-import { bringInAnyChangeFile } from './copyBringIn';
+import { bringInAnyChangeFile, heldSince } from './copyBringIn';
+import { folderHistorySince, ownApplyGroups } from './copyHistory';
 import { moveFolder, newFolder } from './folderEdits';
 import { apply, loadRecords, log, setCopyTrust, type Change } from './ops';
 import { applySuggestion } from './suggestions';
+import { readHeld } from '../../features/suggestions/restoreApply';
 
 // What a department may change in its folder (D.7 part 2b; docs/SBD_FORMAT.md, "What a department may change in its
 // folder"): Wardrobe's copy sends changes to its folders and files, brought into Harbor Lights from a signed file, each
@@ -137,8 +139,11 @@ async function bring(changes: Op[][], trusted = false, from: { copy: string; key
   return { made: (await suggestions()).filter((s) => s.props.change_file_id === id), applied };
 }
 
+/** A suggestion as the Suggestions tile reviews it: a copy's folder trash with the project's History since it came in. */
 const reviewOf = async (id: string) => {
-  const review = reviewSuggestion(await records(), projectId, id);
+  const recs = await records();
+  const ask = folderHistoryAsk(recs, id);
+  const review = reviewSuggestion(recs, projectId, id, undefined, 'full', ask === null ? undefined : await folderHistorySince(project.file, ask.copyId, ask.since));
   if (!review) throw new Error('No review.');
   return review;
 };
@@ -534,11 +539,13 @@ for (const trusted of [false, true]) {
       expect(words(first.flags, 'folder')).not.toContain(UNSEEN);
       // A change of this copy that came in under Wardrobe's row: Spare is one of its departments' folders.
       await bring([[await update('wlink', { title: 'Swatch wall' }, { title: 'Swatches' })]]);
+      const before = await projectRecords();
       const review = await reviewOf(made[0]?.id ?? '');
       expect(review.canApply).toBe(false);
       expect(words(review.flags, 'folder')).toContain(UNSEEN);
       expect(review.flags).not.toContainEqual({ kind: 'outside_scope', what: 'field', name: 'scope' });
-      expect((await records()).WO?.trashedAt).toBeNull();
+      expect((await applySuggestion(project.file, projectId, made[0]?.id ?? '')).applied).toBe(false);
+      expect(await projectRecords()).toEqual(before);
     });
 
     it('refuses any change to a file on a holder chain the reading can’t tell, or to a folder above it (M5 limit)', async () => {
@@ -748,5 +755,87 @@ describe('a folder made under an id a live folder names as its parent (round 2, 
     );
     expect(done.flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
     expect(done.writes).toEqual([]);
+  });
+});
+
+// The third round of the review of D.7 part 2b: "last written by this copy" isn't "seen" (M-a), read from History; and
+// the lows: the copy's own groups read since a time, Restore and apply's History read with the copy, a Trash id in use.
+describe('a folder trash after the project wrote below it, then the copy’s own change wrote the same file (round 3, M-a)', () => {
+  for (const [what, link, title, foreign] of [
+    ['moves a link of Fittings into Spare', 'wlink', 'Swatches', (): Change[] => [{ kind: 'update', id: 'wlink', set: { folder_id: 'WO' } }]],
+    ['edits the address of a link in Spare', 'spare', 'Spare', (): Change[] => [{ kind: 'update', id: 'spare', set: { url: 'https://example.com/other' } }]],
+  ] as const) {
+    it(`not trusted: the project ${what}, the copy's retitle of it is applied, and the trash is refused`, async () => {
+      const { made } = await bring([[await update(link, { title: `${title} 2` }, { title })], [await trash('WO')]]);
+      await apply(project.file, foreign());
+      // The retitle, applied by a person: the link's last write is now this copy's own.
+      expect((await applySuggestion(project.file, projectId, made[0]?.id ?? '')).applied).toBe(true);
+      const shown = await reviewOf(made[1]?.id ?? '');
+      expect(shown.canApply).toBe(false);
+      expect(words(shown.flags, 'folder')).toContain(UNSEEN);
+      expect((await applySuggestion(project.file, projectId, made[1]?.id ?? '')).applied).toBe(false);
+      const now = await records();
+      expect(now.WO?.trashedAt).toBeNull();
+      expect(now[link]?.trashedAt).toBeNull();
+    });
+  }
+
+  it('trusted: the trash waits, the project edits a link in Spare, the copy retitles it (applied), and the trash is refused', async () => {
+    // Renaming Hangers keeps Spare's trash for a person (D.5b): what holds what this file wrote waits.
+    const first = await bring([[await update('WOS', { name: 'Hangers 2' }, { name: 'Hangers' })], [await trash('WO')]], true);
+    expect(first.applied).toBe(1);
+    await apply(project.file, [{ kind: 'update', id: 'spare', set: { url: 'https://example.com/other' } }]);
+    const second = await bring([[await update('spare', { title: 'Spare racks' }, { title: 'Spare' })]], true);
+    expect(second.applied).toBe(1);
+    const trashId = first.made[1]?.id ?? '';
+    const shown = await reviewOf(trashId);
+    expect(shown.canApply).toBe(false);
+    expect(words(shown.flags, 'folder')).toContain(UNSEEN);
+    expect((await applySuggestion(project.file, projectId, trashId)).applied).toBe(false);
+    expect((await records()).WO?.trashedAt).toBeNull();
+  });
+
+  it('with no History given, reads anything written since as unseen: failing closed', async () => {
+    const { made } = await bring([[await update('spare', { title: 'Spare racks' }, { title: 'Spare' })], [await trash('WO')]]);
+    expect((await applySuggestion(project.file, projectId, made[0]?.id ?? '')).applied).toBe(true);
+    const plain = reviewSuggestion(await records(), projectId, made[1]?.id ?? '');
+    expect(plain?.canApply).toBe(false);
+    expect((await reviewOf(made[1]?.id ?? '')).canApply).toBe(true);
+  });
+});
+
+describe('the lows of round 3', () => {
+  it('reads this copy’s own applied groups only after the time asked, and none of another copy’s', async () => {
+    const { made } = await bring([[await update('wlink', { folder_id: 'WL' }, { folder_id: 'WF' })]]);
+    const madeAt = new Date(Date.parse((await records())[made[0]?.id ?? '']?.createdAt ?? at) - 1).toISOString();
+    expect((await ownApplyGroups(project.file, COPY, madeAt)).size).toBe(0);
+    expect((await applySuggestion(project.file, projectId, made[0]?.id ?? '')).applied).toBe(true);
+    const groups = await ownApplyGroups(project.file, COPY, madeAt);
+    expect(groups.size).toBe(1);
+    expect((await ownApplyGroups(project.file, OTHER, madeAt)).size).toBe(0);
+    const [newest] = (await log(project.file)).slice(-1);
+    expect((await ownApplyGroups(project.file, COPY, newest?.timestamp ?? at)).size).toBe(0);
+    // The bring-in reads it so: the link the copy filed is no move; one the project filed is.
+    const since = await heldSince(project.file, madeAt, [], COPY);
+    expect(since.moved.has('wlink')).toBe(false);
+  });
+
+  it('reads Restore and apply’s History with the copy: its own applied change is no move there either', async () => {
+    const { made } = await bring([[await update('wlink', { folder_id: 'WL' }, { folder_id: 'WF' })]]);
+    expect((await applySuggestion(project.file, projectId, made[0]?.id ?? '')).applied).toBe(true);
+    const own = await readHeld(project.file, COPY);
+    expect(own.since.moved.has('wlink')).toBe(false);
+    await apply(project.file, [{ kind: 'update', id: 'wlink', set: { folder_id: 'WF' } }]);
+    const after = await readHeld(project.file, COPY);
+    expect(after.since.moved.has('wlink')).toBe(true);
+  });
+
+  it('refuses a folder made under an id a file in the Trash names as its folder', async () => {
+    await apply(project.file, [{ kind: 'create', record: { id: 'binned', type: 'media', parentId: projectId, sortKey: 'zz', props: { kind: 'link', url: 'https://example.com/binned', title: 'Binned', folder_id: GHOST } } }]);
+    await apply(project.file, [{ kind: 'trash', id: 'binned' }]);
+    const { made } = await bring([[create(GHOST, 'folder', 'WF', { name: 'Taken' })]]);
+    const review = await reviewOf(made[0]?.id ?? '');
+    expect(review.canApply).toBe(false);
+    expect(review.flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
   });
 });

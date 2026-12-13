@@ -7,6 +7,7 @@ import { COPY_SOURCE, KNOWN_PROPS } from '../model/suggestion';
 import { isOwnPerson } from '../model/availability';
 import { DEPARTMENT_ROW_PREFIX, DEPARTMENT_ROWS, fileOwner, folderOwner, planItemDepartment, scopeField, scopeType } from '../model/suggestionScope';
 import { folderChain } from '../model/folder';
+import { ownApplyGroups, type FolderHistory } from './copyHistory';
 import { trashFolder } from './folderEdits';
 import type { ChangeFileRefusal } from '../storage/changeFile';
 import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
@@ -48,6 +49,9 @@ import { applySuggestionChanges, bringInChanges, appGroupsEver, type BroughtIn }
 // note, which no copy holds, comes only on the create of one made in the copy (the row's `madeInCopyOnly`).
 
 type Records = Readonly<Record<string, SbdRecord>>;
+
+/** A trusted bring-in's History since it came in: its own group alone (D.7 part 2b review round 3, M-a). */
+const NOTHING_FOREIGN: FolderHistory = { foreignSince: new Set() };
 type JsonObject = { [key: string]: JsonValue };
 
 /**
@@ -216,18 +220,7 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
   // The groups that applied this copy's own changes here (D.7 part 2b review round 2, M-b): the one that made a suggestion
   // of this copy approved, by a person or by a trusted bring-in. A folder's or a file's write in one of them is the copy's
   // own, never a move: the copy holds it as it changed it.
-  const own = new Set<string>();
-  if (copyId !== undefined) {
-    for (const row of await file.query(
-      `SELECT DISTINCT o.group_id AS g FROM ops o
-        WHERE json_extract(o.after, '$.type') = 'suggestion' AND json_extract(o.after, '$.props.source') = 'copy'
-          AND json_extract(o.after, '$.props.copy_id') = ? AND json_extract(o.after, '$.props.status') = 'approved'
-          AND coalesce(json_extract(o.before, '$.props.status'), '') <> 'approved'`,
-      [copyId],
-    )) {
-      own.add(String(row.g));
-    }
-  }
+  const own = copyId === undefined ? new Set<string>() : await ownApplyGroups(file, copyId, madeAt);
   const changed = (path: string) => `json_extract(o.before, '${path}') IS NOT json_extract(o.after, '${path}')`;
   const rows = await file.query(
     `SELECT o.record_id AS id, o.group_id AS g, o.before IS NULL AS fresh, o.after IS NULL AS gone,
@@ -316,7 +309,7 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
  * The name D.4d gave it, when it read gear alone: the same read, plan items included. It asks about no create's id: a
  * gear item's or a plan item's create never reads `logged` or `before` (only a stretch's does), so none is needed.
  */
-export const gearSince = (file: ProjectFile, madeAt: string | null): Promise<HeldSince> => heldSince(file, madeAt, []);
+export const gearSince = (file: ProjectFile, madeAt: string | null, copyId?: string): Promise<HeldSince> => heldSince(file, madeAt, [], copyId);
 
 /**
  * A create of this copy still pending in the project, or made earlier in this bring-in: by the id it makes. Its
@@ -915,9 +908,10 @@ export function trustedBringIn(
       const since = typeof props.target_updated_at === 'string' ? Date.parse(props.target_updated_at) : Number.NaN;
       if (Number.isNaN(since) || since > atTime) continue;
     }
-    const review = reviewSuggestion(working, projectId, id, decision.slate);
+    // Since it came in, only this group has written, which is this copy's own (D.7 part 2b review round 3, M-a).
+    const review = reviewSuggestion(working, projectId, id, decision.slate, 'full', NOTHING_FOREIGN);
     if (!review?.canApply || review.flags.length > 0) continue;
-    const { changes } = applySuggestionChanges(working, projectId, id, decision);
+    const { changes } = applySuggestionChanges(working, projectId, id, decision, NOTHING_FOREIGN);
     if (changes === null) continue;
     if (incremental) {
       const after = recordsAfter(working, changes, at, decision.by);

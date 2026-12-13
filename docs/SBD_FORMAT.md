@@ -3392,8 +3392,11 @@ after it, so nothing moves into or out of the department by the change itself:
   copy hasn't seen."
   - Built: at bring-in, everything below it must be the department's own as the copy held it, else the change comes in
     with `scope` `outside`, as any op none of the copy's departments owns. At Apply each must still go to the
-    department's copy and be unchanged since the change came in, but for what only this copy's own applied changes
-    wrote since: that it has seen.
+    department's copy, and no step since the change came in may have written it but the groups that applied this copy's
+    own changes here: read from the project's History (`folderHistorySince`, src/core/ops/copyHistory.ts) by Apply and
+    by the Suggestions tile for the change shown, and anything written after that read is unseen too. A change last
+    written by this copy is not thereby seen: another step before it still counts. Read with no History at all,
+    anything written since the change came in is unseen.
   - Built: reviewed, an `outside` trash of a folder of one of the copy's departments (as the records tell them: a
     department its changes came in under) says the trash's words when the records show why (something below it that
     department's copy doesn't carry, or written since it came in, as Apply reads it); what only History shows (made,
