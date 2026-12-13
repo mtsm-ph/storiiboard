@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { withoutContacts } from '../../src/core/model/assistantView';
 import { SCRIPT_MIME } from '../../src/core/model/keptScript';
 import type { SbdRecord } from '../../src/core/model/record';
 import { textFileStatement } from '../../src/core/media/store';
@@ -20,7 +21,7 @@ import { readProject } from '../src/project';
 import { OPEN_ONCE } from '../src/readOnlyFile';
 import { toolContext } from '../src/server';
 import { functionAsValue, withoutComments } from './codeScan';
-import { CONTACTS, IDS, setSchemaVersion, writeHarborLights } from './fixture';
+import { CONTACTS, DEPARTMENT_NOTES, IDS, setSchemaVersion, SOUND_SUGGESTED_NOTE, writeHarborLights } from './fixture';
 
 // The MCP server over stdio, driven by the SDK's own client (7.5): the built bundle, started as Claude Desktop starts it,
 // against "Harbor Lights" written in the test. Every tool, its shape, the Trash, the refusals, and no contact detail in
@@ -416,6 +417,105 @@ describe('the MCP server over stdio', () => {
     } finally {
       await marked.close();
     }
+  });
+
+  // D.8 (Kevin, Dec 12): a department's own notes on a frame go out with it in list_shots, through the shared filter; a
+  // department marked "the assistant may not read" keeps its notes in, and a note in the Trash never goes.
+  describe('department notes', () => {
+    const NOTE_MARKERS = ['HL-SOUND-NOTE', 'HL-CAMERA-NOTE', 'HL-WARDROBE-NOTE', 'HL-TRASHED-NOTE', 'HL-SOUND-SUGGESTED'];
+    /** list_suggestions with every status and the Trash: the copy's two suggestions on sound's note among them. */
+    const allSuggestions = async (c: Client) => {
+      const answer = await call(c, 'list_suggestions', { status: 'all', include_trashed: true });
+      expect(answer.isError, answer.text).toBe(false);
+      return answer.text;
+    };
+    /** Every answer of every read tool and of run_checks, as the assistant would read it. */
+    const everyText = async (c: Client): Promise<string[]> => {
+      const texts: string[] = [];
+      for (const { name, arguments: args } of [...EVERY_CALL, { name: 'run_checks', arguments: {} }]) {
+        const answer = await call(c, name, args);
+        expect(answer.isError, `${name} ${answer.text}`).toBe(false);
+        texts.push(answer.text);
+      }
+      return texts;
+    };
+    const notesOf = async (c: Client, args: Record<string, unknown>) =>
+      (JSON.parse((await call(c, 'list_shots', args)).text) as { shots: { number: string; notes: { department: string; text: string }[] }[] }).shots.map((s) => [s.number, s.notes]);
+
+    it('lists a frame’s department notes in call-sheet order, scrubbed, none from the Trash', async () => {
+      const path = folder.path('Ferry Notes.sbd');
+      await writeHarborLights(path, { departmentNotes: true });
+      const c = await connect([path]);
+      try {
+        const camera = withoutContacts(DEPARTMENT_NOTES.shotA.camera.note);
+        expect(camera).not.toContain('555 0166');
+        expect(camera).toContain('HL-CAMERA-NOTE: B body on the dolly.');
+        const twelveA = [
+          { department: 'camera', text: camera },
+          { department: 'wardrobe', text: DEPARTMENT_NOTES.shotA.wardrobe.note },
+          { department: 'sound', text: DEPARTMENT_NOTES.shotA.sound.note },
+        ];
+        expect(await notesOf(c, { scene: '12' })).toEqual([
+          ['12A', twelveA],
+          ['12B', []],
+        ]);
+        // 13A is in the Trash, with its scene: listed when asked, its note never.
+        expect(await notesOf(c, { include_trashed: true })).toEqual([
+          ['12A', twelveA],
+          ['12B', []],
+          ['13A', []],
+        ]);
+        for (const text of await everyText(c)) {
+          expect(text).not.toContain('HL-TRASHED-NOTE');
+          expect(text).not.toContain('555 0166');
+        }
+        // Unmarked, sound's copy's change of its note is listed with both notes, the live one and the one in the Trash.
+        const suggestions = JSON.parse(await allSuggestions(c)) as { suggestions: { id: string; data: unknown; trashed?: boolean }[] };
+        const fromCopy = suggestions.suggestions.filter((s) => s.id === IDS.soundNoteSuggestion || s.id === IDS.trashedSoundNoteSuggestion);
+        expect(fromCopy.map((s) => [s.id, s.trashed ?? false])).toEqual([
+          [IDS.soundNoteSuggestion, false],
+          [IDS.trashedSoundNoteSuggestion, true],
+        ]);
+        for (const s of fromCopy) {
+          expect(s.data).toEqual({
+            props: { department_status: { sound: { note: withoutContacts(SOUND_SUGGESTED_NOTE) } } },
+            before: { department_status: { sound: { note: withoutContacts(DEPARTMENT_NOTES.shotA.sound.note) } } },
+          });
+        }
+      } finally {
+        await c.close();
+      }
+    });
+
+    it('never sends a note of a department marked no, in any answer, and keeps the others', async () => {
+      const path = folder.path('Ferry Notes Kept.sbd');
+      await writeHarborLights(path, { departmentNotes: true, soundMarkedNo: true });
+      const c = await connect([path]);
+      try {
+        const texts = await everyText(c);
+        for (const text of texts) {
+          expect(text).not.toContain('HL-SOUND-NOTE');
+          expect(text).not.toContain('HL-SOUND-SUGGESTED');
+        }
+        // Sound's copy's two suggestions are still listed, as changes of nothing the assistant may read.
+        const suggestions = await allSuggestions(c);
+        for (const marker of ['HL-SOUND-NOTE', 'HL-SOUND-SUGGESTED']) expect(suggestions).not.toContain(marker);
+        expect(suggestions).toContain(IDS.soundNoteSuggestion);
+        expect(suggestions).toContain(IDS.trashedSoundNoteSuggestion);
+        expect(texts.join('\n')).toContain('HL-CAMERA-NOTE');
+        const [first] = (JSON.parse((await call(c, 'list_shots', { scene: '12' })).text) as { shots: Record<string, unknown>[] }).shots;
+        expect(first?.notes).toEqual([
+          { department: 'camera', text: withoutContacts(DEPARTMENT_NOTES.shotA.camera.note) },
+          { department: 'wardrobe', text: DEPARTMENT_NOTES.shotA.wardrobe.note },
+        ]);
+        // Its ticks aren't its words: sound's Done stays.
+        expect(first?.departments).toContainEqual({ department: 'sound', states: ['done'] });
+        // Of the four notes, only the live frame's unmarked departments' go.
+        for (const marker of NOTE_MARKERS) expect(texts.join('\n').includes(marker), marker).toBe(marker === 'HL-CAMERA-NOTE' || marker === 'HL-WARDROBE-NOTE');
+      } finally {
+        await c.close();
+      }
+    });
   });
 
   it('answers a bad argument as a tool error in words', async () => {

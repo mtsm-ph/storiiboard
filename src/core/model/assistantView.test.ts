@@ -845,6 +845,64 @@ describe('the assistant view', () => {
     expect(seenWith(new Set(['camera']))).toEqual(all);
     expect(seenWith(new Set(['sound']))).toEqual([...all, folder.id, inFolder.id, onFolder.id].sort());
   });
+
+  // D.8 (Kevin, Dec 12): a department's "may not read" covers its notes on a frame too, with the same exemptions.
+  it('lists a frame’s department notes as typed text, and leaves out a hidden department’s notes, its ticks kept', () => {
+    expect(ASSISTANT_PROPS.shot.given.department_status).toEqual({ typed: ['note'] });
+    expect(ASSISTANT_PROPS.note.given).toEqual({ text: 'text' });
+    const status = {
+      camera: { priority: true, note: 'B body; call Robin on 555 0123' },
+      sound: { done: true, note: 'Marker HL-SOUND-NOTE: wild lines after lunch' },
+    };
+    const shot = { ...record('shot', { number: '12A', department_status: status }), id: 'shot' };
+    const onShot = {
+      ...record('suggestion', { target_id: shot.id, target_type: 'shot', data: { props: { department_status: status }, before: { department_status: status } } }),
+      id: 'suggestion',
+    };
+    const records = { [shot.id]: shot, [onShot.id]: onShot };
+    const given = (exempt: ReadonlySet<'sound' | 'camera'>) => assistantView(records, { departments: { hidden: new Set(['sound']), exempt } }).given;
+    const shown = {
+      camera: { priority: true, note: `B body; call Robin on ${TAKEN_OUT}` },
+      sound: { done: true, note: 'Marker HL-SOUND-NOTE: wild lines after lunch' },
+    };
+    const withoutSound = { camera: shown.camera, sound: { done: true } };
+    // Nothing hidden: every note, scrubbed as an action is.
+    expect(assistantView(records).given.shot?.props.department_status).toEqual(shown);
+    // Sound marked no: its note goes, on the frame and in a suggestion's data, its tick stays; camera's note stays.
+    for (const exempt of [new Set<'sound' | 'camera'>(), new Set<'sound' | 'camera'>(['camera'])]) {
+      const view = given(exempt);
+      expect(view.shot?.props.department_status).toEqual(withoutSound);
+      expect(view.suggestion?.props.data).toEqual({ props: { department_status: withoutSound }, before: { department_status: withoutSound } });
+      expect(JSON.stringify(view)).not.toContain('HL-SOUND-NOTE');
+    }
+    // A reader exempt from sound reads its note.
+    expect(given(new Set(['sound'])).shot?.props.department_status).toEqual(shown);
+    // Both readings drop it, so no reader or review reads it either; of a hidden entry only its ticks and approvals stay
+    // (a keep list), an entry left empty goes, and the prop goes when nothing is left.
+    const approvals = [{ role: 'director', at: '2026-12-01T10:00:00.000Z' }];
+    const onlySound = { ...record('shot', { department_status: { sound: { note: 'HL-SOUND-NOTE', extra: 'HL-SOUND-EXTRA' } } }), id: 'only-sound' };
+    const kept = { ...record('shot', { department_status: { sound: { working: true, approvals, extra: 'HL-SOUND-EXTRA' }, camera: { done: true } } }), id: 'kept' };
+    const noteOnly = {
+      ...record('suggestion', { target_id: onlySound.id, target_type: 'shot', data: { props: { department_status: { sound: { note: 'HL-SOUND-NOTE' } } }, before: { department_status: { sound: { note: null } } } } }),
+      id: 'note-only',
+    };
+    const strict = assistantView({ ...records, [onlySound.id]: onlySound, [kept.id]: kept, [noteOnly.id]: noteOnly }, { departments: { hidden: new Set(['sound']), exempt: new Set() } });
+    expect(strict.scoped.shot?.props.department_status).toEqual({ camera: status.camera, sound: { done: true } });
+    expect(strict.scoped[onlySound.id]?.props).toEqual({});
+    expect(strict.given[onlySound.id]?.props).toEqual({});
+    expect(strict.given[kept.id]?.props.department_status).toEqual({ sound: { working: true, approvals }, camera: { done: true } });
+    expect(strict.scoped[noteOnly.id]?.props.data).toEqual({ props: {}, before: {} });
+    expect(strict.given[noteOnly.id]?.props.data).toEqual({ props: {}, before: {} });
+    expect(JSON.stringify([strict.given, strict.scoped])).not.toMatch(/HL-SOUND-(NOTE|EXTRA)/);
+    // Nothing hidden: the records are read as they are.
+    expect(assistantView(records).scoped.shot).toBe(shot);
+    // A hand-edited entry or prop that isn't a department's map: dropped whole for a hidden department, failing closed.
+    const odd = { ...record('shot', { department_status: { sound: 'HL-SOUND-NOTE', camera: 'fine' } }), id: 'odd' };
+    const flat = { ...record('shot', { department_status: 'sound: HL-SOUND-NOTE' }), id: 'flat' };
+    const oddView = assistantView({ odd, flat }, { departments: { hidden: new Set(['sound']), exempt: new Set() } }).given;
+    expect(oddView.odd?.props.department_status).toEqual({ camera: 'fine' });
+    expect(oddView.flat?.props).toEqual({});
+  });
 });
 
 describe('the project’s contact switch (Kevin, Dec 6; decision 14)', () => {

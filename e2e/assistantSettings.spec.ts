@@ -27,6 +27,8 @@ test('lists every tool with its line, what the assistant can suggest, and that c
   await expect(panel.locator('[data-assistant-tool]')).toHaveCount(ASSISTANT_TOOLS.length);
   for (const tool of ASSISTANT_TOOLS) await expect(panel.locator(`[data-assistant-tool="${tool.name}"]`)).toContainText(tool.name);
   await expect(panel.locator('[data-assistant-tool="get_plan"]')).toContainText('A setup’s bird’s-eye plan in metres');
+  // D.8: a frame's department notes go out with it (Kevin, Dec 12).
+  await expect(panel.locator('[data-assistant-tool="list_shots"]')).toContainText('gear and each department’s notes.');
   await expect(panel.locator('[data-assistant-tool="suggest_trash"]')).toContainText('Writes a change file suggesting frames, scenes or notes to move to the Trash.');
   // Counted from the list's own propose tools, so a new tool (7.7's suggest_breakdown) can't leave the number behind.
   const proposeTools = ASSISTANT_TOOLS.filter((tool) => tool.kind === 'propose');
@@ -54,6 +56,7 @@ test('in Spanish: Asistente de IA, its tools and what it can suggest', async ({ 
   await expect(panel.locator('[data-assistant-tool]')).toHaveCount(ASSISTANT_TOOLS.length);
   await expect(panel.getByRole('heading', { name: 'Las herramientas del asistente' })).toBeVisible();
   await expect(panel.locator('[data-assistant-tool="suggest_trash"]')).toContainText('Escribe un archivo de cambios que sugiere cuadros, escenas o notas para enviar a la Papelera.');
+  await expect(panel.locator('[data-assistant-tool="list_shots"]')).toContainText('equipamiento y las notas de cada departamento.');
   await expect(panel.locator('[data-assistant-privacy]')).toContainText('Los datos de contacto guardados (teléfonos, correos, direcciones, estacionamiento, coordenadas) nunca se envían al asistente');
   await expect(panel.locator('[data-assistant-scope]').getByRole('heading', { name: 'Lo que el asistente puede sugerir' })).toBeVisible();
   await closeSettings(page);
@@ -247,15 +250,28 @@ test('a person’s "May let the assistant read every department" and a departmen
   await board.locator('[data-shot-id]').first().click();
   await page.getByRole('region', { name: 'Frame inspector', exact: true }).getByRole('button', { name: 'Sound: open its workspace' }).click();
   const view = page.getByRole('region', { name: 'Department', exact: true });
-  const mayRead = view.getByRole('switch', { name: 'The assistant may read this department’s files' });
+  const mayRead = view.getByRole('switch', { name: 'The assistant may read this department’s files and notes' });
   await expect(mayRead).toHaveAttribute('aria-checked', 'true');
-  await expect(mayRead).toHaveAccessibleDescription(/An AI assistant may read the files and folders Sound keeps\. Departments don’t keep files and folders yet/);
+  await expect(mayRead).toHaveAccessibleDescription(/An AI assistant may read the files and folders Sound keeps, and its notes on frames\. This takes effect at once: the assistant’s server leaves them out of every answer\./);
   await mayRead.click();
   await expect(mayRead).toHaveAttribute('aria-checked', 'false');
-  await expect(mayRead).toHaveAccessibleDescription(/An AI assistant may not read the files and folders Sound keeps\./);
+  await expect(mayRead).toHaveAccessibleDescription(/An AI assistant may not read the files and folders Sound keeps, nor its notes on frames\./);
   expect((await new AxeBuilder({ page }).withTags(tags).include('[data-department-assistant]').analyze()).violations).toEqual([]);
   await page.keyboard.press(await undoKey(page));
   await expect(mayRead).toHaveAttribute('aria-checked', 'true');
+
+  // D.8 (Kevin, Dec 12): the switch covers the department's notes on frames too, and says so in Spanish as well.
+  const app = await openSettings(page, 'App');
+  await app.getByLabel('Language').selectOption('es');
+  await applySettings(page);
+  await closeSettings(page);
+  const switchEs = page.locator('[data-department-assistant="sound"]');
+  await expect(switchEs).toHaveAccessibleName('El asistente puede leer los archivos y las notas de este departamento');
+  await expect(switchEs).toHaveAccessibleDescription(
+    'Un asistente de IA puede leer los archivos y carpetas que guarda Sonido, y sus notas en los cuadros. Tiene efecto de inmediato: el servidor del asistente los deja fuera de cada respuesta.',
+  );
+  await switchEs.click();
+  await expect(switchEs).toHaveAccessibleDescription(/^Un asistente de IA no puede leer los archivos y carpetas que guarda Sonido, ni sus notas en los cuadros\./);
 });
 
 // Local HTTP (7.10, Phase 7 decision 15). The memory build keeps the switch's file in localStorage where the desktop

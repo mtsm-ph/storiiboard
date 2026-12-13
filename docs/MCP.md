@@ -486,16 +486,27 @@ decided before an assistant can read it.
     department record marked no.
   - **Who is asking.** The server opens the file read-only, and who is at the assistant (This is me) is this
     computer's setting, not the file's, so it can't tell. So `exempt` is empty: when it can't tell who is asking,
-    flagged files stay unread. A person's permission is kept for a reader that can tell (the in-app chat, later); the
+    flagged files and notes stay unread. A person's permission is kept for a reader that can tell (the in-app chat, later); the
     server never reads it.
   - **Files and folders only** (Kevin, Dec 6). A department marked no hides only its files and folders, what sits
     under them, and a suggestion whose target is one of them. One function says which records those are
     (`departmentFileOf` in assistantView.ts). A gear item, a frame, a note or a call sheet that carries a department,
     and a suggestion that names one, are given whatever the flag.
+  - **A department's notes on a frame** (D.8, Kevin, Dec 12). The one exception: a department's own note on a frame
+    (D.3d, in the frame's `department_status`) is its words, so a department marked no keeps its notes out of every
+    answer, on the frame (`list_shots`) and in a suggestion's data (`list_suggestions`), with the same exemptions as its
+    files (none in this server). Of its entry only its ticks and approvals are read (`priority`, `working`, `done`,
+    `approvals`); an entry left empty goes, and `department_status` goes when nothing is left. Both of the view's
+    readings drop them, so `list_suggestions` reviews a suggestion on a frame as if a hidden department's fields weren't
+    there: its flags (`no_change`, `changed_since` among them) and `can_apply` never depend on a hidden note, and a
+    suggestion whose only field was one lists no fields. In a suggestion's data, a note is given only within the app's
+    bound (2,000 characters), and none in its `before` while the frame, or its scene, is in the Trash.
   - **A department's folders and files** (D.7, part 2a). `departmentFileOf` names a folder in Assets as its
     department's (its root's) and a file as its folder's department's; in no department's folder, none. So a department
-    marked no hides its folders and the files in them, and a suggestion on one. No tool returns a folder or a file yet,
-    so the flag changes no other answer (mcp/test/server.test.ts proves the flag is read and every answer is the same).
+    marked no hides its folders and the files in them, and a suggestion on one. No tool returns a folder or a file yet;
+    `read_script` refuses a kept script in one (D.7 part 2b). On a project with no department notes the flag changes no
+    other answer (mcp/test/server.test.ts proves the flag is read and every answer is the same); with notes, only those
+    notes go (D.8, above).
 - **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
   AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
   with History. Turning it on asks first, naming what is sent (Kevin, Dec 7); turning it off asks nothing. ⌘Z, ⌘⇧Z
@@ -596,9 +607,12 @@ out as from any text; an empty list is `[]`.
 `{ project, scene?, shoot_day?, include_trashed? }`: a scene by its number ("12", "SC 12"), a day by its date or its
 number. → `{ shoot_day?, shots: [{ id, number, scene: { id, number, label }, title, size, lens_mm, lens: { id, name,
 squeeze } | null, t_stop, support, height, move, status, action, dialogue, location, shoot_day: { id, number, date } |
-null, setup: { id, number, name } | null, gear: [{ id, name }], departments: [{ department, states }], has_picture,
-picture_ai, trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`; `states` are `priority`, `seen`,
-`working`, `done`. `picture_ai` (7.9) is true when the frame's picture is marked AI-generated (only with a picture). A scene number finds a live scene first, then one in the Trash. With `include_trashed`, a live frame in a
+null, setup: { id, number, name } | null, gear: [{ id, name }], departments: [{ department, states }], notes: [{
+department, text }], has_picture, picture_ai, trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`;
+`states` are `priority`, `seen`, `working`, `done`. `notes` (D.8, Kevin, Dec 12) are each department's own note on the
+frame (D.3d), in call-sheet order and only of the departments this version knows, filtered and scrubbed as any typed text (contacts taken out, then the server's last
+check), and left out for a department the assistant may not read (see "Department flags"); its ticks stay in
+`departments`. A frame in the Trash, or in a trashed scene, lists no notes, even with `include_trashed`. `picture_ai` (7.9) is true when the frame's picture is marked AI-generated (only with a picture). A scene number finds a live scene first, then one in the Trash. With `include_trashed`, a live frame in a
 trashed scene is marked `scene_trashed: true`.
 
 ### get_schedule
@@ -905,7 +919,8 @@ joiners alone is an empty line; and lines are the same (on the list or twice in 
   `departmentFileOf` names a department's folders and the files in them, so a department marked no already hides them
   (see "Department flags" above).
 - The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
-  and the director's exemption; the MCP server never can.
+  and the director's exemption; the MCP server never can. So the chat, unlike the server, would give the director and a
+  person given permission a marked department's notes on a frame (D.8).
 - Phase 8: the Claude Desktop bundle; with it, the command Settings shows for local HTTP can name the bundled server
   instead of the repo's `mcp/dist/server.js`.
 
