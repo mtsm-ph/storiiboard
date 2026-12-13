@@ -1173,9 +1173,31 @@ mod files_and_media {
             Ok(Json::Null)
         );
         assert_eq!(
-            h.call("beside_copy_keep", json!({ "token": "none" })),
+            h.call("beside_copy_stop", json!({ "staged": 7 })),
             Ok(Json::Null)
         );
+    }
+
+    /// An open project, `Harbor Lights.sbd` in the harness's folder, with a beside record naming each path as it is.
+    fn project_holding_beside(h: &Harness, paths: &[&std::path::PathBuf]) -> u32 {
+        let mut file = crate::sbd::SbdFile::create(&h.dir().join("Harbor Lights.sbd")).unwrap();
+        let statement = |sql: &str, params: Vec<Json>| crate::sbd::Statement {
+            sql: sql.into(),
+            params,
+        };
+        let mut statements = vec![statement(
+            "CREATE TABLE records (id TEXT PRIMARY KEY, type TEXT, props TEXT, trashed_at TEXT)",
+            vec![],
+        )];
+        for (i, path) in paths.iter().enumerate() {
+            let props = json!({ "kind": "file", "source_path": path, "byte_size": 60_000_000 });
+            statements.push(statement(
+                "INSERT INTO records VALUES (?, 'media', ?, NULL)",
+                vec![json!(format!("f{i}")), json!(props.to_string())],
+            ));
+        }
+        file.tx(&statements).unwrap();
+        h.app.state::<crate::sbd::OpenFiles>().add_for_test(file)
     }
 
     #[test]
@@ -1200,13 +1222,19 @@ mod files_and_media {
             assert!(h.call("asset_file_head", json!({ "path": path })).is_ok());
         }
         assert_eq!(h.call("known_videos_count", json!({})), Ok(json!(0)));
+        // Not yet held by an open project as a beside file (review round 2, L-b): nothing remembered.
+        assert_eq!(
+            h.call("beside_remember", json!({ "path": mov, "handle": null })),
+            Ok(json!(false))
+        );
+        let handle = project_holding_beside(&h, &[&mov, &jpeg]);
         // Added: the beside file is remembered; a 60 MB picture's original never is, nor reached once the session ends.
         assert_eq!(
-            h.call("beside_remember", json!({ "path": jpeg })),
+            h.call("beside_remember", json!({ "path": jpeg, "handle": handle })),
             Ok(json!(false))
         );
         assert_eq!(
-            h.call("beside_remember", json!({ "path": mov })),
+            h.call("beside_remember", json!({ "path": mov, "handle": handle })),
             Ok(json!(true))
         );
         assert_eq!(h.call("known_videos_count", json!({})), Ok(json!(1)));

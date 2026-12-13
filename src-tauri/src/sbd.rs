@@ -40,7 +40,7 @@ const NAME_TOO_LONG: &str = "That name is too long for this drive. Choose a shor
 const STAGED_NAME_TAKEN: &str = "The new project's temporary file name is taken. Try again.";
 
 /// `finish_staged` and `abandon_staged` asked of a handle that isn't a staged file (any more).
-const NOT_STAGED: &str = "That isn't a file Storiiboard is making.";
+pub(crate) const NOT_STAGED: &str = "That isn't a file Storiiboard is making.";
 
 /// The staged file isn't the one `create_staged` made any more, so it is never given the target's name.
 const STAGED_CHANGED: &str = "The new project's file changed on disk while it was written.";
@@ -2245,7 +2245,7 @@ fn to_json(value: ValueRef<'_>) -> Result<Json, String> {
 
 /// A new, empty file for save_copy, refused if anything is already there; hidden on Windows.
 #[cfg(windows)]
-fn create_draft(path: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn create_draft(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .write(true)
@@ -2255,7 +2255,7 @@ fn create_draft(path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(windows))]
-fn create_draft(path: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn create_draft(path: &Path) -> std::io::Result<fs::File> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2266,7 +2266,7 @@ fn create_draft(path: &Path) -> std::io::Result<fs::File> {
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 
 /// Clears Windows' hidden attribute (`set_hidden`).
-fn unhide(path: &Path) -> std::io::Result<()> {
+pub(crate) fn unhide(path: &Path) -> std::io::Result<()> {
     set_hidden(path, false)
 }
 
@@ -2428,6 +2428,11 @@ fn written_key(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// A live media record kept beside the project (D.7 part 3b): a `file` with no stored `file`, so never a picture's
+/// original. `links_inside` and `names_beside` read it alike.
+const BESIDE_KIND: &str =
+    "json_extract(props, '$.kind') = 'file' AND json_type(props, '$.file') IS NULL";
+
 /// The open projects, by a handle the UI holds. A handle is a plain number, so the UI never sees a connection.
 ///
 /// Lock order. Two kinds of lock: the outer one (`self.0`, over the map, the drafts and the handle counter) and one per
@@ -2523,6 +2528,9 @@ struct Staged {
     target: PathBuf,
     /// Its trusted identity as it was made (`stable_identity`): only the file that still has it is ever removed.
     made: Option<Identity>,
+    /// Whether its target came through the app's own Save dialog for a project (export.rs, `project_choose_file`): only
+    /// then may a department copy's beside files be copied beside it (beside.rs).
+    chosen: bool,
 }
 
 /// The name a staged file is written under: beside the target, so the rename stays on one volume; a leading dot, so a
@@ -2855,6 +2863,7 @@ impl OpenFiles {
             made: stable_identity(&path),
             path: path.clone(),
             target: target.to_path_buf(),
+            chosen: false,
         };
         let handle = match self.add(file) {
             Ok(handle) => handle,
@@ -3140,9 +3149,7 @@ impl OpenFiles {
         use std::path::Component;
         let kind = match linked {
             crate::video::Linked::Video => "json_extract(props, '$.kind') = 'video'",
-            crate::video::Linked::Beside => {
-                "json_extract(props, '$.kind') = 'file' AND json_type(props, '$.file') IS NULL"
-            }
+            crate::video::Linked::Beside => BESIDE_KIND,
         };
         if video
             .components()
@@ -3187,6 +3194,55 @@ impl OpenFiles {
             }
         }
         Ok(true)
+    }
+
+    /// Notes that a staged file's target came through the app's own Save dialog (sbd_create_staged).
+    pub fn mark_staged_chosen(&self, handle: u32) {
+        if let Ok(mut files) = self.0.lock() {
+            if let Some(staged) = files.staged.get_mut(&handle) {
+                staged.chosen = true;
+            }
+        }
+    }
+
+    /// Whether a staged file's target came through the app's own Save dialog (`mark_staged_chosen`).
+    pub fn staged_chosen(&self, handle: u32) -> bool {
+        self.0.lock().is_ok_and(|files| {
+            files
+                .staged
+                .get(&handle)
+                .is_some_and(|staged| staged.chosen)
+        })
+    }
+
+    /// Whether the open project `handle` has a live file kept beside it (D.7 part 3b) whose `source_path` names `path`:
+    /// as it is, or by its relative form inside the project's folder (always `/`). The query is `links_inside`'s; the
+    /// disk is never asked. A file is remembered as a beside file only then (beside.rs, `beside_remember`).
+    pub fn names_beside(&self, handle: u32, path: &Path) -> Result<bool, String> {
+        self.with(handle, |file| {
+            let Some(whole) = path.to_str() else {
+                return Ok(false);
+            };
+            let relative = file
+                .path
+                .parent()
+                .and_then(|folder| path.strip_prefix(folder).ok())
+                .map(|rest| {
+                    rest.components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_else(|| whole.to_owned());
+            let rows = file.query(
+                &format!(
+                    "SELECT 1 FROM records WHERE type = 'media' AND trashed_at IS NULL
+                  AND {BESIDE_KIND} AND json_extract(props, '$.source_path') IN (?, ?) LIMIT 1"
+                ),
+                &[Json::String(whole.to_owned()), Json::String(relative)],
+            )?;
+            Ok(!rows.is_empty())
+        })
     }
 
     /// Where a staged file (`create_staged`) goes once whole: what a department's copy's beside files are copied beside
@@ -3293,8 +3349,13 @@ pub async fn sbd_create_staged<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
 ) -> Result<StagedFile, String> {
+    // Taken once, before the file is made: a path the app's own Save dialog chose for a project (export.rs).
+    let chosen = crate::export::take_chosen_project(&app, Path::new(&path));
     on_files(app, move |files| {
         let (handle, staged) = files.create_staged(Path::new(&path))?;
+        if chosen {
+            files.mark_staged_chosen(handle);
+        }
         Ok(StagedFile {
             handle,
             path: staged.to_string_lossy().into_owned(),
@@ -3317,13 +3378,23 @@ pub async fn sbd_finish_staged<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     handle: u32,
 ) -> Result<FinishedStaged, String> {
-    on_files(app, move |files| {
+    use tauri::Manager;
+    let beside = app.clone();
+    let finished = on_files(app, move |files| {
         files
             .finish_staged(handle)
             .map(|staged_left| FinishedStaged { staged_left })
     })
     .await
-    .map_err(text)?
+    .map_err(text)?;
+    // The copy is under its name: the beside files copied for it are its own now, kept here in the same command, so no
+    // reload or quit can take them away (beside.rs, `drop_all`).
+    if finished.is_ok() {
+        beside
+            .state::<crate::beside::BesideMade>()
+            .keep_staged(handle);
+    }
+    finished
 }
 
 #[tauri::command]

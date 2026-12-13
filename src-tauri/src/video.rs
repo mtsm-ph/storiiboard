@@ -1776,29 +1776,26 @@ fn is_video_name(path: &Path) -> bool {
         .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// The most videos remembered; the oldest go first.
+/// The most files remembered in each list, videos and beside files apart; the oldest go first, so beside files never
+/// push videos out, nor videos beside files.
 const KNOWN_LIMIT: usize = 20_000;
-/// Forget couldn't save the empty list: the videos are still remembered, as they were.
+/// Forget couldn't save the empty lists: the files are still remembered, as they were.
 const CANT_FORGET: &str =
-    "The remembered videos couldn't be forgotten: the list of them couldn't be saved. They're still remembered.";
+    "The remembered files couldn't be forgotten: the list of them couldn't be saved. They're still remembered.";
 
-/// Videos the person handed over (dropped or chosen) that the app has read, remembered on this computer, so a project
-/// reopened next week reads its footage again. Rust keeps the list, in the app's data folder, and only Rust adds to
-/// it: neither the page nor a project file someone sent can name a path into it, so neither can make the app read,
-/// or reach across the network for, a file the person never gave it.
-pub struct KnownVideos {
+/// One list of files the person handed over, in a file of its own in the app's data folder.
+struct KnownList {
     file: Option<PathBuf>,
     paths: Mutex<Vec<PathBuf>>,
 }
 
-impl KnownVideos {
-    pub fn load(data_dir: &Path) -> Self {
-        let file = data_dir.join("known-videos.json");
+impl KnownList {
+    fn load(file: PathBuf) -> Self {
         let (paths, file) = match std::fs::read(&file) {
             Ok(bytes) => match serde_json::from_slice::<Vec<PathBuf>>(&bytes) {
                 Ok(paths) => (paths, Some(file)),
                 Err(_) => {
-                    // Kept aside, never written over: the next video remembered starts a new list.
+                    // Kept aside, never written over: the next file remembered starts a new list.
                     let _ = std::fs::rename(&file, file.with_extension("json.unreadable"));
                     (Vec::new(), Some(file))
                 }
@@ -1815,7 +1812,7 @@ impl KnownVideos {
     }
 
     #[cfg(test)]
-    fn in_memory() -> Self {
+    fn empty() -> Self {
         Self {
             file: None,
             paths: Mutex::new(Vec::new()),
@@ -1832,22 +1829,8 @@ impl KnownVideos {
         self.paths.lock().map_or(0, |paths| paths.len())
     }
 
-    /// Forgets every video remembered (Settings → Storage): each reads again once dropped, chosen or relinked.
-    /// The file first: if it can't be written, nothing is forgotten, here or on disk. A list that couldn't be read at
-    /// start can't be written either (this session kept its videos in memory only, so as not to replace it): Forget
-    /// would only last until the next start, so it's refused the same way.
-    fn forget_all(&self) -> Result<(), String> {
-        let mut paths = self.paths.lock().map_err(|_| CANT_FORGET.to_string())?;
-        let file = self.file.as_ref().ok_or_else(|| CANT_FORGET.to_string())?;
-        crate::playback::write_atomically(file, b"[]").map_err(|_| CANT_FORGET.to_string())?;
-        paths.clear();
-        Ok(())
-    }
-
-    /// Remembers a video read for the person. Written whole to a new file, then renamed over the old one, so a crash
-    /// never leaves half a list. A file Assets keeps beside the project (D.7 part 3b) is remembered in the same list,
-    /// by the same rule, once the person has handed it over (pictures.rs, `asset_file_head`).
-    pub(crate) fn remember(&self, path: &Path) {
+    /// Written whole to a new file, then renamed over the old one, so a crash never leaves half a list.
+    fn remember(&self, path: &Path) {
         let Ok(mut paths) = self.paths.lock() else {
             return;
         };
@@ -1875,6 +1858,82 @@ impl KnownVideos {
         if written.is_ok() {
             let _ = std::fs::rename(&partial, file);
         }
+    }
+}
+
+/// Files the person handed over that the app has read or kept, remembered on this computer, so a project reopened next
+/// week reaches them again: videos (dropped or chosen, once read) and, in a list of their own, files Assets keeps beside
+/// the project (D.7 part 3b, once added or relinked to; beside.rs, `beside_remember`). Rust keeps the lists, in the
+/// app's data folder, and only Rust adds to them: neither the page nor a project file someone sent can name a path into
+/// them, so neither can make the app read, or reach across the network for, a file the person never gave it.
+pub struct KnownVideos {
+    videos: KnownList,
+    beside: KnownList,
+}
+
+impl KnownVideos {
+    pub fn load(data_dir: &Path) -> Self {
+        Self {
+            videos: KnownList::load(data_dir.join("known-videos.json")),
+            beside: KnownList::load(data_dir.join("known-beside.json")),
+        }
+    }
+
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        Self {
+            videos: KnownList::empty(),
+            beside: KnownList::empty(),
+        }
+    }
+
+    /// A video remembered.
+    #[cfg(test)]
+    fn has(&self, path: &Path) -> bool {
+        self.videos.has(path)
+    }
+
+    /// A file remembered in the list `linked` reads: a video's for a video, the beside files' for a beside file.
+    fn has_for(&self, path: &Path, linked: Linked) -> bool {
+        match linked {
+            Linked::Video => self.videos.has(path),
+            Linked::Beside => self.beside.has(path),
+        }
+    }
+
+    /// Every file remembered, both lists (Settings → Storage).
+    fn count(&self) -> usize {
+        self.videos.count() + self.beside.count()
+    }
+
+    /// Forgets every file remembered, videos and beside files (Settings → Storage): each reads again once dropped,
+    /// chosen or relinked. The files first: if one can't be written, nothing is forgotten in memory. A list that couldn't
+    /// be read at start can't be written either (this session kept it in memory only, so as not to replace it): Forget
+    /// would only last until the next start, so it's refused the same way.
+    fn forget_all(&self) -> Result<(), String> {
+        let cant = || CANT_FORGET.to_string();
+        let mut videos = self.videos.paths.lock().map_err(|_| cant())?;
+        let mut beside = self.beside.paths.lock().map_err(|_| cant())?;
+        let (Some(video_file), Some(beside_file)) =
+            (self.videos.file.as_ref(), self.beside.file.as_ref())
+        else {
+            return Err(cant());
+        };
+        crate::playback::write_atomically(video_file, b"[]").map_err(|_| cant())?;
+        crate::playback::write_atomically(beside_file, b"[]").map_err(|_| cant())?;
+        videos.clear();
+        beside.clear();
+        Ok(())
+    }
+
+    /// Remembers a video read for the person.
+    pub(crate) fn remember(&self, path: &Path) {
+        self.videos.remember(path);
+    }
+
+    /// Remembers a file the page added as a beside file, or relinked one to (beside.rs, `beside_remember`).
+    pub(crate) fn remember_beside(&self, path: &Path) {
+        self.beside.remember(path);
     }
 }
 
@@ -1951,7 +2010,7 @@ impl<'a> Access<'a> {
         if !path.is_absolute() || !linked.named_right(path) {
             return false;
         }
-        self.known.has(path)
+        self.known.has_for(path, linked)
             || self.handle.is_some_and(|handle| {
                 self.files
                     .links_inside(handle, path, linked)
@@ -2744,7 +2803,7 @@ mod tests {
         );
         // One remembered on this computer: reached after a restart, with nothing offered.
         let earlier = dir.join("Drive").join("Fittings day 2.mov");
-        known.remember(&earlier);
+        known.remember_beside(&earlier);
         let known = KnownVideos::load(&dir.join("data"));
         let fresh = Offered::default();
         let later = Access {

@@ -123,7 +123,8 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             beside::beside_save_copy,
             beside::beside_copy_files,
             beside::beside_copy_remove,
-            beside::beside_copy_keep,
+            beside::beside_copy_stop,
+            export::project_choose_file,
             changes::changes_choose,
             changes::changes_read,
             changes::changes_folder,
@@ -378,14 +379,10 @@ pub fn run() {
         // set the theme. Shown any earlier, a Mac in dark mode flashes the paper window background at launch.
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
-                // A reload: the page that would keep or remove a department copy's beside files is gone, so what it
-                // left unkept goes, and a copy still copying stops (beside.rs).
-                if !launch {
-                    webview
-                        .app_handle()
-                        .state::<beside::BesideMade>()
-                        .drop_all();
-                }
+                // A reload: the page that would finish a department copy is gone, so the beside files copied for a
+                // copy not yet named go with its staged file, and a copy still copying stops (beside.rs). Never in the
+                // launch check.
+                beside::page_loaded(webview.app_handle(), launch);
                 // In the launch check only: whether the 3-second net showed the window before this did.
                 let checked = launch && webview.label() == "main";
                 let shown_before = checked && webview.window().is_visible().unwrap_or(false);
@@ -422,8 +419,10 @@ pub fn run() {
                 app.state::<playback::PlaybackCache>().cancel_all();
                 // And a clip being saved (video.rs): its ffmpeg ends, and its unfinished file goes, before the app does.
                 video::stop_clip_for_exit();
-                // And a department copy's beside files being copied, or copied and not yet kept (beside.rs).
-                app.state::<beside::BesideMade>().drop_all();
+                // And a department copy's beside files being copied, or copied for a copy not yet named (beside.rs):
+                // waited for at most beside::EXIT_WAIT, as a clip is, before the projects close.
+                app.state::<beside::BesideMade>()
+                    .drop_all(&app.state::<sbd::OpenFiles>(), Some(beside::EXIT_WAIT));
                 app.state::<sbd::OpenFiles>().close_all();
             }
             // On a Mac a double-click arrives as an Apple Event, whether or not the app was running.

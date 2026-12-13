@@ -37,12 +37,13 @@ export async function saveBesideCopy(path: string, handle: number | undefined, s
  * kind Save a copy gives back, and never a picture). Called once the Add or the Relink is made, never for a cancelled
  * one. The browser build keeps no path.
  */
-export async function rememberBeside(path: string, desktop: boolean): Promise<void> {
+export async function rememberBeside(path: string, handle: number | undefined, desktop: boolean): Promise<void> {
   if (!desktop) return;
-  await invoke<boolean>('beside_remember', { path }).catch(() => false);
+  // Rust remembers it only once the open project (`handle`) holds it as a beside file.
+  await invoke<boolean>('beside_remember', { path, handle: handle ?? null }).catch(() => false);
 }
 
-/** What copying a department's copy's ticked beside files made: a token to keep or remove it, the folder, the names. */
+/** What copying a department's copy's ticked beside files made: a token to remove it by, the folder, the names. */
 export interface BesideCopied {
   token: string;
   /** The folder's own name beside the copy: `<Copy name> Files`, or `… Files 2` when that was taken. */
@@ -54,14 +55,15 @@ export interface BesideCopied {
 /**
  * Copies a department's copy's ticked beside files whole into a folder made new beside it (D.7 part 3b). `make` runs on
  * the copy's staged file (createWhole), once its rows are in and before it is named: Rust takes the place beside it from
- * that staged file, never from the page. `remove` takes away what it made (the files still the ones made, then the
- * folder when empty) when the copy then fails, answering the folder's name when files had to stay; `keep` once the copy
- * is named.
+ * that staged file (its name picked in the app's own Save dialog), never from the page, and keeps what it made once the
+ * staged file is named, in that same step. `stop` is Cancel: the copy of that staged file stops at its next read.
+ * `remove` takes away what it made (the files still the ones made, then the folder when empty) when the copy then fails,
+ * answering the folder's name when files had to stay.
  */
 export interface BesideCopier {
   make(staged: ProjectFile, paths: readonly string[], handle: number | undefined): Promise<BesideCopied>;
+  stop(staged: ProjectFile): Promise<void>;
   remove(token: string): Promise<string | null>;
-  keep(token: string): Promise<void>;
 }
 
 /** Said when a copy's beside files are asked of the browser build (`error.besideDesktopOnly`). */
@@ -72,8 +74,8 @@ export function besideCopier(desktop: boolean): BesideCopier {
   if (!desktop) {
     return {
       make: () => Promise.reject(new Error(BESIDE_DESKTOP_ONLY)),
+      stop: () => Promise.resolve(),
       remove: () => Promise.resolve(null),
-      keep: () => Promise.resolve(),
     };
   }
   return {
@@ -81,7 +83,7 @@ export function besideCopier(desktop: boolean): BesideCopier {
       staged.nativeHandle === undefined
         ? Promise.reject(new Error(BESIDE_DESKTOP_ONLY))
         : invoke<BesideCopied>('beside_copy_files', { staged: staged.nativeHandle, paths, handle: handle ?? null }),
+    stop: (staged) => (staged.nativeHandle === undefined ? Promise.resolve() : invoke('beside_copy_stop', { staged: staged.nativeHandle })),
     remove: (token) => invoke<string | null>('beside_copy_remove', { token }),
-    keep: (token) => invoke('beside_copy_keep', { token }),
   };
 }

@@ -3512,10 +3512,11 @@ A large file beside the project follows the video's rule (Schema v8) and nothing
   names elsewhere is never reached: its row reads "Not checked: Relink…". The video's own mechanism does it
   (src-tauri/src/video.rs, `Access` with `Linked::Beside`; the project's records through sbd.rs's `links_inside`, which
   takes a live `file` record with no stored `file`, so never a picture's original). A beside file is only ever a kind
-  Save a copy can give back, even one dropped this session. A file is remembered in the same list as a video
-  (`known-videos.json`; Settings' Forget forgets both) only once the page adds it as a beside file or relinks one to
-  it (`beside_remember`): never a file only looked at by an Add that was cancelled, and never a JPEG, PNG or HEIC by
-  its first bytes.
+  Save a copy can give back, even one dropped this session. A file is remembered on this computer as a video is, in a
+  list of its own with its own limit (`known-beside.json`, so beside files never push videos out; Settings → Storage's
+  Forget forgets both), and only once the open project holds it as a beside file, added or relinked to
+  (`beside_remember`, by the project's records): never a file only looked at by an Add that was cancelled, and never a
+  JPEG, PNG or HEIC by its first bytes.
 - **Missing:** "Not found: Wardrobe fittings.mov (1.2 GB)" with Relink…, as a missing video. Relink sets `source_path`,
   `source_name` and `byte_size` from the new file in one op. It takes only a file Add would keep beside: over 50 MB,
   and no picture Assets redraws.
@@ -3539,10 +3540,14 @@ A large file beside the project follows the video's rule (Schema v8) and nothing
     still the one it made, the folder only once it is empty (src-tauri/src/beside.rs); files it couldn't delete (a
     volume that keeps no identity) are said, with the folder they are in.
   - Rust takes the folder's place from the copy's own staged file (`sbd_create_staged`), never from the page, once the
-    copy's rows are in it. Before anything is made: the copy's name is still free, every file is a kind Save a copy can
-    give back and reachable, every name fits the drive, and all of them fit in its free space; a file ticked twice is
-    copied once. Each file is checked again just before it is opened. A reload of the page or a quit stops a copy in
-    flight and deletes what any copy not yet named made.
+    copy's rows are in it, and only for a copy whose name the app's own Save dialog chose (`project_choose_file`).
+    Before anything is made: the copy's name is still free, every file is a kind Save a copy can give back and
+    reachable, every name fits the drive, and all of them fit in its free space; a file ticked twice is copied once.
+    Each file is checked again just before it is opened, and its partial is hidden on Windows while it is written.
+    What a copy made is its own once its staged file is named, in the same step (`sbd_finish_staged`). Cancel stops
+    the copy at its next read (`beside_copy_stop`). A reload of the page, or a quit (which waits up to 3 seconds for a
+    copy in flight), stops a copy and deletes what any copy not yet named made, with its staged file; never in the
+    launch check.
   - An update carries the record the same way and never the file: Take update… keeps the copy's own `source_path` on a
     beside record whose `source_name` and `byte_size` are unchanged.
 

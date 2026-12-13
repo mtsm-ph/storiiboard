@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -49,6 +50,9 @@ fn copy_failed(name: &str, reason: impl std::fmt::Display, left: Option<&str>) -
 pub(crate) struct Made {
     folder: PathBuf,
     files: Vec<(PathBuf, Option<(u64, u64)>)>,
+    /// The copy's staged file (sbd.rs, `create_staged`) these files were copied beside: kept when it is named
+    /// (`keep_staged`, from sbd_finish_staged), and removed with it otherwise.
+    staged: u32,
 }
 
 impl Made {
@@ -75,31 +79,110 @@ impl Made {
     }
 }
 
+/// How long a quit waits for copies in flight to stop and remove what they made, as a clip being saved is waited for
+/// (video.rs, `stop_clip_for_exit`).
+pub const EXIT_WAIT: Duration = Duration::from_secs(3);
+
 /// The runs made and not yet kept or removed, by a token used once (the page never names a path to delete), and the
-/// page's epoch: a reload or a quit moves it on, which stops every copy in flight and removes every run not kept, since
-/// the page that would keep or remove them is gone.
+/// page's epoch: a reload or a quit moves it on, which stops every copy in flight and removes every run whose copy isn't
+/// named, since the page that would finish it is gone. Copies in flight are counted, so a quit can wait for them; Cancel
+/// stops one copy by its staged file (`beside_copy_stop`).
 #[derive(Default)]
 pub struct BesideMade {
     runs: Mutex<HashMap<String, Made>>,
     count: AtomicU64,
     epoch: AtomicU64,
+    in_flight: AtomicUsize,
+    stopping: Mutex<HashSet<u32>>,
+}
+
+/// One copy in flight, counted while it runs; its Cancel is forgotten when it ends, however it ends.
+struct InFlight<'a> {
+    state: &'a BesideMade,
+    staged: u32,
+}
+
+impl<'a> InFlight<'a> {
+    fn start(state: &'a BesideMade, staged: u32) -> Self {
+        state.in_flight.fetch_add(1, Ordering::SeqCst);
+        Self { state, staged }
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut stopping) = self.state.stopping.lock() {
+            stopping.remove(&self.staged);
+        }
+        self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl BesideMade {
-    /// The page loaded again, or the app is quitting (lib.rs): copies in flight stop at their next read, and what every
-    /// run not kept made is removed, by identity, as `beside_copy_remove` removes it.
-    pub fn drop_all(&self) {
+    /// The page loaded again, or the app is quitting (lib.rs): copies in flight stop at their next read (a quit waits
+    /// for them, at most EXIT_WAIT, as `wait` says), and every run whose copy isn't named is removed with its staged
+    /// file: each run's staged file is claimed first (`abandon_staged`), and one a finish already claimed (NOT_STAGED)
+    /// is left alone, since its copy is being named and keeps them.
+    pub fn drop_all(&self, files: &OpenFiles, wait: Option<Duration>) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        let runs: Vec<Made> = self
+        if let Some(limit) = wait {
+            let started = Instant::now();
+            while self.in_flight.load(Ordering::SeqCst) > 0 && started.elapsed() < limit {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let runs: Vec<(String, Made)> = self
             .runs
             .lock()
-            .map(|mut runs| runs.drain().map(|(_, made)| made).collect())
+            .map(|mut runs| runs.drain().collect())
             .unwrap_or_default();
-        for made in runs {
-            made.remove();
+        for (token, made) in runs {
+            match files.abandon_staged(made.staged) {
+                Err(error) if error == crate::sbd::NOT_STAGED => {
+                    if let Ok(mut runs) = self.runs.lock() {
+                        runs.insert(token, made);
+                    }
+                }
+                _ => {
+                    made.remove();
+                }
+            }
         }
     }
+
+    /// The copy staged as `staged` is named: its runs are its own now, and nothing removes them any more.
+    pub fn keep_staged(&self, staged: u32) {
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.retain(|_, made| made.staged != staged);
+        }
+    }
+
+    /// Cancel for the copy staged as `staged`: its copy stops at its next read.
+    fn stop_staged(&self, staged: u32) {
+        if let Ok(mut stopping) = self.stopping.lock() {
+            stopping.insert(staged);
+        }
+    }
+
+    fn stop_asked(&self, staged: u32) -> bool {
+        self.stopping
+            .lock()
+            .is_ok_and(|stopping| stopping.contains(&staged))
+    }
 }
+
+/// A page load (lib.rs's `on_page_load`): a reload drops every run not named (`drop_all`); in the launch check, nothing
+/// (the mode does no work of the app's own).
+pub fn page_loaded<R: Runtime>(app: &AppHandle<R>, launch: bool) {
+    if launch {
+        return;
+    }
+    app.state::<BesideMade>()
+        .drop_all(&app.state::<OpenFiles>(), None);
+}
+
+/// The bytes read and written at a time as a file is copied.
+const COPY_BUFFER: usize = 1024 * 1024;
 
 /// What a copy's run answers the page: its token, the folder's own name beside the copy and each file's name in it, in
 /// the order the files were given (a path given twice is copied once, and named the same both times).
@@ -196,19 +279,30 @@ fn copy_whole(
     made: &mut Made,
 ) -> std::io::Result<()> {
     let partial = folder.join(partial_name());
-    let mut out = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)?;
+    // Hidden while it is written on Windows (as a draft is), never named .sbd or as the file itself.
+    let mut out = crate::sbd::create_draft(&partial)?;
     made.files
         .push((partial.clone(), stable_identity(&partial)));
     let mut source = source;
-    let written = std::io::copy(&mut source, &mut out)
-        .and_then(|_| out.flush())
-        .and_then(|()| out.sync_all());
+    let mut buffer = vec![0u8; COPY_BUFFER];
+    let written = (|| {
+        loop {
+            let read = match source.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            out.write_all(&buffer[..read])?;
+        }
+        out.flush()?;
+        out.sync_all()
+    })();
     // Closed before the rename: Windows won't move a file that is still open.
     drop(out);
     written?;
+    // Shown before it takes its name, as a kept draft is.
+    crate::sbd::unhide(&partial)?;
     let target = folder.join(name);
     let renamed = rename_no_replace(&partial, &target).map_err(std::io::Error::other)?;
     let identity = made.files.last().and_then(|(_, identity)| *identity);
@@ -299,6 +393,7 @@ pub(crate) fn copy_beside(
     let mut made = Made {
         folder: new_files_folder(parent, stem)?,
         files: Vec::new(),
+        staged: 0,
     };
     let folder = made.folder.clone();
     for (source, free) in &distinct {
@@ -387,16 +482,28 @@ fn may_remember(offered: &crate::pictures::Offered, path: &Path) -> bool {
     meta.len() > crate::pictures::MAX_FILE_BYTES && !is_redrawn_picture(&head)
 }
 
-/// Remembers a file the page has just added as a beside file (D.7 part 3b), in the list a video handed over is kept in
-/// (video.rs, KnownVideos), so the project reaches it again after a restart. Only one handed over this session that is
-/// one (`may_remember`); answers whether it was remembered.
+/// Remembers a file the page has just added as a beside file (D.7 part 3b), or relinked one to, in the beside files' own
+/// list (video.rs, KnownVideos), so the project reaches it again after a restart. Only one handed over this session that
+/// is one (`may_remember`), and only once the open project `handle` holds it as a beside file (sbd.rs, `names_beside`);
+/// answers whether it was remembered.
 #[tauri::command]
-pub async fn beside_remember<R: Runtime>(app: AppHandle<R>, path: String) -> Result<bool, String> {
+pub async fn beside_remember<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    handle: Option<u32>,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&path);
-        let remember = may_remember(&app.state::<crate::pictures::Offered>(), path);
+        // Only once the open project holds it as a beside file: a live `file` record with no `file` naming this path.
+        let held = handle.is_some_and(|handle| {
+            app.state::<OpenFiles>()
+                .names_beside(handle, path)
+                .unwrap_or(false)
+        });
+        let remember = held && may_remember(&app.state::<crate::pictures::Offered>(), path);
         if remember {
-            app.state::<crate::video::KnownVideos>().remember(path);
+            app.state::<crate::video::KnownVideos>()
+                .remember_beside(path);
         }
         remember
     })
@@ -443,10 +550,23 @@ fn staged_target_of(files: &OpenFiles, staged: u32) -> Result<PathBuf, String> {
     files.staged_target(staged).ok_or_else(|| NOT_STAGED.into())
 }
 
+/// `staged_target_of`, only for a staged file whose target the app's own Save dialog chose (`project_choose_file`):
+/// what `beside_copy_files` copies beside.
+fn chosen_target_of(files: &OpenFiles, staged: u32) -> Result<PathBuf, String> {
+    if !files.staged_chosen(staged) {
+        return Err(NOT_STAGED.into());
+    }
+    staged_target_of(files, staged)
+}
+
+/// Runs just before a run is noted, in tests only: where a reload is made to land between the copy and the note.
+#[cfg(test)]
+static BEFORE_INSERT: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+
 /// Copies the ticked beside files into a folder made new beside a department's copy, whose staged file `staged` is
-/// (sbd_create_staged): Rust takes the place from it. Each is reached as any beside file is with the open project's
-/// `handle`. Answers the run's token, which the page hands back to keep it (`beside_copy_keep`) once the copy is named,
-/// or to remove what it made (`beside_copy_remove`). A reload or a quit meanwhile stops it and removes what it made.
+/// (sbd_create_staged, its target picked in the app's own Save dialog): Rust takes the place from it. Each is reached as any beside file is with the open project's
+/// `handle`. Answers the run's token, which the page hands back to remove what it made (`beside_copy_remove`) when the
+/// copy then fails; once the copy is named, sbd_finish_staged keeps it (`keep_staged`), with no call from the page. A reload or a quit meanwhile stops it and removes what it made.
 #[tauri::command]
 pub async fn beside_copy_files<R: Runtime>(
     app: AppHandle<R>,
@@ -455,11 +575,12 @@ pub async fn beside_copy_files<R: Runtime>(
     handle: Option<u32>,
 ) -> Result<BesideCopied, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let target = staged_target_of(&app.state::<OpenFiles>(), staged)?;
+        let target = chosen_target_of(&app.state::<OpenFiles>(), staged)?;
         let access = Access::of(&app, handle);
         let state = app.state::<BesideMade>();
+        let _flight = InFlight::start(&state, staged);
         let epoch = state.epoch.load(Ordering::SeqCst);
-        let stopped = || state.epoch.load(Ordering::SeqCst) != epoch;
+        let stopped = || state.epoch.load(Ordering::SeqCst) != epoch || state.stop_asked(staged);
         let reach = |source: &Path| access.reachable(source, Linked::Beside);
         let sources: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
         let run = Run {
@@ -467,7 +588,12 @@ pub async fn beside_copy_files<R: Runtime>(
             stop: &stopped,
             free: &crate::os::free_bytes,
         };
-        let (made, names) = copy_beside(&target, &sources, &run)?;
+        let (mut made, names) = copy_beside(&target, &sources, &run)?;
+        made.staged = staged;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_INSERT.lock().unwrap().as_ref() {
+            hook();
+        }
         let token = format!(
             "{:x}-{:x}",
             std::process::id(),
@@ -518,12 +644,10 @@ pub async fn beside_copy_remove<R: Runtime>(
     .map_err(|error| error.to_string())
 }
 
-/// Keeps what a run made (the copy is named): its token is forgotten, so nothing can remove the files any more.
+/// Cancel in the Department copy… window: the copy staged as `staged` stops at its next read and removes what it made.
 #[tauri::command]
-pub fn beside_copy_keep<R: Runtime>(app: AppHandle<R>, token: String) {
-    if let Ok(mut runs) = app.state::<BesideMade>().runs.lock() {
-        runs.remove(&token);
-    }
+pub fn beside_copy_stop<R: Runtime>(app: AppHandle<R>, staged: u32) {
+    app.state::<BesideMade>().stop_staged(staged);
 }
 
 #[cfg(test)]
@@ -723,8 +847,20 @@ mod tests {
         let mut made = Made {
             folder: temp.0.clone(),
             files: Vec::new(),
+            staged: 0,
         };
         assert!(copy_whole(Breaks(1000), &temp.0, "Fittings.mov", &mut made).is_err());
+        // Hidden while written, on Windows, as a draft is.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            let partial = &made.files[0].0;
+            assert_ne!(
+                fs::metadata(partial).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0
+            );
+        }
         // Never under its name; the partial is noted as made, and removing what was made leaves the folder empty.
         assert!(!temp.0.join("Fittings.mov").exists());
         assert_eq!(made.files.len(), 1);
@@ -871,10 +1007,13 @@ mod tests {
         assert_eq!(names_in(&temp.0), ["Fittings.mov"]);
         // A run made and not yet kept or removed goes with drop_all, and the epoch moves on.
         let state = BesideMade::default();
-        let (made, _) = copy_beside(&target, &[source], &ANY).unwrap();
+        let files = OpenFiles::default();
+        let (staged, _) = files.create_staged(&target).unwrap();
+        let (mut made, _) = copy_beside(&target, &[source], &ANY).unwrap();
+        made.staged = staged;
         let folder = made.folder.clone();
         state.runs.lock().unwrap().insert("t".into(), made);
-        state.drop_all();
+        state.drop_all(&files, None);
         assert!(!folder.exists());
         assert!(state.runs.lock().unwrap().is_empty());
         assert_eq!(state.epoch.load(Ordering::SeqCst), 1);
@@ -920,5 +1059,151 @@ mod tests {
         assert!(is_redrawn_picture(&[
             0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
         ]));
+    }
+
+    /// A run of one file copied beside a copy staged at `target` in `files`, noted in `state` under `token`.
+    fn staged_run(
+        files: &OpenFiles,
+        state: &BesideMade,
+        dir: &Path,
+        target: &Path,
+        token: &str,
+    ) -> (u32, PathBuf) {
+        let source = dir.join(format!("{token}.mov"));
+        fs::write(&source, b"take one").unwrap();
+        let (staged, _) = files.create_staged(target).unwrap();
+        let (mut made, _) = copy_beside(target, &[source], &ANY).unwrap();
+        made.staged = staged;
+        let folder = made.folder.clone();
+        state.runs.lock().unwrap().insert(token.into(), made);
+        (staged, folder)
+    }
+
+    #[test]
+    fn a_named_copys_run_survives_drop_all_and_a_still_staged_ones_goes_with_its_staged_file() {
+        let temp = TempDir::new("finished");
+        let (files, state) = (OpenFiles::default(), BesideMade::default());
+        let (named_target, open_target) = (
+            temp.0.join("Wardrobe copy.sbd"),
+            temp.0.join("Camera copy.sbd"),
+        );
+        let (named, named_folder) = staged_run(&files, &state, &temp.0, &named_target, "named");
+        let (open, open_folder) = staged_run(&files, &state, &temp.0, &open_target, "open");
+        let open_staged = names_in(&temp.0)
+            .into_iter()
+            .find(|n| n.starts_with(".Camera copy.sbd.partial-"))
+            .unwrap();
+        // The Wardrobe copy is named (its finish claimed the staged file) and not yet kept: drop_all leaves it alone.
+        files.finish_staged(named).unwrap();
+        state.drop_all(&files, None);
+        assert!(named_folder.join("named.mov").exists());
+        assert!(named_target.exists());
+        // The Camera copy was still staged: its files, its folder and its staged file go together.
+        assert!(!open_folder.exists());
+        assert!(!temp.0.join(&open_staged).exists());
+        assert!(files.staged_target(open).is_none());
+        // The finish then keeps it: nothing removes it any more.
+        state.keep_staged(named);
+        assert!(state.runs.lock().unwrap().is_empty());
+        state.drop_all(&files, None);
+        assert!(named_folder.join("named.mov").exists());
+    }
+
+    #[test]
+    fn copies_beside_only_a_copy_whose_name_the_apps_own_save_dialog_chose() {
+        let temp = TempDir::new("chosen");
+        let files = OpenFiles::default();
+        let target = temp.0.join("Harbor Lights Wardrobe copy.sbd");
+        let (staged, _) = files.create_staged(&target).unwrap();
+        assert_eq!(chosen_target_of(&files, staged).unwrap_err(), NOT_STAGED);
+        files.mark_staged_chosen(staged);
+        assert_eq!(chosen_target_of(&files, staged).unwrap(), target);
+        files.abandon_staged(staged).unwrap();
+        assert_eq!(chosen_target_of(&files, staged).unwrap_err(), NOT_STAGED);
+    }
+
+    #[test]
+    fn cancel_stops_one_copy_by_its_staged_file_and_is_forgotten_when_it_ends() {
+        let state = BesideMade::default();
+        {
+            let _flight = InFlight::start(&state, 4);
+            state.stop_staged(4);
+            assert!(state.stop_asked(4));
+            assert!(!state.stop_asked(5));
+            assert_eq!(state.in_flight.load(Ordering::SeqCst), 1);
+        }
+        assert!(!state.stop_asked(4));
+        assert_eq!(state.in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_quit_waits_for_copies_in_flight_at_most_its_limit() {
+        let (files, state) = (OpenFiles::default(), BesideMade::default());
+        let _flight = InFlight::start(&state, 1);
+        let started = Instant::now();
+        state.drop_all(&files, Some(Duration::from_millis(200)));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // A reload never waits.
+        let started = Instant::now();
+        state.drop_all(&files, None);
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(EXIT_WAIT, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_page_load_in_the_launch_check_never_drops_a_run_and_a_reload_does() {
+        let h = crate::command_tests::Harness::new("beside-page-load");
+        let files = h.app.state::<OpenFiles>();
+        let state = h.app.state::<BesideMade>();
+        let (_, folder) = staged_run(
+            files.inner(),
+            state.inner(),
+            h.dir(),
+            &h.dir().join("Wardrobe copy.sbd"),
+            "load",
+        );
+        page_loaded(h.app.handle(), true);
+        assert_eq!(state.runs.lock().unwrap().len(), 1);
+        assert!(folder.exists());
+        page_loaded(h.app.handle(), false);
+        assert!(state.runs.lock().unwrap().is_empty());
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_reload_between_the_copy_and_its_note_leaves_nothing_behind() {
+        let h = crate::command_tests::Harness::new("beside-epoch");
+        let source = h.dir().join("Fittings.mov");
+        fs::write(&source, b"take one").unwrap();
+        h.app
+            .state::<crate::pictures::Offered>()
+            .offer(std::slice::from_ref(&source));
+        let target = h.dir().join("Harbor Lights Wardrobe copy.sbd");
+        crate::export::choose_project_for_test(h.app.handle(), &target);
+        let staged = h
+            .call("sbd_create_staged", serde_json::json!({ "path": target }))
+            .unwrap();
+        let app = h.app.handle().clone();
+        *BEFORE_INSERT.lock().unwrap() = Some(Box::new(move || {
+            app.state::<BesideMade>()
+                .epoch
+                .fetch_add(1, Ordering::SeqCst);
+        }));
+        let answer = h.call(
+            "beside_copy_files",
+            serde_json::json!({ "staged": staged["handle"], "paths": [source], "handle": null }),
+        );
+        *BEFORE_INSERT.lock().unwrap() = None;
+        assert_eq!(crate::command_tests::refused(answer), STOPPED);
+        assert!(!h.dir().join("Harbor Lights Wardrobe copy Files").exists());
+        assert!(h.app.state::<BesideMade>().runs.lock().unwrap().is_empty());
+        assert_eq!(
+            h.call(
+                "sbd_abandon_staged",
+                serde_json::json!({ "handle": staged["handle"] })
+            ),
+            Ok(serde_json::Value::Null)
+        );
     }
 }

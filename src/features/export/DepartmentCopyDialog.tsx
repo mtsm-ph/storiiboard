@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { appDriver, isTauriApp } from '../../app/fileAccess';
 import { showInfo, showNotice } from '../../app/notice';
-import { pickNewProjectPath } from '../../app/projects/dialogs';
+import { pickCopyPath } from '../../app/projects/dialogs';
 import { useProject, type ProjectState } from '../../app/projectStore';
 import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
@@ -230,7 +230,8 @@ export function DepartmentCopyWindow({
       const named = title.trim() === '' ? project.name : title;
       // An update is named by the copy it is for and its number: the project's record of them, never what's picked here.
       const suggested = update ? copyUpdateName(named, update, update.updates + 1, new Date()) : departmentCopyName(named, choice);
-      const path = await pickNewProjectPath(suggested, t('departmentCopy.saveTitle'));
+      // Rust's own Save dialog, so a copy's beside files are copied only beside a path the person chose (D.7 part 3b).
+      const path = await pickCopyPath(suggested, t('departmentCopy.saveTitle'));
       if (path === null || controller.signal.aborted) return;
       const writing = update ? t('departmentCopy.updating') : t('departmentCopy.writing');
       setRunning(writing);

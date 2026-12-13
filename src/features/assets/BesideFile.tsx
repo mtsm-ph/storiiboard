@@ -55,7 +55,7 @@ export async function relinkBeside(recordId: string): Promise<void> {
       now[recordId]?.trashedAt === null && projectStore.getState().project === project ? { changes: [relinkBesideChange(recordId, source, project.file.path)] } : { changes: [] },
     );
     if (done) {
-      await rememberBeside(file.path, isTauriApp);
+      await rememberBeside(file.path, project.file.nativeHandle, isTauriApp);
       showInfo(t('assets.files.relinked', { name: file.name }), { step: true });
     }
     await checkBeside();

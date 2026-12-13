@@ -30,11 +30,12 @@ let folder: TestFolder;
 let project: Project;
 
 /** Rust's copier as a stand-in: records what it was asked, answers a folder and names, and can fail. */
-function standIn(fail?: string, after?: () => void): BesideCopier & { asked: string[][]; removed: string[]; kept: string[]; left: string | null } {
+function standIn(fail?: string, after?: () => void): BesideCopier & { asked: string[][]; removed: string[]; stopped: number; left: string | null } {
   const copier = {
     asked: [] as string[][],
     removed: [] as string[],
-    kept: [] as string[],
+    /** How many times Cancel stopped a copy. */
+    stopped: 0,
     /** The folder's name when files had to stay, as Rust answers on a volume with no identity. */
     left: null as string | null,
     make: (_staged: ProjectFile, paths: readonly string[]): Promise<BesideCopied> => {
@@ -47,8 +48,8 @@ function standIn(fail?: string, after?: () => void): BesideCopier & { asked: str
       copier.removed.push(token);
       return Promise.resolve(copier.left);
     },
-    keep: (token: string) => {
-      copier.kept.push(token);
+    stop: () => {
+      copier.stopped += 1;
       return Promise.resolve();
     },
   };
@@ -83,7 +84,7 @@ describe('a department’s copy with files beside the project (D.7 part 3b)', ()
     await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at, beside: { ids: ['fit'], copier } });
     // Rust is asked for the ticked file alone, by where it is on this computer.
     expect(copier.asked).toEqual([[ABSOLUTE]]);
-    expect(copier.kept).toEqual(['t1']);
+    expect(copier.stopped).toBe(0);
     expect(copier.removed).toEqual([]);
     const copy = await openProject(copyPath, { driver: nodeDriver, backups: false, now: at });
     try {
@@ -148,7 +149,8 @@ describe('a department’s copy with files beside the project (D.7 part 3b)', ()
       writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at, signal: stopper.signal, beside: { ids: ['fit'], copier } }),
     ).rejects.toThrow();
     expect(copier.removed).toEqual(['t1']);
-    expect(copier.kept).toEqual([]);
+    // Cancel reached Rust's copy too (beside_copy_stop).
+    expect(copier.stopped).toBe(1);
     await expect(openProject(copyPath, { driver: nodeDriver, backups: false })).rejects.toThrow();
     // On a volume with no identity to check them by, Rust leaves the files: the message says where.
     const again = new AbortController();

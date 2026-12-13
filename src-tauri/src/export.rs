@@ -54,6 +54,9 @@ pub struct Chosen {
     made: Mutex<HashMap<String, PathBuf>>,
     runs: AtomicU64,
     choosing: AtomicBool,
+    /// New projects' files the Save dialog picked (`project_choose_file`): a department's copy made at one may have its
+    /// beside files copied beside it (sbd.rs's staged file, beside.rs). Never written through `export_write`.
+    projects: Mutex<HashSet<PathBuf>>,
 }
 
 fn remember(set: &Mutex<HashSet<PathBuf>>, path: &Path) {
@@ -76,6 +79,51 @@ fn take(set: &Mutex<HashSet<PathBuf>>, path: &Path) -> bool {
 /// file, 2.8b, which ffmpeg writes): only a file the person chose, as every export.
 pub(crate) fn take_chosen_file<R: Runtime>(app: &AppHandle<R>, path: &Path) -> bool {
     take(&app.state::<Chosen>().files, path)
+}
+
+/// Takes a project's file the Save dialog picked for `path`, once (sbd_create_staged): whether it came through it.
+pub(crate) fn take_chosen_project<R: Runtime>(app: &AppHandle<R>, path: &Path) -> bool {
+    take(&app.state::<Chosen>().projects, path)
+}
+
+/// As the Save dialog would have picked `path` for a project: for tests, which can't answer a dialog.
+#[cfg(test)]
+pub(crate) fn choose_project_for_test<R: Runtime>(app: &AppHandle<R>, path: &Path) {
+    remember(&app.state::<Chosen>().projects, path);
+}
+
+/// The Save dialog for a new project's file (a department's copy, D.7 part 3b), suggesting `name` in `folder`. The path
+/// picked, made to end in `.sbd`, is remembered once, so its staged file may have beside files copied beside it.
+#[tauri::command]
+pub async fn project_choose_file<R: Runtime>(
+    app: AppHandle<R>,
+    name: String,
+    title: String,
+    kind: String,
+    folder: Option<String>,
+) -> Result<Option<String>, String> {
+    let picked = dialog(&app, move |handle| {
+        let mut builder = handle
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_file_name(&name)
+            .add_filter(kind, &["sbd"]);
+        if let Some(folder) = folder {
+            builder = builder.set_directory(folder);
+        }
+        if let Some(window) = handle.get_webview_window("main") {
+            builder = builder.set_parent(&window);
+        }
+        builder.blocking_save_file()
+    })
+    .await?;
+    let Some(picked) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(None);
+    };
+    let path = as_export(picked, "sbd")?;
+    remember(&app.state::<Chosen>().projects, &path);
+    Ok(path.to_str().map(str::to_owned))
 }
 
 /// Whether a path names a video file (an export of type mp4).

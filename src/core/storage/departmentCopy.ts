@@ -642,11 +642,21 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
       ...(copier && copied.length > 0
         ? {
             beforeNamed: async (staged: ProjectFile) => {
-              const done = await copier.make(
-                staged,
-                copied.map((b) => resolveSourcePath(b.path, file.path)),
-                file.nativeHandle,
-              );
+              // Cancel while the files are copied stops the copy at its next read, in Rust.
+              const stop = () => {
+                void copier.stop(staged).catch(() => undefined);
+              };
+              run.signal?.addEventListener('abort', stop);
+              let done: BesideCopied;
+              try {
+                done = await copier.make(
+                  staged,
+                  copied.map((b) => resolveSourcePath(b.path, file.path)),
+                  file.nativeHandle,
+                );
+              } finally {
+                run.signal?.removeEventListener('abort', stop);
+              }
               made.run = done;
               run.signal?.throwIfAborted();
               await staged.tx(pointAtCopied(new Map(copied.map((b, i) => [b.id, copyFilePath(done.folder, done.names[i] ?? '')])), now));
@@ -662,7 +672,6 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
     // Files that couldn't be removed (a volume with no identity to check them by): said, with where they are.
     throw new Error(t('departmentCopy.filesLeft', { reason: localizeError(error instanceof Error ? error.message : String(error)), folder: left }));
   }
-  if (made.run !== null) await copier?.keep(made.run.token).catch(() => undefined);
   await markCopyMade(file, meta.copy_id, now);
   return { meta, contents, report };
 }

@@ -121,7 +121,7 @@ export function AddFilesWindow({
         if (!done || projectStore.getState().project !== openedIn) return;
         // Each file now kept beside the project is remembered on this computer, so it is reached after a restart; a
         // cancelled Add remembers nothing (part 3b).
-        for (const file of ready) if (file.kind === 'beside') await rememberBeside(file.path, isTauriApp);
+        for (const file of ready) if (file.kind === 'beside') await rememberBeside(file.path, openedIn.file.nativeHandle, isTauriApp);
         showInfo(tn('assets.files.added', ready.length), { step: true });
         onClose();
       })
