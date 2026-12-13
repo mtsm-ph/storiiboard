@@ -383,7 +383,34 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 12, late night: D.5b and D.6b's additions merged; D.7 part 1 on dec12-g)
+### Next session: start here (Dec 13: D.7 parts 1 and 2a and cross-spawn 7.1.2 merged; 2b next)
+
+- **Merged:**
+  - #346 (D.7 part 1, folders, schema 17) on dec12-g.
+  - #348 (D.7 part 2a, sharing in copies) on dec13-b. Its dec13-a run was red: the WebKit Mac job failed `sharing.spec`
+    twice, because WebKit's type-ahead stops at a space. The test now picks by label after keyboard focus.
+  - #349 (cross-spawn 7.1.2 in both lock files; its three ignores removed) on dec13-e. Its dec13-d run was red in the
+    PR's own Checks: `scripts/advisories.test.ts` still pinned the three ignores, and now holds pdf.js's alone.
+
+  Each held `v2`'s head with its own checks green, and `v2`'s tree = dec13-e's (662ec66a). `v2`'s own CI was green after
+  #346 and #348.
+- **Flaky, first time:** `[webkit] history.spec.ts › the top bar's History button, beside the project name, and the
+  project menu open the same tile` (dec13-d; #349 didn't touch it).
+- **Local timing-only failures under full-suite load**, each passing alone, none in code the D.7 work changed:
+  - `scripts/hooks/shell.test.ts` case 7;
+  - `pictureStatements.test.ts`;
+  - `pdfStoryboard.test.ts`;
+  - `assistantView.test.ts`'s timing ratio;
+  - `copyChanges.test.ts`'s 10,000 records;
+  - `heic.rs`'s decode limits.
+- **Open:** #350 (D.7 part 2b, what a department may change in its folder; three break-it rounds). Built and reviewed
+  locally, stacked in order: 3a (files inside, `feat/d7-files`), 3b (files beside, `feat/d7-files-beside`; Rust).
+  Part 4 (the backup store, `feat/d7-backup-store`) is being built without the "one complete copy" bullet, which is
+  Kevin's.
+- **Next, in order:** #350, then 3a, 3b and 4, each on its own checkpoint; D.8 (its read flags and any new tool are
+  Kevin's); the tile accent's ResizeObserver numbers on WebKit; then the second note's four.
+
+### Earlier: start here (Dec 12, late night: D.5b and D.6b's additions merged; D.7 part 1 on dec12-g)
 
 - **Merged:** #343 (D.5b, a trusted copy) on checkpoint/dec12-d (7 of 7 green, no flaky test; its dec12-c run had one
   red in its own Checks, an MCP test that counted a copy D.5b no longer makes, fixed with a check that the count still
