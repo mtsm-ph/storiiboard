@@ -522,6 +522,13 @@
   its own `meta.file_id`, so a twin (a backup, Open version, Open a copy, an imported archive) updates a copy only
   after one question; a suggestion records the update it came from (`copy_update`). Backups are told apart by their
   own id, never by a folder named Backups.
+- D.7 part 1 (merged Dec 13): folders in Assets, schema 17 (the `folder` record, `media.folder_id`); a department's
+  root made by the project the first time its folder opens, never in a copy; a `file` media kind read as a file
+  everywhere, never a photo or a picture.
+- D.7 part 2a (merged Dec 13): sharing (My department, Everybody, Sensitive for chosen departments, own or inherited)
+  decides what a department's copy and its updates carry (src/core/model/sharing.ts, `copyContents`): a Sensitive
+  folder holds back everything below it; a folder that goes only as a path goes unnamed; `source_path` never goes;
+  stored bytes only by the props that name a stored file. The assistant never reads sharing.
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.
