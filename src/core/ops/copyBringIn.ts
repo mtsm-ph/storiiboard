@@ -10,10 +10,16 @@ import type { ChangeFileRefusal } from '../storage/changeFile';
 import { copiesOf, copyStillHolds } from '../storage/departmentCopy';
 import type { ProjectFile } from '../storage/driver';
 import { readAnyChangeFile, type AnyChangeFileRead, type SignedChangeFile, type SignedOp } from '../storage/signedChangeFile';
-import { apply, loadRecords, type Change, type OpOptions } from './ops';
+import { apply, applyToRecords, loadRecords, recordsAfter, type Change, type OpOptions } from './ops';
+import { writeInPlace } from '../model/recordIndex';
+import type { SlateNumbers } from '../model/shotNumbers';
+import { reviewSuggestion } from '../model/suggestion';
+import { copyStillTrusted } from '../storage/copiesSql';
+import { copyTrustOf } from '../storage/copyTrust';
+import { loadSlateNumbers } from '../storage/slateNumbers';
 import { keyAfter, keyAfterKeys } from './order';
 import { trashPlanItemsChanges } from './planEdits';
-import { bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
+import { applySuggestionChanges, bringInChanges, appGroupsEver, type BroughtIn } from './suggestions';
 
 // A department copy's changes brought in (D.4d; docs/SBD_FORMAT.md, "Bringing one in (D.4d)"): a version 2 change file,
 // read and verified by signedChangeFile.ts, becomes pending `suggestion` records under the project, one an op, in one op
@@ -72,6 +78,13 @@ export interface CopyBroughtIn {
   departments: Department[];
   /** Whether the file holds neither changes nor undone groups. */
   empty: boolean;
+  /**
+   * A trusted copy's file (D.5b): how many of the suggestions it makes are made applied, with what they write beside them
+   * in the same group. 0 for any other.
+   */
+  applied: number;
+  /** Of those, each trash's target type, in the file's order: the notice counts those the Trash lists. */
+  appliedTrashes: string[];
   /** Set when the file is refused whole: nothing of it is written. */
   refusal?: ChangeFileRefusal;
 }
@@ -673,6 +686,8 @@ export function copyBringInChanges(
     alreadyWithdrawn: 0,
     departments: [...ordered],
     empty,
+    applied: 0,
+    appliedTrashes: [],
     ...(refusal ? { refusal } : {}),
   });
   // A copy listed with no department this version knows can't be read under any row.
@@ -742,7 +757,87 @@ export function copyBringInChanges(
     alreadyWithdrawn,
     departments: under.size > 0 ? ordered.filter((d) => under.has(d)) : [...ordered],
     empty,
+    applied: 0,
+    appliedTrashes: [],
   };
+}
+
+/**
+ * A trusted copy's file brought in (D.5b): the bring-in's changes, and in the same group each change new in this file
+ * applied, in the file's order, against the records as the earlier changes of this file leave them, when it passes the
+ * strict rule Apply the rest uses (no flag at all). The suggestions it makes go into a working copy of the records first,
+ * pending; each is reviewed there in turn, and what an applied one writes is folded back in (applyToRecords, the write's
+ * own function), so a create, then an update of what it made, both apply. An applied one's suggestion is made applied in
+ * its one op: approved, decided by `by`, `created_id` for a create, `decided_at` the group's own time (its stamp). What
+ * doesn't pass stays pending, for a person: outside the scope, a target in the Trash, a change since (a trash of a record
+ * this same file changed first, whose "since" is this bring-in's own write), and the rest. Changes brought in before, and
+ * the withdrawn marks, are as the untrusted bring-in has them. Pure.
+ */
+export function trustedBringIn(
+  records: Records,
+  projectId: string,
+  broughtIn: CopyBroughtIn,
+  decision: { by: string; slate: SlateNumbers },
+  { incremental = true }: { incremental?: boolean } = {},
+): CopyBroughtIn {
+  const made = broughtIn.changes.filter((change): change is Extract<Change, { kind: 'create' }> => change.kind === 'create' && change.record.type === 'suggestion');
+  if (broughtIn.refusal || made.length === 0) return broughtIn;
+  const rest = broughtIn.changes.filter((change) => !made.includes(change as Extract<Change, { kind: 'create' }>));
+  // Later than every write in the project, so a record this file's own changes write reads as written after what any of
+  // its later changes saw, as the group's own time will.
+  let newest = Date.now();
+  for (const record of Object.values(records)) newest = Math.max(newest, Date.parse(record.updatedAt) || 0, Date.parse(record.createdAt) || 0);
+  const at = new Date(newest + 1).toISOString();
+  // One working copy, written in place change by change (writeInPlace keeps its indexes true): a new object per change
+  // took seconds on a large project. `incremental: false` makes a new one each time, for the test that pins them equal.
+  let working = applyToRecords(records, made, at, decision.by).records;
+  const writes: Change[] = [];
+  const decided = new Map<string, Props>();
+  const appliedTrashes: string[] = [];
+  // What this file's applied changes wrote, by id, and the parents of what they wrote (review 1): a trash or a reorder of
+  // one of them, or of what holds one, stays pending, whatever times the file gives.
+  const written = new Set<string>();
+  const holders = new Set<string>();
+  const atTime = Date.parse(at);
+  for (const create of made) {
+    const id = create.record.id;
+    if (id === undefined) continue;
+    const props = create.record.props ?? {};
+    if (props.kind === 'trash' || props.kind === 'reorder') {
+      const target = typeof props.target_id === 'string' ? props.target_id : '';
+      if (written.has(target) || holders.has(target)) continue;
+      // A "since" time later than this bring-in (a copy's clock ahead, or a time made up) reads as changed since.
+      const since = typeof props.target_updated_at === 'string' ? Date.parse(props.target_updated_at) : Number.NaN;
+      if (Number.isNaN(since) || since > atTime) continue;
+    }
+    const review = reviewSuggestion(working, projectId, id, decision.slate);
+    if (!review?.canApply || review.flags.length > 0) continue;
+    const { changes } = applySuggestionChanges(working, projectId, id, decision);
+    if (changes === null) continue;
+    if (incremental) {
+      const after = recordsAfter(working, changes, at, decision.by);
+      writeInPlace(working, after.written);
+    } else working = applyToRecords(working, changes, at, decision.by).records;
+    const own = changes.filter((change) => change.kind !== 'update' || change.id !== id);
+    for (const change of own) {
+      const target = change.kind === 'create' ? change.record.id : change.id;
+      if (target === undefined) continue;
+      written.add(target);
+      const parent = working[target]?.parentId;
+      if (typeof parent === 'string') holders.add(parent);
+    }
+    const set: Props = { status: 'approved', decided_by: decision.by };
+    if (review.createdId !== null) set.created_id = review.createdId;
+    decided.set(id, set);
+    writes.push(...own);
+    if (props.kind === 'trash' && typeof props.target_type === 'string') appliedTrashes.push(props.target_type);
+  }
+  if (decided.size === 0) return broughtIn;
+  const creates = made.map((create): Change => {
+    const set = create.record.id === undefined ? undefined : decided.get(create.record.id);
+    return set === undefined ? create : { ...create, record: { ...create.record, props: { ...create.record.props, ...set } }, stamp: ['decided_at'] };
+  });
+  return { ...broughtIn, changes: [...creates, ...writes, ...rest], applied: decided.size, appliedTrashes };
 }
 
 /** Bringing a copy's file into an open file: what it did, or why it was refused (nothing written). */
@@ -753,13 +848,17 @@ export type CopyBringInResult = { ok: true; broughtIn: CopyBroughtIn } | { ok: f
  * copy checked again, and the guard written in the same transaction, so a copy revoked meanwhile refuses it whole. For
  * tests and a reader of an open file; the app runs copyBringInChanges inside the store's queue.
  */
-export async function bringInCopyFile(file: ProjectFile, projectId: string, read: SignedChangeFile, options: OpOptions = {}): Promise<CopyBringInResult> {
+export async function bringInCopyFile(file: ProjectFile, projectId: string, read: SignedChangeFile, options: OpOptions & { untrusted?: boolean } = {}): Promise<CopyBringInResult> {
   const held = copyHolds(await copiesOf(file), read.copyId, read.update);
   if (!held.ok) return held;
   const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
-  const broughtIn = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt, createIdsOf(read)), held.switches);
-  if (broughtIn.refusal) return { ok: false, refusal: broughtIn.refusal };
-  if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, { ...options, alsoWrite: [...(options.alsoWrite ?? []), copyStillHolds(read.copyId)] });
+  const untrusted = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt, createIdsOf(read)), held.switches);
+  if (untrusted.refusal) return { ok: false, refusal: untrusted.refusal };
+  // A trusted copy's changes that pass the strict rule are applied in the same group (D.5b), held to the trust as read.
+  const trust = options.untrusted ? { trusted: false, opId: null } : await copyTrustOf(file, read.copyId);
+  const broughtIn = trust.trusted ? trustedBringIn(records, projectId, untrusted, { by: options.author ?? 'local', slate: await loadSlateNumbers(file) }) : untrusted;
+  const guards = [copyStillHolds(read.copyId), ...(trust.trusted && trust.opId !== null ? [copyStillTrusted(read.copyId, trust.opId)] : [])];
+  if (broughtIn.changes.length > 0) await apply(file, broughtIn.changes, { ...options, alsoWrite: [...(options.alsoWrite ?? []), ...guards] });
   return { ok: true, broughtIn };
 }
 

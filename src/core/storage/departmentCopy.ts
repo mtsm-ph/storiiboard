@@ -7,6 +7,7 @@ import type { SbdRecord } from '../model/record';
 import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
+import { ENTRY_PATH, MAX, readable, REVOKE_ROOM, UNREVOKED } from './copiesSql';
 import { isTwin } from './settings';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
@@ -103,15 +104,8 @@ export const isTwinFile = (path: string): boolean => twinRefusal(path) !== null;
 /** Said when counting an update would take the `copies` row past its bound (`error.copiesFullNoUpdate`). */
 export const COPIES_FULL_NO_UPDATE = 'This project’s list of its copies is full, so no update was made.';
 
-/**
- * Room kept in the `copies` row for each entry not yet revoked (D.6a review, M1 and L12): its `revoked_at`, so a revoke
- * always fits. Listing a copy and reserving an update need the row, with them, to keep this room per such entry; a revoke
- * is checked against the bound alone, and only a row filled by hand can refuse it.
- */
-export const REVOKE_ROOM = 32;
-
-/** How many entries in the row (inside readable() only) aren't revoked yet: each keeps REVOKE_ROOM. */
-const UNREVOKED = `(SELECT count(*) FROM json_each(meta.value, '$.copies') AS c WHERE coalesce(json_type(c.value, '$.revoked_at'), 'null') = 'null')`;
+/** Room kept in the `copies` row for each entry not yet revoked (copiesSql.ts). */
+export { REVOKE_ROOM };
 
 /** The op group a copy's History starts with. */
 export const COPY_MADE = 'copy_made';
@@ -316,23 +310,6 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
 function rowsFor(columns: string[], rows: Record<string, JsonValue>[]): JsonTable {
   return { columns, rows: rows.map((row) => columns.map((column) => row[column] ?? null)) };
 }
-
-const MAX = String(MAX_COPIES_LENGTH);
-
-/**
- * Whether the `copies` row (`meta.value`) is one readCopies takes as a list, and then `then`: so a row this version can't
- * read is never written over. Text within the bound, JSON, an object whose `format` is the number 1, and whose `copies`
- * is a list of objects. Nested CASEs, so no JSON function ever runs on text that isn't JSON (it would throw, failing the
- * write) whatever order SQLite takes the terms of a WHERE in. Every column is named by its table, as json_each has
- * columns of its own (`value`, `type`).
- */
-const readable = (then = '1'): string => `(CASE WHEN typeof(meta.value) = 'text' AND length(meta.value) <= ${MAX} AND json_valid(meta.value) THEN
-  (CASE WHEN json_type(meta.value) = 'object' AND json_type(meta.value, '$.format') IN ('integer', 'real') AND json_extract(meta.value, '$.format') = 1
-    AND json_type(meta.value, '$.copies') = 'array' AND NOT EXISTS (SELECT 1 FROM json_each(meta.value, '$.copies') AS e WHERE e.type <> 'object')
-  THEN (${then}) ELSE 0 END) ELSE 0 END) = 1`;
-
-/** Where the row's entry for a copy is (`$.copies[3]`), by its id; null where it lists none. Only inside readable(). */
-const ENTRY_PATH = `(SELECT e.fullkey FROM json_each(meta.value, '$.copies') AS e WHERE json_extract(e.value, '$.copy_id') = ? LIMIT 1)`;
 
 /**
  * The open project's `copies` row, read by readCopies: read by its type first, so no bytes or number ever come back as a

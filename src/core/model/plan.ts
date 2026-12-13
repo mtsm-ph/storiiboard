@@ -3,7 +3,7 @@ import type { Change } from '../ops/ops';
 import { keyAfter, keyAfterStored, keyBetween } from '../ops/order';
 import { wattsOf } from './gear';
 import type { JsonValue, Props, SbdRecord } from './record';
-import { childrenOf, keptFor, recordsOfType } from './recordIndex';
+import { childrenOf, keptFor, recordsOfType, recordsCache } from './recordIndex';
 import { sceneFields, sceneLabel } from './storyboard';
 
 // The guarded key helpers live with keyBetween (6.23); the plan's code has always found them here.
@@ -724,7 +724,7 @@ export const sceneRoom = (records: Records, sceneId: string): SbdRecord | null =
 interface RecordsIndex {
   openings: Map<string, { record: SbdRecord; fields: OpeningFields }[]>;
 }
-const indexes = new WeakMap<Records, RecordsIndex>();
+const indexes = recordsCache<RecordsIndex>();
 let indexReadings = 0;
 
 /** How many times the records have been indexed: for tests, which check it is once per records object. */
@@ -799,7 +799,7 @@ export function plansShown(records: Records, sceneId: string, setupId: string | 
   return made;
 }
 
-const plansMemos = new WeakMap<Records, Map<string, ShownPlans>>();
+const plansMemos = recordsCache<Map<string, ShownPlans>>();
 
 function readPlansShown(records: Records, sceneId: string, setupId: string | null): ShownPlans {
   const scene = records[sceneId];
@@ -864,7 +864,7 @@ export function shownItems(records: Records, sceneId: string, setupId: string | 
   return made;
 }
 
-const shownMemos = new WeakMap<Records, Map<string, readonly ShownItem[]>>();
+const shownMemos = recordsCache<Map<string, readonly ShownItem[]>>();
 let shownReadings = 0;
 
 /** How many times a view's shown items have been read from the records: for tests, which check it's once per records. */

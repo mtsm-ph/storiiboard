@@ -1,5 +1,6 @@
 import { mediaFields } from '../../core/media/store';
 import type { Props, SbdRecord } from '../../core/model/record';
+import { recordsCache } from '../../core/model/recordIndex';
 import type { Change } from '../../core/ops/ops';
 import { keyBetween } from '../../core/ops/order';
 
@@ -12,7 +13,7 @@ const byKey = (a: SbdRecord, b: SbdRecord) => (a.sortKey < b.sortKey ? -1 : a.so
 
 // A parent-to-children index, built once for each records object (the store replaces it on every change), so a card
 // finds its media without a scan of every record in the project.
-const indexes = new WeakMap<object, Map<string, SbdRecord[]>>();
+const indexes = recordsCache<Map<string, SbdRecord[]>>();
 
 function childrenOf(records: Records, parentId: string): readonly SbdRecord[] {
   let index = indexes.get(records);

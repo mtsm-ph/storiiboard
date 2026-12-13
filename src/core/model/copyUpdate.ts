@@ -72,7 +72,9 @@ export function updateChoice(row: CopyRow): CopyChoice {
 
 /**
  * Every field a `copies` entry may hold as this version writes it. An update is refused for an entry holding any other
- * (a later version's): this version can't tell what an update would have to carry for it (D.6a review, M3).
+ * (a later version's): this version can't tell what an update would have to carry for it (D.6a review, M3). `trusted`
+ * (D.5b) is the project's own: an update never carries it (its writer builds the copy's entry field by field), and a
+ * trusted copy's update keeps its trust.
  */
 export const KNOWN_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   'copy_id',
@@ -86,6 +88,7 @@ export const KNOWN_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   'leave_out_text',
   'updates',
   'update_times',
+  'trusted',
 ]);
 
 /** An update's times as stored (`update_times`): absent reads as none; anything but a list of texts is out of shape (null). */

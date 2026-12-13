@@ -2455,7 +2455,7 @@ marker), and names the file `<Project> <Departments> changes YYYY-MM-DD HH-mm.sb
 
 #### Bringing one in (D.4d)
 
-Departments decisions 4, 5 and 8 (Nov 16) and Kevin's answers of Dec 8: a copy's changes come back only as pending
+Departments decisions 4, 5 and 8 (Nov 16) and Kevin's answers of Dec 8: a copy's changes come back as pending
 suggestions, each applied or rejected by a person, and each is held to the rows of the departments the project's own
 `copies` entry lists for that copy, never to anything the file or the copy says.
 
@@ -2467,7 +2467,7 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   undo takes the whole file back. Its props: `kind`, `target_*` and `data` as a version 1 suggestion's of the same kind;
   `source` `copy`; `scope` `department:<id>`; `copy_id` (the verified copy's), `copy_group` (the change's `group`);
   `change_file_id` (the body's `id`); `suggested_at` (the change's `at`); `author` (the change's author, cleaned as
-  version 1 cleans names, shown as the copy's claim: "sent as Robin Vale"); `status` `pending`.
+  version 1 cleans names, shown as the copy's claim: "sent as Robin Vale"); `status` `pending` (or applied in the same group, for a trusted copy: D.5b).
 - `scope` is the department whose row owns the op, among the copy's departments as the project lists them. An op that
   two of them own in parts (a frame's entries for Wardrobe and Art; a day's gear list adding Camera's and Grip's lines)
   is split into one suggestion per department, each with only its part. An op that none of them owns, and the part of a split
@@ -2505,7 +2505,7 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   Every field a department's row allows is a prop D.1's table sends with that department's own records, or (D.3c) a
   field the row allows only on the create of a record made in the copy, which the copy held because it made it (a
   stretch's `note`); so a change from a copy never sets a prop the copy didn't hold (a test pins it field by field).
-- The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in".
+- The status line and History say "Brought in 12 changes from the Wardrobe copy"; nothing new: "Already brought in". A trusted copy's file also applies its clean changes in the same group (D.5b).
 - Review (D.5a; departments decisions 6, 7 and 9, Nov 16): the Suggestions tile shows each copy's file as one group,
   named by its copy (its departments, from the project's `copies` entry), "sent as" the copy's claim, with how many
   changes it brought, how many came in outside the scope and how many are decided. The group reads "Changes to
@@ -2517,12 +2517,64 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   group that brings the record back as the Trash's own restore does (with what went to the Trash with it) and then
   writes the change, only when every record the restore brings back is a department row's own as the copy held it
   (since the copy was made, as the bring-in reads it), and only if what was shown is still what would be written. A revoked copy's pending changes keep Apply and Reject but are never offered Restore and apply. Nothing is stored for
-  any of this: it is read from the suggestions and the `copies` entry. Applying on import for a trusted copy waits
-  for Kevin's answer on where trust is recorded (a copy can be proved by its key, a person can't).
+  any of this: it is read from the suggestions and the `copies` entry. A trusted copy's file applies on import (D.5b,
+  below).
 
 Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
 which every version keeps. A version before D.4d reads such a suggestion's `scope` as outside the scope and never
 applies it.
+
+### A trusted copy (D.5b)
+
+Departments decision 6 and Kevin's answer of Dec 12. A file proves its copy (by its key), never a person, so trust is
+given to a copy, by a person, in the complete project.
+
+- **Where:** only in the copy's entry in the project's `copies` row: `"trusted": true`, and absent when not trusted
+  (an entry from before D.5b reads as not trusted). Never in a copy (its `copy` entry), an update or a change file:
+  their writers build every field one by one from the entry and never copy it whole, and a test finds none of the
+  `"trusted"` key, the two op kinds below or a `copy-trust:` id in any byte of them, nor in Export → Project data
+  (which drops `copies` and History as before). Export → Full archive keeps the row and the ops as they are.
+- **Set:** Trust this copy… on a listed, made, unrevoked copy in the Department copy… window, only in a file with no
+  `copy` entry (the complete project). Off by default. The window says in plain words what it means: anyone who holds
+  this copy, or an update or a backup of it, can change what that department may change, without a review; an update
+  keeps the copy's trust; changes already waiting aren't applied by it. Confirming writes one op group, "Trusted the
+  Wardrobe copy"; Stop trusting writes "Stopped trusting the Wardrobe copy". The first write is refused whole when the
+  entry isn't there as the window saw it (as an update's reservation is), so History never records a step that took
+  nothing.
+- **A step in History:** the group's one op has no record: `record_id` is `copy-trust:<copy_id>`, an id no record can
+  have, `before` and `after` are null, and `kind` is `copy_trusted` or `copy_untrusted`. That is the shape Empty Trash
+  already leaves on a purged record's ops, which every reader skips, so no migration is needed. The state an op leaves
+  is its kind's, reversed when its group is an undo; applying a trust group (the step, its undo, its redo) sets
+  `"trusted": true` on the entry, or removes the field, in the same transaction as the op. An entry that isn't listed,
+  isn't made or is revoked is left as it is, and the op still counts as done.
+- **Restore to a point and Bring back** only ever take trust away: when they would leave a copy trusted that isn't
+  now, they leave it untrusted and write nothing for it; when they would leave it untrusted, they write a
+  `copy_untrusted` op. (Whether they may also grant it is Kevin's question, Dec 12.)
+- **Read as trusted** only when all hold: the entry says `"trusted": true`; the copy's newest trust op (by the
+  `ops_by_record` index) left it trusted; the entry is listed, made and not revoked; and the file is not a twin
+  (Open version, Open backup, an imported Full archive: the twin rule Update copy… already uses) and has no `copy`
+  entry. Anything else reads as not trusted, so a step an older version undid without touching the row fails closed.
+- **Per copy:** a new copy for the same department starts untrusted. Revoke ends trust at once.
+- **On import:** a trusted copy's file is brought in as before (D.4d). In the same op group, each change new in this
+  file is reviewed, in the copy's order, against the project as the earlier changes of this file leave it, and applied
+  through the same edit as Apply when it passes the strict rule Apply the rest uses: no flag at all. That leaves
+  pending, for a person, one by one: anything outside the scope (never applied), a target or its parent in the Trash,
+  a change since what it was made from, anything that can't be applied as it is, anything withdrawn, and a change
+  waiting on a create that wasn't applied. A trash of a record this same file changed first stays pending (its "since"
+  is the bring-in's own write). An applied change's suggestion is created applied: decided by the person who brought
+  the file in, at the group's time. Changes already brought in before (pending or decided) are left as they are.
+  The bring-in's transaction fails, and nothing is written, unless the copy still reads as trusted as the build saw
+  it; it is then brought in again untrusted. One undo takes the whole file back.
+- **Words:** the notice and History say "Brought in 12 changes from the Wardrobe copy: 9 applied, 3 to review", with
+  "(2 to the Trash)" after "applied" for applied trashes of records the Trash lists (a stretch is removed, not
+  trashed, and is counted as applied only).
+- **A revoked copy:** its pending changes are marked "From a revoked copy" in the review.
+- **The assistant** never reads `copies` or a trust op (the MCP server reads no ops and no `copies`).
+- **Older versions:** they keep `trusted` when they rewrite an entry (every write there is in place). From D.6a, a
+  version refuses Update copy… for an entry holding a field it doesn't know, so an older version can't update a copy
+  while it is trusted; Stop trusting removes the field, so it can again. An older version reads a trust step as a step
+  whose undo and redo change nothing; D.5b then reads that copy as not trusted until it is trusted again. It brings a
+  trusted copy's file in as an untrusted one.
 
 ## A department's copy (D.1)
 
@@ -2722,7 +2774,7 @@ record a view shows:
 | Key | Where | Value |
 |---|---|---|
 | `copy_key` | the copy | the copy's key, 32 random bytes (`crypto.getRandomValues`) as base64url without padding: 43 characters |
-| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at", "leave_out_contacts", "leave_out_text"}]}`: every copy listed by this project, in the order listed; the two switches as chosen (D.3b; absent for one listed before, read as both on); `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6) |
+| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at", "leave_out_contacts", "leave_out_text", "trusted"}]}`: every copy listed by this project, in the order listed; the two switches as chosen (D.3b; absent for one listed before, read as both on); `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6); `trusted` true while a person trusts the copy, absent otherwise (D.5b) |
 
 - The `copies` entry is written to the project before the copy's file is made, so a copy never exists that its project
   doesn't know; read and written in one transaction, so two copies made at once both stay listed. A copy whose file

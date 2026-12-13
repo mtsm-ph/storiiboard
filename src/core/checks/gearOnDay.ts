@@ -2,7 +2,7 @@ import { gearIdsOf } from '../model/gear';
 import { gripFields, lightFields, setupPlanOf } from '../model/plan';
 import { liveGear } from '../model/planLight';
 import type { SbdRecord } from '../model/record';
-import { recordsOfType } from '../model/recordIndex';
+import { recordsOfType, recordsCache } from '../model/recordIndex';
 import { frameSetupId } from '../model/setup';
 import { dayFrames, projectShootDays } from '../model/shootDay';
 import { shotFields } from '../model/storyboard';
@@ -38,7 +38,7 @@ const bySortKey = (a: SbdRecord, b: SbdRecord) => (a.sortKey < b.sortKey ? -1 : 
  * Each plan's live items by the plan they sit in, back to front: worked out once per set of records (6.5 review), not
  * by a scan of every record for each setup on each day.
  */
-const itemIndex = new WeakMap<Records, Map<string, SbdRecord[]>>();
+const itemIndex = recordsCache<Map<string, SbdRecord[]>>();
 function liveItemsIn(records: Records, planId: string): readonly SbdRecord[] {
   let index = itemIndex.get(records);
   if (!index) {
@@ -57,7 +57,7 @@ function liveItemsIn(records: Records, planId: string): readonly SbdRecord[] {
 }
 
 /** Each setup's plan gear, once per set of records: a setup shot on several days is read once. */
-const planGearKnown = new WeakMap<Records, Map<string, { itemId: string; gearId: string }[]>>();
+const planGearKnown = recordsCache<Map<string, { itemId: string; gearId: string }[]>>();
 
 /** A setup's own plan's live items that are live gear, back to front, with the gear each is. */
 function planGear(records: Records, setupId: string): { itemId: string; gearId: string }[] {
@@ -80,7 +80,7 @@ function planGear(records: Records, setupId: string): { itemId: string; gearId: 
 }
 
 /** Worked out once per set of records: the Inspector and the day both read it on every draw. */
-const cache = new WeakMap<Records, Map<string, GearNotOnDay[]>>();
+const cache = recordsCache<Map<string, GearNotOnDay[]>>();
 
 /**
  * For each live day, each of its frames still to shoot ("Need to shoot", as the day's totals count) needing live gear

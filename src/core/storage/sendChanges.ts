@@ -55,7 +55,7 @@ async function copyKey(file: ProjectFile): Promise<string | null> {
 }
 
 
-const asLogOp = (op: LoggedOp): LogOp => ({ groupId: op.groupId, seq: op.seq, recordId: op.recordId, before: op.before, after: op.after });
+const asLogOp = (op: LoggedOp): LogOp => ({ groupId: op.groupId, seq: op.seq, recordId: op.recordId, before: op.before, after: op.after, kind: op.kind });
 
 /**
  * The copy's changes since "Copy made", or since the latest update it took (D.6b: a new starting point, whose records are

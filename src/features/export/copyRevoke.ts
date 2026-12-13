@@ -1,5 +1,5 @@
 import { list, localizeError, t } from '../../core/i18n';
-import type { CopyRow } from '../../core/model/copyUpdate';
+import { copyRows, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS } from '../../core/model/department';
 import type { ProjectFile } from '../../core/storage/driver';
 import { copiesOf, revokeCopy } from '../../core/storage/departmentCopy';
@@ -26,4 +26,17 @@ export async function revokeListed(file: ProjectFile, row: Pick<CopyRow, 'copyId
   } catch (error) {
     return { ok: false, failed: localizeError(error instanceof Error ? error.message : String(error)) };
   }
+}
+
+/**
+ * Why Trust this copy… or Stop trusting wrote nothing (D.5b review, 3), read from the list again as an update's
+ * reservation does: a copy still listed, made and not revoked, being trusted, was held back only by the room the list
+ * keeps for every revoke, so the list is full; anything else changed meanwhile.
+ */
+export async function trustRefusedWords(file: ProjectFile, row: Pick<CopyRow, 'copyId' | 'departments'>, trusting: boolean): Promise<string> {
+  const departments = rowDepartments(row);
+  const read = await copiesOf(file).catch(() => null);
+  const now = read === null ? undefined : copyRows(read).find((listed) => listed.copyId === row.copyId);
+  if (trusting && now !== undefined && now.made && !now.revoked) return t('departmentCopy.trustFull', { departments });
+  return t('departmentCopy.trustNotWritten', { departments });
 }

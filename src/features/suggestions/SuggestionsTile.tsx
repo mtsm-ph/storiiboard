@@ -18,7 +18,7 @@ import type { Line, Part } from '../history/summary';
 import { markImportRead } from '../notifications/notificationsStore';
 import { openShootDay } from '../schedule/shownDay';
 import { selectionStore } from '../storyboard/selection';
-import { useListedCopies } from './copiesListed';
+import { useListedCopies, useRevokedCopies } from './copiesListed';
 import {
   copyGroupCounts,
   copyGroupCountsLine,
@@ -160,6 +160,7 @@ function Review() {
   const shownDecided = decidedCopies.slice(0, decidedShown).flatMap((id) => groups.filter((group) => group.id === id));
   const shownGroups = [...waiting, ...shownDecided];
   const listed = useListedCopies();
+  const revokedCopies = useRevokedCopies();
   const [chosen, setChosen] = useState<string | null>(null);
   const [filter, setFilter] = useState<LogFilter>('all');
   // The log narrowed to one import: a notification for an import with nothing left to review opens its rows here.
@@ -434,6 +435,7 @@ function Review() {
             group={group}
             records={records}
             listed={listed}
+            revoked={group.copyId !== undefined && revokedCopies.has(group.copyId)}
             open={group === openGroup}
             reviews={group === openGroup ? reviews : null}
             selected={group === openGroup ? selected : null}
@@ -529,6 +531,8 @@ interface GroupViewProps {
   records: Records;
   /** The project's copies by id (D.5a): what names a copy's file. */
   listed: ListedCopies;
+  /** The copy is revoked (D.5b): its pending changes are marked so. */
+  revoked: boolean;
   open: boolean;
   reviews: ReadonlyMap<string, SuggestionReview> | null;
   selected: SuggestionReview | null;
@@ -549,7 +553,7 @@ interface GroupViewProps {
   onShowLog: () => void;
 }
 
-function GroupView({ group, records, listed, open, reviews, selected, offer, offerPending, running, shown, onShowMore, onChoose, onDecide, onRestoreApply, onRest, onShowLog }: GroupViewProps) {
+function GroupView({ group, records, listed, revoked, open, reviews, selected, offer, offerPending, running, shown, onShowMore, onChoose, onDecide, onRestoreApply, onRest, onShowLog }: GroupViewProps) {
   const headingId = useId();
   const restHintId = useId();
   const from = groupFrom(group, listed);
@@ -577,6 +581,11 @@ function GroupView({ group, records, listed, open, reviews, selected, offer, off
               <LineText line={groupLine(group)} />
             </span>
           </h3>
+          {revoked && group.pending.length > 0 && (
+            <p data-copy-from-revoked="" className="sb-label mt-1">
+              {t('review.fromRevokedCopy')}
+            </p>
+          )}
           {counts && (
             <p data-copy-counts="" className="text-[11px]">
               <LineText line={copyGroupCountsLine(counts)} />

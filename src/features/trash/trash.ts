@@ -114,6 +114,11 @@ function sceneOf(records: Records, record: SbdRecord): SbdRecord | null {
   return null;
 }
 
+/** A record's kind in the Trash, or null for a type it doesn't list (TRASH_LISTED_TYPES names the same types; a test ties them). */
+export function trashKindOf(record: SbdRecord): TrashKind | null {
+  return kindOf(record);
+}
+
 function kindOf(record: SbdRecord): TrashKind | null {
   if (record.type === 'scene') return 'scene';
   if (record.type === 'shot') return 'frame';

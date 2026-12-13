@@ -1,3 +1,4 @@
+import { recordsCache } from '../../core/model/recordIndex';
 import { projectStore } from '../../app/projectStore';
 import { getLocale, t } from '../../core/i18n';
 import { DEPARTMENT_LABELS } from '../../core/model/department';
@@ -23,7 +24,7 @@ export interface FieldValue {
 const clean = (value: string): string => value.trim();
 
 /** One field's words, worked out once per version of the records and language. */
-const cache = new WeakMap<Records, Map<string, FieldValue>>();
+const cache = recordsCache<Map<string, FieldValue>>();
 /** `fileName` is what the title falls back to when the project has none, as the sidebar does: the .sbd's name. */
 export function fieldValue(records: Records, projectId: string | null, field: DeckField, locale: string = getLocale(), fileName: string = projectStore.getState().project?.name ?? ''): FieldValue {
   let byKey = cache.get(records);
