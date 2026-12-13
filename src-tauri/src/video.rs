@@ -1776,29 +1776,26 @@ fn is_video_name(path: &Path) -> bool {
         .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// The most videos remembered; the oldest go first.
+/// The most files remembered in each list, videos and beside files apart; the oldest go first, so beside files never
+/// push videos out, nor videos beside files.
 const KNOWN_LIMIT: usize = 20_000;
-/// Forget couldn't save the empty list: the videos are still remembered, as they were.
+/// Forget couldn't save the empty lists: the files are still remembered, as they were.
 const CANT_FORGET: &str =
-    "The remembered videos couldn't be forgotten: the list of them couldn't be saved. They're still remembered.";
+    "The remembered files couldn't be forgotten: the list of them couldn't be saved. They're still remembered.";
 
-/// Videos the person handed over (dropped or chosen) that the app has read, remembered on this computer, so a project
-/// reopened next week reads its footage again. Rust keeps the list, in the app's data folder, and only Rust adds to
-/// it: neither the page nor a project file someone sent can name a path into it, so neither can make the app read,
-/// or reach across the network for, a file the person never gave it.
-pub struct KnownVideos {
+/// One list of files the person handed over, in a file of its own in the app's data folder.
+struct KnownList {
     file: Option<PathBuf>,
     paths: Mutex<Vec<PathBuf>>,
 }
 
-impl KnownVideos {
-    pub fn load(data_dir: &Path) -> Self {
-        let file = data_dir.join("known-videos.json");
+impl KnownList {
+    fn load(file: PathBuf) -> Self {
         let (paths, file) = match std::fs::read(&file) {
             Ok(bytes) => match serde_json::from_slice::<Vec<PathBuf>>(&bytes) {
                 Ok(paths) => (paths, Some(file)),
                 Err(_) => {
-                    // Kept aside, never written over: the next video remembered starts a new list.
+                    // Kept aside, never written over: the next file remembered starts a new list.
                     let _ = std::fs::rename(&file, file.with_extension("json.unreadable"));
                     (Vec::new(), Some(file))
                 }
@@ -1815,7 +1812,7 @@ impl KnownVideos {
     }
 
     #[cfg(test)]
-    fn in_memory() -> Self {
+    fn empty() -> Self {
         Self {
             file: None,
             paths: Mutex::new(Vec::new()),
@@ -1832,20 +1829,7 @@ impl KnownVideos {
         self.paths.lock().map_or(0, |paths| paths.len())
     }
 
-    /// Forgets every video remembered (Settings → Storage): each reads again once dropped, chosen or relinked.
-    /// The file first: if it can't be written, nothing is forgotten, here or on disk. A list that couldn't be read at
-    /// start can't be written either (this session kept its videos in memory only, so as not to replace it): Forget
-    /// would only last until the next start, so it's refused the same way.
-    fn forget_all(&self) -> Result<(), String> {
-        let mut paths = self.paths.lock().map_err(|_| CANT_FORGET.to_string())?;
-        let file = self.file.as_ref().ok_or_else(|| CANT_FORGET.to_string())?;
-        crate::playback::write_atomically(file, b"[]").map_err(|_| CANT_FORGET.to_string())?;
-        paths.clear();
-        Ok(())
-    }
-
-    /// Remembers a video read for the person. Written whole to a new file, then renamed over the old one, so a crash
-    /// never leaves half a list.
+    /// Written whole to a new file, then renamed over the old one, so a crash never leaves half a list.
     fn remember(&self, path: &Path) {
         let Ok(mut paths) = self.paths.lock() else {
             return;
@@ -1877,6 +1861,100 @@ impl KnownVideos {
     }
 }
 
+/// Files the person handed over that the app has read or kept, remembered on this computer, so a project reopened next
+/// week reaches them again: videos (dropped or chosen, once read) and, in a list of their own, files Assets keeps beside
+/// the project (D.7 part 3b, once added or relinked to; beside.rs, `beside_remember`). Rust keeps the lists, in the
+/// app's data folder, and only Rust adds to them: neither the page nor a project file someone sent can name a path into
+/// them, so neither can make the app read, or reach across the network for, a file the person never gave it.
+pub struct KnownVideos {
+    videos: KnownList,
+    beside: KnownList,
+}
+
+impl KnownVideos {
+    pub fn load(data_dir: &Path) -> Self {
+        Self {
+            videos: KnownList::load(data_dir.join("known-videos.json")),
+            beside: KnownList::load(data_dir.join("known-beside.json")),
+        }
+    }
+
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        Self {
+            videos: KnownList::empty(),
+            beside: KnownList::empty(),
+        }
+    }
+
+    /// A video remembered.
+    #[cfg(test)]
+    fn has(&self, path: &Path) -> bool {
+        self.videos.has(path)
+    }
+
+    /// A file remembered in the list `linked` reads: a video's for a video, the beside files' for a beside file.
+    fn has_for(&self, path: &Path, linked: Linked) -> bool {
+        match linked {
+            Linked::Video => self.videos.has(path),
+            Linked::Beside => self.beside.has(path),
+        }
+    }
+
+    /// Every file remembered, both lists (Settings → Storage).
+    fn count(&self) -> usize {
+        self.videos.count() + self.beside.count()
+    }
+
+    /// Forgets every file remembered, videos and beside files (Settings → Storage): each reads again once dropped,
+    /// chosen or relinked. The files first: if one can't be written, nothing is forgotten in memory. A list that couldn't
+    /// be read at start can't be written either (this session kept it in memory only, so as not to replace it): Forget
+    /// would only last until the next start, so it's refused the same way.
+    fn forget_all(&self) -> Result<(), String> {
+        let cant = || CANT_FORGET.to_string();
+        let mut videos = self.videos.paths.lock().map_err(|_| cant())?;
+        let mut beside = self.beside.paths.lock().map_err(|_| cant())?;
+        let (Some(video_file), Some(beside_file)) =
+            (self.videos.file.as_ref(), self.beside.file.as_ref())
+        else {
+            return Err(cant());
+        };
+        crate::playback::write_atomically(video_file, b"[]").map_err(|_| cant())?;
+        crate::playback::write_atomically(beside_file, b"[]").map_err(|_| cant())?;
+        videos.clear();
+        beside.clear();
+        Ok(())
+    }
+
+    /// Remembers a video read for the person.
+    pub(crate) fn remember(&self, path: &Path) {
+        self.videos.remember(path);
+    }
+
+    /// Remembers a file the page added as a beside file, or relinked one to (beside.rs, `beside_remember`).
+    pub(crate) fn remember_beside(&self, path: &Path) {
+        self.beside.remember(path);
+    }
+}
+
+/// What a linked path is asked for as: a video's file, or a large file Assets keeps beside the project (D.7 part 3b),
+/// which follows the video's rule (docs/SBD_FORMAT.md, Schema v8) with its own kinds of name and its own records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Linked {
+    Video,
+    Beside,
+}
+
+impl Linked {
+    /// Named as this kind of file may be: a video's extension, or one Save a copy can give back (export.rs).
+    fn named_right(self, path: &Path) -> bool {
+        match self {
+            Linked::Video => is_video_name(path),
+            Linked::Beside => crate::export::is_copy_kind(path),
+        }
+    }
+}
+
 /// What a request to read a video is checked against.
 pub(crate) struct Access<'a> {
     offered: &'a Offered,
@@ -1899,21 +1977,54 @@ impl<'a> Access<'a> {
     /// Whether the page may read this file as a video: one the person dropped or chose this session; one they handed
     /// over before, which this computer remembers; or one inside the open project's own folder that a video record of
     /// it links, as when a project folder is copied with its footage. Always an absolute path named like a video.
+    #[cfg(test)]
     fn may_read(&self, path: &Path) -> bool {
+        self.may_reach(path, Linked::Video)
+    }
+
+    /// An access with no project, for the command tests' own state.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        offered: &'a Offered,
+        known: &'a KnownVideos,
+        files: &'a OpenFiles,
+    ) -> Self {
+        Self {
+            offered,
+            known,
+            files,
+            handle: None,
+        }
+    }
+
+    /// `may_read` for either kind of linked file: a beside file is reached by exactly the video's three ways.
+    pub(crate) fn may_reach(&self, path: &Path, linked: Linked) -> bool {
+        // A beside file is only ever a kind Save a copy can give back, even one dropped this session (a program, a
+        // project or its lock never is); a video keeps its own rule, where a file handed over may be named otherwise.
+        if linked == Linked::Beside && !linked.named_right(path) {
+            return false;
+        }
         if self.offered.has(path) {
             return true;
         }
-        if !path.is_absolute() || !is_video_name(path) {
+        if !path.is_absolute() || !linked.named_right(path) {
             return false;
         }
-        self.known.has(path)
-            || self
-                .handle
-                .is_some_and(|handle| self.files.links_video_inside(handle, path).unwrap_or(false))
+        self.known.has_for(path, linked)
+            || self.handle.is_some_and(|handle| {
+                self.files
+                    .links_inside(handle, path, linked)
+                    .unwrap_or(false)
+            })
     }
 
     pub(crate) fn readable(&self, path: &Path) -> Result<(), String> {
-        if !self.may_read(path) {
+        self.reachable(path, Linked::Video)
+    }
+
+    /// `readable` for either kind of linked file.
+    pub(crate) fn reachable(&self, path: &Path, linked: Linked) -> Result<(), String> {
+        if !self.may_reach(path, linked) {
             return Err("Storiiboard reads only the files you drop on it or choose.".into());
         }
         if path.is_dir() {
@@ -1927,7 +2038,12 @@ impl<'a> Access<'a> {
 
     /// Whether a linked video's file is where the project says; None for one the page may not ask about.
     fn status(&self, path: &Path) -> Option<FileStatus> {
-        if !self.may_read(path) {
+        self.status_of(path, Linked::Video)
+    }
+
+    /// `status` for either kind of linked file.
+    pub(crate) fn status_of(&self, path: &Path, linked: Linked) -> Option<FileStatus> {
+        if !self.may_reach(path, linked) {
             return None;
         }
         let meta = std::fs::metadata(path)
@@ -2580,6 +2696,157 @@ mod tests {
         );
         assert_eq!(access.status(&dir.join("secret.txt")), None);
         files.close_all();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An open project, `Harbor Lights.sbd` in `dir`, with a `file` record for each `(source_path, stored)`: one kept
+    /// beside the project has no stored `file` (D.7 part 3b); one stored inside names its bytes and its original's path.
+    fn project_with_files(dir: &Path, files: &OpenFiles, links: &[(&str, bool)]) -> u32 {
+        let mut file = crate::sbd::SbdFile::create(&dir.join("Harbor Lights.sbd")).unwrap();
+        let statement = |sql: &str, params: Vec<Value>| crate::sbd::Statement {
+            sql: sql.into(),
+            params,
+        };
+        let mut statements = vec![statement(
+            "CREATE TABLE records (id TEXT PRIMARY KEY, type TEXT, props TEXT, trashed_at TEXT)",
+            vec![],
+        )];
+        for (i, (path, stored)) in links.iter().enumerate() {
+            let props = if *stored {
+                serde_json::json!({ "kind": "file", "file": "a".repeat(64), "source_path": path })
+            } else {
+                serde_json::json!({ "kind": "file", "source_path": path, "byte_size": 60_000_000 })
+            };
+            statements.push(statement(
+                "INSERT INTO records VALUES (?, 'media', ?, NULL)",
+                vec![
+                    Value::String(format!("f{i}")),
+                    Value::String(props.to_string()),
+                ],
+            ));
+        }
+        file.tx(&statements).unwrap();
+        files.add_for_test(file)
+    }
+
+    #[test]
+    fn reaches_a_beside_file_by_the_videos_three_ways_and_nothing_a_project_file_could_point_at() {
+        let dir = temp_dir("beside");
+        fs::create_dir_all(dir.join("Wardrobe")).unwrap();
+        let (offered, files) = (Offered::default(), OpenFiles::default());
+        let known = KnownVideos::load(&dir.join("data"));
+        let handle = project_with_files(
+            &dir,
+            &files,
+            &[
+                ("Wardrobe/Fittings.mov", false),
+                ("Wardrobe/Recce.jpg", true),
+                ("../Elsewhere/Rushes.mov", false),
+                ("/Users/robin/Films/Rushes.mov", false),
+                ("Wardrobe/notes.exe", false),
+            ],
+        );
+        let access = Access {
+            offered: &offered,
+            known: &known,
+            files: &files,
+            handle: Some(handle),
+        };
+        // A relative path inside the project's folder, named by a live beside record: reached.
+        let inside = dir.join("Wardrobe").join("Fittings.mov");
+        fs::write(&inside, "").unwrap();
+        assert!(access.may_reach(&inside, Linked::Beside));
+        assert_eq!(
+            access.status_of(&inside, Linked::Beside),
+            Some(FileStatus {
+                exists: true,
+                size: Some(0)
+            })
+        );
+        // Never as a video: a beside record is no video's link, nor the other way round.
+        assert!(!access.may_read(&inside));
+        // A picture's original (a stored file's `source_path`) is never reached this way.
+        assert!(!access.may_reach(&dir.join("Wardrobe").join("Recce.jpg"), Linked::Beside));
+        // Not a climb out of the folder, nor a path elsewhere the record names, nor a kind Save a copy can't give back.
+        assert!(!access.may_reach(
+            &dir.join("..").join("Elsewhere").join("Rushes.mov"),
+            Linked::Beside
+        ));
+        assert!(!access.may_reach(Path::new("/Users/robin/Films/Rushes.mov"), Linked::Beside));
+        assert_eq!(
+            access.status_of(Path::new("/Users/robin/Films/Rushes.mov"), Linked::Beside),
+            None
+        );
+        assert!(!access.may_reach(&dir.join("Wardrobe").join("notes.exe"), Linked::Beside));
+        // Not without the project's handle.
+        assert!(!Access {
+            handle: None,
+            ..access
+        }
+        .may_reach(&inside, Linked::Beside));
+        // One dropped or chosen this session: reached, wherever it is.
+        let card = dir.join("Card").join("A001.mov");
+        assert!(!access.may_reach(&card, Linked::Beside));
+        offered.offer(std::slice::from_ref(&card));
+        assert!(access.may_reach(&card, Linked::Beside));
+        // Never a program or a project, even one dropped this session: the kind is checked first for a beside file.
+        let (program, project) = (
+            dir.join("Card").join("Setup.exe"),
+            dir.join("Card").join("Harbor Lights.sbd"),
+        );
+        offered.offer(&[program.clone(), project.clone()]);
+        assert!(!access.may_reach(&program, Linked::Beside));
+        assert!(!access.may_reach(&project, Linked::Beside));
+        assert!(
+            access.may_reach(&program, Linked::Video),
+            "a video keeps its own rule"
+        );
+        // One remembered on this computer: reached after a restart, with nothing offered.
+        let earlier = dir.join("Drive").join("Fittings day 2.mov");
+        known.remember_beside(&earlier);
+        let known = KnownVideos::load(&dir.join("data"));
+        let fresh = Offered::default();
+        let later = Access {
+            offered: &fresh,
+            known: &known,
+            files: &files,
+            handle: None,
+        };
+        assert!(later.may_reach(&earlier, Linked::Beside));
+        assert!(!later.may_reach(&card, Linked::Beside));
+        files.close_all();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_a_beside_file_reached_through_a_linked_folder_inside_the_project() {
+        let dir = temp_dir("beside-linked-folder");
+        let elsewhere = temp_dir("beside-private");
+        fs::write(elsewhere.join("Fittings.mov"), "").unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&elsewhere, dir.join("Wardrobe"));
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&elsewhere, dir.join("Wardrobe"));
+        if made.is_err() {
+            // Windows without Developer Mode can't make a link; the Mac checkpoint runs this.
+            eprintln!("skipped: this computer can't make a symbolic link");
+            return;
+        }
+        let (offered, known, files) = (
+            Offered::default(),
+            KnownVideos::in_memory(),
+            OpenFiles::default(),
+        );
+        let handle = project_with_files(&dir, &files, &[("Wardrobe/Fittings.mov", false)]);
+        let access = Access {
+            offered: &offered,
+            known: &known,
+            files: &files,
+            handle: Some(handle),
+        };
+        assert!(!access.may_reach(&dir.join("Wardrobe").join("Fittings.mov"), Linked::Beside));
+        files.close_all();
+        let _ = fs::remove_dir_all(&elsewhere);
         let _ = fs::remove_dir_all(&dir);
     }
 

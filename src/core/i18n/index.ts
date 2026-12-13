@@ -190,7 +190,9 @@ function patterns(): NonNullable<typeof errorPatterns> {
 export function localizeError(message: string): string {
   for (const { key, pattern, names } of patterns()) {
     const match = pattern.exec(message);
-    if (match) return t(key, Object.fromEntries(names.map((name, i) => [name, match[i + 1] ?? ''])));
+    // A `{reason}` is itself a message from below the UI (a beside file's copy, D.7 part 3b, says why it failed): said
+    // in the language in use too.
+    if (match) return t(key, Object.fromEntries(names.map((name, i) => [name, name === 'reason' ? localizeError(match[i + 1] ?? '') : (match[i + 1] ?? '')])));
   }
   return message;
 }

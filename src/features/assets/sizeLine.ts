@@ -4,7 +4,7 @@ import { t } from '../../core/i18n';
 import { sizeLabel } from '../../core/model/attachment';
 import { unchangedToken } from '../../core/model/recordIndex';
 import { projectSizes, type ProjectSizes } from '../../core/storage/fileSizes';
-import { refusalLine, type AssetRefusal } from './assetFiles';
+import { besideLine, refusalLine, type AssetRefusal } from './assetFiles';
 
 // The size line (D.7, docs/SBD_FORMAT.md, The size line), where files are added: the Assets tile's foot and the window
 // that adds files. "This project: 412 MB, of which files 380 MB", and a line per file being added.
@@ -20,9 +20,11 @@ export type FileLineState =
   /** A picture not yet prepared: its file's size, as an estimate. */
   | { kind: 'preparing'; size: number }
   | { kind: 'ready'; size: number; already: boolean }
+  /** Kept beside the project (part 3b): adds nothing. */
+  | { kind: 'beside' }
   | { kind: 'failed'; reason: string };
 
-/** "Adds 12.4 MB", "Already in this project: adds nothing", "Adds about 2.1 MB", "Over 50 MB: …". */
+/** "Adds 12.4 MB", "Already in this project: adds nothing", "Adds about 2.1 MB", "Over 50 MB: kept beside the project…". */
 export function fileLineText(state: FileLineState): string {
   switch (state.kind) {
     case 'reading':
@@ -33,6 +35,8 @@ export function fileLineText(state: FileLineState): string {
       return t('assets.files.addsAbout', { size: sizeLabel(state.size) });
     case 'ready':
       return state.already ? t('assets.files.already') : t('assets.files.adds', { size: sizeLabel(state.size) });
+    case 'beside':
+      return besideLine();
     case 'failed':
       return state.reason;
   }

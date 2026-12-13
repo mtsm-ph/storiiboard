@@ -142,8 +142,8 @@ test('Settings → Storage counts the copies, moves them, clears them when asked
   await expect(storage(page).getByRole('meter', { name: /^Of the cap/ })).toBeVisible();
   // The browser build has no drive to measure, and remembers no videos.
   await expect(copies(page)).toContainText('This drive doesn’t say what it has free, so copies can’t keep 10 GB free on it.');
-  await expect(storage(page).getByText('No videos remembered.')).toBeVisible();
-  await expect(storage(page).getByRole('button', { name: 'Forget remembered videos…' })).toBeDisabled();
+  await expect(storage(page).getByText('No files remembered.')).toBeVisible();
+  await expect(storage(page).getByRole('button', { name: 'Forget remembered files…' })).toBeDisabled();
   expect(await new AxeBuilder({ page }).include('dialog[open]').analyze().then((r) => r.violations)).toEqual([]);
 
   // The cap, saved with Enter where it is: focus stays in the field, and the save is said.

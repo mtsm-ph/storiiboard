@@ -54,6 +54,9 @@ pub struct Chosen {
     made: Mutex<HashMap<String, PathBuf>>,
     runs: AtomicU64,
     choosing: AtomicBool,
+    /// New projects' files the Save dialog picked (`project_choose_file`): a department's copy made at one may have its
+    /// beside files copied beside it (sbd.rs's staged file, beside.rs). Never written through `export_write`.
+    projects: Mutex<HashSet<PathBuf>>,
 }
 
 fn remember(set: &Mutex<HashSet<PathBuf>>, path: &Path) {
@@ -78,6 +81,51 @@ pub(crate) fn take_chosen_file<R: Runtime>(app: &AppHandle<R>, path: &Path) -> b
     take(&app.state::<Chosen>().files, path)
 }
 
+/// Takes a project's file the Save dialog picked for `path`, once (sbd_create_staged): whether it came through it.
+pub(crate) fn take_chosen_project<R: Runtime>(app: &AppHandle<R>, path: &Path) -> bool {
+    take(&app.state::<Chosen>().projects, path)
+}
+
+/// As the Save dialog would have picked `path` for a project: for tests, which can't answer a dialog.
+#[cfg(test)]
+pub(crate) fn choose_project_for_test<R: Runtime>(app: &AppHandle<R>, path: &Path) {
+    remember(&app.state::<Chosen>().projects, path);
+}
+
+/// The Save dialog for a new project's file (a department's copy, D.7 part 3b), suggesting `name` in `folder`. The path
+/// picked, made to end in `.sbd`, is remembered once, so its staged file may have beside files copied beside it.
+#[tauri::command]
+pub async fn project_choose_file<R: Runtime>(
+    app: AppHandle<R>,
+    name: String,
+    title: String,
+    kind: String,
+    folder: Option<String>,
+) -> Result<Option<String>, String> {
+    let picked = dialog(&app, move |handle| {
+        let mut builder = handle
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_file_name(&name)
+            .add_filter(kind, &["sbd"]);
+        if let Some(folder) = folder {
+            builder = builder.set_directory(folder);
+        }
+        if let Some(window) = handle.get_webview_window("main") {
+            builder = builder.set_parent(&window);
+        }
+        builder.blocking_save_file()
+    })
+    .await?;
+    let Some(picked) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(None);
+    };
+    let path = as_export(picked, "sbd")?;
+    remember(&app.state::<Chosen>().projects, &path);
+    Ok(path.to_str().map(str::to_owned))
+}
+
 /// Whether a path names a video file (an export of type mp4).
 fn is_video_path(path: &Path) -> bool {
     path.extension()
@@ -87,7 +135,7 @@ fn is_video_path(path: &Path) -> bool {
 
 /// One plain name for a file or folder inside another: no folders, no way up, nothing hidden. A colon is refused
 /// too: on Windows `D:evil.png` joined onto a folder is a path on drive D, and `a.png:b` names a stream of `a.png`.
-fn plain_part(name: &str) -> bool {
+pub(crate) fn plain_part(name: &str) -> bool {
     if name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name.starts_with('.') {
         return false;
     }
@@ -121,6 +169,20 @@ fn plain_save_name(name: &str) -> bool {
                     || SEND_EXTENSIONS.contains(&e.as_str())
                     || FILE_COPY_EXTENSIONS.contains(&e.as_str())
             }))
+}
+
+/// Whether a path ends in a kind Save a copy can give back for a file kept in Assets: an export's kind, a kept script's
+/// copy's, or one on FILE_COPY_EXTENSIONS (the page's list, src/features/assets/fileCopyName.ts). A file beside the
+/// project (D.7 part 3b) is reached, saved as a copy and copied beside a department's copy only under such a name.
+pub(crate) fn is_copy_kind(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|e| {
+            EXTENSIONS.contains(&e.as_str())
+                || COPY_EXTENSIONS.contains(&e.as_str())
+                || FILE_COPY_EXTENSIONS.contains(&e.as_str())
+        })
 }
 
 /// `folder/name`, only when that lands right inside `folder`: the name check and the path agree, or nothing.
@@ -521,7 +583,7 @@ fn write_to(target: &Target, bytes: &[u8]) -> Result<(), String> {
 /// Truncated first, as fs::write does, a write that failed partway (a full disk) lost the file the person had agreed
 /// to replace and left a cut-short one in its place. The new file is made with create_new, so a name already there,
 /// a link included, is never written through; on any failure it is removed and the chosen file is as it was.
-fn replace(
+pub(crate) fn replace(
     path: &Path,
     fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {

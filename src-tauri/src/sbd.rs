@@ -40,7 +40,7 @@ const NAME_TOO_LONG: &str = "That name is too long for this drive. Choose a shor
 const STAGED_NAME_TAKEN: &str = "The new project's temporary file name is taken. Try again.";
 
 /// `finish_staged` and `abandon_staged` asked of a handle that isn't a staged file (any more).
-const NOT_STAGED: &str = "That isn't a file Storiiboard is making.";
+pub(crate) const NOT_STAGED: &str = "That isn't a file Storiiboard is making.";
 
 /// The staged file isn't the one `create_staged` made any more, so it is never given the target's name.
 const STAGED_CHANGED: &str = "The new project's file changed on disk while it was written.";
@@ -162,7 +162,7 @@ fn unique_ids(name: &str, remote: bool) -> bool {
 /// refuse every edit; then this is None, and size and time remain the check, as they always were on Windows.
 /// Whether the file system is one that keeps an identity is decided here, once per handle as it opens (on Windows,
 /// `volume_keeps_ids`), never at a later check, where a failed query could read as another file.
-fn stable_identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stable_identity(path: &Path) -> Option<(u64, u64)> {
     identity_on_volume(path).map(|(identity, _)| identity)
 }
 
@@ -2245,7 +2245,7 @@ fn to_json(value: ValueRef<'_>) -> Result<Json, String> {
 
 /// A new, empty file for save_copy, refused if anything is already there; hidden on Windows.
 #[cfg(windows)]
-fn create_draft(path: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn create_draft(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .write(true)
@@ -2255,7 +2255,7 @@ fn create_draft(path: &Path) -> std::io::Result<fs::File> {
 }
 
 #[cfg(not(windows))]
-fn create_draft(path: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn create_draft(path: &Path) -> std::io::Result<fs::File> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2266,7 +2266,7 @@ fn create_draft(path: &Path) -> std::io::Result<fs::File> {
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 
 /// Clears Windows' hidden attribute (`set_hidden`).
-fn unhide(path: &Path) -> std::io::Result<()> {
+pub(crate) fn unhide(path: &Path) -> std::io::Result<()> {
     set_hidden(path, false)
 }
 
@@ -2428,6 +2428,11 @@ fn written_key(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// A live media record kept beside the project (D.7 part 3b): a `file` with no stored `file`, so never a picture's
+/// original. `links_inside` and `names_beside` read it alike.
+const BESIDE_KIND: &str =
+    "json_extract(props, '$.kind') = 'file' AND json_type(props, '$.file') IS NULL";
+
 /// The open projects, by a handle the UI holds. A handle is a plain number, so the UI never sees a connection.
 ///
 /// Lock order. Two kinds of lock: the outer one (`self.0`, over the map, the drafts and the handle counter) and one per
@@ -2447,7 +2452,7 @@ fn written_key(path: &Path) -> PathBuf {
 ///   and drop_copy, whose rename or delete runs under neither);
 /// - a file's only: `with` (after `entry`; refused once the file is stopping), and through it every command on one
 ///   project, `admit` (after `add`, to take the lock file), `back_up` (one step per `with`, letting go between steps),
-///   `links_video_inside`, `save_copy`'s first half, `close` (waiting for a step in flight on that file alone, then
+///   `links_inside`, `save_copy`'s first half, `close` (waiting for a step in flight on that file alone, then
 ///   dropping it under that lock), `close_all`'s threads (one per file, open or already closing, each taking that file's
 ///   lock alone), and in open.rs, changes.rs, originals.rs and video.rs, `with`.
 ///
@@ -2523,6 +2528,9 @@ struct Staged {
     target: PathBuf,
     /// Its trusted identity as it was made (`stable_identity`): only the file that still has it is ever removed.
     made: Option<Identity>,
+    /// Whether its target came through the app's own Save dialog for a project (export.rs, `project_choose_file`): only
+    /// then may a department copy's beside files be copied beside it (beside.rs).
+    chosen: bool,
 }
 
 /// The name a staged file is written under: beside the target, so the rename stays on one volume; a leading dot, so a
@@ -2551,14 +2559,14 @@ fn staged_path(target: &Path) -> Result<PathBuf, String> {
 /// What a no-replace rename left: the file under its new name alone, or under its new name with its staged name still
 /// beside it (`remove_staged_name`), the one hard link whose old name wouldn't go.
 #[derive(Debug, PartialEq)]
-enum Renamed {
+pub(crate) enum Renamed {
     Whole,
     StagedNameLeft,
 }
 
 /// Whether a file name fits the volumes the app writes to: at most 255 UTF-16 units on Windows (NTFS, exFAT), 255 UTF-8
 /// bytes on a Mac (APFS) and Linux.
-fn name_fits(name: &std::ffi::OsStr) -> bool {
+pub(crate) fn name_fits(name: &std::ffi::OsStr) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -2576,7 +2584,7 @@ fn name_fits(name: &std::ffi::OsStr) -> bool {
 /// rename (std's rename replaces there); write-through, so the new name is on disk when this returns. Both paths go in
 /// their extended form when long (`wide_path`).
 #[cfg(windows)]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
     use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let source = wide_path(from).map_err(text)?;
@@ -2597,7 +2605,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
 /// macOS: renamex_np with RENAME_EXCL, which refuses a taken name in the same step. A volume without it (exFAT, FAT,
 /// some SMB shares answer ENOTSUP, EOPNOTSUPP or EINVAL) goes to `link_or_checked_rename`.
 #[cfg(target_os = "macos")]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(from.as_os_str().as_bytes()).map_err(text)?;
@@ -2616,7 +2624,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
 
 /// Linux (tested, not shipped): `link_or_checked_rename`.
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
     link_or_checked_rename(from, to)
 }
 
@@ -2855,6 +2863,7 @@ impl OpenFiles {
             made: stable_identity(&path),
             path: path.clone(),
             target: target.to_path_buf(),
+            chosen: false,
         };
         let handle = match self.add(file) {
             Ok(handle) => handle,
@@ -3129,8 +3138,19 @@ impl OpenFiles {
     /// (a network share a sent project names) is refused without the disk, or the network, ever being asked. Then the
     /// folders from the project's down are checked one by one, and a symbolic link or junction anywhere on the way is
     /// refused: a folder sent with the project can't point the app at another place.
-    pub fn links_video_inside(&self, handle: u32, video: &Path) -> Result<bool, String> {
+    /// The same rule holds for a file Assets keeps beside the project (`linked` Beside, D.7 part 3b): a live `file` record
+    /// with no stored `file`, so never a picture's original.
+    pub fn links_inside(
+        &self,
+        handle: u32,
+        video: &Path,
+        linked: crate::video::Linked,
+    ) -> Result<bool, String> {
         use std::path::Component;
+        let kind = match linked {
+            crate::video::Linked::Video => "json_extract(props, '$.kind') = 'video'",
+            crate::video::Linked::Beside => BESIDE_KIND,
+        };
         if video
             .components()
             .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
@@ -3149,8 +3169,10 @@ impl OpenFiles {
                 .map(|part| part.as_os_str().to_string_lossy().into_owned())
                 .collect();
             let rows = file.query(
-                "SELECT 1 FROM records WHERE type = 'media' AND trashed_at IS NULL
-                  AND json_extract(props, '$.kind') = 'video' AND json_extract(props, '$.source_path') = ? LIMIT 1",
+                &format!(
+                    "SELECT 1 FROM records WHERE type = 'media' AND trashed_at IS NULL
+                  AND {kind} AND json_extract(props, '$.source_path') = ? LIMIT 1"
+                ),
                 &[Json::String(relative.join("/"))],
             )?;
             Ok((!rows.is_empty()).then(|| folder.to_path_buf()))
@@ -3172,6 +3194,66 @@ impl OpenFiles {
             }
         }
         Ok(true)
+    }
+
+    /// Notes that a staged file's target came through the app's own Save dialog (sbd_create_staged).
+    pub fn mark_staged_chosen(&self, handle: u32) {
+        if let Ok(mut files) = self.0.lock() {
+            if let Some(staged) = files.staged.get_mut(&handle) {
+                staged.chosen = true;
+            }
+        }
+    }
+
+    /// Whether a staged file's target came through the app's own Save dialog (`mark_staged_chosen`).
+    pub fn staged_chosen(&self, handle: u32) -> bool {
+        self.0.lock().is_ok_and(|files| {
+            files
+                .staged
+                .get(&handle)
+                .is_some_and(|staged| staged.chosen)
+        })
+    }
+
+    /// Whether the open project `handle` has a live file kept beside it (D.7 part 3b) whose `source_path` names `path`:
+    /// as it is, or by its relative form inside the project's folder (always `/`). The query is `links_inside`'s; the
+    /// disk is never asked. A file is remembered as a beside file only then (beside.rs, `beside_remember`).
+    pub fn names_beside(&self, handle: u32, path: &Path) -> Result<bool, String> {
+        self.with(handle, |file| {
+            let Some(whole) = path.to_str() else {
+                return Ok(false);
+            };
+            let relative = file
+                .path
+                .parent()
+                .and_then(|folder| path.strip_prefix(folder).ok())
+                .map(|rest| {
+                    rest.components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_else(|| whole.to_owned());
+            let rows = file.query(
+                &format!(
+                    "SELECT 1 FROM records WHERE type = 'media' AND trashed_at IS NULL
+                  AND {BESIDE_KIND} AND json_extract(props, '$.source_path') IN (?, ?) LIMIT 1"
+                ),
+                &[Json::String(whole.to_owned()), Json::String(relative)],
+            )?;
+            Ok(!rows.is_empty())
+        })
+    }
+
+    /// Where a staged file (`create_staged`) goes once whole: what a department's copy's beside files are copied beside
+    /// (beside.rs), so the page never names that place itself. None for a handle that isn't a staged file.
+    pub fn staged_target(&self, handle: u32) -> Option<PathBuf> {
+        self.0
+            .lock()
+            .ok()?
+            .staged
+            .get(&handle)
+            .map(|staged| staged.target.clone())
     }
 
     #[cfg(test)]
@@ -3267,8 +3349,13 @@ pub async fn sbd_create_staged<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
 ) -> Result<StagedFile, String> {
+    // Taken once, before the file is made: a path the app's own Save dialog chose for a project (export.rs).
+    let chosen = crate::export::take_chosen_project(&app, Path::new(&path));
     on_files(app, move |files| {
         let (handle, staged) = files.create_staged(Path::new(&path))?;
+        if chosen {
+            files.mark_staged_chosen(handle);
+        }
         Ok(StagedFile {
             handle,
             path: staged.to_string_lossy().into_owned(),
@@ -3291,13 +3378,23 @@ pub async fn sbd_finish_staged<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     handle: u32,
 ) -> Result<FinishedStaged, String> {
-    on_files(app, move |files| {
+    use tauri::Manager;
+    let beside = app.clone();
+    let finished = on_files(app, move |files| {
         files
             .finish_staged(handle)
             .map(|staged_left| FinishedStaged { staged_left })
     })
     .await
-    .map_err(text)?
+    .map_err(text)?;
+    // The copy is under its name: the beside files copied for it are its own now, kept here in the same command, so no
+    // reload or quit can take them away (beside.rs, `drop_all`).
+    if finished.is_ok() {
+        beside
+            .state::<crate::beside::BesideMade>()
+            .keep_staged(handle);
+    }
+    finished
 }
 
 #[tauri::command]

@@ -113,13 +113,13 @@ describe('Settings → Storage: playback copies (2.3b)', () => {
     expect(html).not.toContain('Clear playback copies');
   });
 
-  it('counts the videos this computer remembers, with Forget, and offers FFmpeg’s licences', () => {
-    expect(render()).toContain('3 videos remembered.');
-    expect(render({ known: 1 })).toContain('1 video remembered.');
+  it('counts the files this computer remembers, with Forget, and offers FFmpeg’s licences', () => {
+    expect(render()).toContain('3 files remembered.');
+    expect(render({ known: 1 })).toContain('1 file remembered.');
     expect(render({ known: null })).toContain('Counting…');
     const none = render({ known: 0 });
-    expect(none).toContain('No videos remembered.');
-    expect(none).toMatch(/<button[^>]*disabled=""[^>]*>Forget remembered videos…/);
+    expect(none).toContain('No files remembered.');
+    expect(none).toMatch(/<button[^>]*disabled=""[^>]*>Forget remembered files…/);
     expect(render()).toContain('Licenses…');
     expect(render()).toContain('GNU LGPL 2.1 or later');
   });

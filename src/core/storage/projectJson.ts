@@ -704,7 +704,7 @@ export interface ImportOptions {
    * Run once every row is in, before the file takes its name: a throw removes the file as any failure does (createWhole),
    * so an update for a copy revoked meanwhile is never left at its path (D.6a review, L3).
    */
-  beforeNamed?: () => Promise<void>;
+  beforeNamed?: (file: ProjectFile) => Promise<void>;
 }
 
 /**
@@ -743,7 +743,7 @@ export async function importProjectJson(driver: SqlDriver, path: string, json: P
       if (refusesData(error)) throw new ProjectJsonError('tables');
       throw error;
     }
-    await options.beforeNamed?.();
+    await options.beforeNamed?.(file);
   });
   return report;
 }
