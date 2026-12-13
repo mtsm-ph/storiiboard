@@ -111,6 +111,7 @@ describe('the copy table (D.1)', () => {
       'suggestion:never',
       'availability:shared',
       'settings_preset:shared',
+      'folder:never',
     ]);
   });
 

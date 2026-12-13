@@ -14,12 +14,13 @@ import { Button } from '../../ui/Button';
 import { Select, TextField } from '../../ui/fields';
 import { useScrollLane } from '../../ui/scrollLane';
 import { addPdfs, attachmentName, newLink, renameAttachment, savePdfCopy, saveScriptCopy, trashAttachment } from './attachmentEdits';
+import { FileFolderSelect, FoldersPanel } from './FoldersPanel';
 
 // The Assets tile (3.11), in the Assets workspace: the project's PDFs and links, on the project itself or on a scene,
 // a frame, a location or a person, grouped by what they're on. A PDF is kept inside the project (at most 50 MB) and
 // opened outside Storiiboard by saving a copy; a link is copied to the clipboard (opening either from the app waits
 // for the opener plugin, a dependency Kevin decides on). Each change is one edit, so one ⌘Z; Delete sends one to the
-// Trash.
+// Trash. Folders (D.7) hold them by each file's Folder, apart from what it's on (FoldersPanel).
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
@@ -178,6 +179,7 @@ export function AssetsTile() {
           </Button>
         </form>
       </div>
+      <FoldersPanel projectId={projectId} />
       <p className="sb-label px-3 pt-3 font-mono">{tn('assets.count', all.length)}</p>
       {all.length === 0 ? (
         <p className="p-3 text-[13px] text-text-muted">{t('assets.none')}</p>
@@ -189,7 +191,7 @@ export function AssetsTile() {
                 <h2 className="sb-label border-b-[1.5px] border-text pb-1">{onLabel(holder)}</h2>
                 <ul>
                   {items.map((item) => (
-                    <AttachmentRow key={item.record.id} item={item} />
+                    <AttachmentRow key={item.record.id} item={item} records={records} projectId={projectId} />
                   ))}
                 </ul>
               </section>
@@ -211,7 +213,7 @@ function importedLabel(at: string): string {
  * The kept script (7.7): its name, "Script", when it was imported, Save a copy and Delete. No Open and no rename: it is
  * the import's text, replaced by the next import.
  */
-function ScriptRow({ item }: { item: Attachment }) {
+function ScriptRow({ item, records, projectId }: RowProps) {
   const { record, fields } = item;
   const script = keptScriptFields(record.props);
   const name = fields.name || t('assets.unnamedScript');
@@ -225,6 +227,7 @@ function ScriptRow({ item }: { item: Attachment }) {
       </span>
       {when !== '' && <span className="font-mono text-[12px]">{when}</span>}
       <span className="font-mono text-[12px]">{sizeLabel(fields.byteSize)}</span>
+      <FileFolderSelect records={records} projectId={projectId} file={record} name={name} />
       <Button
         aria-label={named(t('assets.saveCopy'))}
         onClick={() => {
@@ -253,12 +256,52 @@ function ScriptRow({ item }: { item: Attachment }) {
   );
 }
 
-function AttachmentRow({ item }: { item: Attachment }) {
-  if (item.fields.kind === 'script') return <ScriptRow item={item} />;
-  return <FileOrLinkRow item={item} />;
+interface RowProps {
+  item: Attachment;
+  records: Records;
+  projectId: string;
 }
 
-function FileOrLinkRow({ item }: { item: Attachment }) {
+function AttachmentRow(props: RowProps) {
+  if (props.item.fields.kind === 'script') return <ScriptRow {...props} />;
+  if (props.item.fields.kind === 'file') return <FileRow {...props} />;
+  return <FileOrLinkRow {...props} />;
+}
+
+/** A file of D.7's `file` kind: its name, size, folder and Delete. The tile never opens one. */
+function FileRow({ item, records, projectId }: RowProps) {
+  const { record, fields } = item;
+  const name = fields.name || t('assets.unnamedFile');
+  const named = (shown: string) => t('assets.forItem', { shown, name });
+  return (
+    <li data-attachment={record.id} className="flex flex-wrap items-end gap-2 border-b border-border py-2 text-[13px]">
+      <span className="sb-label w-10 shrink-0 pb-2">{ATTACHMENT_KIND_LABEL.file}</span>
+      <span data-user-text="" className="min-w-40 flex-1 truncate pb-2 font-bold" title={name}>
+        {name}
+      </span>
+      {fields.byteSize > 0 && <span className="pb-2 font-mono text-[12px]">{sizeLabel(fields.byteSize)}</span>}
+      <FileFolderSelect records={records} projectId={projectId} file={record} name={name} />
+      <Button
+        variant="warning"
+        aria-label={named(t('assets.delete'))}
+        onClick={() => {
+          void projectStore
+            .getState()
+            .applyWith((now) => ({ changes: trashAttachment(now, record.id) }))
+            .then((done) => {
+              if (!done) return;
+              showInfo(t('assets.trashed', { name }), { step: true });
+              requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-attach-to]')?.focus());
+            });
+        }}
+      >
+        {t('assets.delete')}
+      </Button>
+    </li>
+  );
+}
+
+function FileOrLinkRow({ item, records, projectId }: RowProps) {
   const { record, fields } = item;
   const name = fields.name || (fields.kind === 'link' ? fields.url : t('assets.unnamedPdf'));
   // Each control named by what it shows, then which item (WCAG 2.5.3).
@@ -301,6 +344,7 @@ function FileOrLinkRow({ item }: { item: Attachment }) {
           {fields.url}
         </span>
       )}
+      <FileFolderSelect records={records} projectId={projectId} file={record} name={name} />
       <Button
         aria-label={named(t('assets.open'))}
         onClick={() => {

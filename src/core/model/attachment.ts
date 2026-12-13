@@ -7,13 +7,16 @@ import type { JsonValue, Props, SbdRecord } from './record';
 // project, at most 50 MB each; Empty Trash and Clean up treat it as they treat a picture. A link stays a link.
 
 // The kept script (7.7, keptScript.ts) is listed with them, a kind of its own: kept by the import, never added here.
-export const ATTACHMENT_KINDS = ['pdf', 'link', 'script'] as const;
+// `file` (D.7, schema 17) is any other file kept in Assets: an attachment, never a location's photo or a picture
+// (docs/SBD_FORMAT.md, Folders (D.7, part 1), A file's folder).
+export const ATTACHMENT_KINDS = ['pdf', 'link', 'script', 'file'] as const;
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
 
 export const ATTACHMENT_KIND_LABEL: Readonly<Record<AttachmentKind, string>> = labels({
   pdf: 'attachment.kind.pdf',
   link: 'attachment.kind.link',
   script: 'attachment.kind.script',
+  file: 'attachment.kind.file',
 });
 
 /** The largest PDF kept in a project. */
@@ -25,7 +28,7 @@ export type AttachedTo = (typeof ATTACHED_TO)[number];
 
 export interface AttachmentFields {
   kind: AttachmentKind;
-  /** A PDF's or a kept script's file name, or a link's title ('' for none). */
+  /** A PDF's, a kept script's or a file's file name, or a link's title ('' for none). */
   name: string;
   /** A PDF's stored bytes, or a kept script's text, by SHA-256. */
   file: string;
@@ -38,7 +41,7 @@ const text = (value: JsonValue | undefined): string => (typeof value === 'string
 
 /** An attachment's fields; null for a media record that isn't one (a picture, a video). */
 export function attachmentFields(props: Props): AttachmentFields | null {
-  if (props.kind !== 'pdf' && props.kind !== 'link' && props.kind !== 'script') return null;
+  if (props.kind !== 'pdf' && props.kind !== 'link' && props.kind !== 'script' && props.kind !== 'file') return null;
   const size = props.byte_size;
   return {
     kind: props.kind,
@@ -83,28 +86,37 @@ export interface Attachment {
 }
 
 /**
+ * What a live attachment is on, as the Assets tile lists it: the project, or a live scene, frame, location or person of
+ * it. Undefined for a media record that isn't an attachment, one in the Trash, or one under something in the Trash
+ * (it is in the Trash with it).
+ */
+export function attachmentHolder(records: Readonly<Record<string, SbdRecord>>, projectId: string, record: SbdRecord): SbdRecord | undefined {
+  if (record.type !== 'media' || record.trashedAt !== null || attachmentFields(record.props) === null) return undefined;
+  const live = (id: string | null): SbdRecord | undefined => {
+    const found = id && Object.hasOwn(records, id) ? records[id] : undefined;
+    return found && found.trashedAt === null ? found : undefined;
+  };
+  const on = live(record.parentId);
+  if (!on || !(ATTACHED_TO as readonly string[]).includes(on.type)) return undefined;
+  if (on.id === projectId) return on;
+  if (on.type === 'shot') {
+    const scene = live(on.parentId);
+    return scene?.type === 'scene' && scene.parentId === projectId ? on : undefined;
+  }
+  return on.parentId === projectId ? on : undefined;
+}
+
+/**
  * The project's live attachments, each with what it's on: under the project, or a live scene, frame, location or
  * person of it. One under something in the Trash is in the Trash with it, so it isn't listed.
  */
 export function projectAttachments(records: Readonly<Record<string, SbdRecord>>, projectId: string): Attachment[] {
-  const live = (id: string | null): SbdRecord | undefined => {
-    const record = id ? records[id] : undefined;
-    return record && record.trashedAt === null ? record : undefined;
-  };
-  const inProject = (record: SbdRecord): boolean => {
-    if (record.id === projectId) return true;
-    if (record.type === 'shot') {
-      const scene = live(record.parentId);
-      return scene?.type === 'scene' && scene.parentId === projectId;
-    }
-    return record.parentId === projectId;
-  };
   return Object.values(records)
     .filter((r) => r.type === 'media' && r.trashedAt === null)
     .flatMap((record) => {
       const fields = attachmentFields(record.props);
-      const on = live(record.parentId);
-      if (!fields || !on || !(ATTACHED_TO as readonly string[]).includes(on.type) || !inProject(on)) return [];
+      const on = attachmentHolder(records, projectId, record);
+      if (!fields || !on) return [];
       return [{ record, fields, on }];
     })
     .sort((a, b) => byMade(a.record, b.record));

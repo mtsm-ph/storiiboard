@@ -200,6 +200,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
       // The kept script's (7.7): given for that kind only (MEDIA_KIND_GIVEN).
       format: 'file',
       imported_at: 'file',
+      // D.7 part 1: the folder a file is in. No tool returns a folder.
+      folder_id: 'file',
     },
   },
   location: {
@@ -389,6 +391,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
   availability: all('not_read', ['from', 'to', 'state', 'note']),
   // This computer's look and layout (6.5.8): never production data.
   settings_preset: all('look', ['name', 'settings']),
+  // A folder in Assets (D.7 part 1): no tool returns folders.
+  folder: all('not_read', ['name', 'department']),
 };
 
 /**

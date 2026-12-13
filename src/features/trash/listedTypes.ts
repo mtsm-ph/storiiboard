@@ -19,6 +19,7 @@ export const TRASH_LISTED_TYPES: ReadonlySet<string> = new Set([
   'board_item',
   'plan',
   'plan_item',
+  'folder',
 ]);
 
 /** Whether the Trash lists a record of this type. */

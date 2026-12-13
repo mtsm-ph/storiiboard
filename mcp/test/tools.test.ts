@@ -664,3 +664,31 @@ describe('the file, read as one snapshot', () => {
     expect(readdirSync(folder.dir).filter((name) => name.startsWith('Mid save'))).toEqual(['Mid save.sbd', 'Mid save.sbd-journal']);
   }, 20_000);
 });
+
+describe('folders (D.7 part 1)', () => {
+  /** A made-up record of the fixture's project. */
+  const made = (id: string, type: SbdRecord['type'], parentId: string, props: Props): SbdRecord => ({
+    id,
+    type,
+    parentId,
+    sortKey: id,
+    props,
+    trashedAt: null,
+    trashedBy: null,
+    createdAt: '2026-12-12T10:00:00.000Z',
+    updatedAt: '2026-12-12T10:00:00.000Z',
+  });
+
+  it('are returned by no tool: no folder’s id or name, no file’s folder, whatever the switches say', () => {
+    const withFolders = changed(
+      made('folder-root-sound', 'folder', data.projectId, { name: null, department: 'sound' }),
+      made('folder-in-sound', 'folder', 'folder-root-sound', { name: 'Harbor wild lines folder' }),
+      made('folder-own', 'folder', data.projectId, { name: 'Harbor permits folder' }),
+      made('folder-pdf', 'media', data.projectId, { kind: 'pdf', source_name: 'Harbor permit.pdf', byte_size: 10, folder_id: 'folder-own' }),
+    );
+    for (const context of [{ data: withFolders }, { data: withFolders, departments: { hidden: new Set<never>(), exempt: new Set(DEPARTMENTS) } }]) {
+      const all = everyAnswer(context);
+      for (const hidden of ['folder-root-sound', 'folder-in-sound', 'folder-own', 'Harbor wild lines folder', 'Harbor permits folder', 'folder_id']) expect(all).not.toContain(hidden);
+    }
+  });
+});

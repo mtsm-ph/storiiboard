@@ -156,6 +156,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
       ...kept(['role', 'duration_frames', 'fps', 'start_timecode', 'sar', 'rotation', 'codec', 'has_audio', 'hdr', 'bit_depth']),
       ...kept(['poster', 'lut', 'from_video', 'taken_offset', 'issue_version', 'issued_at', 'issued_by', 'issued_zone']),
       ...kept(['fingerprint', 'fingerprint_version', 'format', 'imported_at']),
+      // D.7 part 1: the folder a file is in. No folder goes in a partial copy (`folder` below), nor an Assets file (mediaGoes).
+      folder_id: 'left_out',
       // Kept only relative to the project (a video beside it); an absolute path names that computer's folders.
       source_path: 'relative_path',
       url: 'left_out',
@@ -367,6 +369,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
   availability: { class: 'shared', props: { from: k, to: k, state: k, note: 'left_out' } },
   // This computer's look and layout, carried in the project (decision 16: presets travel in every copy).
   settings_preset: { class: 'shared', props: kept(['name', 'settings']) },
+  // Folders in Assets (D.7 part 1): none goes in a partial copy, and so no folder's name.
+  folder: { class: 'never', props: { name: 'left_out', department: 'left_out' } },
 };
 
 /** The prop rules that are about contact details. */

@@ -1,6 +1,6 @@
 # The .sbd file format
 
-**Status:** schema v8 (Phase 2); sections marked planned aren't built yet. Every
+**Status:** schema v17 (D.7, part 1: folders); sections marked planned aren't built yet. Every
 schema change is recorded here, and the schema changes only with Kevin's approval (CLAUDE.md).
 
 ## The file
@@ -47,7 +47,7 @@ makes gets its own, and no export carries it. v1 files written by 0.5 also had
 
 | Column | Type | Notes |
 |---|---|---|
-| type | text | One of the record types in CLAUDE.md, such as `scene`, `shot` or `media` |
+| type | text | One of the record types in CLAUDE.md, such as `scene`, `shot` or `media` (the code's list: `RECORD_TYPES`, src/core/model/record.ts). Schema 17 (D.7, part 1): `folder` (Folders, D.7 part 1) |
 | parent_id | text, null for the project | The parent record. A foreign key checked at commit, so one op group can create a parent and its children in any order |
 | sort_key | text | Fractional key that orders siblings, so a reorder rewrites one row instead of the parent |
 | props | JSON | The record's properties, custom ones included. Changing `type` keeps every prop |
@@ -1440,7 +1440,8 @@ The Trash holds deleted items until they're restored or the Trash is emptied. It
   having no location meanwhile. Typing or importing its name again restores it rather than making a second. Empty
   Trash deletes it for good, and its scenes' `location_id` then names nothing, which every view reads as no location.
 - Trashing a scene trashes its live shots and notes in the same op group (polish 5, Delete scene), so one restore
-  brings the whole scene back. A board (5.0) goes the same way with its items.
+  brings the whole scene back. A board (5.0) goes the same way with its items. A folder (D.7) goes with the
+  folders below it and the files in them (Folders, D.7 part 1).
 - Restore (1.20, src/features/trash/trash.ts) brings back what an item needs to be seen again, in its op group: a
   frame or a note's scene when that's in the Trash too, with everything trashed with that scene (polish 5), and the
   frame's scene's numbers (unless locked). A frame's
@@ -3126,6 +3127,85 @@ person's say. This replaces the rule about folders named `Backups` (Kevin, Dec 1
 Already built with D.5b, nothing new: pending changes from a copy since revoked are marked "From a revoked copy" where
 they are reviewed, and stay for a person to decide (Updates out, beside Revoke). No format change.
 
+### Folders (D.7, part 1)
+
+Departments decisions 10 and 11 (Nov 16). Schema 17 (migration 017, no statements; the file is backed up first, as
+for every upgrade). Part 1 adds folders in the Assets tile and a file's folder.
+
+#### The `folder` record
+
+A `folder` record is one folder in the Assets tile (src/core/model/folder.ts). Its parent (`parent_id`) is the project
+or another folder, so the tree is the records' own; at most 32 folders deep (the folder under the project counts as 1),
+checked over the whole subtree that a create, a move or a restore would place (a folder 30 deep can't take a subtree 3
+deep), the folders in the Trash below a moved folder counted too.
+
+| Prop | Value | Notes |
+|---|---|---|
+| name | text or null | Typed, trimmed, 1 to 200 characters. A department's root folder has `null` and reads as its department's label in the language in use, as a department's board does; renaming a root is not offered |
+| department | text | Only on a root: a department id (src/core/model/department.ts). A root is a folder under the project with `department`. On any other folder it is kept as it is and never read |
+
+- **A department's root** is made in the project, never in a department's copy, never ahead: the first time that
+  department's folder is opened in Assets, as a department's board is. It is a `create` op in an op group of its own.
+  One in the Trash is restored rather than made twice. A copy's Assets tile says that a department's folder comes from
+  the project.
+- **Two live roots for one department** (two computers, a merged file): the first by `created_at`, then by id, is the
+  root; the other reads as an ordinary folder under it, with its contents, and is never renamed or moved. Two roots of
+  a department that went to the Trash in one step read the same way there, so a restore brings them back together.
+- A root with a department id this version doesn't know is kept as it is and listed under the project's own folders,
+  read as in no department.
+- **The project's own folders** are folders under the project without `department` (and everything under them).
+- **A folder's department** is its root's: walk up the parents to the folder under the project. A walk that meets a
+  record that isn't a live folder before the project, passes 32 folders or loops (only a hand-edited file holds one)
+  reads as no department, and the Assets tile doesn't list the folder.
+- **Renaming** is an `update` op of `name`. **Moving** is a `move` op (`parent_id`, `sort_key`) within the tree: never a
+  root, never into itself or below itself, and the subtree within 32 deep. The Assets tile moves a folder to the end of
+  the folder chosen in its Move to list, when Move is pressed (choosing in the list alone moves nothing).
+- **Trash:** sending a folder to the Trash is one op group: a `trash` op for it, every live folder below it and every
+  live file whose `folder_id` names any of them, with the same `trashed_at` and `trashed_by`, so Restore brings them
+  back together, as a scene comes back with its frames. ⌘Z undoes it as any edit. Restoring a file or a folder whose
+  folder is in the Trash restores, in the same op group, that folder and those above it in the Trash, each with
+  everything that went to the Trash with it in its step, as a frame brings back its scene whole. Each file comes back
+  by its own rule (a location's file with its location, if that's in the Trash too). A restore that would put a folder
+  deeper than 32 is refused, and the Trash says so. The Trash lists folders as a kind of their own ("Folder"), each
+  with how many files and folders went with it, and not those as rows of their own; Empty Trash's confirm counts them
+  too, and deletes a trashed folder for good with the rest, and the bytes of its files as for any trashed media.
+
+#### A file's folder
+
+Files are the `media` records Assets lists (Attachments, 3.11; The kept script, 7.7): kinds `pdf` (one not under a
+`callsheet`: an issued sheet is never a file), `link`, `script`, and `file`. A file keeps its record parent (the
+project, a scene, a frame, a location or a person it is attached to); its folder is a prop, so filing an attachment
+never detaches it. No other media record (a frame's or a location's picture, a video, a board picture, an issued call
+sheet) takes it: on those it is kept as it is and never read.
+
+| Prop | Value | Notes |
+|---|---|---|
+| folder_id | text | The `folder` it is in, set and taken off by an `update` op (the Assets tile's Folder list and its Move button; History calls it "folder"). Missing: the Assets root, in no folder. One that names nothing, a record that isn't a folder, a folder in the Trash or a folder whose chain is broken reads as in no folder |
+
+- `kind: "file"` (any other file) is read now so that no later file is read as something else; nothing in part 1
+  makes one. It is an attachment (`ATTACHMENT_KINDS`, `attachmentFields`, src/core/model/attachment.ts), never one of
+  a location's photos (`locationPhotos`, src/core/model/location.ts), an attachment and never a picture in the Trash
+  (src/features/trash/trash.ts), and History names it by its file name as a file (src/features/history/summary.ts).
+  The Assets tile lists it with its name, size and folder, and Delete; it doesn't open one. Nor is it a frame's picture
+  in a scene's approval (sceneApprovals.ts) or a location's light reference (scoutPhoto.ts).
+- A folder counts the files in it that the Assets tile lists: live, on a live holder.
+
+#### Copies and the assistant
+
+- A department's copy (D.1) holds no folder, no folder's name and no `folder_id`: `folder` is left out of every partial
+  copy, and the copy still carries no Assets PDF, link, kept script or `file` (`mediaGoes` stays an allow-list). The
+  raw-bytes gate holds folder names among its markers (src/core/storage/departmentCopy.test.ts).
+- The assistant: `folder` is in its table with every prop left out, and `folder_id` too (`ASSISTANT_PROPS`,
+  src/core/model/assistantView.ts). No MCP tool returns a folder.
+
+#### Older versions
+
+An older version meeting a `folder` record would stop on it (`Unknown record type`, src/core/ops/ops.ts), and its
+readers list a `file` attached to a location as a photo. So it refuses the file: "This project was saved by a newer
+version of Storiiboard (file format 17; this version reads up to 16). Update Storiiboard to open it." A department's
+copy made from such a project is at 17 too. No table changes; the change file's format and the `copy` and `copies`
+entries don't change.
+
 ## Project data as JSON (2.9)
 
 Export → Full archive (JSON) writes the whole .sbd as one UTF-8 JSON file, and Import project data… (the Projects
@@ -3285,6 +3365,7 @@ merge a database, so two guards sit around every open project:
 | 14 | 6.1 | Phase 6's props (bodies and lenses on `gear_item`, a frame's `lens_id`, and the props plans write on `scene`, `plan` and `plan_item`; see Schema v14). No table change, nothing rewritten |
 | 15 | 6.5.5 | 6.5 canvas polish's props (a sun path's `own_latitude`, `own_longitude` and `own_date`; the `settings_preset` record type; see Schema v15). No table change, nothing rewritten |
 | 16 | 6.27 | Scout photos' props, and the 6.6 build-mode milestones' after them (a location's photo's `taken_at`, `taken_offset`, `gps_latitude` and `gps_longitude`; a location's `light_photo_id`; a sun path's `at_photo`; see Schema v16). No table change, nothing rewritten |
+| 17 | D.7 part 1 | Folders: the `folder` record type; a file's `folder_id` on `media`; the `file` kind's readers. No table change, nothing rewritten (Folders, D.7 part 1) |
 
 Project props (`state`, `theme`, `watermark`) and suggestion records need no table change, so they have no schema
 number. Nor do unavailable dates (7.3): `availability` records under a `person`, with `from`, `to`, `state` and `note`

@@ -89,8 +89,9 @@ export function attachmentName(fields: AttachmentFields, typed: string): string 
 export function renameAttachment(records: Records, id: string, name: string): Change[] {
   const record = records[id];
   const fields = record && record.trashedAt === null ? attachmentFields(record.props) : null;
-  // A kept script keeps the name it was imported with (7.7): the next import replaces it.
-  const next = fields && fields.kind !== 'script' ? attachmentName(fields, name) : null;
+  // A kept script keeps the name it was imported with (7.7): the next import replaces it. A `file` (D.7) isn't
+  // renamed here: the Assets tile lists it by its name, read only.
+  const next = fields && fields.kind !== 'script' && fields.kind !== 'file' ? attachmentName(fields, name) : null;
   if (!fields || next === null || next === fields.name) return [];
   return [{ kind: 'update', id, set: { [fields.kind === 'pdf' ? 'source_name' : 'title']: next } }];
 }

@@ -1,4 +1,5 @@
 import type { JsonValue, Props, SbdRecord } from './record';
+import { attachmentFields } from './attachment';
 import { labels } from '../i18n';
 import { placeFrom, type Place } from '../net/places';
 import { isTimeZone } from './sunTimes';
@@ -154,8 +155,8 @@ export function locationFieldRecords(records: Readonly<Record<string, SbdRecord>
 /** A location's photos (3.3): its live pictures, in order. */
 export function locationPhotos(records: Readonly<Record<string, SbdRecord>>, locationId: string): SbdRecord[] {
   return Object.values(records)
-    // Its photos, not the PDFs and links attached to it (3.11), which are media records under it too.
-    .filter((r) => r.type === 'media' && r.parentId === locationId && r.trashedAt === null && r.props.kind !== 'pdf' && r.props.kind !== 'link')
+    // Its photos, not the files attached to it (3.11's PDFs and links, D.7's `file`), which are media records under it too.
+    .filter((r) => r.type === 'media' && r.parentId === locationId && r.trashedAt === null && attachmentFields(r.props) === null)
     .sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
 }
 

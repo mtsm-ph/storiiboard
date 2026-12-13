@@ -75,6 +75,7 @@ const base = (): Records =>
     record('char1', 'character', 'p', { name: 'ANNA' }),
     record('stroke1', 'stroke', 'a', { tool: 'pen', points: [0, 0, 1, 1], width: 0.01 }),
     record('preset1', 'settings_preset', 'p', { name: 'Day', settings: {} }),
+    record('folder1', 'folder', 'p', { name: 'Recce' }),
   );
 
 const view = { sceneId: 's1', setupId: 'u1' };

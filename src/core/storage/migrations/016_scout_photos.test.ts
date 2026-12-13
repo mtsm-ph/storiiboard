@@ -74,8 +74,9 @@ async function v15File(): Promise<string> {
 }
 
 describe('schema 16: scout photos, and build mode after them', () => {
-  it('is the newest schema, after 15, with no table change and nothing rewritten', () => {
-    expect(SCHEMA_VERSION).toBe(16);
+  it('is migration 16, after 15, with no table change and nothing rewritten', () => {
+    // 016 is migration 16, its own version; which schema is the newest is the newest migration's test to say (017, D.7).
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16);
     expect(MIGRATIONS[15]).toBe(scoutPhotos);
     expect(scoutPhotos.version).toBe(16);
     expect(MIGRATIONS[14]?.version).toBe(15);
@@ -90,11 +91,11 @@ describe('schema 16: scout photos, and build mode after them', () => {
       const before = await everything(file);
       const steps = (await log(file)).length;
       const result = await migrate(file, { isNew: false, migrations: MIGRATIONS, now: () => new Date(late) });
-      expect(result).toMatchObject({ from: 15, to: 16 });
+      expect(result).toMatchObject({ from: 15, to: SCHEMA_VERSION });
       expect(result.backup).not.toBeNull();
       expect(readdirSync(folder.dir).some((name) => name.startsWith('Bey County.sbd.bak-v15-'))).toBe(true);
       const [version] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
-      expect(version?.value).toBe('16');
+      expect(version?.value).toBe(String(SCHEMA_VERSION));
       expect(await everything(file)).toEqual(before);
       // No step in History: nothing to undo.
       expect(await log(file)).toHaveLength(steps);

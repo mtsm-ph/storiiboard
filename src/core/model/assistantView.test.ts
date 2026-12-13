@@ -75,6 +75,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'fingerprint_version:bookkeeping',
       // 7.7: the kept script's, given for that kind alone (MEDIA_KIND_GIVEN, tested below).
       'format:file imported_at:file',
+      // D.7 part 1: the folder a file is in.
+      'folder_id:file',
     ],
   },
   location: {
@@ -142,6 +144,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
   },
   availability: { given: [], leftOut: ['from:not_read to:not_read state:not_read note:not_read'] },
   settings_preset: { given: [], leftOut: ['name:look settings:look'] },
+  // D.7 part 1: no tool returns a folder.
+  folder: { given: [], leftOut: ['name:not_read department:not_read'] },
 };
 
 const split = (lines: readonly string[]) =>

@@ -268,6 +268,10 @@ export async function stepRecords(
         op.before?.props.camera_id,
         op.after?.props.camera_id,
         ...(op.before?.type === 'plan_item' || op.after?.type === 'plan_item' ? [op.before?.parentId, op.after?.parentId] : []),
+        // A file's folder (D.7), and the folder a folder moved into, by name as they were then.
+        op.before?.props.folder_id,
+        op.after?.props.folder_id,
+        ...(op.before?.type === 'folder' || op.after?.type === 'folder' ? [op.before?.parentId, op.after?.parentId] : []),
       ]),
     );
     // The people added to or taken off a shoot day (4.2), and those a call sheet's times name: by name as they were then.

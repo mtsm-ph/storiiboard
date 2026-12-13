@@ -29,6 +29,8 @@ export const RECORD_TYPES = [
   // Schema 15 (6.5.8, made ready in 6.5.5): a named set of canvas settings under the project (`name`, `settings`). Its
   // type is listed ahead of its UI so the schema version of 6.5 covers it: nothing else in the file has to change for it.
   'settings_preset',
+  // Schema 17 (D.7 part 1): one folder in the Assets tile, under the project or another folder (src/core/model/folder.ts).
+  'folder',
 ] as const;
 
 export type RecordType = (typeof RECORD_TYPES)[number];

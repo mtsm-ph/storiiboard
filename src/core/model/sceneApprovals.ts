@@ -1,3 +1,4 @@
+import { attachmentFields } from './attachment';
 import { recordsCache } from './recordIndex';
 import { t } from '../i18n';
 import { approvalOf, approvalWho, departmentStatuses, isObject, type Approval, type Approver, type JsonObject } from './departmentStatus';
@@ -240,8 +241,9 @@ function sceneContent(records: Records, sceneId: string): SceneContent | null {
   // picture), its sketch by stroke.
   const own = (shot: SbdRecord): JsonValue[] =>
     inside(shot).flatMap((child): JsonValue[] =>
-      // Its picture, not a PDF or a link attached to it (3.11): attaching a release changes nothing a department did.
-      child.type === 'media' && child.props.kind !== 'pdf' && child.props.kind !== 'link'
+      // Its picture, not a file attached to it (a PDF, a link, any attachment kind): attaching a release changes nothing a
+      // department did.
+      child.type === 'media' && attachmentFields(child.props) === null
         ? [{ media: child.id, file: child.props.file ?? null }]
         : child.type === 'stroke'
           ? [{ stroke: child.id }]
@@ -299,7 +301,7 @@ function sharedContent(records: Records, sceneId: string): SceneContent | null {
     (byParent.get(parent.id) ?? []).filter((child) => child.trashedAt === null || child.trashedAt === parent.trashedAt);
   const own = (shot: SbdRecord): JsonValue[] =>
     inside(shot).flatMap((child): JsonValue[] =>
-      child.type === 'media' && child.props.kind !== 'pdf' && child.props.kind !== 'link'
+      child.type === 'media' && attachmentFields(child.props) === null
         ? [{ media: child.id, file: child.props.file ?? null }]
         : child.type === 'stroke'
           ? [{ stroke: child.id }]
