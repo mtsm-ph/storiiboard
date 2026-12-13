@@ -383,7 +383,22 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 12, night: pins and hooks merged; D.5b on dec12-c)
+### Next session: start here (Dec 12, late night: D.5b and D.6b's additions merged; D.7 part 1 on dec12-g)
+
+- **Merged:** #343 (D.5b, a trusted copy) on checkpoint/dec12-d (7 of 7 green, no flaky test; its dec12-c run had one
+  red in its own Checks, an MCP test that counted a copy D.5b no longer makes, fixed with a check that the count still
+  sees one). #344 (docs) on its names check. #345 (D.6b's additions) on checkpoint/dec12-f (7 of 7 green). Each held
+  `v2`'s head with its own checks green; `v2`'s tree = dec12-f's (46bad583).
+- **Flaky, first time:** `[webkit] e2e/copyOpen.spec.ts:346 › the copy's sheet and tag in Spanish`. "Target crashed"
+  (WebKit's page process) while waiting for "Exported a copy…"; the retry passed. #345 touched what it drives, so the
+  Mac job was rerun before merging: 780 passed, none flaky. 10 of 10 locally in Windows WebKit. A second time gets a
+  fix.
+- **Open:** #346 (D.7 part 1: folders in Assets, schema 17) on checkpoint/dec12-g.
+- **Next, in order:** #346; D.7 parts 2 to 4 (their SBD_FORMAT text, reviewed, is in `private/D7_FORMAT_DRAFT.diff`);
+  D.8 (the department note in get_shots); cross-spawn 7.1.2 (Dec 13 to 15); the tile accent's ResizeObserver numbers
+  on WebKit; then the second note's four.
+
+### Earlier: start here (Dec 12, night: pins and hooks merged; D.5b on dec12-c)
 
 - **Merged:** #341 (every action pinned by SHA) on checkpoint/dec12-b (7 of 7 green, no flaky test, both launch
   checks every step; GitHub downloaded all eight actions by their SHAs); `v2`'s tree = dec12-b's, and `v2`'s own CI
