@@ -22,6 +22,11 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 - **Secret scanning and push protection:** both off. Turning them on is a settings change beyond his note.
 - **`gh api` writes:** whether the hooks refuse every non-GET `gh api` call (with a short allow list for the settings
   calls his notes ask for). Recommended: yes, once the "set after pins" settings are in.
+- **D.5b, Restore and Bring back:** may Restore to a point and Bring back grant trust, or only take it away (as
+  built)? Recommended: only take it away; ⌘Z/⌘⇧Z of the trust step itself stays two-way, as he asked.
+- **D.5b, redo after trust ends:** ⌘⇧Z (or Bring back) of an undone trusted bring-in re-applies its changes even if
+  the copy was revoked or untrusted since. Recommended: keep it (it is the person's own History step), and say so in
+  SBD_FORMAT.md.
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
   400/660/356, not 276/782/350 and 400/664/352); department notes sit under one "Department notes" fold in the
   Inspector; a camera trashed with its later positions is never offered Restore and apply; a revoked copy's changes
@@ -378,7 +383,23 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 12, evening: dec12-a merged; hooks and pins open)
+### Next session: start here (Dec 12, night: pins and hooks merged; D.5b on dec12-c)
+
+- **Merged:** #341 (every action pinned by SHA) on checkpoint/dec12-b (7 of 7 green, no flaky test, both launch
+  checks every step; GitHub downloaded all eight actions by their SHAs); `v2`'s tree = dec12-b's, and `v2`'s own CI
+  green on it. #340 (hooks, second round) and #342 (docs, the first flake's fix) on their own checks: no checkpoint
+  job runs the hooks or the mcp tests.
+- **GitHub, set after the pins:** allowed actions are GitHub's own plus rust-toolchain, rust-cache, setup-msys2 and
+  tauri-action; every action must be pinned to a full SHA. A branch made before #341 runs again only with `v2` merged
+  in.
+- **Open:** #343 (D.5b, a trusted copy; design review, break-it review, a focused review of the core fold and the
+  per-records caches, all fixed) on checkpoint/dec12-c.
+- **Next, in order:** #343 on dec12-c; cross-spawn 7.1.2 (Dec 13 to 15); the tile accent's ResizeObserver numbers on
+  WebKit; D.6b's three additions; D.7; D.8 (the department note in get_shots with it); then the second note's four.
+- **Hooks you'll meet:** a push names its commit written out (`git push origin <40 hex>:refs/heads/…`, never `$c`);
+  a forced push or a branch deletion is refused; stage by path, never `$(cat list)`.
+
+### Earlier: start here (Dec 12, evening: dec12-a merged; hooks and pins open)
 
 - **Merged on checkpoint/dec12-a** (7 of 7 jobs green, no flaky test, both launch checks every step): #337 (made-up
   names, the merge rule), #339 (whole pixels), #335 (D.6b, Take update). Each with `v2` merged in and its own checks
