@@ -2,7 +2,7 @@ import { version as appVersion } from '../../../package.json';
 import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyRows, newestTaken, updateChoice, updatePlan, type CopyRow } from '../model/copyUpdate';
-import { copyContents, type CopyChoice, type CopyContents } from '../model/departmentCopy';
+import { copyContents, fileHashesOf, type CopyChoice, type CopyContents } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
 import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
@@ -266,12 +266,13 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
     },
   ]);
 
-  // The stored files the chosen records name, as Project data finds them: any SHA-256 in their props (after the props
-  // that don't go are taken off, so a left-out prop's file stays out too). LUTs by the id a video names.
+  // The stored files the chosen records name, by the props that name one (fileHashesOf: a picture's or a file's `file`,
+  // a video's `poster`), after the props that don't go are taken off, so a left-out prop's file stays out too; never a
+  // 64-digit run in free text, such as a link's address (D.7 review, L3). LUTs by the id a video names.
   const named = new Set<string>();
   const ids = new Set<string>();
   for (const record of contents.records) {
-    for (const match of JSON.stringify(record.props).matchAll(/[0-9a-f]{64}/g)) named.add(match[0]);
+    for (const hash of fileHashesOf(record)) named.add(hash);
     strings(record.props, ids);
   }
   const sceneIds = new Set(contents.records.filter((r) => r.type === 'scene').map((r) => r.id));

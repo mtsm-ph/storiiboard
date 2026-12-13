@@ -6,7 +6,7 @@ import { nodeDriver } from '../../core/storage/nodeDriver';
 import { createProject, openProject, type Project } from '../../core/storage/project';
 import { COPIES_SEEN_KEY, copySeen } from '../../core/storage/settings';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
-import { departmentCopyFormat } from './departmentCopyFormat';
+import { departmentCopyFormat, keptAsCameLine, scriptSwitchLine } from './departmentCopyFormat';
 
 // Department copy… as the registry runs it (D.1 round 3, F7): a stored picture whose bytes aren't the ones its name says
 // is left out of the copy, and the run's warning says so in Import project data's words, by the copy's own places.
@@ -112,5 +112,21 @@ describe('the computer that makes a copy (D.2)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('the Department copy… window’s D.7 lines (part 2a)', () => {
+  it('names each file kept byte for byte, only with "Leave out contact details" on, in the draft’s words', () => {
+    expect(keptAsCameLine({ keptAsCame: ['Recce.heic', 'Fittings.pdf'] }, true)).toBe(
+      'These files are kept as they came and may hold where and when they were made: Recce.heic and Fittings.pdf.',
+    );
+    expect(keptAsCameLine({ keptAsCame: ['Recce.heic'] }, false)).toBeNull();
+    expect(keptAsCameLine({ keptAsCame: [] }, true)).toBeNull();
+  });
+
+  it('says what turning a Sensitive script’s switch off sends, and nothing otherwise', () => {
+    expect(scriptSwitchLine(true, false)).toBe('The script is marked Sensitive. With this off, the frames’ dialogue and action go in this copy.');
+    expect(scriptSwitchLine(true, true)).toBeNull();
+    expect(scriptSwitchLine(false, false)).toBeNull();
   });
 });

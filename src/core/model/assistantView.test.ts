@@ -77,6 +77,8 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'format:file imported_at:file',
       // D.7 part 1: the folder a file is in.
       'folder_id:file',
+      // D.7 part 2a: who a file is shared with.
+      'sharing:file sharing_departments:file',
     ],
   },
   location: {
@@ -145,7 +147,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
   availability: { given: [], leftOut: ['from:not_read to:not_read state:not_read note:not_read'] },
   settings_preset: { given: [], leftOut: ['name:look settings:look'] },
   // D.7 part 1: no tool returns a folder.
-  folder: { given: [], leftOut: ['name:not_read department:not_read'] },
+  folder: { given: [], leftOut: ['name:not_read department:not_read', 'sharing:not_read sharing_departments:not_read'] },
 };
 
 const split = (lines: readonly string[]) =>
@@ -1216,5 +1218,60 @@ describe('a board item’s name, format and background (D.1’s follow-up, Dec 8
     const view = (props: Props) => JSON.stringify(assistantView({ p: project, b: board, pg: page(props) }).given);
     expect(view({ name: 'Looks 1', format: 'A4', background: '#112233' })).toBe(view({}));
     expect(view({ name: 'Looks 1' })).not.toContain('Looks 1');
+  });
+});
+
+describe('a department’s folders and files (D.7 part 2a)', () => {
+  const made = (id: string, type: RecordType, parentId: string | null, props: Props): SbdRecord => ({ ...record(type, props), id, parentId });
+  const records = {
+    p: made('p', 'project', null, { title: 'Harbor Lights' }),
+    sound: made('sound', 'department', 'p', { department: 'sound', assistant_may_read: false }),
+    sroot: made('sroot', 'folder', 'p', { name: null, department: 'sound' }),
+    ssub: made('ssub', 'folder', 'sroot', { name: 'Wild lines' }),
+    croot: made('croot', 'folder', 'p', { name: null, department: 'camera' }),
+    own: made('own', 'folder', 'p', { name: 'Permits' }),
+    sfile: made('sfile', 'media', 'p', { kind: 'pdf', source_name: 'Boom plan.pdf', folder_id: 'ssub', sharing: 'everybody' }),
+    cfile: made('cfile', 'media', 'p', { kind: 'pdf', source_name: 'Lens chart.pdf', folder_id: 'croot' }),
+    loose: made('loose', 'media', 'p', { kind: 'link', url: 'https://example.com', title: 'Permit', folder_id: 'own' }),
+    gear: made('gear', 'gear_item', 'p', { name: 'Boom kit', department: 'sound' }),
+    onFile: made('onFile', 'suggestion', 'p', { target_id: 'sfile', target_type: 'media', kind: 'trash' }),
+  };
+
+  it('names a folder by its root’s department, a file by its folder’s, and nothing else', () => {
+    const of = (id: keyof typeof records) => departmentFileOf(records[id], records, 'p');
+    expect([of('sroot'), of('ssub'), of('sfile'), of('croot'), of('cfile')]).toEqual(['sound', 'sound', 'sound', 'camera', 'camera']);
+    expect([of('own'), of('loose'), of('gear'), of('p')]).toEqual([null, null, null, null]);
+    // With no records, nothing is a department's.
+    expect(departmentFileOf(records.sroot)).toBeNull();
+  });
+
+  it('hides a "may not read" department’s folders, its files and a suggestion on one, and nothing else', () => {
+    const given = Object.keys(assistantView(records, { departments: departmentFlagsOf(records, 'p'), projectId: 'p' }).given).sort();
+    expect(given).toEqual(['cfile', 'croot', 'gear', 'loose', 'own', 'p', 'sound'].sort());
+    // A department that may read: all of it, its sharing never given.
+    const all = assistantView(records, { projectId: 'p' }).given;
+    expect(Object.keys(all)).toContain('sfile');
+    expect(all.sfile?.props.sharing).toBeUndefined();
+    expect(all.ssub?.props).toEqual({});
+  });
+});
+
+describe('a hidden department’s folders and files in the Trash (D.7 part 2a, review L4)', () => {
+  it('stay hidden when the Trash is read, by the raw chain of parents', () => {
+    const made = (id: string, type: RecordType, parentId: string | null, props: Props, trashedAt: string | null = null): SbdRecord => ({ ...record(type, props, trashedAt), id, parentId });
+    const gone = '2026-12-11T10:00:00.000Z';
+    const records = {
+      p: made('p', 'project', null, { title: 'Harbor Lights' }),
+      sound: made('sound', 'department', 'p', { department: 'sound', assistant_may_read: false }),
+      sroot: made('sroot', 'folder', 'p', { name: null, department: 'sound' }),
+      old: made('old', 'folder', 'sroot', { name: 'Old takes' }, gone),
+      below: made('below', 'folder', 'old', { name: 'Day 1' }, gone),
+      oldFile: made('oldFile', 'media', 'p', { kind: 'pdf', source_name: 'Boom plan.pdf', folder_id: 'below' }, gone),
+      liveInOld: made('liveInOld', 'media', 'p', { kind: 'pdf', source_name: 'Wild lines.pdf', folder_id: 'old' }),
+      cam: made('cam', 'folder', 'p', { name: null, department: 'camera' }, gone),
+    };
+    expect(['old', 'below', 'oldFile', 'liveInOld', 'cam'].map((id) => departmentFileOf(records[id as keyof typeof records], records, 'p'))).toEqual(['sound', 'sound', 'sound', 'sound', 'camera']);
+    const given = Object.keys(assistantView(records, { includeTrashed: true, departments: departmentFlagsOf(records, 'p'), projectId: 'p' }).given).sort();
+    expect(given).toEqual(['cam', 'p', 'sound']);
   });
 });
