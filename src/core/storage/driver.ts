@@ -522,6 +522,41 @@ export interface BackupFile {
   bytes: number;
 }
 
+/** A file kept in a backups folder's store (D.7 part 4): its SHA-256 and its size. */
+export interface StoredFile {
+  sha256: string;
+  bytes: number;
+}
+
+/**
+ * What the cap reads of the store (src-tauri/src/store.rs): each stored file this project's backups name, once, and the
+ * files each backup names, by index into `files`. A backup that names none isn't listed.
+ */
+export interface BackupStoreUse {
+  files: readonly StoredFile[];
+  named: Readonly<Record<string, readonly number[]>>;
+}
+
+/**
+ * What Settings → Backups says of the store: whether this project's backups folder has one, and what the last sweep kept
+ * because a backup in the folder couldn't be read (null when it kept nothing).
+ */
+export interface BackupStoreStatus {
+  inUse: boolean;
+  /** Something that isn't a file has the store's lock's name: the store is off for that folder (D.7 part 4). */
+  blocked?: boolean;
+  kept: { count: number; bytes: number } | null;
+}
+
+/**
+ * What Open backup's rebuild did for a backup in the store's form (D.7 part 4): how many files the backup kept in the
+ * store, and the SHA-256 of each it couldn't find there, whose rows the copy no longer holds.
+ */
+export interface StoreRebuild {
+  storedFiles: number;
+  notFound: string[];
+}
+
 /**
  * An open project file. Every write first checks the file is still the one this app last wrote, and refuses with
  * CHANGED_ON_DISK if not. Opening writes a lock file next to it.
@@ -571,6 +606,14 @@ export interface ProjectFile {
   /** Opens the backups folder in Finder or Explorer. */
   showBackups(): Promise<void>;
   /**
+   * The backup store (D.7 part 4), the desktop app's alone: a scheduled full copy keeps its stored files once in the
+   * backups folder's `files/`. What this project's backups name there, for the cap; the sweep after pruning; and what
+   * Settings → Backups says of it. Other drivers have none, and their backups are complete.
+   */
+  backupStore?(): Promise<BackupStoreUse>;
+  sweepBackupStore?(): Promise<void>;
+  backupStoreStatus?(): Promise<BackupStoreStatus>;
+  /**
    * Open version (1.23): writes a consistent copy of the open project to `dest`, a new file, through this connection,
    * with the same check as a write, so a file a sync has replaced is never copied as if it were current. Refuses to
    * overwrite. The copy is a draft: the driver's keepCopy names it once it's ready, or dropCopy deletes it.
@@ -613,6 +656,11 @@ export interface SqlDriver {
    * takes its own file id and is then named with keepCopy, or deleted with dropCopy (D.6b's additions).
    */
   copy(source: string, dest: string): Promise<void>;
+  /**
+   * `copy` for Open backup, in the desktop app: a backup in the store's form (D.7 part 4) is rebuilt complete in the
+   * draft from the `files/` folder beside it, and what couldn't be found is returned; null for a complete one.
+   */
+  copyBackup?(source: string, dest: string): Promise<StoreRebuild | null>;
   /**
    * Gives a closed draft that saveCopy wrote its name, refusing a name already taken. Nothing but this driver's own
    * drafts can be renamed this way.

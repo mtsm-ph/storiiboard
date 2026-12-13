@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { byNewest, parseBackup, type BackupKeep } from '../../core/storage/backups';
+import type { BackupStoreStatus } from '../../core/storage/driver';
 import { useDraft } from '../settings/drafts';
 import { joinPath } from '../../core/storage/openBackup';
 import { loadSettings, saveSettings } from '../../core/storage/settings';
@@ -13,7 +14,12 @@ import { BackupsView, type BackupEntry } from './BackupsView';
 
 export function BackupsPanel() {
   const project = useProject((s) => s.project);
-  const [found, setFound] = useState<{ folder: string; names: readonly string[]; synced: string | null } | null>(null);
+  const [found, setFound] = useState<{
+    folder: string;
+    names: readonly string[];
+    synced: string | null;
+    store: BackupStoreStatus | null;
+  } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   // Bumped after Back up now, a change of folder or any backup landing, so the list is read again.
   const [generation, setGeneration] = useState(0);
@@ -39,9 +45,11 @@ export function BackupsPanel() {
     if (!project) return;
     let current = true;
     const synced = isTauriApp ? syncServiceOf(project.file.path).catch(() => null) : Promise.resolve(null);
-    Promise.all([project.file.backupsFolder(), project.file.listBackups(), synced])
-      .then(([folder, names, service]) => {
-        if (current) setFound({ folder, names: names.map((backup) => backup.name), synced: service });
+    // The backup store's line, where the driver has one (the desktop app, D.7 part 4).
+    const store = project.file.backupStoreStatus?.() ?? Promise.resolve(null);
+    Promise.all([project.file.backupsFolder(), project.file.listBackups(), synced, store])
+      .then(([folder, names, service, storeStatus]) => {
+        if (current) setFound({ folder, names: names.map((backup) => backup.name), synced: service, store: storeStatus });
       })
       .catch(showNotice);
     return () => {
@@ -74,7 +82,7 @@ export function BackupsPanel() {
       nextToProject={nextToProject}
       appliedNextToProject={applied.backupsNextToProject}
       onNextToProjectChange={draftNextToProject}
-      project={project && found ? { folder: found.folder, backups: entries, synced: found.synced } : null}
+      project={project && found ? { folder: found.folder, backups: entries, synced: found.synced, store: found.store } : null}
       status={status}
       onBackUpNow={() => {
         if (!project) return;

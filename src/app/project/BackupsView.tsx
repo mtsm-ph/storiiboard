@@ -4,7 +4,9 @@ import { KEEP_LIMITS } from '../../core/storage/settings';
 import { Button } from '../../ui/Button';
 import { TextField, Toggle } from '../../ui/fields';
 import { localDateTime } from '../format';
-import { t } from '../../core/i18n';
+import { t, tn } from '../../core/i18n';
+import { sizeLabel } from '../../core/model/attachment';
+import type { BackupStoreStatus } from '../../core/storage/driver';
 
 // The Backups tile in Settings: how many copies to keep (the person's setting, for every project), and the open
 // project's backups, newest first, each of which opens as a separate project. This part only draws.
@@ -31,8 +33,11 @@ export interface BackupsViewProps {
   /** The setting as applied, which the project's backups folder follows; `nextToProject` when not given. */
   appliedNextToProject?: boolean;
   onNextToProjectChange: (next: boolean) => void;
-  /** Null with no project open. `synced` names the sync service the project is in, if any. */
-  project: { folder: string; backups: readonly BackupEntry[]; synced: string | null } | null;
+  /**
+   * Null with no project open. `synced` names the sync service the project is in, if any. `store`: what the backup
+   * store says (D.7 part 4), null where there is none to ask (outside the desktop app).
+   */
+  project: { folder: string; backups: readonly BackupEntry[]; synced: string | null; store?: BackupStoreStatus | null } | null;
   /** What the last Back up now did, for the live region. */
   status: string | null;
   onBackUpNow: () => void;
@@ -144,6 +149,22 @@ export function BackupsView({
             </p>
           )}
           <p className="font-mono text-[11px] text-text-muted">{project.folder}</p>
+          {/* The store (D.7 part 4): its folder sits beside every backup here, so they are moved together. */}
+          {project.store?.blocked === true && (
+            <p data-backups-store-off="" className="text-[12px]">
+              {t('backups.storeOff')}
+            </p>
+          )}
+          {project.store?.inUse === true && project.store.blocked !== true && (
+            <p data-backups-store="" className="text-[12px]">
+              {t('backups.storeInUse')}
+            </p>
+          )}
+          {project.store?.kept && (
+            <p data-backups-store-kept="" className="text-[12px]">
+              {tn('backups.storeKept', project.store.kept.count, { size: sizeLabel(project.store.kept.bytes) })}
+            </p>
+          )}
           {project.backups.length === 0 ? (
             <p className="text-[13px] text-text-muted">{t('backupsView.noBackupsYetTheFirst')}</p>
           ) : (

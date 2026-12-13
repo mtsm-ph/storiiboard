@@ -1,4 +1,4 @@
-import type { BackupFile, ProjectFile } from './driver';
+import type { BackupFile, BackupStoreUse, ProjectFile } from './driver';
 import { fileStem } from './paths';
 
 // Every 5 minutes, if the project changed, a backup goes to Backups/ next to it (CLAUDE.md, docs/SBD_FORMAT.md): an
@@ -141,20 +141,50 @@ export function backupsToDelete(names: readonly string[], projectStem: string, n
 /**
  * Which backups go to bring this project's under the cap, oldest first, never one of the newest three. Runs after the
  * keep rule, on what it left.
+ *
+ * With the backup store (D.7 part 4, `store`): the total is the backups' own sizes plus each stored file a kept backup
+ * names, counted once, except those one of the newest three names, which are never deleted and so don't count. A backup
+ * goes only when deleting it frees something: its own size, or a stored file no other kept backup of this project
+ * names. One that frees nothing is kept and the next is weighed. A file another project's backup names too counts here
+ * all the same: the store keeps it while either names it.
  */
-export function backupsOverCap(backups: readonly BackupFile[], projectStem: string, cap = BACKUP_CAP_BYTES): string[] {
+export function backupsOverCap(
+  backups: readonly BackupFile[],
+  projectStem: string,
+  cap = BACKUP_CAP_BYTES,
+  store?: BackupStoreUse,
+): string[] {
   const oldestFirst = backups
     .flatMap((backup) => {
       const parsed = parseBackup(projectStem, backup.name);
       return parsed ? [{ ...backup, ...parsed }] : [];
     })
     .sort((a, b) => newestFirst(b, a));
+  const named = (name: string): readonly number[] => store?.named[name] ?? [];
+  const size = (file: number) => store?.files[file]?.bytes ?? 0;
+  const weighed = oldestFirst.slice(0, Math.max(0, oldestFirst.length - ALWAYS_KEPT));
+  // What the newest three name stays whatever goes, so it's never counted or freed.
+  const newest = new Set(oldestFirst.slice(weighed.length).flatMap((backup) => named(backup.name)));
+  // How many kept backups name each other stored file.
+  const namedBy = new Map<number, number>();
+  for (const backup of weighed) {
+    for (const file of new Set(named(backup.name))) if (!newest.has(file)) namedBy.set(file, (namedBy.get(file) ?? 0) + 1);
+  }
   let total = oldestFirst.reduce((sum, backup) => sum + backup.bytes, 0);
+  for (const file of namedBy.keys()) total += size(file);
   const deleted: string[] = [];
-  for (const backup of oldestFirst.slice(0, Math.max(0, oldestFirst.length - ALWAYS_KEPT))) {
+  for (const backup of weighed) {
     if (total <= cap) break;
+    const own = [...new Set(named(backup.name))].filter((file) => namedBy.get(file) === 1);
+    const frees = backup.bytes + own.reduce((sum, file) => sum + size(file), 0);
+    if (frees <= 0) continue;
     deleted.push(backup.name);
-    total -= backup.bytes;
+    total -= frees;
+    for (const file of new Set(named(backup.name))) {
+      const left = (namedBy.get(file) ?? 0) - 1;
+      if (left > 0) namedBy.set(file, left);
+      else namedBy.delete(file);
+    }
   }
   return deleted;
 }
@@ -321,9 +351,22 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
       typeof keep === 'function' ? keep() : keep,
     );
     const left = backups.filter((backup) => !byAge.includes(backup.name));
+    // The store's files, each counted once (D.7 part 4); the desktop app's alone.
+    const store = await file.backupStore?.();
     // Never the copy just made: after the clock goes back (a time zone, a fix), it can sort as the oldest.
-    const deleted = [...byAge, ...backupsOverCap(left, stem, capBytes)].filter((old) => old !== name);
-    for (const old of deleted) await file.deleteBackup(old);
+    const chosen = [...byAge, ...backupsOverCap(left, stem, capBytes, store)].filter((old) => old !== name);
+    const deleted: string[] = [];
+    for (const old of chosen) {
+      try {
+        await file.deleteBackup(old);
+        deleted.push(old);
+      } catch {
+        // Held open elsewhere a moment (Windows' os error 32: an antivirus, a sync, a preview): left for the next
+        // pruning, which chooses it again. Never a notice: the backup just made is on disk either way.
+      }
+    }
+    // Then the sweep: stored files no backup in the folder names any more go.
+    await file.sweepBackupStore?.();
     return deleted;
   };
 

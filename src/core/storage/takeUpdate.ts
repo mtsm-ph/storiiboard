@@ -1,3 +1,4 @@
+import { keepCopyBesidePaths } from '../model/besideFile';
 import { groupsInEffectAt, sentName, undoneNames, type CopyChange } from '../model/copyChanges';
 import { copyEntry, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPY_KEY_META_KEY, isCopyKey } from '../model/copyKeys';
@@ -160,7 +161,9 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
   const groups = await logGroups(copy);
   const pending = readPendingGroups(await pendingRowOf(update), checked.entry.departments, asWritten);
   const lay = layPending(asWritten, pending, new Set(undoneNames(groups)));
-  const updateRecords = lay.records;
+  // An update carries a beside file's record and never the file (D.7 part 3b): the copy keeps its own path to it while
+  // the record still names the same file (its name and size unchanged).
+  const updateRecords = keepCopyBesidePaths(copyRecords, lay.records);
 
   // The copy's groups in effect since its latest start, each with what it touched, and what D.4c would send of them now.
   const inEffect = groupsInEffectAt(groups);

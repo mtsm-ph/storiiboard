@@ -46,7 +46,7 @@ const MAX_PROJECT_JSON_BYTES: u64 = 400_000_000;
 /// file's name says (never the script, LUT or project data caps above).
 pub(crate) const MAX_FILE_BYTES: u64 = 52_428_800;
 /// How many first bytes `asset_file_head` hands over: enough for every signature the page reads (a HEIC's brands).
-const HEAD_BYTES: u64 = 512;
+pub(crate) const HEAD_BYTES: u64 = 512;
 /// The refusal of a file over its cap in Assets, word for word what the page looks for (src/app/pictures.ts,
 /// ASSET_OVER_LIMIT), so it says its own line and never reads the file.
 pub(crate) const ASSET_OVER_LIMIT: &str = "That file is over the limit for Assets.";

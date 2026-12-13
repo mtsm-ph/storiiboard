@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { join } from '@tauri-apps/api/path';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { ask } from '../ask';
@@ -38,6 +39,16 @@ export async function pickNewProjectPath(name?: string, title = t('dialogs.newPr
     filters: projectFilter(),
   });
   return path === null ? null : withSbdExtension(path);
+}
+
+/**
+ * The Save dialog for a department's copy (D.7 part 3b): Rust's own (`project_choose_file`), so the path picked is one Rust
+ * knows the person chose, and the copy's beside files may be copied beside it. The memory build asks for a name.
+ */
+export async function pickCopyPath(name: string, title: string): Promise<string | null> {
+  if (fileMode === 'memory') return promptForPath(t('dialogs.newProjectName'));
+  if (fileMode !== 'desktop') return pickNewProjectPath(name, title);
+  return invoke<string | null>('project_choose_file', { name: `${name}.sbd`, title, kind: t('dialogs.projectFilter'), folder: await projectsFolderForNew() });
 }
 
 export async function pickProjectToOpen(title = t('dialogs.openProject')): Promise<string | null> {

@@ -4,6 +4,7 @@ import { fileMime, isRedrawnPicture, MIME_HEAD, signatureMime } from '../../core
 import { prepareImage, readablePicture } from '../../core/media/image';
 import { imageStatements, mediaProps, textFileStatement, type PreparedImage } from '../../core/media/store';
 import { MAX_PDF_BYTES } from '../../core/model/attachment';
+import { besideFileProps } from '../../core/model/besideFile';
 import { isLiveFolder } from '../../core/model/folder';
 import type { Props, SbdRecord } from '../../core/model/record';
 import type { Change } from '../../core/ops/ops';
@@ -15,8 +16,10 @@ import { canAddKind } from './fileCopyName';
 // Files added in Assets (D.7 part 3a, docs/SBD_FORMAT.md, Files): any file the person chooses or drops becomes a `media`
 // record of kind `file`, on what Attach to names and in the folder chosen. Inside (at most 50 MB, MAX_PDF_BYTES) its
 // bytes are kept byte for byte in `media_files`, as a PDF's; a picture (JPEG, PNG or HEIC, by its bytes) is stored as
-// every picture is, redrawn and cleaned, since the door refuses EXIF in any stored JPEG or PNG. Anything larger is
-// refused for now: files beside the project come in part 3b. All of one add is one edit, so one ⌘Z.
+// every picture is, redrawn and cleaned, since the door refuses EXIF in any stored JPEG or PNG. A larger file of a kind
+// Save a copy can give back stays where it is, beside the project (part 3b): its record points at it, as a video's
+// does, and nothing of it is read. Only the desktop app has a file's path; a browser build's file over 50 MB has none,
+// so it is refused as before. All of one add is one edit, so one ⌘Z.
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
@@ -40,6 +43,8 @@ export interface ProbedAssetFile {
   storedMime: string;
   /** Stored as a picture is (redrawn), never byte for byte. */
   picture: boolean;
+  /** Kept beside the project (over 50 MB, with a path, of a kind Save a copy can give back): never read (part 3b). */
+  beside: boolean;
   /** Refused before anything is read (part 3a); null when it can be added. */
   refused: AssetRefusal | null;
 }
@@ -48,6 +53,23 @@ export interface ProbedAssetFile {
 export type PreparedAssetFile =
   | { kind: 'inside'; name: string; mime: string; storedMime: string; bytes: Uint8Array<ArrayBuffer>; sha256: string }
   | { kind: 'picture'; name: string; path?: string; image: PreparedImage; sha256: string };
+
+/** A file kept beside the project (part 3b): its path, size and type; no bytes, so no SHA-256. */
+export interface BesideAssetFile {
+  kind: 'beside';
+  name: string;
+  path: string;
+  mime: string;
+  size: number;
+}
+
+/** What one Add makes a record of: a file stored inside, or one kept beside the project. */
+export type AddedAssetFile = PreparedAssetFile | BesideAssetFile;
+
+/** A probed file kept beside the project, as it is added: never read. Null for one that isn't. */
+export function besideAssetFile(probed: ProbedAssetFile): BesideAssetFile | null {
+  return probed.beside && probed.path && !probed.refused ? { kind: 'beside', name: probed.name, path: probed.path, mime: probed.mime, size: probed.size } : null;
+}
 
 /** What prepares a picture: the app's own path (the HEIC decoder through readablePicture, then prepareImage). */
 export type PreparePicture = (file: Blob & { name?: string }) => Promise<PreparedImage>;
@@ -68,35 +90,47 @@ export function refusalLine(refusal: AssetRefusal): string {
   }
 }
 
+/** The line of a file kept beside the project: "Over 50 MB: kept beside the project, adds nothing to it". */
+export const besideLine = (): string => t('assets.files.beside');
+
 /**
  * Looks at a chosen or dropped file without reading it whole (M1): its size (by metadata in the desktop app) and its
  * first bytes, for its kind. A picture (JPEG, PNG or HEIC by its bytes) is held to the pictures' cap; any other file to
- * 50 MB and to the kinds Save a copy can give back (canAddKind).
+ * the kinds Save a copy can give back (canAddKind), and inside up to 50 MB. Over 50 MB, a file with a path (the desktop
+ * app's) is kept beside the project (part 3b); one without (a browser build's) is refused.
  */
 export async function probeAssetFile(file: PictureFile): Promise<ProbedAssetFile> {
   const found = file.head ? await file.head() : await headOf(await file.read());
   const head = found.head.subarray(0, MIME_HEAD);
   const mime = fileMime(head, file.name);
   const picture = isRedrawnPicture(mime);
+  const over = !picture && found.size > MAX_PDF_BYTES;
+  const beside = over && file.path !== undefined && file.path !== '' && canAddKind(file.name, mime, false);
   const refused: AssetRefusal | null = picture
     ? found.size > MAX_PICTURE_BYTES
       ? 'pictureTooBig'
       : null
-    : found.size > MAX_PDF_BYTES
-      ? 'tooBig'
+    : over && !beside
+      ? file.path
+        ? 'kind'
+        : 'tooBig'
       : canAddKind(file.name, mime, false)
         ? null
         : 'kind';
-  return { file, name: file.name, ...(file.path ? { path: file.path } : {}), size: found.size, mime, storedMime: signatureMime(head, file.name), picture, refused };
+  return { file, name: file.name, ...(file.path ? { path: file.path } : {}), size: found.size, mime, storedMime: signatureMime(head, file.name), picture, beside, refused };
 }
 
 async function headOf(blob: Blob): Promise<FileHead> {
   return { size: blob.size, head: new Uint8Array(await blob.slice(0, MIME_HEAD).arrayBuffer()) };
 }
 
-/** Whether one Add can take this file too, `total` bytes already taken (L6): its own refusal, else a full Add. */
-export function addRefusal(probed: Pick<ProbedAssetFile, 'refused' | 'size'>, total: number): AssetRefusal | null {
-  return probed.refused ?? (total + probed.size > MAX_ADD_BYTES ? 'addFull' : null);
+/**
+ * Whether one Add can take this file too, `total` bytes already taken (L6): its own refusal, else a full Add. A file kept
+ * beside the project is never read, so it takes none of the Add's bytes.
+ */
+export function addRefusal(probed: Pick<ProbedAssetFile, 'refused' | 'size'> & { beside?: boolean }, total: number): AssetRefusal | null {
+  if (probed.refused) return probed.refused;
+  return probed.beside !== true && total + probed.size > MAX_ADD_BYTES ? 'addFull' : null;
 }
 
 /**
@@ -106,6 +140,8 @@ export function addRefusal(probed: Pick<ProbedAssetFile, 'refused' | 'size'>, to
  */
 export async function prepareAssetFile(probed: ProbedAssetFile, prepare: PreparePicture = preparePicture): Promise<PreparedAssetFile> {
   if (probed.refused) throw new Error(refusalLine(probed.refused));
+  // Beside the project (besideAssetFile): nothing of it is ever read, so it is never prepared.
+  if (probed.beside) throw new Error(besideLine());
   const cap = probed.picture ? MAX_PICTURE_BYTES : MAX_PDF_BYTES;
   const over = new Error(refusalLine(probed.picture ? 'pictureTooBig' : 'tooBig'));
   let blob: Blob;
@@ -128,7 +164,8 @@ export async function prepareAssetFile(probed: ProbedAssetFile, prepare: Prepare
 export const storedSize = (file: PreparedAssetFile): number => (file.kind === 'inside' ? file.bytes.length : file.image.original.bytes.length);
 
 /** A file's record props: an inside file's type and size; a picture's stored picture, with its original's path. */
-function fileProps(file: PreparedAssetFile, folderId: string | null, projectPath: string): Props {
+function fileProps(file: AddedAssetFile, folderId: string | null, projectPath: string): Props {
+  if (file.kind === 'beside') return besideFileProps(file, projectPath, folderId);
   const folder = folderId === null ? {} : { folder_id: folderId };
   if (file.kind === 'inside') return { kind: 'file', file: file.sha256, source_name: file.name, byte_size: file.bytes.length, mime: file.mime, ...folder };
   const source = { name: file.name, ...(file.path ? { path: file.path } : {}) };
@@ -153,7 +190,7 @@ export function addFilesEdit(
   projectId: string,
   parentId: string,
   folderId: string | null,
-  files: readonly PreparedAssetFile[],
+  files: readonly AddedAssetFile[],
   projectPath: string,
   now: Date,
 ): { changes: Change[]; alsoWrite: Statement[] } {
@@ -169,7 +206,8 @@ export function addFilesEdit(
     const sortKey = keyAfterKeys(keys);
     keys.push(sortKey);
     changes.push({ kind: 'create', record: { id: crypto.randomUUID(), type: 'media', parentId, sortKey, props: fileProps(file, folder, projectPath) } });
-    if (written.has(file.sha256)) continue;
+    // A file beside the project writes no bytes.
+    if (file.kind === 'beside' || written.has(file.sha256)) continue;
     written.add(file.sha256);
     alsoWrite.push(...(file.kind === 'inside' ? [textFileStatement(file.sha256, file.bytes, file.storedMime, now)] : imageStatements(file.image, now)));
   }
