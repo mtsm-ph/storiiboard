@@ -1860,6 +1860,8 @@ export const es: Messages = {
   'error.newerProject': 'Este proyecto se guardó con una versión más nueva de Storiiboard (formato de archivo {file}; esta versión lee hasta {app}). Actualiza Storiiboard para abrirlo.',
   'error.backupStoreForm': 'Este es un respaldo que guarda sus archivos en su carpeta Backups. Usa Abrir respaldo… para que se devuelvan.',
   'error.backupNewer': 'Este respaldo se hizo con una versión más nueva de Storiiboard. Actualiza Storiiboard para abrirlo.',
+  'error.backupNotDeleted': 'No se pudo borrar el respaldo fallido "{name}": bórralo de la carpeta Backups.',
+  'error.backupFailedNotDeleted': '{reason} No se pudo borrar el respaldo fallido "{name}": bórralo de la carpeta Backups.',
   'error.backupStoreLockLost': 'Otro respaldo tomó los archivos de la carpeta Backups mientras se hacía este, así que se detuvo. El siguiente se hace como siempre.',
   'error.backupStoreNameTaken': 'Algo que no es un archivo guardado tiene el nombre de un archivo en la carpeta Backups, así que se borró el respaldo. El siguiente guarda ese archivo dentro de sí.',
   'error.backupFilesUnreadable': 'No se pueden leer los archivos guardados de este respaldo.',

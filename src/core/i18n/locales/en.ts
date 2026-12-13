@@ -1864,6 +1864,8 @@ export const en = {
   'error.newerProject': 'This project was saved by a newer version of Storiiboard (file format {file}; this version reads up to {app}). Update Storiiboard to open it.',
   'error.backupStoreForm': 'This is a backup that keeps its files in its Backups folder. Use Open backup… so they are put back.',
   'error.backupNewer': 'This backup was made by a newer version of Storiiboard. Update Storiiboard to open it.',
+  'error.backupNotDeleted': 'The failed backup "{name}" couldn\'t be deleted: delete it from the Backups folder.',
+  'error.backupFailedNotDeleted': '{reason} The failed backup "{name}" couldn\'t be deleted: delete it from the Backups folder.',
   'error.backupStoreLockLost': 'Another backup took over the Backups folder\'s files while this one was being made, so it stopped. The next one is made as usual.',
   'error.backupStoreNameTaken': 'Something other than a stored file has a file\'s name in the Backups folder, so the backup was deleted. The next one keeps that file inside itself.',
   'error.backupFilesUnreadable': 'This backup\'s stored files can\'t be read.',

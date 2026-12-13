@@ -3593,20 +3593,31 @@ volume, a Mac whose clone failed). Compact project's backup is a scheduled one. 
 - **Where:** `files/<sha-256>` in the backups folder: `Backups/files/` beside the project, or
   `Backups/<Project> <key>/files/` on this computer for a synced project. The name is exactly 64 lowercase hex digits,
   the file's SHA-256, no extension, checked before any file operation; the bytes are exactly a `media_files` row's
-  `bytes`. The app reads, writes and deletes only such names there, its own `<sha-256>.partial-<8 hex digits>`, its
-  lock and a stale lock it set aside to take over (`.lock.stale-<8 hex digits>`), never a link, never anything else.
+  `bytes`. The app reads, writes and deletes only such names there, its own `<sha-256>.partial-<8 hex digits>` (a file
+  being written), `<sha-256>.sweep-<8 hex digits>` (a file the sweep set aside to delete), its lock and a lock set aside
+  to be taken over or let go of (`.lock.stale-<8 hex digits>`), never a link, never anything else.
 - **Shared by the folder:** two projects in one folder share `Backups/`, so they share the store, and a file both hold
   is stored once.
-- **The lock:** `files/.lock`, made with create-new around every write to the store and every sweep, holding a random
-  token of its holder's, and deleted after, only while it still holds that token (never another holder's). Its
-  modified time is made fresh as the work goes on: before each file of the store step, the VACUUM, the sync, the rename
-  and the check after naming. One older than 10 minutes is stale and taken over: renamed first to a name of the
-  taker's own (`.lock.stale-<8 hex digits>`), checked to be the stale lock it saw (its token, and still old), and only
-  then deleted, so two takers never both hold it; a fresh lock moved aside by mistake is put back. A holder that finds
-  its token gone stops: a backup fails ("Another backup took over the Backups folder's files while this one was being
-  made, so it stopped."), and a sweep checks its token just before each delete. A backup that finds it held for 10
+- **The lock:** `files/.lock`, made with create-new around every write to the store, every sweep and every Open
+  backup's rebuild, holding a random token of its holder's (compared as raw bytes). Its modified time is set by the
+  holder's own clock right after the token is written, then made fresh as the work goes on (before each file of the
+  store step, the VACUUM, the sync, the rename, the check after naming, and Open backup's VACUUM INTO) and by the
+  holder's own thread every minute until it lets go. One last made fresh more than 10 minutes ago, or dated more than a
+  day ahead, is stale and taken over: renamed first to a name of the taker's own (`.lock.stale-<8 hex digits>`),
+  checked to be the stale lock it saw (its bytes, or for one that can't be read its length and time, and still stale),
+  and only then deleted, so two takers never both hold it. A fresh lock set aside by mistake is put back only by an
+  exclusive rename, never over a lock made meanwhile; one that can't go back is deleted only once stale, never while
+  live. Its holder lets it go the same way: set aside, its token checked, then deleted, or put back if it was
+  another's. A holder whose first read finds no lock reads once more after about 100 ms (a taker may have it set aside
+  for a moment). Every lock's time comes from a computer's clock, so computers that share a backups folder (a network
+  share) need clocks that agree: one set more than 10 minutes behind another can take over its live lock. A holder that
+  finds its token gone stops: a backup fails ("Another backup took over the Backups folder's files while this one was
+  being made, so it stopped."). The sweep sets each file aside (`<sha-256>.sweep-<8 hex digits>`), then makes its lock
+  fresh, and only then deletes it; one that finds its lock taken puts the file back (or, when the file was written again
+  meanwhile, deletes the copy set aside) and stops. A backup that finds it held for 10
   seconds is made complete this time (bytes inline); a sweep that finds it held waits for the next pruning. Something
-  that isn't a file at the lock's name (a folder, a link) is never touched: every backup in that folder stays complete,
+  that isn't a readable file at the lock's name (a folder, a link, a file that can't be read) is never touched: every
+  backup in that folder stays complete,
   and Settings → Backups says so: "Backups here keep their files inside each backup: something named .lock in the
   Backups folder's files folder isn't a file, so its files folder can't be shared safely."
 - **Made:** the full copy is made as now (the online backup API into `<backup>.partial`, a step at a time). Then, on the
@@ -3633,7 +3644,10 @@ volume, a Mac whose clone failed). Compact project's backup is a scheduled one. 
   to be there with its size; one that isn't is written again from the project's own row. One the project no longer
   holds fails the backup: the backup is deleted, as a failed one is, and the next is made. A link or a folder at a
   file's name is never touched, and fails the backup with its own reason: "Something other than a stored file has a
-  file's name in the Backups folder, so the backup was deleted. The next one keeps that file inside itself."
+  file's name in the Backups folder, so the backup was deleted. The next one keeps that file inside itself." A failed
+  backup is deleted before the lock is let go of, tried once more after a moment, then renamed back to its partial name;
+  one that can't be either says so: "The failed backup "<name>" couldn't be deleted: delete it from the Backups
+  folder."
 - **A backup in the store's form** is one whose `backup_meta` holds `backup_store`. In it, a `media_files` row whose
   `bytes` are empty and whose `byte_size` is above 0 is in the store under its `sha256`; every other row holds its bytes.
   Its other columns are the project's, unchanged. A `backup_store` whose `format` is above 1, or that can't be read, is
@@ -3816,8 +3830,8 @@ merge a database, so two guards sit around every open project:
 | `<Project>.sbd` | The project | 0.4 | |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd`, `… HH-mm (2).sbd` to `(99)` | Automatic backups (a minute's later copies numbered, 1.28; a copy Windows Explorer's "Keep both" names `(2)` counts as one too) (APFS clones on a Mac, full copies elsewhere), for a project in an ordinary folder. A project in a synced folder keeps them in the app's data folder on this computer instead, in `Backups/<Project> <key>/`, where `<key>` is 8 hex digits of an FNV-1a hash of its `file_id` and path, so copies of a project never share a folder. Settings → Backups can keep them next to the project. The key reads the open project's own `file_id`, never a backup's; from D.6b's additions each backup has a `file_id` of its own | 0.4, 1.4, 1.10b | 12 plus one a day for 14 days; within 5 GB, the newest 3 always |
 | `Backups/files/<sha-256>` | One stored file's bytes, named by exactly the 64 lowercase hex digits of their SHA-256, kept once for every scheduled full-copy backup in the folder that names it (any project's: projects in one folder share it). In `Backups/<Project> <key>/files/` for a synced project's local backups; never in a backups folder inside a synced folder | D.7 | Deleted by the sweep once no `*.sbd` in the folder names it, every one could be read, and it hasn't been used for 10 minutes |
-| `Backups/files/<sha-256>.partial-<8 hex digits>` | A stored file being written, renamed once synced | D.7 | Deleted at the start of the next backup's store step, under the lock, unless written in the last 10 minutes |
-| `Backups/files/.lock`, `Backups/files/.lock.stale-<8 hex digits>` | Held, made with create-new and holding its holder's random token, while a backup writes to the store, a sweep deletes from it, or Open backup rebuilds from it; made fresh as the work goes on. The `.stale-` name is a stale lock set aside by the one taking it over | D.7 | Deleted after, only by its holder; stale after 10 minutes, then set aside and deleted at once |
+| `Backups/files/<sha-256>.partial-<8 hex digits>`, `Backups/files/<sha-256>.sweep-<8 hex digits>` | A stored file being written, renamed once synced; a stored file the sweep set aside to delete | D.7 | Deleted at once; one a crash left, at the start of the next backup's store step, under the lock, unless written in the last 10 minutes |
+| `Backups/files/.lock`, `Backups/files/.lock.stale-<8 hex digits>` | Held, made with create-new and holding its holder's random token, while a backup writes to the store, a sweep deletes from it, or Open backup rebuilds from it; made fresh as the work goes on and every minute. The `.stale-` name is a lock set aside to be taken over or let go of | D.7 | Deleted after, only by its holder; stale after 10 minutes (or dated a day ahead), then set aside and deleted at once; one set aside that a crash left goes, once stale, at the next backup's store step |
 | `<Copy name> Files/` | Beside a department's copy: the files over 50 MB ticked to go with it, which the copy points at by relative path. Made new (`… Files 2/` when the name is taken); deleted with what it holds if the copy fails | D.7 part 3b | Like any project's files |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd.partial` (or `… (2).sbd.partial`), `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm.partial` | A full copy being made, renamed to its backup name once complete. The migration one sits beside the project, so in a synced folder it uploads while it's written | 1.10b | Deleted when cut off, or when the next backup starts |
 | `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm` | Copy made before a migration, with a `file_id` of its own from D.6b's additions. Open… and Open backup… list only `.sbd` files, so it opens only once renamed | 0.4 | Never pruned |

@@ -5,8 +5,10 @@
 //! inside a synced folder never use it (the caller decides: `Partial` carries a store only for those that may).
 //!
 //! In `files/` the app reads, writes and deletes only names of exactly 64 lowercase hex digits, its own
-//! `<sha-256>.partial-<8 hex digits>` and its `.lock`; never a link, never anything else. The page never names a path
-//! here: every path is the backups folder's own, worked out in Rust.
+//! `<sha-256>.partial-<8 hex digits>` (a file being written), `<sha-256>.sweep-<8 hex digits>` (a file the sweep set
+//! aside to delete), its `.lock` and `.lock.stale-<8 hex digits>` (a lock set aside to be taken over or let go of); never
+//! a link, never anything else. The page never names a path here: every path is the backups folder's own, worked out in
+//! Rust.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -67,16 +69,28 @@ pub fn is_store_name(name: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `<sha-256>.partial-<8 hex digits>`: a store file being written.
-pub fn is_store_partial(name: &str) -> bool {
-    let Some((sha, hex)) = name.split_once(".partial-") else {
-        return false;
-    };
-    is_store_name(sha)
-        && hex.len() == 8
+fn is_hex8(hex: &str) -> bool {
+    hex.len() == 8
         && hex
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `<sha-256>.partial-<8 hex digits>`: a store file being written.
+pub fn is_store_partial(name: &str) -> bool {
+    name.split_once(".partial-")
+        .is_some_and(|(sha, hex)| is_store_name(sha) && is_hex8(hex))
+}
+
+/// `<sha-256>.sweep-<8 hex digits>`: a store file the sweep set aside to delete.
+pub fn is_sweep_aside(name: &str) -> bool {
+    name.split_once(".sweep-")
+        .is_some_and(|(sha, hex)| is_store_name(sha) && is_hex8(hex))
+}
+
+/// `.lock.stale-<8 hex digits>`: a lock set aside to be taken over or let go of.
+pub fn is_lock_aside(name: &str) -> bool {
+    name.strip_prefix(".lock.stale-").is_some_and(is_hex8)
 }
 
 /// A folder that is itself a folder: never a link or a junction.
@@ -118,36 +132,90 @@ pub fn in_use(backups: &Path) -> bool {
     real_folder(&backups.join(FOLDER))
 }
 
-/// Whether something that isn't a file (a folder, a link) has the lock's name in a backups folder's store: no backup can
-/// take the lock there, so every backup in that folder stays complete, and Settings → Backups says the store is off.
+/// Whether something that isn't a readable file (a folder, a link, a file that can't be read) has the lock's name in a
+/// backups folder's store: no backup can take the lock there, so every backup in that folder stays complete, and
+/// Settings → Backups says the store is off.
 pub fn lock_blocked(backups: &Path) -> bool {
     let files = backups.join(FOLDER);
+    let lock = files.join(LOCK);
     real_folder(&files)
-        && fs::symlink_metadata(files.join(LOCK)).is_ok_and(|meta| !meta.file_type().is_file())
+        && match fs::symlink_metadata(&lock) {
+            Ok(meta) => !meta.file_type().is_file() || lock_bytes(&lock).is_none(),
+            Err(_) => false,
+        }
 }
 
-/// `files/.lock`, made with create-new around every write to the store and every sweep, holding a random token of its
-/// own. Its modified time is refreshed as the work goes on (`refresh`), so a long store step never looks stale; a lock
-/// older than ten minutes is a crash's leftover and is taken over. Dropped, it is deleted only while it still holds this
-/// lock's token: never another holder's.
+/// How often a held lock is made fresh by its own thread, whatever its holder is doing (well inside STALE).
+pub const HEARTBEAT: Duration = Duration::from_secs(60);
+/// A lock dated further ahead than this was dated by a clock that is wrong: it is stale, as an old one is.
+const FUTURE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a lock (or a lock set aside) is stale: last made fresh more than ten minutes ago, or dated more than a day
+/// ahead of this computer's clock. Every lock's time is set by a computer's own clock (`touch`, right after its token is
+/// written), so computers that share a backups folder need clocks that agree (docs/SBD_FORMAT.md).
+fn lock_stale(meta: &fs::Metadata) -> bool {
+    let Ok(at) = meta.modified() else {
+        return false;
+    };
+    match at.elapsed() {
+        Ok(age) => age >= STALE,
+        Err(ahead) => ahead.duration() > FUTURE,
+    }
+}
+
+/// `files/.lock`, made with create-new around every write to the store, every sweep and every Open backup's rebuild,
+/// holding a random token of its own. Its modified time is set by this computer's clock right after the token is
+/// written, refreshed as the work goes on (`refresh`) and by its own thread every minute (HEARTBEAT), so a long step never
+/// looks stale; a lock older than ten minutes is a crash's leftover and is taken over. Let go of on drop the way a stale
+/// one is taken over: set aside, its token checked, then deleted, or put back if it was another's.
 #[derive(Debug)]
 pub struct StoreLock {
     path: PathBuf,
-    token: String,
+    token: Vec<u8>,
+    /// Dropped to stop the heartbeat, which is then joined.
+    heartbeat: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 }
 
-/// The lock's text, read without following a link (a lock is a few bytes: more is never read).
-fn lock_text(path: &Path) -> Option<String> {
+/// The lock's raw bytes, read without following a link (a lock is a few bytes: more is never read).
+fn lock_bytes(path: &Path) -> Option<Vec<u8>> {
     let (file, _) = open_regular(path).ok()?;
-    let mut text = String::new();
-    file.take(256).read_to_string(&mut text).ok()?;
-    Some(text)
+    let mut bytes = Vec::new();
+    file.take(256).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Whether the lock at `path` holds `token`. A first read that finds nothing is tried once more after about 100 ms: a
+/// taker setting a stale-looking lock aside to check it puts a live one back at once.
+fn holds(path: &Path, token: &[u8]) -> bool {
+    match lock_bytes(path) {
+        Some(bytes) => bytes == token,
+        None => {
+            std::thread::sleep(Duration::from_millis(100));
+            lock_bytes(path).is_some_and(|bytes| bytes == token)
+        }
+    }
+}
+
+/// Tests only: a hook run with a path.
+#[cfg(test)]
+pub(crate) type TestHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: runs in the sweep between setting a file aside and checking the lock, with the store's folder.
+    pub(crate) static SWEEP_SET_ASIDE: std::cell::RefCell<Option<TestHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl StoreLock {
-    /// Takes the lock, waiting at most `wait` for another to let it go; a lock older than ten minutes is stale and taken
-    /// over. None when it stayed held, or when something that isn't a plain file has its name.
+    /// Takes the lock, waiting at most `wait` for another to let it go; a stale lock is taken over. None when it stayed
+    /// held, or when something that isn't a plain file has its name.
     pub fn take(files: &Path, wait: Duration) -> Option<Self> {
+        Self::take_beating(files, wait, HEARTBEAT)
+    }
+
+    /// `take`, with the heartbeat at `every`.
+    pub fn take_beating(files: &Path, wait: Duration, every: Duration) -> Option<Self> {
         let path = files.join(LOCK);
         let token = format!(
             "{}{}{}{}",
@@ -155,7 +223,8 @@ impl StoreLock {
             hex8().ok()?,
             hex8().ok()?,
             hex8().ok()?
-        );
+        )
+        .into_bytes();
         let started = Instant::now();
         loop {
             match fs::OpenOptions::new()
@@ -164,14 +233,21 @@ impl StoreLock {
                 .open(&path)
             {
                 Ok(mut file) => {
-                    let written = file.write_all(token.as_bytes());
+                    let written = file.write_all(&token);
                     drop(file);
-                    let lock = Self { path, token };
-                    // A lock it couldn't write its token into is let go of at once (Drop removes it only if it holds it).
+                    // A lock it couldn't write its token into is its own still, made just now: let go of at once.
                     if written.is_err() {
-                        let _ = fs::remove_file(&lock.path);
+                        let _ = fs::remove_file(&path);
                         return None;
                     }
+                    let mut lock = Self {
+                        path,
+                        token,
+                        heartbeat: None,
+                    };
+                    // Dated by this computer's clock, not a file server's.
+                    touch(&lock.path);
+                    lock.beat(every);
                     return Some(lock);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -181,9 +257,7 @@ impl StoreLock {
                 // Let go of meanwhile: tried again at once.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Ok(meta) if !meta.file_type().is_file() => return None,
-                Ok(_) if !backup::written_within(&path, STALE) && take_over(files, &path) => {
-                    continue
-                }
+                Ok(meta) if lock_stale(&meta) && take_over(files, &path) => continue,
                 _ => {}
             }
             if started.elapsed() >= wait {
@@ -193,9 +267,25 @@ impl StoreLock {
         }
     }
 
+    /// Starts the thread that makes the lock fresh every `every` until the lock is dropped.
+    fn beat(&mut self, every: Duration) {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (path, token) = (self.path.clone(), self.token.clone());
+        let thread = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every)
+            {
+                if !holds(&path, &token) {
+                    break;
+                }
+                touch(&path);
+            }
+        });
+        self.heartbeat = Some((stop, thread));
+    }
+
     /// Whether the lock's file still holds this lock's token.
     pub fn still_held(&self) -> bool {
-        lock_text(&self.path).is_some_and(|text| text == self.token)
+        holds(&self.path, &self.token)
     }
 
     /// Sets the lock's modified time to now while it is still this lock's, so no one takes it over as stale. False when
@@ -218,11 +308,47 @@ impl StoreLock {
     }
 }
 
+/// What a taker saw of a stale lock before setting it aside: its bytes when they could be read, its length and time.
+struct Seen {
+    bytes: Option<Vec<u8>>,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Seen {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if !meta.file_type().is_file() {
+            return None;
+        }
+        Some(Self {
+            bytes: lock_bytes(path),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+
+    /// The same lock, still stale: its bytes when they were read, else (an old lock that can't be read) its length and
+    /// time.
+    fn matches(&self, other: &Self, meta: &fs::Metadata) -> bool {
+        lock_stale(meta)
+            && match (&self.bytes, &other.bytes) {
+                (Some(seen), Some(now)) => seen == now,
+                (None, None) => {
+                    self.len == other.len
+                        && self.modified.is_some()
+                        && self.modified == other.modified
+                }
+                _ => false,
+            }
+    }
+}
+
 /// A stale lock taken over: renamed first to a name of this taker's own, so two takers can never both delete it and both
-/// make a new one; then checked to be the stale lock seen (its token, and still old), and only then deleted. A lock that
-/// turns out to be another's fresh one is put back, never over a lock made meanwhile. True when the stale lock is gone.
+/// make a new one; then checked to be the lock seen and still stale, and only then deleted. A lock that turns out to be
+/// another's fresh one is put back (`put_back`). True when the stale lock is gone.
 fn take_over(files: &Path, path: &Path) -> bool {
-    let Some(seen) = lock_text(path) else {
+    let Some(seen) = Seen::of(path) else {
         return false;
     };
     let Ok(hex) = hex8() else {
@@ -232,23 +358,51 @@ fn take_over(files: &Path, path: &Path) -> bool {
     if fs::rename(path, &aside).is_err() {
         return false;
     }
-    if lock_text(&aside).as_deref() == Some(seen.as_str()) && !backup::written_within(&aside, STALE)
-    {
+    let same = match (Seen::of(&aside), fs::symlink_metadata(&aside)) {
+        (Some(now), Ok(meta)) => seen.matches(&now, &meta),
+        _ => false,
+    };
+    if same {
         let _ = fs::remove_file(&aside);
         return true;
     }
-    // Another's lock, fresh: put back where it was. A lock made in its place since wins; the one set aside is then
-    // no one's (its holder finds it gone at its next refresh) and goes.
-    if backup::rename_new(&aside, path).is_err() {
-        let _ = fs::remove_file(&aside);
-    }
+    put_back(&aside, path);
     false
 }
 
+/// Puts a lock set aside back at `path`, only by an exclusive rename: never over a lock made meanwhile. When one was made
+/// meanwhile (or there is no exclusive rename here and something is at `path`), the one set aside is no one's any more and
+/// goes only once stale; a live one is never deleted, and an old one is cleaned up with the partials.
+fn put_back(aside: &Path, path: &Path) {
+    if backup::rename_exclusive(aside, path).is_ok() {
+        return;
+    }
+    let taken = fs::symlink_metadata(path).is_ok();
+    let stale = fs::symlink_metadata(aside).is_ok_and(|meta| lock_stale(&meta));
+    if taken && stale {
+        let _ = fs::remove_file(aside);
+    }
+}
+
 impl Drop for StoreLock {
+    /// Let go of as a stale lock is taken over: set aside, its token checked, then deleted, or put back if it was
+    /// another's. Never another holder's lock deleted.
     fn drop(&mut self) {
-        if self.still_held() {
-            let _ = fs::remove_file(&self.path);
+        if let Some((stop, thread)) = self.heartbeat.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+        let (Some(files), Ok(hex)) = (self.path.parent(), hex8()) else {
+            return;
+        };
+        let aside = files.join(format!("{LOCK}.stale-{hex}"));
+        if fs::rename(&self.path, &aside).is_err() {
+            return;
+        }
+        if lock_bytes(&aside).is_some_and(|bytes| bytes == self.token) {
+            let _ = fs::remove_file(&aside);
+        } else {
+            put_back(&aside, &self.path);
         }
     }
 }
@@ -360,18 +514,26 @@ fn write_store_file(files: &Path, sha: &str, bytes: &[u8], replace: bool) -> Res
     renamed
 }
 
-/// Deletes partials a crash left: only `<sha-256>.partial-<8 hex digits>` files not written in the last ten minutes.
+/// Deletes what a crash left: `<sha-256>.partial-<8 hex digits>` and `<sha-256>.sweep-<8 hex digits>` files not written
+/// in the last ten minutes, and `.lock.stale-<8 hex digits>` locks set aside that are stale.
 fn remove_stale_partials(files: &Path) {
     let Ok(entries) = fs::read_dir(files) else {
         return;
     };
     for name in entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()) {
-        if !is_store_partial(&name) {
+        let path = files.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
             continue;
         }
-        let path = files.join(&name);
-        let plain = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
-        if plain && !backup::written_within(&path, STALE) {
+        let old = if is_store_partial(&name) || is_sweep_aside(&name) {
+            !backup::written_within(&path, STALE)
+        } else {
+            is_lock_aside(&name) && lock_stale(&meta)
+        };
+        if old {
             let _ = fs::remove_file(path);
         }
     }
@@ -894,13 +1056,32 @@ pub fn sweep(backups: &Path) -> Result<Swept, String> {
             kept.bytes += meta.len();
             continue;
         }
-        // Still this sweep's lock, just before each delete: one another took over stops it here.
-        if !lock.still_held() {
+        // Set aside first, then the lock checked and made fresh, and only then deleted: one another took over meanwhile
+        // (whose backup may now name the file) puts it back and stops the sweep.
+        let Ok(hex) = hex8() else {
             return Ok(Swept::Held);
+        };
+        let aside = files.join(format!("{name}.sweep-{hex}"));
+        if fs::rename(&path, &aside).is_err() {
+            continue;
         }
-        if fs::remove_file(&path).is_ok() {
-            deleted += 1;
+        #[cfg(test)]
+        SWEEP_SET_ASIDE.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(&files);
+            }
+        });
+        if lock.refresh() {
+            if fs::remove_file(&aside).is_ok() {
+                deleted += 1;
+            }
+            continue;
         }
+        // Written again meanwhile: the new file stands, and the copy set aside goes. Otherwise it is put back as it was.
+        if backup::rename_new(&aside, &path).is_err() && fs::symlink_metadata(&path).is_ok() {
+            let _ = fs::remove_file(&aside);
+        }
+        return Ok(Swept::Held);
     }
     Ok(if unread {
         Swept::Unread(kept)
@@ -1028,12 +1209,25 @@ mod tests {
                 .collect();
             let holders = locks.iter().filter(|lock| lock.still_held()).count();
             assert_eq!(holders, 1, "round {round}: {} took it", locks.len());
-            // Nothing set aside is left.
-            let left: Vec<String> = fs::read_dir(&files)
+            // Nothing set aside but a lock no one holds any more: a live lock set aside while another was made in its
+            // place is never deleted (it goes once stale), and it is never the holder's.
+            let holder = fs::read(files.join(LOCK)).unwrap();
+            for name in fs::read_dir(&files)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect();
-            assert_eq!(left, vec![LOCK.to_string()], "round {round}");
+            {
+                assert!(
+                    name == LOCK || is_lock_aside(&name),
+                    "round {round}: {name}"
+                );
+                if name != LOCK {
+                    assert_ne!(
+                        fs::read(files.join(&name)).unwrap(),
+                        holder,
+                        "round {round}"
+                    );
+                }
+            }
             drop(locks);
             assert!(
                 !files.join(LOCK).exists(),
@@ -1041,6 +1235,193 @@ mod tests {
             );
             let _ = fs::remove_dir_all(&files);
         }
+    }
+
+    fn asides(files: &Path) -> Vec<String> {
+        fs::read_dir(files)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".stale-") || name.contains(".sweep-"))
+            .collect()
+    }
+
+    #[test]
+    fn take_over_leaves_a_fresh_lock_as_it_was() {
+        let files = temp_dir("fresh-take-over");
+        let lock = StoreLock::take(&files, Duration::ZERO).unwrap();
+        let token = fs::read(files.join(LOCK)).unwrap();
+        // Called on a lock that is fresh (as a taker that saw it stale just before it was made fresh would).
+        assert!(!take_over(&files, &files.join(LOCK)));
+        assert_eq!(fs::read(files.join(LOCK)).unwrap(), token);
+        assert!(lock.still_held());
+        assert!(asides(&files).is_empty(), "{:?}", asides(&files));
+        drop(lock);
+        let _ = fs::remove_dir_all(&files);
+    }
+
+    #[test]
+    fn put_back_never_replaces_a_lock_made_meanwhile_nor_deletes_a_live_one() {
+        let files = temp_dir("put-back");
+        let (path, aside) = (files.join(LOCK), files.join(".lock.stale-0a1b2c3d"));
+        fs::write(&path, "made meanwhile").unwrap();
+        fs::write(&aside, "live, set aside").unwrap();
+        put_back(&aside, &path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "made meanwhile");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "live, set aside");
+        // Once stale, the one set aside is no one's and goes.
+        set_old(&aside);
+        put_back(&aside, &path);
+        assert!(!aside.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "made meanwhile");
+        // With nothing at the lock's name it goes back.
+        fs::remove_file(&path).unwrap();
+        fs::write(&aside, "back again").unwrap();
+        put_back(&aside, &path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "back again");
+        assert!(!aside.exists());
+        let _ = fs::remove_dir_all(&files);
+    }
+
+    #[test]
+    fn a_lock_dated_more_than_a_day_ahead_is_stale_and_a_new_one_is_dated_now() {
+        let files = temp_dir("future");
+        fs::write(files.join(LOCK), "a wrong clock's").unwrap();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(files.join(LOCK))
+            .unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60))
+            .unwrap();
+        drop(file);
+        let lock = StoreLock::take(&files, Duration::ZERO).expect("taken over");
+        let at = fs::metadata(files.join(LOCK)).unwrap().modified().unwrap();
+        let off = at
+            .duration_since(SystemTime::now())
+            .unwrap_or_else(|ahead| ahead.duration());
+        assert!(
+            off < Duration::from_secs(60),
+            "dated by this clock: {off:?}"
+        );
+        // A day ahead or less is not stale: it may be a clock a little off.
+        drop(lock);
+        fs::write(files.join(LOCK), "a little ahead").unwrap();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(files.join(LOCK))
+            .unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60 * 60))
+            .unwrap();
+        drop(file);
+        assert!(StoreLock::take(&files, Duration::ZERO).is_none());
+        let _ = fs::remove_dir_all(&files);
+    }
+
+    #[test]
+    fn the_heartbeat_keeps_a_lock_fresh_until_it_is_dropped() {
+        let files = temp_dir("heartbeat");
+        let lock =
+            StoreLock::take_beating(&files, Duration::ZERO, Duration::from_millis(50)).unwrap();
+        set_old(&files.join(LOCK));
+        let started = Instant::now();
+        while !backup::written_within(&files.join(LOCK), STALE) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "never made fresh"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(StoreLock::take(&files, Duration::ZERO).is_none());
+        drop(lock);
+        assert!(!files.join(LOCK).exists());
+        assert!(asides(&files).is_empty());
+        let _ = fs::remove_dir_all(&files);
+    }
+
+    #[test]
+    fn cleans_up_what_a_crash_left_set_aside() {
+        let files = temp_dir("crash-left");
+        let sha = sha(b"Harbor frame");
+        let (old_sweep, new_sweep) = (
+            files.join(format!("{sha}.sweep-0a1b2c3d")),
+            files.join(format!("{sha}.sweep-0a1b2c3e")),
+        );
+        let (old_lock, new_lock) = (
+            files.join(".lock.stale-0a1b2c3d"),
+            files.join(".lock.stale-0a1b2c3e"),
+        );
+        for path in [&old_sweep, &new_sweep, &old_lock, &new_lock] {
+            fs::write(path, "left").unwrap();
+        }
+        set_old(&old_sweep);
+        set_old(&old_lock);
+        fs::write(files.join(".lock.stale-notours"), "keep").unwrap();
+        set_old(&files.join(".lock.stale-notours"));
+        remove_stale_partials(&files);
+        assert!(!old_sweep.exists() && !old_lock.exists());
+        assert!(new_sweep.exists() && new_lock.exists());
+        assert!(files.join(".lock.stale-notours").exists());
+        let _ = fs::remove_dir_all(&files);
+    }
+
+    #[test]
+    fn a_takeover_mid_sweep_ends_held_with_the_file_kept() {
+        let dir = temp_dir("sweep-mid");
+        let files = dir.join(FOLDER);
+        fs::create_dir(&files).unwrap();
+        let loose = b"No backup uses this yet".as_slice();
+        fs::write(files.join(sha(loose)), loose).unwrap();
+        set_old(&files.join(sha(loose)));
+        // Between setting the file aside and checking the lock, another takes the lock over (the sweep hung past ten
+        // minutes) and may name the file in its backup.
+        let taken: std::rc::Rc<std::cell::RefCell<Option<StoreLock>>> = std::rc::Rc::default();
+        let keep = taken.clone();
+        SWEEP_SET_ASIDE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |files: &Path| {
+                set_old(&files.join(LOCK));
+                *keep.borrow_mut() = StoreLock::take(files, Duration::ZERO);
+            }))
+        });
+        let swept = sweep(&dir);
+        SWEEP_SET_ASIDE.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(swept.unwrap(), Swept::Held);
+        assert!(taken.borrow().as_ref().is_some_and(StoreLock::still_held));
+        assert_eq!(fs::read(files.join(sha(loose))).unwrap(), loose);
+        assert!(asides(&files).is_empty(), "{:?}", asides(&files));
+        drop(taken);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_lock_that_cant_be_read_is_taken_over_and_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("unreadable");
+        let files = dir.join(FOLDER);
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join(LOCK), "someone's").unwrap();
+        fs::set_permissions(files.join(LOCK), fs::Permissions::from_mode(0o000)).unwrap();
+        if lock_bytes(&files.join(LOCK)).is_some() {
+            eprintln!("this user reads any file; skipped");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(lock_blocked(&dir));
+        // Fresh: kept. Old: taken over by its length and time.
+        assert!(StoreLock::take(&files, Duration::ZERO).is_none());
+        let old = SystemTime::now() - Duration::from_secs(60 * 60);
+        let times = fs::FileTimes::new().set_modified(old);
+        fs::set_permissions(files.join(LOCK), fs::Permissions::from_mode(0o200)).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(files.join(LOCK))
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        fs::set_permissions(files.join(LOCK), fs::Permissions::from_mode(0o000)).unwrap();
+        let lock = StoreLock::take(&files, Duration::ZERO).expect("taken over");
+        assert!(lock.still_held());
+        drop(lock);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

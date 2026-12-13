@@ -460,21 +460,68 @@ impl Partial {
             .open(&self.path)
             .and_then(|file| file.sync_all())
             .map_err(text)?;
+        #[cfg(test)]
+        BEFORE_RENAME.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(&self.path);
+            }
+        });
         if let Some((lock, _, _)) = &stored {
             lock.ensure()?;
         }
         rename_new(&self.path, &self.backup_path)?;
         if let Some((lock, named, files)) = stored {
-            // Checked after naming, still under the lock; one the project no longer holds fails the backup.
-            let checked = store::check_named(&files, &named, &lock, refill);
-            drop(lock);
-            if let Err(error) = checked {
-                let _ = fs::remove_file(&self.backup_path);
-                return Err(error);
+            // Checked after naming, still under the lock; one the project no longer holds fails the backup, which is
+            // deleted before the lock is let go of.
+            if let Err(error) = store::check_named(&files, &named, &lock, refill) {
+                let discarded = discard_named(&self.backup_path, &self.path);
+                drop(lock);
+                return Err(match discarded {
+                    Ok(()) => error,
+                    Err(name) => format!("{error} {}", not_deleted(&name)),
+                });
             }
         }
         Ok(self.backup_path.clone())
     }
+}
+
+/// Said after a failed backup that couldn't be deleted or set back to its partial name (`error.backupNotDeleted`).
+pub fn not_deleted(name: &str) -> String {
+    format!("The failed backup \"{name}\" couldn't be deleted: delete it from the Backups folder.")
+}
+
+/// Deletes a named backup that failed its check, trying once more after a moment (on Windows another program may have
+/// it open). One that still can't be deleted is renamed back to its partial name, which the next backup deletes; when
+/// that fails too, its name is returned to be said.
+pub fn discard_named(named: &Path, partial: &Path) -> Result<(), String> {
+    for attempt in 0..2 {
+        match fs::remove_file(named) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if attempt == 0 => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => {}
+        }
+    }
+    if fs::rename(named, partial).is_ok() {
+        let _ = fs::remove_file(partial);
+        return Ok(());
+    }
+    Err(named
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
+/// Tests only: a hook run with a path.
+#[cfg(test)]
+pub(crate) type TestHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: runs in `save_with` just before the lock's last check before the rename, with the partial's path.
+    pub(crate) static BEFORE_RENAME: std::cell::RefCell<Option<TestHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 impl Drop for Partial {
@@ -509,6 +556,30 @@ pub fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 pub fn rename_new(from: &Path, to: &Path) -> Result<(), String> {
     link_then_remove(from, to)
+}
+
+/// Renames `from` to `to` only if it can be done without ever replacing a file at `to`: an exclusive rename on a Mac, a
+/// hard link then the old name removed elsewhere. A drive with neither fails, rather than fall back to a plain rename
+/// (the store's lock, store.rs, is never put back over another's).
+pub fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let source = CString::new(from.as_os_str().as_bytes())?;
+        let dest = CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        if unsafe { libc::renamex_np(source.as_ptr(), dest.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            return Err(error);
+        }
+    }
+    fs::hard_link(from, to)?;
+    let _ = fs::remove_file(from);
+    Ok(())
 }
 
 /// A hard link refuses an existing name, and the partial name then goes. A drive without hard links (exFAT) falls

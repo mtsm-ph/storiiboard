@@ -439,6 +439,10 @@ impl Drop for OnDrop {
 
 #[cfg(test)]
 thread_local! {
+    /// Tests only: how long Open backup waits for the store's lock (store::LOCK_WAIT in the app).
+    static OPEN_BACKUP_LOCK_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(store::LOCK_WAIT) };
+    /// Tests only: runs in Open backup's copy between its VACUUM INTO and its rebuild, with the backups folder.
+    static OPEN_BACKUP_MID: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
     /// Tests only: runs in `SbdFile::open` after SQLite opened the file and before its identity is taken, so a test can
     /// rename another file over the project at exactly that moment. Per thread, as each test runs on its own.
     static MID_OPEN: std::cell::RefCell<Option<MidWrite>> = const { std::cell::RefCell::new(None) };
@@ -652,9 +656,13 @@ impl SbdFile {
         // before its copy until its rebuild ends, so no sweep takes a file it names meanwhile. One that stays held is
         // read without it: a file a sweep took is then said as not found, never lost silently.
         let backups = source.parent().unwrap_or(Path::new(""));
+        #[cfg(not(test))]
+        let wait = store::LOCK_WAIT;
+        #[cfg(test)]
+        let wait = OPEN_BACKUP_LOCK_WAIT.with(|wait| wait.get());
         let store_lock = match store::form(&conn) {
             Ok(store::Form::Store) => store::existing_folder(backups)
-                .and_then(|files| store::StoreLock::take(&files, store::LOCK_WAIT)),
+                .and_then(|files| store::StoreLock::take(&files, wait)),
             _ => None,
         };
         // Made new, empty and hidden first, refusing a file there; VACUUM INTO accepts an empty file.
@@ -662,6 +670,10 @@ impl SbdFile {
             std::io::ErrorKind::AlreadyExists => "A file already exists at that path.".to_string(),
             _ => text(error),
         })?;
+        // Made fresh just before the copy, so a wait for it never leaves it close to stale.
+        if let Some(lock) = &store_lock {
+            lock.refresh();
+        }
         let copied = conn
             .execute("VACUUM INTO ?1", [dest_text])
             .map(|_| ())
@@ -683,6 +695,12 @@ impl SbdFile {
                 store::Form::Store => {
                     // A backup with no folder (a root) has no store beside it: every file then reads as not found.
                     let files = backups.join(store::FOLDER);
+                    #[cfg(test)]
+                    OPEN_BACKUP_MID.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().as_mut() {
+                            hook(backups);
+                        }
+                    });
                     Some(store::rebuild(&draft, &files, store_lock.as_ref())?)
                 }
             };
@@ -9251,6 +9269,131 @@ mod store_tests {
         let rebuilt = SbdFile::copy(&backup, &draft).unwrap().unwrap();
         assert!(rebuilt.not_found.is_empty());
         assert!(!lock.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_lost_before_the_rename_fails_the_backup_and_leaves_nothing() {
+        let dir = temp_dir("lost");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        // Just before the last check before the rename, another takes the lock over.
+        let files = dir.join("Backups").join(store::FOLDER);
+        let taken: std::rc::Rc<std::cell::RefCell<Option<store::StoreLock>>> =
+            std::rc::Rc::default();
+        let keep = taken.clone();
+        let hook_files = files.clone();
+        backup::BEFORE_RENAME.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                let lock = hook_files.join(".lock");
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&lock)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(60 * 60))
+                    .unwrap();
+                *keep.borrow_mut() = store::StoreLock::take(&hook_files, Duration::ZERO);
+            }))
+        });
+        let made = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None);
+        backup::BEFORE_RENAME.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(made, Err(store::LOCK_LOST.to_string()));
+        assert!(taken.borrow().is_some());
+        let backups: Vec<String> = fs::read_dir(dir.join("Backups"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != store::FOLDER)
+            .collect();
+        assert!(
+            backups.is_empty(),
+            "no backup named and no partial left: {backups:?}"
+        );
+        drop(taken);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_backups_lock_is_held_against_a_sweep() {
+        let dir = temp_dir("open-vs-sweep");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        let swept: Arc<Mutex<Option<store::Swept>>> = Arc::default();
+        let seen = swept.clone();
+        OPEN_BACKUP_MID.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |backups: &Path| {
+                *seen.lock().unwrap() = Some(store::sweep(backups).unwrap());
+            }))
+        });
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &draft);
+        OPEN_BACKUP_MID.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(swept.lock().unwrap().as_ref(), Some(&store::Swept::Held));
+        assert!(rebuilt.unwrap().unwrap().not_found.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_made_without_the_lock_says_which_files_it_didnt_find() {
+        let dir = temp_dir("open-no-lock");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        let files = dir.join("Backups").join(store::FOLDER);
+        // Another holds the lock past Open backup's wait (a moment here), and a file goes meanwhile.
+        let held = store::StoreLock::take(&files, Duration::ZERO).unwrap();
+        fs::remove_file(files.join(sha256_hex(NOTES).unwrap())).unwrap();
+        OPEN_BACKUP_LOCK_WAIT.with(|wait| wait.set(Duration::from_millis(100)));
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        let rebuilt = SbdFile::copy(&backup, &draft);
+        OPEN_BACKUP_LOCK_WAIT.with(|wait| wait.set(store::LOCK_WAIT));
+        assert_eq!(
+            rebuilt.unwrap(),
+            Some(store::Rebuilt {
+                stored_files: 2,
+                not_found: vec![sha256_hex(NOTES).unwrap()]
+            })
+        );
+        assert!(held.still_held());
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_backup_that_cant_be_deleted_is_said_by_name() {
+        let dir = temp_dir("discard");
+        let (named, partial) = (
+            dir.join("Harbor Lights 2026-12-13 09-00.sbd"),
+            dir.join("Harbor Lights 2026-12-13 09-00.sbd.partial"),
+        );
+        fs::write(&named, "failed").unwrap();
+        assert_eq!(backup::discard_named(&named, &partial), Ok(()));
+        assert!(!named.exists() && !partial.exists());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::write(&named, "failed").unwrap();
+            // Held open by another program that shares nothing: neither deleted nor renamed.
+            let open = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&named)
+                .unwrap();
+            assert_eq!(
+                backup::discard_named(&named, &partial),
+                Err("Harbor Lights 2026-12-13 09-00.sbd".to_string())
+            );
+            drop(open);
+            assert_eq!(
+                backup::not_deleted("Harbor Lights 2026-12-13 09-00.sbd"),
+                "The failed backup \"Harbor Lights 2026-12-13 09-00.sbd\" couldn't be deleted: delete it from the Backups folder."
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
