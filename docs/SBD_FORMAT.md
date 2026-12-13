@@ -3193,6 +3193,8 @@ sheet) takes it: on those it is kept as it is and never read.
   (src/features/trash/trash.ts), and History names it by its file name as a file (src/features/history/summary.ts).
   The Assets tile lists it with its name, size and folder, and Delete; it doesn't open one. Nor is it a frame's picture
   in a scene's approval (sceneApprovals.ts) or a location's light reference (scoutPhoto.ts).
+  Part 3a changes this: Assets adds files of this kind, with Save a copy, and Open for one whose bytes are a PDF (Files
+  kept inside the project, D.7 part 3a).
 - A folder counts the files in it that the Assets tile lists: live, on a live holder.
 
 #### Copies and the assistant
@@ -3436,6 +3438,80 @@ where the assistant can't read is never answered by an older script or one in th
 tool refusal (an error answer), a script that is Sensitive (own value or inherited, or held back by a Sensitive folder)
 or in the folder of a department the project marks "may not read": "The project's script isn't open to the
 assistant." (docs/MCP.md, read_script). No tool is added, removed or renamed, and no tool's input changes.
+
+### Files kept inside the project (D.7, part 3a)
+
+Departments decisions 10 and 11 (Nov 16). No schema change: schema 17 (Folders, D.7 part 1) covers the `file` kind.
+Part 3a adds files in Assets, kept inside the project, and the size line. Files larger than the limit, kept beside the
+project, come in part 3b: until then one is refused, and nothing is written.
+
+#### Files
+
+Kind `file`: any other file. Every file added to Assets is a `file`, pictures included, never an `image` (an `image`
+media record is a frame's, a location's or a board's picture, and D.1 carries those by its own rules). Assets' Add
+files… (the Open dialog with no filter in the desktop app; a drop on the tile there) opens a window listing each file
+with what it adds, the size line, and the folder they go in; Add makes them, on what Attach to names, in one op group,
+so one ⌘Z takes the record away (src/features/assets/assetFiles.ts, AddFilesWindow.tsx). The bytes stay, as for any
+trashed media.
+
+- `source_name` (its file name), `byte_size`, `mime` (from the bytes' signature where the app knows it, else from the
+  name, src/core/media/fileMime.ts; shown only, never used to decide how it opens). The `media_files` row is stored
+  under the same type, and that row's type, never the record's `mime` or name, decides what reads a stored file's kind:
+  Open, and a department's copy's list of files kept as they came (`storedMimes`, src/core/storage/fileSizes.ts).
+- **Looked at before it is read:** a file's size (by its metadata, through Rust's `asset_file_head` in the desktop app)
+  and its first bytes decide first. Over its cap, or of a kind Save a copy couldn't give back, it is refused with its
+  line and never read into the page; Rust's `asset_file_read` holds the same cap (52,428,800 bytes for a file, whatever
+  its name; a picture's own for a picture) and refuses a file grown past it. One Add reads at most 200 MB of files in
+  all ("This add already holds 200 MB of files: add this one on its own"), and each file's bytes go once it is
+  prepared.
+- **Kinds:** only a file Save a copy can give back is added, so nothing goes in that can't come out: the desktop Save
+  dialog's allow-list (`FILE_COPY_EXTENSIONS` in src-tauri/src/export.rs, matched word for word by
+  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that can carry macros or hold other
+  files (doc, xls, ppt, docm, xlsm, pptm, zip) are off it until Kevin rules on Mark-of-the-Web: "Files of this kind
+  can't be added yet". A picture redrawn is always added (its copy is its stored JPEG or PNG).
+- **Inside** (`byte_size` at most 52,428,800 bytes, "50 MB" as the app counts it, `MAX_PDF_BYTES`, the PDF limit):
+  `file`, the SHA-256 of its bytes in `media_files` (`width` and `height` 0, `color_space` ''), as a PDF's. Kept byte
+  for byte as it came: a Word file keeps its author's name, a video or a PDF where and when it was made. The window
+  that adds one says "Kept exactly as it is, including where and when it was made." The same SHA-256 already in the
+  project adds no bytes.
+- **A picture** (JPEG, PNG or HEIC, by its bytes) is the one exception: still a `file`, with a picture's `mime`, stored
+  as every picture is (What a stored picture carries: redrawn upright from its pixels, at most 2560 px, cleaned; a HEIC
+  through the HEIC decoder where the webview can't read one), held by its decode limits and the pictures' own cap (200
+  MB), never by 50 MB, so `file`, `mime`, `width`, `height`, `color_space` and `byte_size` are the stored picture's, and `source_path` points at the original as a frame's picture does. A camera's
+  JPEG can't be kept byte for byte: the door (6.27b) refuses EXIF in any stored JPEG or PNG. Other pictures (GIF,
+  WebP, TIFF) are kept byte for byte.
+- A `file` record with neither `file` nor `source_path` reads as missing ("Missing" in Assets; Relink comes with part
+  3b).
+- Over the limit: refused with "Over 50 MB: files this large come in a later version", and nothing is read or written
+  (a picture over its own cap: "Over 200 MB: a picture this large can't be added").
+- **Open and Save a copy:** Save a copy writes the stored bytes out through src/core/storage, as a PDF's copy does,
+  under the file's own name (a redrawn picture's with its stored kind, `.jpg` or `.png`). The desktop app's Save dialog
+  writes only names ending in a kind it lists (src-tauri/src/export.rs, `FILE_COPY_EXTENSIONS`: documents, pictures,
+  sound, video, zip; never a program or a script), and the page holds the same list (src/features/assets/
+  fileCopyName.ts); a file whose name ends otherwise says it can't be saved as a copy. Open is offered only for a file
+  whose stored bytes' signature said PDF (its `media_files` row), in the PDF reader as a PDF attachment opens (3.12);
+  nothing else is ever opened outside the app.
+- **Clean up old pictures** never deletes the bytes of a `file` stored byte for byte that History still names: they
+  stay as a kept script's do, until Empty Trash purges the record. A `file` that is a picture redrawn goes as a picture
+  does, and a PDF attachment's bytes as before (3.11).
+- A department's copy (Sharing, D.7 part 2a) carries an inside file that goes with its bytes (`FILE_HASH_PROPS`).
+  "Leave out contact details" names the files kept byte for byte that may hold where and when they were made, by their
+  stored bytes' type: a PDF, a video, a picture other than a JPEG or PNG, or bytes of no kind the app knows. A JPEG or
+  PNG, a picture redrawn, is never among them, whatever its record's `mime` or name says.
+
+#### The size line
+
+Where files are added (the Assets tile's foot, and the window that adds files): "This project: 412 MB, of which files
+380 MB".
+- "This project": the .sbd's size, as Settings → Storage measures it, measured again when the media records change
+  (a token of them, `unchangedToken`) and after Empty Trash, Clean up old pictures and Compact project.
+- "Files": the stored bytes of files (the kinds above) inside the .sbd, each SHA-256 once, the Trash's included, since
+  they still take space; a file's size is its record's `byte_size`, counted only while the project holds its bytes.
+  Pictures on frames, locations and boards aren't counted.
+- Sizes as the app writes them everywhere (`sizeLabel`, src/core/model/attachment.ts: a MB is 1,048,576 bytes), which
+  has a GB form (1,073,741,824 bytes and up: "1.2 GB"); no bytes at all read "0 KB".
+- For the file being added: "Adds 12.4 MB"; "Already in this project: adds nothing" (same SHA-256). A picture reads
+  "Adds about 2.1 MB" (its file's size) until it is prepared.
 
 ## Project data as JSON (2.9)
 

@@ -1866,10 +1866,21 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
   ).map((row): StoredPicture => ({ sha256: String(row.sha256), bytes: Number(row.size) }));
   if (loose.length === 0) return [];
   // Only a media record some op's `before` shows with a loose picture can keep one, through undo or a version.
-  const { naming, scripts } = await mediaInLog(file, options.fresh ?? false);
+  const { naming, scripts, files } = await mediaInLog(file, options.fresh ?? false);
   // A kept script's text (7.7) is never History's alone to lose: any text a script record names, in any step, stays
   // as long as the log names it (docs/SBD_FORMAT.md "The kept script"). Only Empty Trash, purging the record, frees it.
   if (scripts.size > 0) loose = loose.filter((p) => !scripts.has(p.sha256));
+  // Nor a `file`'s bytes stored byte for byte that History names (D.7 review, L8): they stay as a script's do. A `file`
+  // that is a picture redrawn is stored as one (a JPEG or PNG row) and goes as a picture does. A PDF attachment's still
+  // go as before (purge.test.ts holds that).
+  if (files.size > 0) {
+    const kept = new Set<string>();
+    for (const p of loose.filter((x) => files.has(x.sha256))) {
+      const [row] = await file.query('SELECT mime FROM media_files WHERE sha256 = ?', [p.sha256]);
+      if (row && row.mime !== 'image/jpeg' && row.mime !== 'image/png') kept.add(p.sha256);
+    }
+    loose = loose.filter((p) => !kept.has(p.sha256));
+  }
   if (loose.length === 0) return [];
   const media = [...new Set(loose.flatMap((p) => [...(naming.get(p.sha256) ?? [])]))];
   if (media.length === 0) return loose;
@@ -1916,7 +1927,7 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
  * Per open file, read up to op `through`: the media records each picture appears in as some op's `before`, and the
  * texts a kept script (7.7) has in any op's `before` or `after`.
  */
-const mediaRead = new WeakMap<ProjectFile, { through: number; naming: Map<string, Set<string>>; scripts: Set<string> }>();
+const mediaRead = new WeakMap<ProjectFile, { through: number; naming: Map<string, Set<string>>; scripts: Set<string>; files: Set<string> }>();
 
 /**
  * Which media records the log shows with which picture, and which hashes are a kept script's text. The log has no index
@@ -1925,7 +1936,7 @@ const mediaRead = new WeakMap<ProjectFile, { through: number; naming: Map<string
  * here whose op now shows nothing (a script's text so named is gone from the file with its record, so it's never
  * among the pictures this is asked about).
  */
-async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<{ naming: Map<string, Set<string>>; scripts: Set<string> }> {
+async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<{ naming: Map<string, Set<string>>; scripts: Set<string>; files: Set<string> }> {
   const known = fresh ? undefined : mediaRead.get(file);
   // One statement, so the newest seq and the ops read up to it are the same moment of the log.
   const rows = await file.query(
@@ -1935,21 +1946,28 @@ async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<{ naming: 
           CASE WHEN json_extract(o.before, '$.props.kind') = 'script' AND json_extract(o.before, '$.type') = 'media'
             THEN json_extract(o.before, '$.props.file') END AS script_before,
           CASE WHEN json_extract(o.after, '$.props.kind') = 'script' AND json_extract(o.after, '$.type') = 'media'
-            THEN json_extract(o.after, '$.props.file') END AS script_after
+            THEN json_extract(o.after, '$.props.file') END AS script_after,
+          CASE WHEN json_extract(o.before, '$.props.kind') = 'file' AND json_extract(o.before, '$.type') = 'media'
+            THEN json_extract(o.before, '$.props.file') END AS file_before,
+          CASE WHEN json_extract(o.after, '$.props.kind') = 'file' AND json_extract(o.after, '$.type') = 'media'
+            THEN json_extract(o.after, '$.props.file') END AS file_after
         FROM top LEFT JOIN ops o ON o.seq > ? AND o.seq <= top.seq
           -- instr first: a plain text search skips the sketch and other writes that make up most of a log before the
           -- slower JSON read, which alone decides. A media record's JSON always holds the word; nothing escapes letters.
           -- A script's after is read too (7.7): the text an import made, then undone, is named there and in no before.
           AND ((instr(o.before, 'media') > 0 AND json_extract(o.before, '$.type') = 'media')
-            OR (instr(o.after, 'script') > 0 AND json_extract(o.after, '$.type') = 'media'))`,
+            OR ((instr(o.after, 'script') > 0 OR instr(o.after, 'file') > 0)
+              AND json_extract(o.after, '$.type') = 'media'))`,
     [known?.through ?? 0],
   );
   const naming = known?.naming ?? new Map<string, Set<string>>();
   const scripts = known?.scripts ?? new Set<string>();
+  const files = known?.files ?? new Set<string>();
   let through = known?.through ?? 0;
   for (const row of rows) {
     through = Math.max(through, Number(row.through));
     for (const sha of [row.script_before, row.script_after]) if (typeof sha === 'string') scripts.add(sha);
+    for (const sha of [row.file_before, row.file_after]) if (typeof sha === 'string') files.add(sha);
     if (typeof row.sha !== 'string' || row.record_id === null || row.record_id === undefined) continue;
     const ids = naming.get(row.sha) ?? new Set<string>();
     ids.add(String(row.record_id));
@@ -1959,8 +1977,9 @@ async function mediaInLog(file: ProjectFile, fresh: boolean): Promise<{ naming: 
   // Calls can overlap; what each took in is true of the log, so it's all kept, as far as the furthest read went.
   if (now && now.naming !== naming) for (const [sha, ids] of now.naming) naming.set(sha, new Set([...(naming.get(sha) ?? []), ...ids]));
   if (now && now.scripts !== scripts) for (const sha of now.scripts) scripts.add(sha);
-  mediaRead.set(file, { through: Math.max(through, now?.through ?? 0), naming, scripts });
-  return { naming, scripts };
+  if (now && now.files !== files) for (const sha of now.files) files.add(sha);
+  mediaRead.set(file, { through: Math.max(through, now?.through ?? 0), naming, scripts, files });
+  return { naming, scripts, files };
 }
 
 /**

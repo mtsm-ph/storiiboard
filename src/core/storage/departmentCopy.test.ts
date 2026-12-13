@@ -13,6 +13,7 @@ import { MAX_COPY_ENTRY_LENGTH } from '../model/copyEntry';
 import { COPY_MADE, COPY_PROJECT_ID_REFUSED, readCopyMeta, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile, SqlDriver, SqlValue } from './driver';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
+import { addFilesEdit, prepareAssetFile, probeAssetFile } from '../../features/assets/assetFiles';
 import { createMemoryDriver } from './memoryDriver';
 import { nodeDriver } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
@@ -422,6 +423,47 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     } finally {
       db.close();
     }
+  });
+
+  it('carries the bytes of Wardrobe’s real file and never a Sensitive-for-Direction file’s (D.7 part 3a, the gate with stored files)', async () => {
+    const root = project.projectId;
+    await apply(project.file, [{ kind: 'create', record: { id: 'wroot', type: 'folder', parentId: root, sortKey: 'w', props: { name: null, department: 'wardrobe' } } }], { author: 'Robin Vale', now: at });
+    const doc = (marker: string) => new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new TextEncoder().encode(`docProps ${marker}`)]);
+    const goes = doc('MARKER-REAL-WARDROBE-FILE-BYTES');
+    const held = doc('MARKER-REAL-SENSITIVE-FILE-BYTES');
+    const gif = new Uint8Array([...new TextEncoder().encode('GIF89a'), 1, 0, 1, 0, 0x3b]);
+    const file = (name: string, bytes: Uint8Array) => ({ name, read: () => Promise.resolve(new Blob([bytes as Uint8Array<ArrayBuffer>])) });
+    const prepared = await Promise.all([
+      prepareAssetFile(await probeAssetFile(file('Wardrobe fittings.docx', goes))),
+      prepareAssetFile(await probeAssetFile(file('MARKER-REAL-SENSITIVE-NAME.docx', held))),
+      prepareAssetFile(await probeAssetFile(file('Fabric swatch.gif', gif))),
+    ]);
+    const records = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    const edit = addFilesEdit(records, root, root, 'wroot', prepared, folder.path('Harbor Lights.sbd'), at());
+    await apply(project.file, edit.changes, { alsoWrite: edit.alsoWrite, author: 'Robin Vale', now: at });
+    const [goesId, heldId] = edit.changes.flatMap((c) => (c.kind === 'create' ? [c.record.id] : []));
+    await apply(project.file, [{ kind: 'update', id: heldId ?? '', set: { sharing: 'sensitive', sharing_departments: ['direction'] } }], { author: 'Robin Vale', now: at });
+    const markers = { heldBytes: 'MARKER-REAL-SENSITIVE-FILE-BYTES', heldName: 'MARKER-REAL-SENSITIVE-NAME', heldSha: prepared[1].sha256 };
+    // With "Leave out contact details" on, the window names the GIF kept as it came, never the Word file.
+    const after = Object.fromEntries((await loadRecords(project.file)).map((r) => [r.id, r]));
+    expect(copyContents(after, root, { ...WARDROBE, leaveOutContacts: true }).keptAsCame).toEqual(['Fabric swatch.gif']);
+    const copyPath = folder.path('Harbor Lights Wardrobe real files.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at });
+    await project.close();
+    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), markers)).toEqual(Object.values(markers));
+    const copy = readFileSync(copyPath);
+    expect(found(copy, markers)).toEqual([]);
+    expect(copy.includes(Buffer.from('MARKER-REAL-WARDROBE-FILE-BYTES', 'utf8'))).toBe(true);
+    const db = new DatabaseSync(copyPath);
+    const vacuumed = folder.path('real files vacuumed.sbd');
+    try {
+      expect(db.prepare('SELECT id FROM records WHERE id IN (?, ?)').all(goesId ?? '', heldId ?? '').map((r) => ({ ...r }))).toEqual([{ id: goesId }]);
+      expect({ ...db.prepare('SELECT count(*) AS n FROM media_files WHERE sha256 = ?').get(prepared[0].sha256) }).toEqual({ n: 1 });
+      db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    } finally {
+      db.close();
+    }
+    expect(found(readFileSync(vacuumed), markers)).toEqual([]);
   });
 
   it('with "Leave out contact details" on, holds no contact either: a location’s, an on-day crew phone, the on-day issued sheet, a scout photo’s place and time', async () => {

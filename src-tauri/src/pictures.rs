@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -40,6 +41,15 @@ const PROJECT_JSON_EXTENSIONS: &[&str] = &["json"];
 /// The largest project JSON read, the page's own limit (src/core/storage/projectJson.ts, MAX_IMPORT_CHARS): it
 /// parses it in one piece, and a webview's longest string is about 512 million characters.
 const MAX_PROJECT_JSON_BYTES: u64 = 400_000_000;
+
+/// The largest file Assets keeps inside a project (D.7, kind `file`): `MAX_PDF_BYTES`, 52,428,800 bytes, whatever the
+/// file's name says (never the script, LUT or project data caps above).
+pub(crate) const MAX_FILE_BYTES: u64 = 52_428_800;
+/// How many first bytes `asset_file_head` hands over: enough for every signature the page reads (a HEIC's brands).
+const HEAD_BYTES: u64 = 512;
+/// The refusal of a file over its cap in Assets, word for word what the page looks for (src/app/pictures.ts,
+/// ASSET_OVER_LIMIT), so it says its own line and never reads the file.
+pub(crate) const ASSET_OVER_LIMIT: &str = "That file is over the limit for Assets.";
 
 /// How large a file may be read, by what it is.
 fn max_bytes(path: &Path) -> u64 {
@@ -194,6 +204,16 @@ pub async fn pdf_choose<R: Runtime>(
     choose(app, title, (kind, PDF_EXTENSIONS), true).await
 }
 
+/// The Open dialog for files to keep in Assets (D.7, kind `file`): any file, so no filter; the files picked become
+/// readable through `pictures_read`, as a dropped file does. The page refuses one over its own limit (50 MB) by size.
+#[tauri::command]
+pub async fn files_choose<R: Runtime>(
+    app: AppHandle<R>,
+    title: String,
+) -> Result<Vec<String>, String> {
+    choose_any(app, title, None, true).await
+}
+
 /// The Open dialog for project data to import (2.9); the file picked becomes readable through `pictures_read`.
 #[tauri::command]
 pub async fn project_json_choose<R: Runtime>(
@@ -207,7 +227,17 @@ pub async fn project_json_choose<R: Runtime>(
 pub(crate) async fn choose<R: Runtime>(
     app: AppHandle<R>,
     title: String,
-    (kind, extensions): (String, &'static [&'static str]),
+    filter: (String, &'static [&'static str]),
+    multiple: bool,
+) -> Result<Vec<String>, String> {
+    choose_any(app, title, Some(filter), multiple).await
+}
+
+/// The Open dialog, with a filter or (Assets' files) none.
+async fn choose_any<R: Runtime>(
+    app: AppHandle<R>,
+    title: String,
+    filter: Option<(String, &'static [&'static str])>,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
     // One dialog at a time: a second press while it's open does nothing.
@@ -217,11 +247,10 @@ pub(crate) async fn choose<R: Runtime>(
     let dialog = app.clone();
     // The dialog waits for the person, so it waits on a thread of its own.
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder = dialog
-            .dialog()
-            .file()
-            .set_title(title)
-            .add_filter(kind, extensions);
+        let mut builder = dialog.dialog().file().set_title(title);
+        if let Some((kind, extensions)) = filter {
+            builder = builder.add_filter(kind, extensions);
+        }
         // Attached to the window, so it's a sheet on a Mac and modal on Windows.
         if let Some(window) = dialog.get_webview_window("main") {
             builder = builder.set_parent(&window);
@@ -260,6 +289,16 @@ pub async fn pictures_read<R: Runtime>(
 }
 
 fn read(offered: &Offered, path: &Path) -> Result<Vec<u8>, String> {
+    read_within(
+        offered,
+        path,
+        max_bytes(path),
+        "That file is too large to open.",
+    )
+}
+
+/// An offered file's metadata, checked to be a file there now.
+fn offered_file(offered: &Offered, path: &Path) -> Result<fs::Metadata, String> {
     if !offered.has(path) {
         return Err("Storiiboard reads only the files you drop on it or choose.".into());
     }
@@ -267,10 +306,76 @@ fn read(offered: &Offered, path: &Path) -> Result<Vec<u8>, String> {
     if !meta.is_file() {
         return Err("That's a folder, not a file.".into());
     }
-    if meta.len() > max_bytes(path) {
-        return Err("That file is too large to open.".into());
+    Ok(meta)
+}
+
+/// An offered file's bytes, refused with `over` when its size (by metadata, before any byte is read) passes `cap`. Read
+/// through a limit too, so a file that grows meanwhile is refused rather than read past it.
+fn read_within(offered: &Offered, path: &Path, cap: u64, over: &str) -> Result<Vec<u8>, String> {
+    if offered_file(offered, path)?.len() > cap {
+        return Err(over.into());
     }
-    fs::read(path).map_err(|error| error.to_string())
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(cap + 1).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > cap {
+        return Err(over.into());
+    }
+    Ok(bytes)
+}
+
+/// An offered file's size, from its metadata, and its first bytes (at most HEAD_BYTES): what Assets decides by before
+/// it reads a file (D.7 part 3a): its kind and whether it is over its cap.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct FileHead {
+    size: u64,
+    head: Vec<u8>,
+}
+
+fn file_head(offered: &Offered, path: &Path) -> Result<FileHead, String> {
+    let size = offered_file(offered, path)?.len();
+    let mut head = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(HEAD_BYTES).read_to_end(&mut head))
+        .map_err(|error| error.to_string())?;
+    Ok(FileHead { size, head })
+}
+
+/// A dropped or picked file's size and first bytes, for Assets (D.7).
+#[tauri::command]
+pub async fn asset_file_head<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+) -> Result<FileHead, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        file_head(&app.state::<Offered>(), Path::new(&path))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// A dropped or picked file's bytes for Assets (D.7): a picture the page redraws (JPEG, PNG, HEIC, by its bytes) within
+/// the pictures' own cap (MAX_BYTES; its decode limits do the rest), any other file within MAX_FILE_BYTES. Over it,
+/// ASSET_OVER_LIMIT, and nothing is read.
+#[tauri::command]
+pub async fn asset_file_read<R: Runtime>(
+    app: AppHandle<R>,
+    path: String,
+    picture: bool,
+) -> Result<Response, String> {
+    let cap = if picture { MAX_BYTES } else { MAX_FILE_BYTES };
+    tauri::async_runtime::spawn_blocking(move || {
+        read_within(
+            &app.state::<Offered>(),
+            Path::new(&path),
+            cap,
+            ASSET_OVER_LIMIT,
+        )
+        .map(Response::new)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -303,6 +408,53 @@ mod tests {
         );
         assert_eq!(max_bytes(Path::new("/Films/still.jpg")), MAX_BYTES);
         assert_eq!(max_bytes(Path::new("/Films/no-extension")), MAX_BYTES);
+    }
+
+    #[test]
+    fn caps_a_file_for_assets_by_its_size_before_reading_it() {
+        let dir = std::env::temp_dir().join(format!("sbd-asset-files-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // A text file well over the script cap but within Assets' own: its name's cap never applies here.
+        let (notes, big, never) = (
+            dir.join("notes.txt"),
+            dir.join("Walkthrough.mov"),
+            dir.join("other.mov"),
+        );
+        fs::write(&notes, vec![b'a'; (MAX_SCRIPT_BYTES + 1) as usize]).unwrap();
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        fs::write(&never, b"private").unwrap();
+        let offered = Offered::default();
+        offered.offer(&[notes.clone(), big.clone()]);
+
+        let read = read_within(&offered, &notes, MAX_FILE_BYTES, ASSET_OVER_LIMIT).unwrap();
+        assert_eq!(read.len() as u64, MAX_SCRIPT_BYTES + 1);
+        assert_eq!(
+            read_within(&offered, &big, MAX_FILE_BYTES, ASSET_OVER_LIMIT),
+            Err(ASSET_OVER_LIMIT.to_owned())
+        );
+        // A picture's cap is the pictures' own.
+        assert_eq!(
+            read_within(&offered, &big, MAX_BYTES, ASSET_OVER_LIMIT)
+                .unwrap()
+                .len() as u64,
+            MAX_FILE_BYTES + 1
+        );
+        // Its size and first bytes, from metadata and a short read.
+        let head = file_head(&offered, &big).unwrap();
+        assert_eq!(head.size, MAX_FILE_BYTES + 1);
+        assert_eq!(head.head.len() as u64, HEAD_BYTES);
+        assert_eq!(
+            file_head(&offered, &notes).unwrap().head,
+            vec![b'a'; HEAD_BYTES as usize]
+        );
+        // Only what was offered.
+        assert!(file_head(&offered, &never).is_err());
+        assert!(read_within(&offered, &never, MAX_FILE_BYTES, ASSET_OVER_LIMIT).is_err());
+        assert_eq!(MAX_FILE_BYTES, 50 * 1024 * 1024);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

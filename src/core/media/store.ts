@@ -74,7 +74,8 @@ export function imageStatements(image: PreparedImage, now: Date): Statement[] {
 
 /**
  * The statement that stores a kept script's text (7.7), by the SHA-256 of its UTF-8 bytes, in the same transaction as
- * its record: the picture row's own statement, with no width, height or colour, which only pictures have.
+ * its record: the picture row's own statement, with no width, height or colour, which only pictures have. A file kept
+ * inside the project byte for byte (D.7, kind `file`) is stored by the same statement, under its own type.
  */
 export function textFileStatement(sha256: string, bytes: Uint8Array, mime: string, now: Date): Statement {
   const at = now.toISOString();
