@@ -2,18 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { appDriver } from '../../app/fileAccess';
 import { showInfo, showNotice } from '../../app/notice';
 import { pickNewProjectPath } from '../../app/projects/dialogs';
-import { useProject } from '../../app/projectStore';
+import { useProject, type ProjectState } from '../../app/projectStore';
 import { editAuthor, profileStore } from '../../app/settings/profileStore';
 import { projectSelfStore } from '../../app/settings/projectRole';
 import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
 import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
 import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
-import type { RecordType } from '../../core/model/record';
+import type { RecordType, SbdRecord } from '../../core/model/record';
 import { listedCopies } from '../../core/storage/departmentCopy';
 import { copiesNamingAnotherFile } from '../../core/storage/fileIdentity';
 import { canTrustHere, trustedCopies } from '../../core/storage/copyTrust';
 import { forgetListedCopies } from '../suggestions/copiesListed';
+import { useCopyView } from '../department/copyOpen';
+import { isFolderFile } from '../../core/model/folder';
+import { scriptSensitiveFor } from '../../core/model/sharing';
+import { makeCopyRoots } from './copyRoots';
+import { rootsWords } from './departmentCopyFormat';
 import { projectStore } from '../../app/projectStore';
 import { fileName } from '../../core/storage/paths';
 
@@ -21,7 +26,7 @@ import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
 import { confirmAdopt, confirmRevoke, confirmTrust, CopiesList, type CopiesShown } from './CopiesList';
 import { revokeListed, rowDepartments, trustRefusedWords } from './copyRevoke';
-import { copyUpdateName, departmentCopyName, departmentsLabel } from './departmentCopyFormat';
+import { copyUpdateName, departmentCopyName, departmentsLabel, keptAsCameLine, scriptSwitchLine } from './departmentCopyFormat';
 import { closeExportDialog } from './exportStore';
 import { Modal } from './ExportDialog';
 import { COPY_FORMATS } from './registry';
@@ -53,9 +58,29 @@ const COUNTED: readonly (readonly [RecordType, PluralBase])[] = [
 export function DepartmentCopyDialog() {
   const project = useProject((s) => s.project);
   const records = useProject((s) => s.records);
-  const [departments, setDepartments] = useState<ReadonlySet<Department>>(new Set());
-  const [leaveOutContacts, setLeaveOutContacts] = useState(false);
-  const [leaveOutText, setLeaveOutText] = useState(false);
+  return <DepartmentCopyWindow project={project} records={records} />;
+}
+
+/**
+ * The window itself, given the open project and its records (the dialog reads them from the store), and optionally a
+ * first choice of departments and of "Leave out contact details": what a test renders it with.
+ */
+export function DepartmentCopyWindow({
+  project,
+  records,
+  initialDepartments = [],
+  initialLeaveOutContacts = false,
+}: {
+  project: ProjectState['project'];
+  records: Readonly<Record<string, SbdRecord>>;
+  initialDepartments?: readonly Department[];
+  initialLeaveOutContacts?: boolean;
+}) {
+  const [departments, setDepartments] = useState<ReadonlySet<Department>>(new Set(initialDepartments));
+  const [leaveOutContacts, setLeaveOutContacts] = useState(initialLeaveOutContacts);
+  // "Leave out dialogue and action" as the person set it; null until they do, so it starts on for a Sensitive script
+  // none of the copy's departments is listed for (D.7, answer 12).
+  const [textChosen, setTextChosen] = useState<boolean | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const busy = useRef(false);
@@ -101,6 +126,10 @@ export function DepartmentCopyDialog() {
     };
   }, [file, copiesRead, savedAt]);
   const projectId = project?.projectId ?? null;
+  const inCopy = useCopyView((v) => v.state.kind === 'copy' && v.project !== null && v.project === project);
+  const picked = COPY_DEPARTMENTS.filter((d) => departments.has(d));
+  const scriptSensitive = projectId !== null && picked.length > 0 && scriptSensitiveFor(records, projectId, picked);
+  const leaveOutText = textChosen ?? scriptSensitive;
   const choice: CopyChoice = useMemo(
     () => ({ departments: COPY_DEPARTMENTS.filter((d) => departments.has(d)), leaveOutContacts, leaveOutText }),
     [departments, leaveOutContacts, leaveOutText],
@@ -112,7 +141,11 @@ export function DepartmentCopyDialog() {
   const format = COPY_FORMATS[0];
   if (!project || !format) return null;
   const counts = contents ? countsByType(contents) : new Map<RecordType, { all: number; own: number }>();
-  const media = contents ? contents.records.filter((r) => r.type === 'media').length - contents.issuedSheets : 0;
+  const keptLine = contents ? keptAsCameLine(contents, leaveOutContacts) : null;
+  const scriptLine = scriptSwitchLine(scriptSensitive, leaveOutText);
+  // Assets' files apart (D.7): what's left is pictures and videos.
+  const files = contents ? contents.records.filter((r) => r.type === 'media' && isFolderFile(records, r)).length : 0;
+  const media = contents ? contents.records.filter((r) => r.type === 'media').length - contents.issuedSheets - files : 0;
   const shared = [
     ...COUNTED.flatMap(([type, base]) => {
       const n = (counts.get(type)?.all ?? 0) - (counts.get(type)?.own ?? 0);
@@ -120,6 +153,7 @@ export function DepartmentCopyDialog() {
     }),
     ...(contents && contents.issuedSheets > 0 ? [tn('departmentCopy.issuedSheets', contents.issuedSheets)] : []),
     ...(media > 0 ? [tn('departmentCopy.media', media)] : []),
+    ...(files > 0 ? [tn('departmentCopy.files', files)] : []),
   ];
   const own = COUNTED.flatMap(([type, base]) => {
     const n = counts.get(type)?.own ?? 0;
@@ -165,6 +199,8 @@ export function DepartmentCopyDialog() {
       if (path === null || controller.signal.aborted) return;
       const writing = update ? t('departmentCopy.updating') : t('departmentCopy.writing');
       setRunning(writing);
+      // The departments' roots, made in the project before the copy or update is written (D.7), each its own step.
+      const roots = inCopy ? { made: [], restored: [] } : await makeCopyRoots(project.projectId, update ? update.departments : choice.departments);
       // This is me, when it names a live person in the project: who the copy says made it.
       const self = projectSelfStore.getState()[project.projectId] ?? null;
       const person = self ? records[self] : undefined;
@@ -190,7 +226,7 @@ export function DepartmentCopyDialog() {
         },
       });
       closeExportDialog();
-      const said = [t('export.done', { what, label: fileName(path) }), ...(note ? [note] : [])].join(' ');
+      const said = [t('export.done', { what, label: fileName(path) }), ...(note ? [note] : []), ...rootsWords(roots)].join(' ');
       // A stored file left out as damaged: a warning, so it reads as one and stays until it's dismissed.
       if (warning) showNotice(t('export.doneWarning', { said, warning }));
       else showInfo(said);
@@ -293,10 +329,22 @@ export function DepartmentCopyDialog() {
         </p>
       </div>
       <div className="flex flex-col gap-1">
-        <Toggle label={t('departmentCopy.leaveOutText')} checked={leaveOutText} disabled={running !== null} onChange={setLeaveOutText} describedBy="department-copy-text" />
+        <Toggle
+          label={t('departmentCopy.leaveOutText')}
+          checked={leaveOutText}
+          disabled={running !== null}
+          onChange={setTextChosen}
+          // The Sensitive script's sentence is read with the switch (review L7).
+          describedBy={scriptLine !== null ? 'department-copy-text department-copy-script' : 'department-copy-text'}
+        />
         <p id="department-copy-text" className="text-[12px] text-text-muted">
           {t('departmentCopy.textNote')} {t('departmentCopy.scriptNote')}
         </p>
+        {scriptLine !== null && (
+          <p id="department-copy-script" className="text-[13px] font-semibold" data-copy-script-sensitive="">
+            {scriptLine}
+          </p>
+        )}
       </div>
       <section aria-labelledby="department-copy-list" className="flex flex-col gap-1 border-[1.5px] border-text p-3" data-department-copy-list="">
         <h3 id="department-copy-list" className="sb-label">
@@ -334,6 +382,8 @@ export function DepartmentCopyDialog() {
               </>
             )}
             {contents && contents.videosWithoutPath > 0 && <li data-copy-videos="">{t('departmentCopy.videosWithoutPath')}</li>}
+            {/* Files kept byte for byte that may hold where and when they were made, named (D.7), with the switch on. */}
+            {keptLine !== null && <li data-copy-kept-as-came="">{keptLine}</li>}
             {contents && <li data-copy-availability="">{copyAvailabilityLine(contents)}</li>}
             <li data-copy-other-departments="">{t('departmentCopy.otherDepartments')}</li>
             {contents && contents.issuedSheets > 0 && <li data-copy-issued="">{t('departmentCopy.issuedAsIssued')}</li>}

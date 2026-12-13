@@ -1,6 +1,6 @@
 import { list, t, tn } from '../../core/i18n';
-import { DEPARTMENT_LABELS, isDepartment } from '../../core/model/department';
-import type { CopyChoice } from '../../core/model/departmentCopy';
+import { DEPARTMENT_LABELS, isDepartment, type Department } from '../../core/model/department';
+import type { CopyChoice, CopyContents } from '../../core/model/departmentCopy';
 import type { SqlDriver } from '../../core/storage/driver';
 import { writeCopyUpdate, writeDepartmentCopy } from '../../core/storage/departmentCopy';
 import { ProjectJsonChangedError } from '../../core/storage/projectJson';
@@ -43,6 +43,28 @@ export function departmentCopyName(title: string, choice: Pick<CopyChoice, 'depa
 /** An update's suggested name (D.6a): "Harbor Lights Wardrobe update 2 2026-12-09 14-30". */
 export function copyUpdateName(title: string, choice: Pick<CopyChoice, 'departments'>, update: number, at: Date): string {
   return safeName(t('departmentCopy.updateFileName', { title, departments: choice.departments.map((d) => DEPARTMENT_LABELS[d]).join(' '), update, date: sendStamp(at) }));
+}
+
+/**
+ * The window's line naming each file that goes kept byte for byte and may hold where and when it was made (D.7), said
+ * only with "Leave out contact details" on; null when there is none to name.
+ */
+export function keptAsCameLine(contents: Pick<CopyContents, 'keptAsCame'>, leaveOutContacts: boolean): string | null {
+  if (!leaveOutContacts || contents.keptAsCame.length === 0) return null;
+  return t('departmentCopy.keptAsCame', { names: list(contents.keptAsCame.map((name) => name || t('departmentCopy.unnamed'))) });
+}
+
+/** The window's sentence when a Sensitive script's switch is turned off (D.7, answer 12); null otherwise. */
+export function scriptSwitchLine(scriptSensitive: boolean, leaveOutText: boolean): string | null {
+  return scriptSensitive && !leaveOutText ? t('departmentCopy.scriptSensitive') : null;
+}
+
+/** What the done message adds about the roots the run made or brought back for the copy (D.7). */
+export function rootsWords(roots: { made: readonly Department[]; restored: readonly Department[] }): string[] {
+  return [
+    ...(roots.made.length > 0 ? [tn('departmentCopy.rootsMade', roots.made.length, { departments: departmentsLabel({ departments: [...roots.made] }) })] : []),
+    ...(roots.restored.length > 0 ? [tn('departmentCopy.rootsRestored', roots.restored.length, { departments: departmentsLabel({ departments: [...roots.restored] }) })] : []),
+  ];
 }
 
 export const departmentCopyFormat: ExportFormat = {

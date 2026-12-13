@@ -692,3 +692,39 @@ describe('folders (D.7 part 1)', () => {
     }
   });
 });
+
+describe('a department marked no hides its folders and files (D.7 part 2a)', () => {
+  const made = (id: string, type: SbdRecord['type'], parentId: string, props: Props): SbdRecord => ({
+    id,
+    type,
+    parentId,
+    sortKey: id,
+    props,
+    trashedAt: null,
+    trashedBy: null,
+    createdAt: '2026-12-12T10:00:00.000Z',
+    updatedAt: '2026-12-12T10:00:00.000Z',
+  });
+
+  it('hides a suggestion on a sound file from every tool by the flag alone, and keeps one on camera’s file', () => {
+    const onSound = suggestion('30000000-0000-4000-8000-000000000011', { target_id: 'harbor-sound-pdf', target_type: 'media', kind: 'trash' });
+    const onCamera = suggestion('30000000-0000-4000-8000-000000000012', { target_id: 'harbor-camera-pdf', target_type: 'media', kind: 'trash' });
+    const withFolders = changed(
+      made('harbor-sound-root', 'folder', data.projectId, { name: null, department: 'sound' }),
+      made('harbor-camera-root', 'folder', data.projectId, { name: null, department: 'camera' }),
+      made('harbor-sound-pdf', 'media', data.projectId, { kind: 'pdf', source_name: 'Boom plan.pdf', byte_size: 10, folder_id: 'harbor-sound-root', sharing: 'everybody' }),
+      made('harbor-camera-pdf', 'media', data.projectId, { kind: 'pdf', source_name: 'Lens chart.pdf', byte_size: 10, folder_id: 'harbor-camera-root' }),
+      onSound,
+      onCamera,
+    );
+    const none = new Set<never>();
+    const open = everyAnswer({ data: withFolders, departments: { hidden: none, exempt: none } });
+    expect(open).toContain(onSound.id);
+    const hidden = everyAnswer({ data: withFolders, departments: { hidden: new Set(['sound']), exempt: none } });
+    expect(hidden).not.toContain(onSound.id);
+    expect(hidden).not.toContain('harbor-sound-pdf');
+    expect(hidden).toContain(onCamera.id);
+    // No tool gives a file's sharing.
+    for (const answer of [open, hidden]) expect(answer).not.toContain('sharing');
+  });
+});

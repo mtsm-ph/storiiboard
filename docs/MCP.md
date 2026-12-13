@@ -492,9 +492,10 @@ decided before an assistant can read it.
     under them, and a suggestion whose target is one of them. One function says which records those are
     (`departmentFileOf` in assistantView.ts). A gear item, a frame, a note or a call sheet that carries a department,
     and a suggestion that names one, are given whatever the flag.
-  - **Nothing to hide yet.** No record is a department's file or folder: they come with departments by file, a later
-    plan, which adds their record types to `departmentFileOf`. Until then it names none, so a department's flag
-    changes no answer (mcp/test/server.test.ts proves the flag is read and every answer is the same).
+  - **A department's folders and files** (D.7, part 2a). `departmentFileOf` names a folder in Assets as its
+    department's (its root's) and a file as its folder's department's; in no department's folder, none. So a department
+    marked no hides its folders and the files in them, and a suggestion on one. No tool returns a folder or a file yet,
+    so the flag changes no other answer (mcp/test/server.test.ts proves the flag is read and every answer is the same).
 - **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
   AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
   with History. Turning it on asks first, naming what is sent (Kevin, Dec 7); turning it off asks nothing. ⌘Z, ⌘⇧Z
@@ -894,9 +895,9 @@ joiners alone is an empty line; and lines are the same (on the list or twice in 
 - With the room review: `suggest_room` (plan items join the assistant's scope row then).
 - With departments by file: `get_room_reference`, `list_files`, `read_file` and `suggest_file_organization`, each
   obeying a file's flag (Read, Details only, Never), and a department's own flag (`assistant_may_read`, stored since
-  Dec 6, and already passed to every tool, exempt empty since the server can't tell who is asking): their record types
-  join `departmentFileOf`, and from then a department marked no hides them. Until then nothing is a department's file,
-  so nothing is hidden (see "Department flags" above).
+  Dec 6, and already passed to every tool, exempt empty since the server can't tell who is asking). From D.7 part 2a
+  `departmentFileOf` names a department's folders and the files in them, so a department marked no already hides them
+  (see "Department flags" above).
 - The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
   and the director's exemption; the MCP server never can.
 - Phase 8: the Claude Desktop bundle; with it, the command Settings shows for local HTTP can name the bundled server
