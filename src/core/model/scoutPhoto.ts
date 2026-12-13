@@ -1,4 +1,5 @@
 import { formatDate, t } from '../i18n';
+import { attachmentFields } from './attachment';
 import type { Coordinates } from './coordinates';
 import type { JsonValue, Props, SbdRecord } from './record';
 import { isDayDate } from './shootDay';
@@ -115,11 +116,11 @@ export function dateTimeLabel(date: string, clock: string, withYear = false): st
 /** A stored time as "Nov 3, 16:42", or with its year. */
 export const takenLabel = (takenAt: string, withYear = false): string => dateTimeLabel(takenDate(takenAt), takenClock(takenAt), withYear);
 
-/** A location's photo by id: a live or trashed picture under a live location (not a PDF or a link attached to it); else null. */
+/** A location's photo by id: a live or trashed picture under a live location (not a file attached to it); else null. */
 export function locationPhoto(records: Records, photoId: string): { photo: SbdRecord; location: SbdRecord } | null {
   const photo = records[photoId];
   const location = photo?.parentId ? records[photo.parentId] : undefined;
-  if (photo?.type !== 'media' || photo.props.kind === 'pdf' || photo.props.kind === 'link') return null;
+  if (photo?.type !== 'media' || attachmentFields(photo.props) !== null) return null;
   if (location?.type !== 'location' || location.trashedAt !== null) return null;
   return { photo, location };
 }

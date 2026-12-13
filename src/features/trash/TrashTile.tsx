@@ -9,14 +9,14 @@ import { Button } from '../../ui/Button';
 import { Select } from '../../ui/fields';
 import { broughtOutLine } from './broughtOutLine';
 import { trashFocus, useTrashAsk } from './trashFocus';
-import { northClash, oldCompanyLogos, restoreChanges, restoreClash, restoredName, TRASH_KIND_IN_SENTENCE, TRASH_KIND_LABEL, TRASH_KIND_PLURAL, trashItems, type TrashKind } from './trash';
+import { folderTooDeep, northClash, oldCompanyLogos, restoreChanges, restoreClash, restoredName, TRASH_KIND_IN_SENTENCE, TRASH_KIND_LABEL, TRASH_KIND_PLURAL, trashItems, type TrashKind } from './trash';
 import { formatDate, t, tn } from '../../core/i18n';
 
 // The Trash tile (1.20): what's been deleted, newest first, filtered by type and scene, each brought back with one
 // click as one undoable edit. Empty Trash (1.21) deletes it all for good, after a confirm that says it can't be
 // undone. Any workspace can open it from the Layout menu; it's in no default layout (CLAUDE.md).
 
-const KINDS: readonly TrashKind[] = ['scene', 'frame', 'setup', 'note', 'picture', 'location', 'person', 'day', 'gear', 'attachment', 'board', 'boardItem', 'plan', 'planItem'];
+const KINDS: readonly TrashKind[] = ['scene', 'frame', 'setup', 'note', 'picture', 'location', 'person', 'day', 'gear', 'attachment', 'folder', 'board', 'boardItem', 'plan', 'planItem'];
 
 /** "Today 14:05", "Yesterday 09:12", or "Nov 2 14:05", in the person's own time. */
 function when(iso: string, now = new Date()): string {
@@ -104,6 +104,11 @@ export function TrashTile() {
     // One north per room (6.6 review): never brought back beside the north the room has now.
     if (northClash(projectStore.getState().records, id)) {
       showNotice(new Error(t('trash.northClash')));
+      return;
+    }
+    // A folder never comes back deeper than 32 (D.7).
+    if (folderTooDeep(projectStore.getState().records, project.projectId, id)) {
+      showNotice(new Error(t('trash.folderTooDeep')));
       return;
     }
     restoring.current = true;

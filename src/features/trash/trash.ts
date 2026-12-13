@@ -23,6 +23,8 @@ import { isGrip, isMark, MARK_ICON, openingFields, openingTrashedWithWall, planF
 import { markOwner, markTrashedWithCamera, trashedWithCamera } from '../../core/model/planBlocking';
 import { characterTitle } from '../birdseye/plan/markLooks';
 import { ATTACHMENT_KIND_LABEL, attachmentFields } from '../../core/model/attachment';
+import { folderTitle, isFolderFile } from '../../core/model/folder';
+import { restoreFolder, restoresTooDeep, trashedWithFolder } from '../../core/ops/folderEdits';
 
 // The Trash (1.20, CLAUDE.md): what's been deleted (frames, scenes, notes and pictures), kept until Empty Trash
 // (1.21), each restorable with one click. Never mixed with an archived project, which is the project's `state`.
@@ -30,7 +32,7 @@ import { ATTACHMENT_KIND_LABEL, attachmentFields } from '../../core/model/attach
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
-export type TrashKind = 'scene' | 'frame' | 'setup' | 'note' | 'picture' | 'location' | 'person' | 'day' | 'gear' | 'attachment' | 'board' | 'boardItem' | 'plan' | 'planItem';
+export type TrashKind = 'scene' | 'frame' | 'setup' | 'note' | 'picture' | 'location' | 'person' | 'day' | 'gear' | 'attachment' | 'board' | 'boardItem' | 'plan' | 'planItem' | 'folder';
 
 export const TRASH_KIND_LABEL: Readonly<Record<TrashKind, string>> = labels({
   scene: 'trash.kind.scene',
@@ -47,6 +49,7 @@ export const TRASH_KIND_LABEL: Readonly<Record<TrashKind, string>> = labels({
   boardItem: 'trash.kind.boardItem',
   plan: 'trash.kind.plan',
   planItem: 'trash.kind.planItem',
+  folder: 'trash.kind.folder',
 });
 
 /** The Type filter's choices: every scene, every frame… */
@@ -65,6 +68,7 @@ export const TRASH_KIND_PLURAL: Readonly<Record<TrashKind, string>> = labels({
   boardItem: 'trash.kinds.boardItem',
   plan: 'trash.kinds.plan',
   planItem: 'trash.kinds.planItem',
+  folder: 'trash.kinds.folder',
 });
 
 /** "Restore frame 4A": the kind as it reads inside a sentence. */
@@ -83,6 +87,7 @@ export const TRASH_KIND_IN_SENTENCE: Readonly<Record<TrashKind, string>> = label
   boardItem: 'trash.kindLower.boardItem',
   plan: 'trash.kindLower.plan',
   planItem: 'trash.kindLower.planItem',
+  folder: 'trash.kindLower.folder',
 });
 
 export interface NamePart {
@@ -134,6 +139,8 @@ function kindOf(record: SbdRecord): TrashKind | null {
   if (record.type === 'board_item') return 'boardItem';
   if (record.type === 'plan') return 'plan';
   if (record.type === 'plan_item') return 'planItem';
+  // A folder in Assets (D.7), a kind of its own.
+  if (record.type === 'folder') return 'folder';
   return null;
 }
 
@@ -170,7 +177,7 @@ function partsOf(records: Records, record: SbdRecord, kind: TrashKind, unit: Pla
     }
     case 'attachment': {
       const fields = attachmentFields(record.props);
-      const name = fields ? fields.name || (fields.kind === 'link' ? fields.url : t('assets.unnamedPdf')) : '';
+      const name = fields ? fields.name || (fields.kind === 'link' ? fields.url : fields.kind === 'file' ? t('assets.unnamedFile') : t('assets.unnamedPdf')) : '';
       return [plain(name), plain(fields ? t('trash.attachmentKind', { kind: ATTACHMENT_KIND_LABEL[fields.kind] }) : '')];
     }
     case 'board':
@@ -204,6 +211,11 @@ function partsOf(records: Records, record: SbdRecord, kind: TrashKind, unit: Pla
       // A section is named: "Section 'Act One' on Camera board" (5.3).
       if (fields?.kind === 'section' && fields.name.trim() !== '') return [plain(t('trash.sectionOnBoard', { name: fields.name.trim(), board: where }))];
       return [plain(t('trash.itemOnBoard', { item: kind, board: where }))];
+    }
+    case 'folder': {
+      // By its name, or a department's root by its department (D.7).
+      const parent = record.parentId ? records[record.parentId] : undefined;
+      return [plain(folderTitle(parent?.type === 'project' ? parent.id : '', record))];
     }
     case 'plan':
       // A room by its name (6.2a).
@@ -254,6 +266,14 @@ function trashedWithParent(records: Records, record: SbdRecord): boolean {
   return parent !== undefined && parent.trashedAt !== null && parent.trashedAt === record.trashedAt && parent.trashedBy === record.trashedBy;
 }
 
+/** Whether a file went to the Trash with the folder it is in, in the same op group (D.7). */
+function fileTrashedWithFolder(records: Records, record: SbdRecord): boolean {
+  const folderId = record.props.folder_id;
+  if (typeof folderId !== 'string' || !isFolderFile(records, record)) return false;
+  const folder = records[folderId];
+  return folder?.type === 'folder' && folder.trashedAt !== null && folder.trashedAt === record.trashedAt && folder.trashedBy === record.trashedBy;
+}
+
 /** A scene's frames, notes and setups (6.0) that went to the Trash with it. */
 function trashedWith(records: Records, scene: SbdRecord): SbdRecord[] {
   return Object.values(records).filter(
@@ -294,9 +314,7 @@ export function restoreClash(records: Records, id: string): string | null {
 export function northClash(records: Records, id: string): boolean {
   const record = records[id];
   if (!record || record.trashedAt === null) return false;
-  let top: SbdRecord | undefined = record;
-  while (top?.parentId) top = records[top.parentId];
-  return doublesNorth(records, restoreUnchecked(records, top?.id ?? '', id, NO_SLATE_NUMBERS));
+  return doublesNorth(records, restoreUnchecked(records, topOf(records, record)?.id ?? '', id, NO_SLATE_NUMBERS));
 }
 
 /**
@@ -338,13 +356,19 @@ export function trashItems(records: Records, projectId: string, unit: PlanUnit =
     if (record.type === 'plan_item' && openingTrashedWithWall(records, record)) continue;
     // And a camera's later position that went with its camera (6.7): the Trash lists the camera.
     if (record.type === 'plan_item' && markTrashedWithCamera(records, record)) continue;
+    // A file that went with its folder (D.7) comes back with it: the Trash lists the folder.
+    if (fileTrashedWithFolder(records, record)) continue;
     const scene = sceneOf(records, record);
     // Only this project's records (a file holds one project, but the check is cheap and keeps the list honest).
-    let top: SbdRecord | undefined = record;
-    while (top?.parentId) top = records[top.parentId];
-    if (top?.id !== projectId) continue;
+    if (topOf(records, record)?.id !== projectId) continue;
     const inside = kind === 'scene' ? trashedWith(records, record).filter((r) => r.type === 'shot').length : 0;
-    const parts = [...partsOf(records, record, kind, unit),...(inside > 0 ? [plain(tn('trash.withFrames', inside))] : [])];
+    // A folder says how many files and folders went with it (D.7), as a scene says its frames.
+    const held = kind === 'folder' ? heldCount(trashedWithFolder(records, projectId, record)) : 0;
+    const parts = [
+      ...partsOf(records, record, kind, unit),
+      ...(inside > 0 ? [plain(tn('trash.withFrames', inside))] : []),
+      ...(held > 0 ? [plain(tn('trash.withHeld', held))] : []),
+    ];
     items.push({
       id: record.id,
       kind,
@@ -370,7 +394,27 @@ export function trashItems(records: Records, projectId: string, unit: PlanUnit =
 export function restoreChanges(records: Records, projectId: string, id: string, slate: SlateNumbers = NO_SLATE_NUMBERS): Change[] {
   const changes = restoreUnchecked(records, projectId, id, slate);
   // One north per room (6.6 review): whatever this brings back, never a room with two (northClash; the Trash says so).
-  return doublesNorth(records, changes) ? [] : changes;
+  // Nor a folder deeper than 32 (D.7; folderTooDeep, the Trash says so).
+  return doublesNorth(records, changes) || restoresTooDeep(records, projectId, changes) ? [] : changes;
+}
+
+/**
+ * Whether bringing this item back would put a folder deeper than 32 (D.7): its folder was moved deep while what was
+ * below it was in the Trash. The Trash says so rather than restore it; restoreChanges gives nothing for it.
+ */
+export function folderTooDeep(records: Records, projectId: string, id: string): boolean {
+  return restoresTooDeep(records, projectId, restoreUnchecked(records, projectId, id, NO_SLATE_NUMBERS));
+}
+
+/** The top of a record's parent chain: the project for one of its records. Stops at a loop (a hand-edited file's). */
+function topOf(records: Records, record: SbdRecord): SbdRecord | undefined {
+  const seen = new Set<string>();
+  let top: SbdRecord | undefined = record;
+  while (top?.parentId && !seen.has(top.id)) {
+    seen.add(top.id);
+    top = records[top.parentId];
+  }
+  return top?.parentId && seen.has(top.id) ? undefined : top;
 }
 
 /** restoreChanges' op group before the one-north check. */
@@ -394,20 +438,18 @@ function restoreUnchecked(records: Records, projectId: string, id: string, slate
       // kept their `setup_id`, so they're in it again without being touched.
       return parent?.type === 'scene' && parent.trashedAt !== null ? withScene(parent, id) : [{ kind: 'restore', id }];
     case 'media': {
-      // A location's photo comes back with its location if that's in the Trash too, so it's seen again (3.3).
-      if (parent?.type === 'location') return [...(parent.trashedAt !== null ? [{ kind: 'restore' as const, id: parent.id }] : []), { kind: 'restore', id }];
-      // A PDF or a link (3.11) comes back as itself: never as a frame's picture, which stays as it is.
-      if (parent?.type !== 'shot' || attachmentFields(record.props)) return [{ kind: 'restore', id }];
-      const current = shotFields(parent.props).mediaId;
-      const showing = current ? records[current] : undefined;
-      return [
-        ...(parent.trashedAt !== null ? withScene(parent.parentId ? records[parent.parentId] : undefined, parent.id) : []),
-        { kind: 'restore', id },
-        // Another picture back in the frame: the AI mark (7.9) was the one it shows now, so it goes with it.
-        { kind: 'update', id: parent.id, set: { media_id: id }, unset: current === id ? ['crop'] : ['crop', 'picture_ai'] },
-        ...(showing && showing.id !== id && showing.trashedAt === null ? [{ kind: 'trash' as const, id: showing.id }] : []),
-      ];
+      // A file whose folder is in the Trash brings that folder back whole, with the step it went in, and those above
+      // it, as a frame brings back its scene (D.7).
+      const folderId = record.props.folder_id;
+      const folder = typeof folderId === 'string' && Object.hasOwn(records, folderId) ? records[folderId] : undefined;
+      if (isFolderFile(records, record) && folder?.type === 'folder' && folder.trashedAt !== null) {
+        return filedBack(records, [...restoreFolder(records, projectId, folder.id), { kind: 'restore', id }], withScene);
+      }
+      return mediaBack(records, record, withScene);
     }
+    case 'folder':
+      // With the folders and files that went to the Trash with it, and the folders above it that are in the Trash (D.7).
+      return filedBack(records, restoreFolder(records, projectId, id), withScene);
     case 'board':
       // With the items that went to the Trash with it, not ones deleted before.
       return restoreBoardChanges(records, id);
@@ -453,6 +495,49 @@ function restoreUnchecked(records: Records, projectId: string, id: string, slate
   }
 }
 
+type WithScene = (scene: SbdRecord | undefined, back: string) => Change[];
+
+/**
+ * A media record back by its own rule: a location's photo with its location if that's in the Trash too (3.3); a file
+ * (3.11, D.7) as itself, never as a frame's picture; a frame's picture back in its frame, the one there now to the Trash.
+ */
+function mediaBack(records: Records, record: SbdRecord, withScene: WithScene): Change[] {
+  const id = record.id;
+  const parent = record.parentId ? records[record.parentId] : undefined;
+  if (parent?.type === 'location') return [...(parent.trashedAt !== null ? [{ kind: 'restore' as const, id: parent.id }] : []), { kind: 'restore', id }];
+  if (parent?.type !== 'shot' || attachmentFields(record.props)) return [{ kind: 'restore', id }];
+  const current = shotFields(parent.props).mediaId;
+  const showing = current ? records[current] : undefined;
+  return [
+    ...(parent.trashedAt !== null ? withScene(parent.parentId ? records[parent.parentId] : undefined, parent.id) : []),
+    { kind: 'restore', id },
+    // Another picture back in the frame: the AI mark (7.9) was the one it shows now, so it goes with it.
+    { kind: 'update', id: parent.id, set: { media_id: id }, unset: current === id ? ['crop'] : ['crop', 'picture_ai'] },
+    ...(showing && showing.id !== id && showing.trashedAt === null ? [{ kind: 'trash' as const, id: showing.id }] : []),
+  ];
+}
+
+/** Folders' restores as they are, and each file among them back by its own rule (mediaBack): each record once. */
+function filedBack(records: Records, changes: readonly Change[], withScene: WithScene): Change[] {
+  const out: Change[] = [];
+  const restored = new Set<string>();
+  for (const change of changes) {
+    const record = change.kind === 'restore' ? records[change.id] : undefined;
+    const each = record?.type === 'media' ? mediaBack(records, record, withScene) : [change];
+    for (const c of each) {
+      if (c.kind === 'restore') {
+        if (restored.has(c.id)) continue;
+        restored.add(c.id);
+      }
+      out.push(c);
+    }
+  }
+  return out;
+}
+
+/** How many files and folders went to the Trash with a folder, itself left out. */
+const heldCount = (step: { folders: readonly string[]; files: readonly string[] }): number => step.folders.length - 1 + step.files.length;
+
 /** A company's logo (3.2): kept with the company's copy, so the Trash doesn't list it on its own. */
 const isCompanyLogo = (record: SbdRecord) => record.type === 'media' && record.props.role === COMPANY_LOGO_ROLE;
 
@@ -485,8 +570,13 @@ export function emptyTrashMessage(records: Records, count: number, hidden = 0, u
   // A locked scene keeps every number it has given out (1.26), so emptying the Trash can't free one. The exception is
   // what an Empty Trash deleted before that: gone, numbers and all. Said while any scene is locked.
   const locked = Object.values(records).some((r) => r.type === 'scene' && r.trashedAt === null && sceneFields(r.props).numbersLocked);
+  // The files and folders a deleted folder holds aren't rows of their own (D.7): counted, as they go too.
+  const held = Object.values(records).filter(
+    (r) => r.trashedAt !== null && ((r.type === 'folder' && records[r.parentId ?? '']?.type === 'folder' && trashedWithParent(records, r)) || fileTrashedWithFolder(records, r)),
+  ).length;
   return [
     t('trash.emptyConfirm', { what }),
+    ...(held > 0 ? [tn('trash.emptyHeld', held)] : []),
     t('trash.emptyCantUndo'),
     ...(unknown && locked ? [t('trash.emptyLettersUnknown')] : []),
     ...(inCopy ? [t('trash.emptyInCopy')] : []),

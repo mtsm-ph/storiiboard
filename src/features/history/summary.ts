@@ -106,6 +106,8 @@ const FIELD: Readonly<Record<string, string>> = labels({
   numbers_locked: 'history.field.numbersLocked',
   shoot_day_id: 'history.field.shootDay',
   setup_id: 'history.field.setup',
+  // The folder a file is in (D.7).
+  folder_id: 'history.field.folder',
   date: 'history.field.date',
   call_time: 'history.field.callTime',
   wrap_time: 'history.field.wrapTime',
@@ -325,6 +327,7 @@ export function valueText(prop: string, value: JsonValue | undefined): string {
   if (prop === 'cast_id') return t('history.aPerson');
   if (prop === 'shoot_day_id') return t('history.aShootDay');
   if (prop === 'setup_id') return t('history.aSetup');
+  if (prop === 'folder_id') return t('history.aFolder');
   if (prop === 'lens_id') return t('history.aLens');
   if (prop === 'room_id') return t('history.aRoom');
   if (prop === 'wall_id') return t('history.aWall');
@@ -847,6 +850,8 @@ const KEPT_BY_ID: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>(
   ['shown_shot_id', 'history.aFrame'],
   // A light's, flag's or diffusion frame's gear item (6.5).
   ['gear_id', 'history.aGearItem'],
+  // A file's folder (D.7).
+  ['folder_id', 'history.aFolder'],
 ]);
 
 /** A setup as History names one (6.0), by its name: its number is its place among the scene's setups now, not then. */
@@ -1434,9 +1439,11 @@ function nameOf(record: SbdRecord | null, around: ReadonlyMap<string, SbdRecord>
     case 'media': {
       // A PDF or a link (3.11), by its name.
       const attachment = attachmentFields(record.props);
-      if (attachment) return attachment.name || (attachment.kind === 'link' ? attachment.url : t('assets.unnamedPdf'));
+      if (attachment) return attachment.name || (attachment.kind === 'link' ? attachment.url : attachment.kind === 'file' ? t('assets.unnamedFile') : t('assets.unnamedPdf'));
       return t('history.aPicture');
     }
+    case 'folder':
+      return folderName(record);
     default:
       // Never the record type itself: it's an English word in the file ("gear_item"), wrong in any language. The
       // types a step can show today are named above; later phases add their own words (P7's low).
@@ -1516,6 +1523,55 @@ function peopleLine(change: FieldChange, day: Part, around: ReadonlyMap<string, 
   if (before === null || (added.length > 1 && removed.length === 0)) return line('history.addedEveryoneToDay', { day });
   if (person !== undefined) return line(added.length === 1 ? 'history.addedToDay' : 'history.tookOffDay', { day }, { name: personNameIn(around, person) });
   return line('history.peopleChangedDay', { day });
+}
+
+/**
+ * A folder's name as the step left it (D.7): a department's root by its department, as it has no name of its own,
+ * else its name, else "a folder".
+ */
+function folderName(record: SbdRecord): string {
+  const name = record.props.name;
+  if ((name === null || name === undefined) && isDepartment(record.props.department)) return DEPARTMENT_LABELS[record.props.department];
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : t('history.aFolder');
+}
+
+/**
+ * A step on folders in Assets (D.7): a folder made, renamed or moved; a folder sent to the Trash with what it held, or
+ * brought back, named by the highest folder in the step; a file put in a folder or taken out. Null for any other step.
+ */
+function folderLine(ops: readonly LoggedOp[], around: ReadonlyMap<string, SbdRecord>): Line | null {
+  const record = (op: LoggedOp) => op.after ?? op.before;
+  const folders = ops.filter((op) => record(op)?.type === 'folder');
+  for (const kind of ['create', 'trash', 'restore'] as const) {
+    const these = folders.filter((op) => op.kind === kind);
+    const ids = new Set(these.map((op) => op.recordId));
+    // The highest folder of the step: the one whose parent isn't among them.
+    const top = these.find((op) => !ids.has(record(op)?.parentId ?? ''));
+    const topRecord = top ? record(top) : null;
+    if (topRecord) {
+      const key = kind === 'create' ? 'history.added.folder' : kind === 'trash' ? 'history.deleted.folder' : 'history.restored.folder';
+      return line(key, {}, { name: folderName(topRecord) });
+    }
+  }
+  const [op] = ops;
+  if (!op || ops.length !== 1 || !op.before || !op.after) return null;
+  if (op.after.type === 'folder' && op.kind === 'move') {
+    const to = op.after.parentId ? (around.get(op.after.parentId) ?? null) : null;
+    return to?.type === 'folder' ? line('history.movedFolder', {}, { name: folderName(op.after), to: folderName(to) }) : line('history.movedFolderTop', {}, { name: folderName(op.after) });
+  }
+  if (op.after.type === 'folder' && op.kind === 'update' && op.before.props.name !== op.after.props.name) {
+    return line('history.renamedFolder', {}, { before: folderName(op.before), after: folderName(op.after) });
+  }
+  // A file put in a folder or taken out of one: only its folder changed.
+  const attachment = op.after.type === 'media' ? attachmentFields(op.after.props) : null;
+  if (op.kind === 'update' && attachment && op.before.props.folder_id !== op.after.props.folder_id && changedProps(op.before, op.after).every((prop) => prop === 'folder_id')) {
+    const name = attachment.name || (attachment.kind === 'link' ? attachment.url : attachment.kind === 'file' ? t('assets.unnamedFile') : t('assets.unnamedPdf'));
+    const folderId = op.after.props.folder_id;
+    const folder = typeof folderId === 'string' ? around.get(folderId) : undefined;
+    if (folder?.type === 'folder') return line('history.fileToFolder', {}, { name, folder: folderName(folder) });
+    return line('history.fileOutOfFolder', {}, { name });
+  }
+  return null;
 }
 
 /** A settings preset's name as kept, or null for one without. */
@@ -2151,6 +2207,9 @@ export function describeEdit(
   // A settings preset's step (6.5.8).
   const preset = presetLine(ops);
   if (preset) return preset;
+  // A folder's step in Assets (D.7): made, renamed, moved, deleted with what it held, restored; a file put in one.
+  const filed = folderLine(ops, around);
+  if (filed) return filed;
   // Someone's unavailable dates (7.3).
   const away = availabilityLine(ops, around);
   if (away) return away;

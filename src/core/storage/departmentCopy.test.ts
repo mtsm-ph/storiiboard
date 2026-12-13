@@ -252,6 +252,58 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     expect(found(readFileSync(vacuumed))).toEqual([]);
   });
 
+  it('holds no folder, no folder’s name and no file, even in its own department’s folder (D.7 part 1)', async () => {
+    const FOLDERS = {
+      ownFolder: 'MARKER-FOLDER-OWN',
+      projectFolder: 'MARKER-FOLDER-PROJECT',
+      subfolder: 'MARKER-FOLDER-SUB',
+      pdfName: 'MARKER-FOLDER-PDF-NAME',
+      pdfBytes: 'MARKER-FOLDER-PDF-BYTES',
+      link: 'MARKER-FOLDER-LINK',
+      file: 'MARKER-FOLDER-FILE',
+    } as const;
+    const bytes = new TextEncoder().encode(`%PDF-1.7 fitting sizes ${FOLDERS.pdfBytes}`);
+    const sha = await sha256(bytes);
+    await project.file.tx([storeFile('ff', sha, 'application/pdf', bytes)]);
+    const create = (id: string, type: string, parentId: string, props: Record<string, unknown>) =>
+      ({ kind: 'create', record: { id, type, parentId, sortKey: id, props } }) as Parameters<typeof apply>[1][number];
+    const root = project.projectId;
+    await apply(
+      project.file,
+      [
+        // Wardrobe's own root and a folder in it, the project's own folder and a subfolder, a PDF, a link and a file.
+        create('wroot', 'folder', root, { name: null, department: 'wardrobe' }),
+        create('wfit', 'folder', 'wroot', { name: FOLDERS.ownFolder }),
+        create('pf', 'folder', root, { name: FOLDERS.projectFolder }),
+        create('psub', 'folder', 'pf', { name: FOLDERS.subfolder }),
+        create('fpdf', 'media', root, { kind: 'pdf', file: sha, source_name: `${FOLDERS.pdfName}.pdf`, byte_size: bytes.length, folder_id: 'wfit' }),
+        create('flink', 'media', 'sc1', { kind: 'link', url: `https://example.com/${FOLDERS.link}`, title: 'Coat', folder_id: 'psub' }),
+        create('ffile', 'media', 's1', { kind: 'file', source_name: `${FOLDERS.file}.mov`, byte_size: 10, folder_id: 'wfit' }),
+      ],
+      { author: 'Robin Vale', now: at },
+    );
+    const copyPath = folder.path('Harbor Lights Wardrobe folders.sbd');
+    await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at });
+    await project.close();
+    expect(found(readFileSync(folder.path('Harbor Lights.sbd')), FOLDERS)).toEqual(Object.values(FOLDERS));
+    const copy = readFileSync(copyPath);
+    expect(found(copy, FOLDERS)).toEqual([]);
+    // The copy isn't empty by mistake: the frame the file is attached to went.
+    expect(copy.includes(Buffer.from('EXT. PIER', 'utf8'))).toBe(true);
+    const vacuumed = folder.path('folders vacuumed.sbd');
+    const db = new DatabaseSync(copyPath);
+    try {
+      // No folder record, none of the files (an issued sheet's PDF on the copy's day goes, as before), no folder_id.
+      expect(db.prepare("SELECT id FROM records WHERE type = 'folder'").all()).toEqual([]);
+      expect(db.prepare("SELECT id FROM records WHERE id IN ('fpdf', 'flink', 'ffile') OR json_extract(props, '$.folder_id') IS NOT NULL").all()).toEqual([]);
+      expect({ ...db.prepare('SELECT count(*) AS n FROM media_files WHERE sha256 = ?').get(sha) }).toEqual({ n: 0 });
+      db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    } finally {
+      db.close();
+    }
+    expect(found(readFileSync(vacuumed), FOLDERS)).toEqual([]);
+  });
+
   it('with "Leave out contact details" on, holds no contact either: a location’s, an on-day crew phone, the on-day issued sheet, a scout photo’s place and time', async () => {
     const copyPath = folder.path('No contacts.sbd');
     await writeDepartmentCopy(nodeDriver, copyPath, project.file, { choice: { ...WARDROBE, leaveOutContacts: true }, madeBy: null, author: 'Kevin', now: at });
