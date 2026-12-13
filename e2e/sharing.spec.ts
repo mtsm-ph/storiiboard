@@ -11,11 +11,12 @@ const assets = (page: Page) => page.getByRole('region', { name: 'Assets', exact:
 const folders = (page: Page) => assets(page).getByRole('region', { name: 'Folders', exact: true });
 const copyWindow = (page: Page) => page.getByRole('dialog', { name: 'Department copy' });
 
-/** Picks an option of a list from the keyboard: focus, then type the start of its label (the list's own type-ahead). */
-async function pick(list: Locator, typed: string, label: string) {
+/** Picks an option of a list: focus from the keyboard, then choose it. Not by type-ahead: WebKit's stops at a space (Space
+ * opens the list there), so a label like "Wardrobe / Leads" can't be typed in full. */
+async function pick(list: Locator, label: string) {
   await list.focus();
   await expect(list).toBeFocused();
-  await list.page().keyboard.type(typed);
+  await list.selectOption({ label });
   await expect(list.locator('option:checked')).toHaveText(label);
 }
 
@@ -45,23 +46,23 @@ test('a folder marked Sensitive for Direction, and the PDF in it, stay out of a 
   await expect(assets(page)).toContainText('1 attachment');
 
   // Wardrobe's folder, opened (made in the project), and a folder in it.
-  await pick(folders(page).getByLabel('Department’s folder'), 'Wardrobe', 'Wardrobe');
+  await pick(folders(page).getByLabel('Department’s folder'), 'Wardrobe');
   await press(folders(page).getByRole('button', { name: 'Open Wardrobe’s folder' }));
   await expect(folders(page).locator('[data-folder-department="wardrobe"]')).toHaveText('Wardrobe');
   const name = folders(page).getByLabel('Folder name', { exact: true });
   await name.focus();
   await page.keyboard.type('Leads');
-  await pick(folders(page).getByLabel('Inside'), 'W', 'Wardrobe');
+  await pick(folders(page).getByLabel('Inside'), 'Wardrobe');
   await press(folders(page).getByRole('button', { name: 'Add folder' }));
   await expect(folders(page).getByRole('textbox', { name: 'Folder name, Leads' })).toHaveValue('Leads');
 
   // The PDF moved into it.
-  await pick(assets(page).getByLabel('Folder, Lead casting notes.pdf'), 'Wardrobe / L', 'Wardrobe / Leads');
+  await pick(assets(page).getByLabel('Folder, Lead casting notes.pdf'), 'Wardrobe / Leads');
   await press(assets(page).getByRole('button', { name: 'Move, Lead casting notes.pdf' }));
   await expect(folders(page)).toContainText('1 file');
 
   // Leads marked Sensitive for Direction: the list, Direction's switch, then Set, which comes after the switches.
-  await pick(folders(page).getByLabel('Sharing, Leads'), 'S', 'Sensitive');
+  await pick(folders(page).getByLabel('Sharing, Leads'), 'Sensitive');
   const forLeads = folders(page).getByRole('group', { name: 'Sensitive for, Leads' });
   await press(forLeads.getByRole('switch', { name: 'Direction' }), 'Space');
   await expect(forLeads.getByRole('switch', { name: 'Direction' })).toHaveAttribute('aria-checked', 'true');
