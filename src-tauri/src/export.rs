@@ -26,16 +26,18 @@ const SEND_EXTENSIONS: &[&str] = &["sbdchanges"];
 
 /// What else the Save dialog may write, one file the person names: a copy of a file kept in Assets (D.7, kind `file`),
 /// under its own name. An allow-list of the kinds people keep beside a shoot (documents, pictures and camera raws, sound,
-/// video, edit lists, LUTs, contacts and calendars), never a program, a script, `.sbd` or `.lock`. Kinds that can carry
-/// macros or hold other files (doc, xls, ppt, docm, xlsm, pptm, zip) stay off it until Kevin rules on Mark-of-the-Web;
-/// Assets refuses to add a file it couldn't give back. The page holds the same list (src/features/assets/
-/// fileCopyName.ts, whose test reads this one) and offers no copy of a file whose name ends otherwise.
+/// video, edit lists, LUTs, contacts and calendars), never `.sbd` or `.lock`. Left off on purpose: kinds that run script
+/// (a program, a web page, `.svg`), kinds that carry macros (doc, xls, ppt, docm, xlsm, pptm), kinds that embed objects
+/// that run when opened (rtf, eps, and xml, which an Office program can open as a document), and archives (zip), since
+/// a copy saved here is a file someone opens. Assets refuses to add a file it couldn't give back. The page holds the
+/// same list (src/features/assets/fileCopyName.ts, whose test reads this one) and offers no copy of a file whose name
+/// ends otherwise.
 const FILE_COPY_EXTENSIONS: &[&str] = &[
-    "docx", "xlsx", "pptx", "odt", "ods", "odp", "odg", "rtf", "md", "pages", "numbers", "key",
-    "jpg", "jpeg", "gif", "webp", "tif", "tiff", "heic", "heif", "bmp", "dng", "cr2", "cr3", "nef",
-    "arw", "raf", "orf", "psd", "ai", "eps", "mov", "m4v", "mxf", "avi", "mkv", "webm", "wav",
-    "mp3", "m4a", "aif", "aiff", "flac", "cube", "3dl", "srt", "edl", "xml", "fcpxml", "ale",
-    "otio", "ics", "vcf", "ase", "spmd",
+    "docx", "xlsx", "pptx", "odt", "ods", "odp", "odg", "md", "pages", "numbers", "key", "jpg",
+    "jpeg", "gif", "webp", "tif", "tiff", "heic", "heif", "bmp", "dng", "cr2", "cr3", "nef", "arw",
+    "raf", "orf", "psd", "ai", "mov", "m4v", "mxf", "avi", "mkv", "webm", "wav", "mp3", "m4a",
+    "aif", "aiff", "flac", "cube", "3dl", "srt", "edl", "fcpxml", "ale", "otio", "ics", "vcf",
+    "ase", "spmd",
 ];
 
 /// The places chosen this session: whole files from the Save dialog, and folders made for a set of files.
@@ -1045,6 +1047,9 @@ mod tests {
             "Budget.xlsm",
             "Deck.pptm",
             "Refs.zip",
+            "Call sheet.rtf",
+            "Logo.eps",
+            "Shot list.xml",
         ] {
             assert!(!plain_save_name(name), "{name}");
         }
@@ -1052,7 +1057,7 @@ mod tests {
             assert!(
                 ![
                     "sbd", "lock", "exe", "html", "js", "bat", "doc", "xls", "ppt", "docm", "xlsm",
-                    "pptm", "zip"
+                    "pptm", "zip", "rtf", "eps", "xml", "svg"
                 ]
                 .contains(extension),
                 "{extension}"

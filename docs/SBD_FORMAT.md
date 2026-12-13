@@ -3459,16 +3459,18 @@ trashed media.
   under the same type, and that row's type, never the record's `mime` or name, decides what reads a stored file's kind:
   Open, and a department's copy's list of files kept as they came (`storedMimes`, src/core/storage/fileSizes.ts).
 - **Looked at before it is read:** a file's size (by its metadata, through Rust's `asset_file_head` in the desktop app)
-  and its first bytes decide first. Over its cap, or of a kind Save a copy couldn't give back, it is refused with its
+  and its first bytes decide first; over 200 MB its head is left empty and the file never opened, so an online-only
+  file isn't fetched just to be refused. Rust opens it as changes.rs opens a change file (no link followed, and on a
+  Mac O_NONBLOCK), and checks its kind and length on the opened handle. Over its cap, or of a kind Save a copy couldn't give back, it is refused with its
   line and never read into the page; Rust's `asset_file_read` holds the same cap (52,428,800 bytes for a file, whatever
   its name; a picture's own for a picture) and refuses a file grown past it. One Add reads at most 200 MB of files in
   all ("This add already holds 200 MB of files: add this one on its own"), and each file's bytes go once it is
   prepared.
 - **Kinds:** only a file Save a copy can give back is added, so nothing goes in that can't come out: the desktop Save
   dialog's allow-list (`FILE_COPY_EXTENSIONS` in src-tauri/src/export.rs, matched word for word by
-  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that can carry macros or hold other
-  files (doc, xls, ppt, docm, xlsm, pptm, zip) are off it until Kevin rules on Mark-of-the-Web: "Files of this kind
-  can't be added yet". A picture redrawn is always added (its copy is its stored JPEG or PNG).
+  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that run script, carry macros (doc,
+  xls, ppt, docm, xlsm, pptm) or embed objects that run when opened (rtf, eps, xml), and archives (zip), are off it:
+  "Files of this kind can't be added yet". A picture redrawn is always added (its copy is its stored JPEG or PNG).
 - **Inside** (`byte_size` at most 52,428,800 bytes, "50 MB" as the app counts it, `MAX_PDF_BYTES`, the PDF limit):
   `file`, the SHA-256 of its bytes in `media_files` (`width` and `height` 0, `color_space` ''), as a PDF's. Kept byte
   for byte as it came: a Word file keeps its author's name, a video or a PDF where and when it was made. The window

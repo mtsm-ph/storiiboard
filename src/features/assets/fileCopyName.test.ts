@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { fileMime } from '../../core/media/fileMime';
-import { FILE_COPY_EXTENSIONS, fileCopyName } from './fileCopyName';
+import { ASSET_OVER_LIMIT } from '../../app/pictures';
+import { MAX_PDF_BYTES } from '../../core/model/attachment';
+import { MAX_PICTURE_BYTES } from './assetFiles';
+import { ALSO_SAVED, FILE_COPY_EXTENSIONS, fileCopyName } from './fileCopyName';
 
 // Save a copy of a file kept in Assets (D.7 part 3a): the name suggested is one the desktop app's Save dialog takes
 // (src-tauri/src/export.rs), and the kind of a file by its bytes, else its name. Made-up names.
@@ -13,7 +16,27 @@ describe('the name a file’s copy is saved under', () => {
     const rust = readFileSync(new URL('../../../src-tauri/src/export.rs', import.meta.url), 'utf8');
     const block = /const FILE_COPY_EXTENSIONS: &\[&str\] = &\[([^\]]*)\]/.exec(rust)?.[1] ?? '';
     expect([...block.matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1])).toEqual([...FILE_COPY_EXTENSIONS]);
-    for (const kind of ['doc', 'xls', 'ppt', 'docm', 'xlsm', 'pptm', 'zip', 'exe', 'html', 'js']) expect(FILE_COPY_EXTENSIONS as readonly string[], kind).not.toContain(kind);
+    for (const kind of ['doc', 'xls', 'ppt', 'docm', 'xlsm', 'pptm', 'zip', 'rtf', 'eps', 'xml', 'svg', 'exe', 'html', 'js']) expect(FILE_COPY_EXTENSIONS as readonly string[], kind).not.toContain(kind);
+  });
+
+  it('reads the same caps, refusal and other saved kinds as Rust does (src-tauri/src/pictures.rs and export.rs)', () => {
+    const pictures = readFileSync(new URL('../../../src-tauri/src/pictures.rs', import.meta.url), 'utf8');
+    const exportRs = readFileSync(new URL('../../../src-tauri/src/export.rs', import.meta.url), 'utf8');
+    /** A constant's value, written as one number (`52_428_800`) or a product of numbers (`200 * 1024 * 1024`). */
+    const number = (source: string, name: string): number => {
+      const written = new RegExp(`const ${name}: u64 =\\s*([0-9_* ]+);`).exec(source)?.[1] ?? '';
+      return written.split('*').reduce((product, part) => product * Number(part.trim().replace(/_/g, '')), 1);
+    };
+    const text = (source: string, name: string) => new RegExp(`const ${name}: &str =\\s*"([^"]*)"`).exec(source)?.[1];
+    const list = (source: string, name: string) => [...(new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`).exec(source)?.[1] ?? '').matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1] ?? '');
+    expect(text(pictures, 'ASSET_OVER_LIMIT')).toBe(ASSET_OVER_LIMIT);
+    expect(number(pictures, 'MAX_FILE_BYTES')).toBe(MAX_PDF_BYTES);
+    expect(number(pictures, 'MAX_BYTES')).toBe(MAX_PICTURE_BYTES);
+    // What the Save dialog takes besides FILE_COPY_EXTENSIONS: the exports' kinds and a script copy's. Every one the page
+    // counts on is there, and every other one is on FILE_COPY_EXTENSIONS too.
+    const besides = [...list(exportRs, 'EXTENSIONS'), ...list(exportRs, 'COPY_EXTENSIONS')];
+    expect(besides.length).toBeGreaterThan(5);
+    expect([...ALSO_SAVED].sort()).toEqual(besides.filter((kind) => !(FILE_COPY_EXTENSIONS as readonly string[]).includes(kind)).sort());
   });
 
   it('keeps the file’s own name; a redrawn picture takes its stored bytes’ kind', () => {
@@ -26,7 +49,7 @@ describe('the name a file’s copy is saved under', () => {
   });
 
   it('offers none for a kind the Save dialog won’t write, or a name no disk takes', () => {
-    for (const name of ['setup.exe', 'run.bat', 'page.html', 'Harbor Lights.sbd', 'notes', '.hidden.docx', 'CON.docx', 'a?b.docx', 'Old script.doc', 'Budget.xls', 'Deck.ppt', 'Macro.docm', 'Budget.xlsm', 'Deck.pptm', 'Refs.zip']) {
+    for (const name of ['setup.exe', 'run.bat', 'page.html', 'Harbor Lights.sbd', 'notes', '.hidden.docx', 'CON.docx', 'a?b.docx', 'Old script.doc', 'Budget.xls', 'Deck.ppt', 'Macro.docm', 'Budget.xlsm', 'Deck.pptm', 'Refs.zip', 'Call sheet.rtf', 'Logo.eps', 'Shot list.xml', 'Map.svg']) {
       expect(fileCopyName(name, 'application/octet-stream'), name).toBeNull();
     }
   });

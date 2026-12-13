@@ -288,17 +288,9 @@ pub async fn pictures_read<R: Runtime>(
     .map_err(|error| error.to_string())?
 }
 
+/// A picture's, a script's, a LUT's or project data's bytes, as before D.7: the path's metadata (following a link, as a
+/// dropped alias is), its kind's cap, then the whole file.
 fn read(offered: &Offered, path: &Path) -> Result<Vec<u8>, String> {
-    read_within(
-        offered,
-        path,
-        max_bytes(path),
-        "That file is too large to open.",
-    )
-}
-
-/// An offered file's metadata, checked to be a file there now.
-fn offered_file(offered: &Offered, path: &Path) -> Result<fs::Metadata, String> {
     if !offered.has(path) {
         return Err("Storiiboard reads only the files you drop on it or choose.".into());
     }
@@ -306,23 +298,56 @@ fn offered_file(offered: &Offered, path: &Path) -> Result<fs::Metadata, String> 
     if !meta.is_file() {
         return Err("That's a folder, not a file.".into());
     }
+    if meta.len() > max_bytes(path) {
+        return Err("That file is too large to open.".into());
+    }
+    fs::read(path).map_err(|error| error.to_string())
+}
+
+/// An offered file's entry, looked at without opening it or following a link: there now, and a file, not a folder.
+/// Its size comes from the entry alone, so an online-only file (OneDrive, iCloud Drive) isn't fetched to learn it.
+fn offered_entry(offered: &Offered, path: &Path) -> Result<fs::Metadata, String> {
+    if !offered.has(path) {
+        return Err("Storiiboard reads only the files you drop on it or choose.".into());
+    }
+    let meta =
+        fs::symlink_metadata(path).map_err(|_| "That file isn't there any more.".to_string())?;
+    if meta.is_dir() {
+        return Err("That's a folder, not a file.".into());
+    }
     Ok(meta)
 }
 
-/// An offered file's bytes, refused with `over` when its size (by metadata, before any byte is read) passes `cap`. Read
-/// through a limit too, so a file that grows meanwhile is refused rather than read past it.
+/// Opens an offered file as changes.rs's `open_regular` does (O_NOFOLLOW and O_NONBLOCK on a Mac, so a FIFO swapped in
+/// can't hang the read), and checks what was opened on the handle, never the path again: a regular file, with its length.
+fn open_offered(offered: &Offered, path: &Path) -> Result<(fs::File, fs::Metadata), String> {
+    offered_entry(offered, path)?;
+    let (file, meta) =
+        crate::changes::open_regular(path).map_err(|_| "That file can't be read.".to_string())?;
+    if !meta.is_file() {
+        return Err("That file can't be read.".into());
+    }
+    Ok((file, meta))
+}
+
+/// At most `cap` bytes from `reader`, or None when it holds more: read through a limit of `cap + 1`, so a file that grew
+/// after its size was checked is refused rather than read past its cap. `capacity` is what the bytes are expected to be.
+fn read_capped(reader: impl Read, cap: u64, capacity: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::with_capacity(capacity);
+    reader.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+}
+
+/// An offered file's bytes, refused with `over` when its size (on the opened handle, before any byte is read) passes
+/// `cap`, or when it grows past it while it is read.
 fn read_within(offered: &Offered, path: &Path, cap: u64, over: &str) -> Result<Vec<u8>, String> {
-    if offered_file(offered, path)?.len() > cap {
+    let (file, meta) = open_offered(offered, path)?;
+    if meta.len() > cap {
         return Err(over.into());
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(cap + 1).read_to_end(&mut bytes))
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > cap {
-        return Err(over.into());
-    }
-    Ok(bytes)
+    read_capped(file, cap, meta.len().min(cap) as usize)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| over.to_owned())
 }
 
 /// An offered file's size, from its metadata, and its first bytes (at most HEAD_BYTES): what Assets decides by before
@@ -333,13 +358,25 @@ pub struct FileHead {
     head: Vec<u8>,
 }
 
+/// Over MAX_BYTES a file is refused whatever it is, so its head is left empty and the file never opened: an online-only
+/// file isn't downloaded just to be refused (the page then reads it by its name and refuses it by its size).
 fn file_head(offered: &Offered, path: &Path) -> Result<FileHead, String> {
-    let size = offered_file(offered, path)?.len();
+    let size = offered_entry(offered, path)?.len();
+    if size > MAX_BYTES {
+        return Ok(FileHead {
+            size,
+            head: Vec::new(),
+        });
+    }
+    let (file, meta) = open_offered(offered, path)?;
     let mut head = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(HEAD_BYTES).read_to_end(&mut head))
+    file.take(HEAD_BYTES)
+        .read_to_end(&mut head)
         .map_err(|error| error.to_string())?;
-    Ok(FileHead { size, head })
+    Ok(FileHead {
+        size: meta.len(),
+        head,
+    })
 }
 
 /// A dropped or picked file's size and first bytes, for Assets (D.7).
@@ -412,8 +449,8 @@ mod tests {
 
     #[test]
     fn caps_a_file_for_assets_by_its_size_before_reading_it() {
-        let dir = std::env::temp_dir().join(format!("sbd-asset-files-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let temp = TempDir::new("sbd-asset-files");
+        let dir = temp.0.clone();
         // A text file well over the script cap but within Assets' own: its name's cap never applies here.
         let (notes, big, never) = (
             dir.join("notes.txt"),
@@ -454,7 +491,65 @@ mod tests {
         assert!(file_head(&offered, &never).is_err());
         assert!(read_within(&offered, &never, MAX_FILE_BYTES, ASSET_OVER_LIMIT).is_err());
         assert_eq!(MAX_FILE_BYTES, 50 * 1024 * 1024);
-        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder of this test's own, deleted when the test ends, however it ends.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_up_to_its_cap_and_no_further() {
+        let bytes = vec![7u8; 100];
+        assert_eq!(
+            read_capped(&bytes[..], 100, 100).unwrap(),
+            Some(bytes.clone())
+        );
+        assert_eq!(read_capped(&bytes[..], 99, 99).unwrap(), None);
+        // A reader that keeps growing past its cap after the size was checked: refused, read no further than cap + 1.
+        assert_eq!(read_capped(std::io::repeat(1), 1000, 10).unwrap(), None);
+        let mut endless = std::io::repeat(1).take(u64::MAX);
+        assert_eq!(read_capped(&mut endless, 1000, 10).unwrap(), None);
+        assert_eq!(endless.limit(), u64::MAX - 1001);
+    }
+
+    #[test]
+    fn heads_no_file_over_the_pictures_cap_and_refuses_a_folder() {
+        let temp = TempDir::new("sbd-asset-heads");
+        let (huge, folder) = (temp.0.join("Rushes.mov"), temp.0.join("Fittings"));
+        fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let offered = Offered::default();
+        offered.offer(&[huge.clone(), folder.clone()]);
+        // Its size, from its entry; no byte of it, and never opened.
+        assert_eq!(
+            file_head(&offered, &huge).unwrap(),
+            FileHead {
+                size: MAX_BYTES + 1,
+                head: Vec::new()
+            }
+        );
+        assert_eq!(
+            file_head(&offered, &folder),
+            Err("That's a folder, not a file.".to_owned())
+        );
+        assert!(read_within(&offered, &folder, MAX_FILE_BYTES, ASSET_OVER_LIMIT).is_err());
     }
 
     #[test]

@@ -7,13 +7,13 @@ import { isPdfName } from './attachmentEdits';
 
 /** export.rs's FILE_COPY_EXTENSIONS, and the export and copy kinds a file may also be (pdf, png, csv, txt…). */
 export const FILE_COPY_EXTENSIONS = [
-  'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'odg', 'rtf', 'md', 'pages', 'numbers', 'key', 'jpg', 'jpeg', 'gif',
-  'webp', 'tif', 'tiff', 'heic', 'heif', 'bmp', 'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'psd', 'ai', 'eps',
-  'mov', 'm4v', 'mxf', 'avi', 'mkv', 'webm', 'wav', 'mp3', 'm4a', 'aif', 'aiff', 'flac', 'cube', '3dl', 'srt', 'edl',
-  'xml', 'fcpxml', 'ale', 'otio', 'ics', 'vcf', 'ase', 'spmd',
+  'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'odg', 'md', 'pages', 'numbers', 'key', 'jpg', 'jpeg', 'gif', 'webp',
+  'tif', 'tiff', 'heic', 'heif', 'bmp', 'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'psd', 'ai', 'mov', 'm4v',
+  'mxf', 'avi', 'mkv', 'webm', 'wav', 'mp3', 'm4a', 'aif', 'aiff', 'flac', 'cube', '3dl', 'srt', 'edl', 'fcpxml',
+  'ale', 'otio', 'ics', 'vcf', 'ase', 'spmd',
 ] as const;
 /** What export.rs's Save dialog takes besides (EXTENSIONS and COPY_EXTENSIONS), which a kept file can be too. */
-const ALSO_SAVED = ['csv', 'png', 'pdf', 'mp4', 'json', 'txt', 'fountain', 'fdx'];
+export const ALSO_SAVED = ['csv', 'png', 'pdf', 'mp4', 'json', 'txt', 'fountain', 'fdx'];
 
 const SAVED = new Set<string>([...FILE_COPY_EXTENSIONS, ...ALSO_SAVED]);
 

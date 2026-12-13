@@ -98,7 +98,7 @@ fn refused(message: &str) -> io::Error {
 /// (`opened_path`). A Mac opens it with O_NOFOLLOW and O_NONBLOCK, so neither a link nor a FIFO (an open that would
 /// wait for a writer) holds it, and Linux (tests only) refuses a FIFO by the look before the open, as close as std
 /// allows; elsewhere than Windows the opened file's device and inode must also be the ones the path had.
-fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+pub(crate) fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
     let before = fs::symlink_metadata(path)?;
     if !before.file_type().is_file() {
         return Err(refused("not a regular file"));

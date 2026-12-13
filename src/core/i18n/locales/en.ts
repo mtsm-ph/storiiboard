@@ -1790,6 +1790,7 @@ export const en = {
   'error.alreadyOpen': 'That project is still open here. Try again once it has closed.',
   'error.fileTooLarge': 'That file is too large to open.',
   'error.assetOverLimit': 'That file is over the limit for Assets.',
+  'error.assetUnreadable': 'That file can\'t be read.',
   'error.notACopy': 'That isn\'t a copy Storiiboard is making.',
   'error.notStaged': "That isn't a file Storiiboard is making.",
   'error.stagedChanged': "The new project's file changed on disk while it was written.",

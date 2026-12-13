@@ -1786,6 +1786,7 @@ export const es: Messages = {
   'error.alreadyOpen': 'Ese proyecto sigue abierto aquí. Vuelve a intentarlo cuando se haya cerrado.',
   'error.fileTooLarge': 'Ese archivo es demasiado grande para abrirlo.',
   'error.assetOverLimit': 'Ese archivo supera el límite de Recursos.',
+  'error.assetUnreadable': 'No se puede leer ese archivo.',
   'error.notACopy': 'Esa no es una copia que Storiiboard esté haciendo.',
   'error.notStaged': 'Ese no es un archivo que Storiiboard esté haciendo.',
   'error.stagedChanged': 'El archivo del proyecto nuevo cambió en el disco mientras se escribía.',
