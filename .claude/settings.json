@@ -1,7 +1,11 @@
 {
+  "env": {
+    "CLAUDE_CODE_USE_POWERSHELL_TOOL": "0"
+  },
   "permissions": {
     "blockWritesOutsideWorkingDirectories": true,
     "deny": [
+      "PowerShell",
       "Bash(rm *)",
       "Bash(rm)",
       "Bash(rmdir *)",
@@ -72,11 +76,11 @@
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/staging.ts\" || exit 2", "timeout": 10 },
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/subagent.ts\" || exit 2", "timeout": 10 },
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/deletes.ts\" || exit 2", "timeout": 10 },
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/installs.ts\" || exit 2", "timeout": 10 },
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/merge.ts\" || exit 2", "timeout": 10 }
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/staging.ts\" || exit 2", "timeout": 10, "onFailure": "block" },
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/subagent.ts\" || exit 2", "timeout": 10, "onFailure": "block" },
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/deletes.ts\" || exit 2", "timeout": 10, "onFailure": "block" },
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/installs.ts\" || exit 2", "timeout": 10, "onFailure": "block" },
+          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/merge.ts\" || exit 2", "timeout": 10, "onFailure": "block" }
         ]
       }
     ]
