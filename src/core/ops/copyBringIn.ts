@@ -211,11 +211,26 @@ const FIRST_STEP_TYPES: readonly string[] = ['shot', 'scene'];
  * before the copy. `logged` is read only for `createIds`, the ids a change file's creates name (D.3c review 2): what a
  * create asks is all it is read for, so a bring-in never scans the whole log for it.
  */
-export async function heldSince(file: ProjectFile, madeAt: string | null, createIds: readonly string[]): Promise<HeldSince> {
+export async function heldSince(file: ProjectFile, madeAt: string | null, createIds: readonly string[], copyId?: string): Promise<HeldSince> {
   if (madeAt === null || Number.isNaN(Date.parse(madeAt))) return HELD_UNKNOWN;
+  // The groups that applied this copy's own changes here (D.7 part 2b review round 2, M-b): the one that made a suggestion
+  // of this copy approved, by a person or by a trusted bring-in. A folder's or a file's write in one of them is the copy's
+  // own, never a move: the copy holds it as it changed it.
+  const own = new Set<string>();
+  if (copyId !== undefined) {
+    for (const row of await file.query(
+      `SELECT DISTINCT o.group_id AS g FROM ops o
+        WHERE json_extract(o.after, '$.type') = 'suggestion' AND json_extract(o.after, '$.props.source') = 'copy'
+          AND json_extract(o.after, '$.props.copy_id') = ? AND json_extract(o.after, '$.props.status') = 'approved'
+          AND coalesce(json_extract(o.before, '$.props.status'), '') <> 'approved'`,
+      [copyId],
+    )) {
+      own.add(String(row.g));
+    }
+  }
   const changed = (path: string) => `json_extract(o.before, '${path}') IS NOT json_extract(o.after, '${path}')`;
   const rows = await file.query(
-    `SELECT o.record_id AS id, o.before IS NULL AS fresh, o.after IS NULL AS gone,
+    `SELECT o.record_id AS id, o.group_id AS g, o.before IS NULL AS fresh, o.after IS NULL AS gone,
         CASE json_extract(coalesce(o.after, o.before), '$.type')
           WHEN 'gear_item' THEN ${changed('$.props.department')}
           WHEN 'person' THEN (${changed('$.props.departments')} OR ${changed('$.props.role')} OR ${changed('$.trashed_at')})
@@ -243,7 +258,9 @@ export async function heldSince(file: ProjectFile, madeAt: string | null, create
     if (!touched.has(id) && Number(row.fresh) !== 1 && Number(row.was_trashed) === 1) moved.add(id);
     touched.add(id);
     if (Number(row.fresh) === 1) made.add(id);
-    else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
+    else if ((row.type === 'folder' || row.type === 'media') && own.has(String(row.g))) {
+      // This copy's own change, applied here: not a move.
+    } else if (Number(row.gone) === 1 || Number(row.moved) === 1) moved.add(id);
     if (row.type === 'plan_item' && (Number(row.fresh) === 1 || Number(row.gone) === 1 || Number(row.moved) === 1 || Number(row.live) === 1)) cameras.add(id);
   }
   // A frame or a scene: made since, or in the Trash when the copy was made, by its first step since (SQLite gives a bare
@@ -940,7 +957,7 @@ export async function bringInCopyFile(file: ProjectFile, projectId: string, read
   const held = copyHolds(await copiesOf(file), read.copyId, read.update);
   if (!held.ok) return held;
   const records = Object.fromEntries((await loadRecords(file)).map((record) => [record.id, record]));
-  const untrusted = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt, createIdsOf(read)), held.switches);
+  const untrusted = copyBringInChanges(records, projectId, read, held.departments, await heldSince(file, held.madeAt, createIdsOf(read), read.copyId), held.switches);
   if (untrusted.refusal) return { ok: false, refusal: untrusted.refusal };
   // A trusted copy's changes that pass the strict rule are applied in the same group (D.5b), held to the trust as read.
   const trust = options.untrusted ? { trusted: false, opId: null } : await copyTrustOf(file, read.copyId);

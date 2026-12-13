@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { DEPARTMENTS, isDepartment, type Department } from './department';
-import { childFolders, fileFolderId, folderDepartment, folderParentId, folderTree, isFolderFile, isInSubtree, isLiveFolder } from './folder';
+import { childFolders, fileFolderId, folderDepartment, folderDepth, folderParentId, folderTree, isFolderFile, isInSubtree, isLiveFolder, MAX_FOLDER_DEPTH } from './folder';
 import { projectScript } from './keptScript';
 import type { JsonValue, Props, SbdRecord } from './record';
 import { keptFor, recordsOfType } from './recordIndex';
@@ -176,7 +176,7 @@ export function inheritedSharing(records: Records, projectId: string, record: Sb
 
 // What a department's copy carries of a file, or of a folder and everything below it (D.7 part 2b), read from the
 // sharing alone, one department at a time, without making a copy's contents: the same answers as departmentCopy.ts's
-// copyContents (its `goingFolders` and `mediaGoes`), which sharing.test.ts holds them to over every department and every
+// copyContents (its `goingFolders` and `mediaGoes`), which sharingReach.test.ts holds them to over every department and every
 // change of a varied project. A change from a copy is held to it before and after (suggestion.ts, sharesWider), and Move
 // to's words read it (sharingEdits.ts, moveWords).
 
@@ -290,11 +290,14 @@ function reachOf(records: Records, projectId: string, record: SbdRecord, flags: 
     if (parentId === null || parentId === record.id || !isLiveFolder(records, projectId, parentId) || isInSubtree(records, projectId, record.id, parentId)) return out;
     top = readBelow(own, folderSharing(records, projectId, parentId), record.id);
   }
+  // As deep as the tree reads (review round 2, L3): a folder past 32 deep is in no copy, as copyContents reads it.
+  const topDepth = parentId === projectId ? 1 : (folderDepth(records, projectId, parentId) ?? MAX_FOLDER_DEPTH) + 1;
+  if (topDepth > MAX_FOLDER_DEPTH) return out;
   // Every folder below and every file in them, read from the top down by the index's rule.
   const folders: { id: string; read: SharingRead; children: string[]; files: { id: string; read: SharingRead }[] }[] = [];
   const byFolder = filesByFolder(records);
   const seen = new Set<string>();
-  const walk = (id: string, read: SharingRead): number => {
+  const walk = (id: string, read: SharingRead, depth: number): number => {
     const at = folders.length;
     seen.add(id);
     const entry = { id, read, children: [] as string[], files: [] as { id: string; read: SharingRead }[] };
@@ -308,13 +311,13 @@ function reachOf(records: Records, projectId: string, record: SbdRecord, flags: 
       entry.files.push({ id: file.id, read: { sharing: mine ?? read.sharing, department: read.department, holds: read.holds, holders: read.holders, own: mine !== null } });
     }
     for (const child of childFolders(records, projectId, id)) {
-      if (seen.has(child.id) || seen.size > 100_000) continue;
+      if (seen.has(child.id) || seen.size > 100_000 || depth + 1 > MAX_FOLDER_DEPTH) continue;
       entry.children.push(child.id);
-      walk(child.id, readBelow(ownSharing(child.props), read, child.id));
+      walk(child.id, readBelow(ownSharing(child.props), read, child.id), depth + 1);
     }
     return at;
   };
-  walk(record.id, top);
+  walk(record.id, top, topDepth);
   const index = new Map(folders.map((f) => [f.id, f]));
   for (const d of DEPARTMENTS) {
     const only = new Set<string>([d]);

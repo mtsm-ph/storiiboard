@@ -5011,4 +5011,5 @@ export const en = {
   'folders.moveFolderNoDepartment': 'This folder will be in no department’s folder.',
   'folders.moveFolderEveryone': 'This folder will go to every department’s copy.',
   'folders.moveFolderWider': 'This folder will also go to the copies of {departments}.',
+  'folders.moveFolderNamed': 'The copies of {departments} will also see this folder’s name.',
 };

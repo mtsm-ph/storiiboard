@@ -4996,4 +4996,5 @@ export const es: Messages = {
   'folders.moveFolderNoDepartment': 'Esta carpeta no estará en la carpeta de ningún departamento.',
   'folders.moveFolderEveryone': 'Esta carpeta irá a la copia de cada departamento.',
   'folders.moveFolderWider': 'Esta carpeta irá también a las copias de {departments}.',
+  'folders.moveFolderNamed': 'Las copias de {departments} también verán el nombre de esta carpeta.',
 };

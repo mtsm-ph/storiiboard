@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { COPIES_SEEN_KEY } from '../src/core/storage/settings';
 import { skipOnboarding } from './onboarding';
 
@@ -19,6 +19,14 @@ const notice = (page: Page) => page.locator('[data-notice]');
 const tile = (page: Page) => page.locator('[data-suggestions-tile]');
 const detail = (page: Page) => tile(page).locator('[data-suggestion-detail]');
 const COPY_NAME = 'Harbor Lights Wardrobe folder';
+
+/** Picks a list's option from the keyboard: the list focused first, then the option by its label (as sharing.spec does). */
+async function pick(list: Locator, label: string) {
+  await list.focus();
+  await expect(list).toBeFocused();
+  await list.selectOption({ label });
+  await expect(list.locator('option:checked')).toHaveText(label);
+}
 
 /** Presses a control from the keyboard: focused, then Enter. */
 async function press(page: Page, control: ReturnType<Page['getByRole']>) {
@@ -82,7 +90,7 @@ test('a Wardrobe copy’s new folder, its name and a link filed in it come back,
   // In the copy's Assets: a folder in Wardrobe's, then renamed.
   await press(page, sidebar(page).getByRole('button', { name: /^Assets/ }));
   await expect(folders(page).locator('[data-folder-department="wardrobe"]')).toHaveText('Wardrobe');
-  await folders(page).getByLabel('Inside').selectOption({ label: 'Wardrobe' });
+  await pick(folders(page).getByLabel('Inside'), 'Wardrobe');
   await folders(page).getByLabel('Folder name', { exact: true }).focus();
   await page.keyboard.type('Sketches');
   await page.keyboard.press('Enter');
@@ -100,9 +108,7 @@ test('a Wardrobe copy’s new folder, its name and a link filed in it come back,
   await page.keyboard.press('Tab');
   await page.keyboard.type('Mood board');
   await page.keyboard.press('Enter');
-  const pick = assets(page).getByLabel('Folder, Mood board');
-  await pick.focus();
-  await pick.selectOption({ label: 'Wardrobe / Sketches day 2' });
+  await pick(assets(page).getByLabel('Folder, Mood board'), 'Wardrobe / Sketches day 2');
   await page.keyboard.press('Tab');
   await expect(assets(page).getByRole('button', { name: 'Move, Mood board' })).toBeFocused();
   await page.keyboard.press('Enter');

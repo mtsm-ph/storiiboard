@@ -10,7 +10,8 @@ import { subtreeReach, type Reach } from './sharing';
 // a file on a frame in the Trash, a file in a folder in the Trash, the kept script, an issued call sheet's PDF), every
 // change a copy could ask of a folder or a file (each sharing value, each move), for every department: what subtreeReach
 // says the department's copy carries of the record and everything below it is exactly what copyContents carries of them,
-// files, named folders and folders that go only as a path. Made-up project: Harbor Lights.
+// files, named folders and folders that go only as a path. Round 2 (L3): a chain past 32 deep, Cast's root, a root of a
+// department this version doesn't know, and a link on a person. Made-up project: Harbor Lights.
 
 const at = '2026-12-12T08:00:00.000Z';
 const record = (id: string, type: SbdRecord['type'], parentId: string | null, props: Props, trashed = false, createdAt = at): SbdRecord => ({
@@ -28,7 +29,13 @@ const record = (id: string, type: SbdRecord['type'], parentId: string | null, pr
 const link = (id: string, parentId: string, folderId: string, props: Props = {}, trashed = false) =>
   record(id, 'media', parentId, { kind: 'link', url: `https://example.com/${id}`, title: id, folder_id: folderId, ...props }, trashed);
 
-function harbor(): Record<string, SbdRecord> {
+/** D2 to D33: 32 folders below Wardrobe's root, so D33 sits 33 deep. */
+const DEEP = Array.from({ length: 32 }, (_, i) => `D${String(i + 2)}`);
+/** The chain's folders a change reads, and goes to: its last few, so the run stays short. */
+const DEEP_READ: ReadonlySet<string> = new Set(['D31', 'D32', 'D33']);
+const skipped = (id: string): boolean => DEEP.includes(id) && !DEEP_READ.has(id);
+
+function harbor(deep = false): Record<string, SbdRecord> {
   const list = [
     record('p', 'project', null, { name: 'Harbor Lights' }),
     record('sc1', 'scene', 'p', { number: '1', name: 'PIER' }),
@@ -75,6 +82,21 @@ function harbor(): Record<string, SbdRecord> {
     record('wpdf', 'media', 'p', { kind: 'pdf', file: 'a1'.repeat(32), source_name: 'Fittings.pdf', byte_size: 10, folder_id: 'WF', sharing: 'everybody' }),
     record('script', 'media', 'p', { kind: 'script', file: 'b2'.repeat(32), source_name: 'Harbor Lights.fountain', folder_id: 'WE' }),
     record('sheetpdf', 'media', 'sheet', { kind: 'pdf', file: 'c3'.repeat(32), source_name: 'Sheet.pdf', folder_id: 'WE' }),
+    // Round 2, L3: Cast's root, a root of a department this version doesn't know, and a link on a person.
+    record('K', 'folder', 'p', { name: null, department: 'cast', sharing: 'everybody' }),
+    record('U', 'folder', 'p', { name: null, department: 'nope' }),
+    record('mara', 'person', 'p', { name: 'Mara Vale', departments: ['wardrobe'] }),
+    link('kl1', 'p', 'K'),
+    link('ul1', 'p', 'U', { sharing: 'everybody' }),
+    link('ml1', 'mara', 'WF', { sharing: 'everybody' }),
+    // A chain 33 deep under Wardrobe's root (the root is 1): its last folder is past what the tree reads.
+    ...(deep
+      ? [
+          ...DEEP.map((id, i) => record(id, 'folder', i === 0 ? 'W' : (DEEP[i - 1] ?? 'W'), { name: `Level ${String(i + 2)}` })),
+          link('dl31', 'p', 'D32', { sharing: 'everybody' }),
+          link('dl32', 'p', 'D33', { sharing: 'everybody' }),
+        ]
+      : []),
   ];
   return Object.fromEntries(list.map((r) => [r.id, r]));
 }
@@ -97,7 +119,7 @@ function withSharing(target: SbdRecord, sharing: Props | null): SbdRecord {
 /** Every change a copy could ask of a record: each sharing value, and each place it could go. */
 function candidates(records: Record<string, SbdRecord>, target: SbdRecord): SbdRecord[] {
   const out = SHARINGS.map((sharing) => withSharing(target, sharing));
-  const folders = Object.values(records).filter((r) => r.type === 'folder' && r.trashedAt === null);
+  const folders = Object.values(records).filter((r) => r.type === 'folder' && r.trashedAt === null && !skipped(r.id));
   if (target.type === 'folder' && !isRootFolder(target, 'p')) {
     for (const to of folders) if (to.id !== target.id && !isInSubtree(records, 'p', target.id, to.id)) out.push({ ...target, parentId: to.id });
     out.push({ ...target, parentId: 'p' });
@@ -132,9 +154,24 @@ function fromContents(records: Record<string, SbdRecord>, target: SbdRecord, dep
 const sorted = (map: ReadonlyMap<string, Reach> | undefined) => [...(map ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 describe('subtreeReach, the copies’ own reading of a file’s or a folder’s sharing (M5)', () => {
-  it('carries what copyContents carries, for every department and every change of every folder and file', () => {
-    const records = harbor();
-    const targets = Object.values(records).filter((r) => r.type === 'folder' || (r.type === 'media' && isFolderFile(records, r)));
+  // In two halves, folders and files, so neither runs long.
+  it('carries what copyContents carries, for every department and every change of every folder', () => {
+    compare(harbor(), (r) => r.type === 'folder', 2000, 800);
+  });
+
+  it('carries what copyContents carries, for every department and every change of every file', () => {
+    compare(harbor(), (r) => r.type === 'media', 2500, 800);
+  });
+
+  it('reads no deeper than the tree: a chain 33 deep, its last folders and their files changed and moved (round 2, L3)', () => {
+    compare(harbor(true), (r) => DEEP_READ.has(r.id) || r.id === 'dl31' || r.id === 'dl32' || r.id === 'WE' || r.id === 'wl2', 300, 100);
+  });
+});
+
+/** Every change of every chosen record, for every department: subtreeReach against copyContents. */
+function compare(records: Record<string, SbdRecord>, chosen: (r: SbdRecord) => boolean, comparisons: number, carried: number): void {
+  {
+    const targets = Object.values(records).filter((r) => chosen(r) && ((r.type === 'folder' && !skipped(r.id)) || (r.type === 'media' && isFolderFile(records, r))));
     let compared = 0;
     let reached = 0;
     for (const target of targets) {
@@ -150,7 +187,7 @@ describe('subtreeReach, the copies’ own reading of a file’s or a folder’s 
       }
     }
     // Enough to tell the rules apart: many changes, and many of them carried somewhere.
-    expect(compared).toBeGreaterThan(5000);
-    expect(reached).toBeGreaterThan(2000);
-  });
-});
+    expect(compared).toBeGreaterThan(comparisons);
+    expect(reached).toBeGreaterThan(carried);
+  }
+}

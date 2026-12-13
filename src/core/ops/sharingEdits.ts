@@ -1,7 +1,9 @@
 import { list, t, tn } from '../i18n';
 import type { CopyRow } from '../model/copyUpdate';
 import { DEPARTMENT_LABELS, DEPARTMENTS, type Department } from '../model/department';
-import { departmentRoot, folderFileCount, folderSubtree, isFolderFile, isLiveFolder } from '../model/folder';
+import { attachmentHolder } from '../model/attachment';
+import { departmentRoot, folderSubtree, isFolderFile, isLiveFolder } from '../model/folder';
+import { recordsOfType } from '../model/recordIndex';
 import { fileOwner, folderOwner } from '../model/suggestionScope';
 import type { SbdRecord } from '../model/record';
 import { reachedIds } from '../model/departmentCopy';
@@ -95,7 +97,7 @@ function movedTo(records: Records, projectId: string, record: SbdRecord, to: str
 export function moveWords(records: Records, projectId: string, record: SbdRecord, to: string): string | null {
   const after = movedTo(records, projectId, record, to);
   if (after === null) return null;
-  // The files it moves: itself, or the live files a folder holds anywhere below it.
+  // The files it moves: itself, or the live files a folder holds anywhere below it, never counting a kept script.
   const files = record.type === 'folder' ? filesBelow(records, projectId, record.id) : 1;
   const lines: string[] = [];
   // Whose it is: read from the folders above it, which the move doesn't change.
@@ -110,19 +112,39 @@ export function moveWords(records: Records, projectId: string, record: SbdRecord
   // Who gets it, from its sharing alone (subtreeReach), before and after: never a copy's whole contents.
   const before = subtreeReach(records, projectId, record);
   const reach = subtreeReach(records, projectId, after);
-  const wider = DEPARTMENTS.filter((department) => [...(reach.get(department) ?? [])].some(([id]) => !(before.get(department)?.has(id) ?? false)));
-  if (wider.length > 0) {
-    const everyone = DEPARTMENTS.every((department) => (reach.get(department)?.size ?? 0) > 0);
-    const departments = list(wider.map((d) => DEPARTMENT_LABELS[d]));
-    if (files > 0) lines.push(everyone ? tn('folders.moveEveryone', files) : tn('folders.moveWider', files, { departments }));
-    else lines.push(everyone ? t('folders.moveFolderEveryone') : t('folders.moveFolderWider', { departments }));
+  const newly = (department: Department, kinds: readonly string[]) =>
+    [...(reach.get(department) ?? [])].filter(([id, how]) => kinds.includes(how) && !(before.get(department)?.has(id) ?? false));
+  // Departments that would get a file they don't now; else a folder they don't now; else a folder's name they had
+  // only as a path to something (review round 2, L5).
+  const fileWider = DEPARTMENTS.filter((d) => newly(d, ['file']).length > 0);
+  const folderWider = DEPARTMENTS.filter((d) => !fileWider.includes(d) && newly(d, ['named', 'path']).length > 0);
+  const named = DEPARTMENTS.filter(
+    (d) => !fileWider.includes(d) && !folderWider.includes(d) && [...(reach.get(d) ?? [])].some(([id, how]) => how === 'named' && before.get(d)?.get(id) === 'path'),
+  );
+  const names = (departments: readonly Department[]) => list(departments.map((d) => DEPARTMENT_LABELS[d]));
+  if (fileWider.length > 0) {
+    // Every department's copy only when every file goes to every one of them.
+    const everyone = files > 0 && DEPARTMENTS.every((d) => [...(reach.get(d) ?? [])].filter(([, how]) => how === 'file').length >= files);
+    lines.push(everyone ? tn('folders.moveEveryone', files) : tn('folders.moveWider', files, { departments: names(fileWider) }));
   }
+  if (folderWider.length > 0) {
+    const everyone = fileWider.length === 0 && DEPARTMENTS.every((d) => reach.get(d)?.get(after.id) === 'named');
+    lines.push(everyone ? t('folders.moveFolderEveryone') : t('folders.moveFolderWider', { departments: names(folderWider) }));
+  }
+  if (named.length > 0) lines.push(t('folders.moveFolderNamed', { departments: names(named) }));
   return lines.length > 0 ? lines.join(' ') : null;
 }
 
-/** How many live files a folder holds anywhere below it, as the Assets tile lists them. */
+/** How many live files a folder holds anywhere below it, as the Assets tile lists them, a kept script left out. */
 function filesBelow(records: Records, projectId: string, folderId: string): number {
-  return folderSubtree(records, projectId, folderId).reduce((n, folder) => n + folderFileCount(records, projectId, folder.id), 0);
+  const tree = new Set(folderSubtree(records, projectId, folderId).map((folder) => folder.id));
+  const counted = (media: SbdRecord): boolean =>
+    media.props.kind !== 'script' &&
+    typeof media.props.folder_id === 'string' &&
+    tree.has(media.props.folder_id) &&
+    attachmentHolder(records, projectId, media) !== undefined &&
+    isFolderFile(records, media);
+  return recordsOfType(records, 'media').filter(counted).length;
 }
 
 /** What a sharing change says about copies that exist, for the Assets tile to show. */

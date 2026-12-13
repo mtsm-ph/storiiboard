@@ -75,3 +75,27 @@ describe('Move to says what the move changes', () => {
     expect(moveWords(records, 'p', wlink, 'p')).toBe('Este archivo no estará en la carpeta de ningún departamento.');
   });
 });
+
+describe('Move to’s words, round 2 of the review (L5)', () => {
+  it('says every department’s copy only when every file goes to every department, and counts no kept script', () => {
+    const records = project();
+    records.wpdf = { ...(records.wpdf as SbdRecord), props: { ...records.wpdf?.props, sharing: 'sensitive', sharing_departments: ['wardrobe'] } };
+    records.script = record('script', 'media', 'p', { kind: 'script', file: 'a1'.repeat(32), source_name: 'Harbor Lights.fountain', folder_id: 'WF' });
+    const { WF } = records;
+    if (!WF) throw new Error('No folder.');
+    const words = moveWords(records, 'p', WF, 'WE') ?? '';
+    expect(words).toMatch(/^These 2 files will also go to the copies of /);
+    expect(words).not.toContain('every department');
+    expect(words).not.toContain('Wardrobe');
+  });
+
+  it('says when a folder a copy had only as a path will show its name there', () => {
+    const records = project();
+    records.open = record('open', 'media', 'p', { kind: 'link', url: 'https://example.com/d', title: 'Open', folder_id: 'WN', sharing: 'everybody' });
+    const { WN } = records;
+    if (!WN) throw new Error('No folder.');
+    const words = moveWords(records, 'p', WN, 'WE') ?? '';
+    expect(words).toMatch(/^The copies of .+ will also see this folder’s name\.$/);
+    expect(words).not.toContain('Wardrobe');
+  });
+});

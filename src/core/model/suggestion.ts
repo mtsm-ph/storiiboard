@@ -38,6 +38,7 @@ import { NO_SLATE_NUMBERS, type SlateNumbers } from './shotNumbers';
 import { sceneLabel, shotFields } from './storyboard';
 import {
   ASSISTANT_SCOPE,
+  DEPARTMENT_ROW_PREFIX,
   DEPARTMENT_ROWS,
   isPersonTimeKey,
   isSuggestionKind,
@@ -517,7 +518,8 @@ export interface Proposal {
   /**
    * For a copy's create (D.3c review, H1): whether its record was made in the copy, as the caller read it from more than
    * the records (reviewSuggestion: this copy's own applied create, or the bring-in's verdict). Absent: not, failing closed,
-   * so a field the row allows only on such a create (a stretch's note) is outside the scope. D.7 part 2b: for a copy's
+   * so a field the row allows only on such a create (a stretch's note) is outside the scope. D.7 part 2b: a copy's update
+   * or move of a folder or a file doesn't read it; it reads `copyMade` instead.
    */
   madeInCopy?: boolean;
   /**
@@ -525,6 +527,8 @@ export interface Proposal {
    * re-shared since (copyMadeIds): only they may go further than they go now. Absent: none.
    */
   copyMade?: ReadonlySet<string>;
+  /** A copy's (D.7 part 2b review round 2): the copy it came from, whose own applied changes a folder's trash has seen. */
+  copyId?: string | null;
   /**
    * A copy's (D.3b review, H1): when its suggestion was brought in. What a plan item's Trash takes with it must be as it
    * was then, when the bring-in held it to the copy: anything changed or made since is outside.
@@ -969,6 +973,16 @@ function planItemFlags(records: Records, was: SbdRecord | null, after: SbdRecord
 // copy's contents), so a change that would put anything in a copy it isn't in now, or name a folder a copy held only as a
 // path, is refused, but for what the copy made itself and the project hasn't re-shared since (copyMadeIds).
 
+/** Every id a live file names as its folder, or a live folder as its parent: kept per records object. */
+function namedAsFolder(records: Records): ReadonlySet<string> {
+  return keptFor(records, 'suggestion.namedAsFolder', () => {
+    const out = new Set<string>();
+    for (const r of recordsOfType(records, 'media')) if (r.trashedAt === null && typeof r.props.folder_id === 'string') out.add(r.props.folder_id);
+    for (const r of recordsOfType(records, 'folder')) if (r.trashedAt === null && r.parentId !== null) out.add(r.parentId);
+    return out;
+  });
+}
+
 /** No folder or file is the copy's own make. */
 const NONE_MADE: ReadonlySet<string> = new Set();
 
@@ -998,9 +1012,10 @@ export function sharesWider(records: Records, projectId: string, before: SbdReco
 }
 
 /** Whether a department's copy carries this file now (L3: a file's change applies only while it does). */
-const receives = (records: Records, projectId: string, file: SbdRecord, department: Department): boolean => {
-  const read = subtreeReachRead(records, projectId, file);
-  return !read.odd && read.reach.get(department)?.has(file.id) === true;
+/** Whether a department's copy carries this file or folder now (L3 of round 1; for a folder, L1 of round 2). */
+const receives = (records: Records, projectId: string, item: SbdRecord, department: Department): boolean => {
+  const read = subtreeReachRead(records, projectId, item);
+  return !read.odd && read.reach.get(department)?.has(item.id) === true;
 };
 
 /** Whether a file or a folder, or anything below it, hangs from a holder chain the reading can't tell (holderGoes). */
@@ -1011,14 +1026,17 @@ const oddBelow = (records: Records, projectId: string, ...items: SbdRecord[]): b
  * (folderTrash): something below it that copy doesn't carry, or written since `heldUntil` (when the change came in).
  * `department` is the folder's own.
  */
-function sweepsUnseen(records: Records, projectId: string, target: SbdRecord, department: Department, heldUntil: string | undefined): boolean {
+function sweepsUnseen(records: Records, projectId: string, target: SbdRecord, department: Department, heldUntil: string | undefined, copyId: string | null): boolean {
   const writes = trashFolder(records, projectId, target.id);
+  const own = copyWrites(records, copyId);
   const seen = (id: string): boolean => {
     const swept = recordOf(records, id);
     if (swept === null) return false;
     const read = subtreeReachRead(records, projectId, swept);
     if (read.odd || read.reach.get(department)?.has(id) !== true) return false;
-    return heldUntil === undefined || Date.parse(swept.updatedAt) < Date.parse(heldUntil);
+    if (heldUntil === undefined || Date.parse(swept.updatedAt) < Date.parse(heldUntil)) return true;
+    // Written since only by this copy's own change, applied here (review round 2, M-a): the copy has seen it.
+    return own.get(id)?.has(Date.parse(swept.updatedAt)) === true;
   };
   return !writes.every((change) => change.kind !== 'trash' || change.id === target.id || seen(change.id));
 }
@@ -1034,7 +1052,48 @@ function heldBackTrash(records: Records, projectId: string, suggestion: Suggesti
   const target = recordOf(records, suggestion.targetId);
   if (target?.type !== 'folder' || target.trashedAt !== null) return false;
   const department = folderDepartment(records, projectId, target.id);
-  return department !== null && sweepsUnseen(records, projectId, target, department, heldUntil);
+  // Only a folder of one of the copy's departments (review round 2, L4), as the records tell them: a department this
+  // copy's changes came in under. The project's list of its copies isn't in the records; one never named reads as not.
+  if (department === null || !copyDepartments(records, suggestion.copyId).has(department)) return false;
+  return sweepsUnseen(records, projectId, target, department, heldUntil, suggestion.copyId);
+}
+
+/** The departments a copy's changes came in under (`scope` `department:<id>`), as the records keep them. */
+function copyDepartments(records: Records, copyId: string | null): ReadonlySet<string> {
+  if (copyId === null) return new Set();
+  return keptFor(records, `suggestion.copyDepartments:${copyId}`, () => {
+    const out = new Set<string>();
+    for (const r of recordsOfType(records, 'suggestion')) {
+      const scope = r.props.scope;
+      if (r.props.source === COPY_SOURCE && r.props.copy_id === copyId && typeof scope === 'string' && Object.hasOwn(DEPARTMENT_ROWS, scope)) out.add(scope.slice(DEPARTMENT_ROW_PREFIX.length));
+    }
+    return out;
+  });
+}
+
+/**
+ * What this copy's own changes wrote here (review round 2, M-a): by record id, the decision times of this copy's applied
+ * suggestions that named it (its target, or the record its create made). A record whose `updated_at` is one of them was
+ * last written by that change, in the group that applied it. Kept per records object.
+ */
+function copyWrites(records: Records, copyId: string | null): ReadonlyMap<string, ReadonlySet<number>> {
+  if (copyId === null) return new Map();
+  return keptFor(records, `suggestion.copyWrites:${copyId}`, () => {
+    const out = new Map<string, Set<number>>();
+    for (const r of recordsOfType(records, 'suggestion')) {
+      const { props } = r;
+      if (props.source !== COPY_SOURCE || props.copy_id !== copyId || props.status !== 'approved' || typeof props.decided_at !== 'string') continue;
+      const at = Date.parse(props.decided_at);
+      if (!Number.isFinite(at)) continue;
+      for (const id of [props.target_id, props.created_id]) {
+        if (typeof id !== 'string') continue;
+        const times = out.get(id) ?? new Set<number>();
+        times.add(at);
+        out.set(id, times);
+      }
+    }
+    return out;
+  });
 }
 
 /**
@@ -1078,7 +1137,7 @@ export function copyMadeIds(records: Records, copyId: string | null): ReadonlySe
  * A create in a department's folder: a folder made under a live folder of its tree within 32 deep and with a name; a file
  * made only as a link with its address. A stored or beside file made in the copy is outside the scope, with its words.
  */
-function folderCreateFlags(records: Records, projectId: string, type: string, data: Extract<SuggestionData, { kind: 'create' }>, restore: SbdRecord | null, flags: SuggestionFlag[]): void {
+function folderCreateFlags(records: Records, projectId: string, type: string, data: Extract<SuggestionData, { kind: 'create' }>, restore: SbdRecord | null, flags: SuggestionFlag[], createId?: string | null): void {
   if (type === 'media') {
     const kind = data.props.get('kind') ?? restore?.props.kind;
     if (kind === 'pdf' || kind === 'file') flags.push({ kind: 'outside_scope', what: 'file', name: cleanText(data.props.get('source_name'), MAX_WORD) });
@@ -1090,6 +1149,8 @@ function folderCreateFlags(records: Records, projectId: string, type: string, da
   if (data.parentId === projectId) flags.push(outsideRecord(type));
   if (restore !== null) return;
   if (!data.props.has('name')) flags.push({ kind: 'invalid', field: 'name', problem: 'empty' });
+  // An id a live file's folder or a live folder's parent already names (review round 2, L2): made, it would take them in.
+  if (typeof createId === 'string' && namedAsFolder(records).has(createId)) flags.push(outsideRecord(type));
   const depth = folderDepth(records, projectId, data.parentId ?? '');
   if (depth !== null && depth + 1 > MAX_FOLDER_DEPTH) flags.push({ kind: 'cant_apply', why: 'too_deep' });
 }
@@ -1112,7 +1173,7 @@ function folderUpdateFlags(records: Records, projectId: string, target: SbdRecor
  * copy didn't hold (another department or the project put it there, or it doesn't go to the department's copy, or it was
  * written since the change came in), outside the scope. Else the Assets tile's own Delete: it and everything below it.
  */
-function folderTrash(records: Records, projectId: string, target: SbdRecord, department: Department, heldUntil: string | undefined, flags: SuggestionFlag[], mode: ReviewMode): ProposedChange {
+function folderTrash(records: Records, projectId: string, target: SbdRecord, department: Department, heldUntil: string | undefined, copyId: string | null, flags: SuggestionFlag[], mode: ReviewMode): ProposedChange {
   const none = (): ProposedChange => ({ flags, writes: [], createdId: null });
   if (isRootFolder(target, projectId)) {
     flags.push(outsideRecord('folder'));
@@ -1123,11 +1184,12 @@ function folderTrash(records: Records, projectId: string, target: SbdRecord, dep
     flags.push({ kind: 'invalid', field: 'data', problem: 'unreadable' });
     return none();
   }
-  if (oddBelow(records, projectId, target)) {
+  // Only while the department's copy carries it (review round 2, L1), and nothing below it on a chain that can't be read.
+  if (oddBelow(records, projectId, target) || !receives(records, projectId, target, department)) {
     flags.push(outsideRecord('folder'));
     return none();
   }
-  if (sweepsUnseen(records, projectId, target, department, heldUntil)) {
+  if (sweepsUnseen(records, projectId, target, department, heldUntil, copyId)) {
     flags.push({ kind: 'outside_scope', what: 'unseen', name: 'folder' });
     return none();
   }
@@ -1341,7 +1403,7 @@ export function proposedChange(
     // A department's row offers a folder's or a file's trash, never its restore (M1): a create naming one in the Trash.
     if (restore !== null && row.department !== undefined && (proposal.targetType === 'folder' || proposal.targetType === 'media')) flags.push(outsideRecord(proposal.targetType));
     // A department's folder or file (D.7 part 2b): a folder within its tree and 32 deep, a file only as a link.
-    if (row.department !== undefined && (proposal.targetType === 'folder' || proposal.targetType === 'media')) folderCreateFlags(records, projectId, proposal.targetType, data, restore, flags);
+    if (row.department !== undefined && (proposal.targetType === 'folder' || proposal.targetType === 'media')) folderCreateFlags(records, projectId, proposal.targetType, data, restore, flags, proposal.createId);
     if (!parent || !open(flags)) return none();
     if (row.department !== undefined || proposal.createId !== undefined) {
       if (mode === 'flags') return flagsOnly();
@@ -1410,8 +1472,8 @@ export function proposedChange(
     // A department's folder or file (D.7 part 2b): a root's sharing only, and never shared more widely.
     if ((target.type === 'folder' || target.type === 'media') && row.department !== undefined) {
       folderUpdateFlags(records, projectId, target, { ...target, props: updatedProps(entry, target, data.props) }, data.props, proposal.copyMade ?? NONE_MADE, flags);
-      // A file's change applies only while the department's copy still carries it (L3).
-      if (target.type === 'media' && !receives(records, projectId, target, row.department)) flags.push(outsideRecord('media'));
+      // A file's or a folder's change applies only while the department's copy still carries it (L3; round 2, L1).
+      if (!receives(records, projectId, target, row.department)) flags.push(outsideRecord(target.type));
     }
     // A stretch (D.3c) as it is and as it would be: one Cast and crew can't read is never written over.
     if (target.type === 'availability') {
@@ -1450,7 +1512,7 @@ export function proposedChange(
       flags.push(outsideRecord('media'));
       return none();
     }
-    if (target.type === 'folder' && row.department !== undefined) return folderTrash(records, projectId, target, row.department, proposal.heldUntil, flags, mode);
+    if (target.type === 'folder' && row.department !== undefined) return folderTrash(records, projectId, target, row.department, proposal.heldUntil, proposal.copyId ?? null, flags, mode);
     if (mode === 'flags') return flagsOnly();
     if (target.type === 'plan_item') {
       // As the plan's Delete (D.3b): a wall with its doors and windows, a camera with its later positions. One the plan
@@ -1841,7 +1903,7 @@ export function reviewSuggestion(
           // A copy's create makes its record under the copy's own id (D.4d), made in the copy as copyMadeIt reads it (D.3c).
           ...(fromCopy && data.kind === 'create' ? { createId: suggestion.targetId, madeInCopy: copyMadeIt(records, suggestion) } : {}),
           // D.7 part 2b: what this copy made itself, and the project hasn't re-shared since, may share more widely.
-          ...(fromCopy && data.kind !== 'create' && (suggestion.targetType === 'folder' || suggestion.targetType === 'media') ? { copyMade: copyMadeIds(records, suggestion.copyId) } : {}),
+          ...(fromCopy && data.kind !== 'create' && (suggestion.targetType === 'folder' || suggestion.targetType === 'media') ? { copyMade: copyMadeIds(records, suggestion.copyId), copyId: suggestion.copyId } : {}),
           ...(fromCopy ? { heldUntil: record.createdAt } : {}),
         },
         row,
