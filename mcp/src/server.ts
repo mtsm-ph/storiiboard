@@ -181,7 +181,8 @@ const DESCRIPTIONS = {
     'characters, frames, setups and its breakdown lists (props, wardrobe, vehicles, stunts, vfx).',
   list_shots:
     'The frames (shots) in board order with their slate numbers, size, lens, T-stop, support, height, move, status, ' +
-    'action, dialogue, location, shoot day, setup, gear and department status. Narrow by scene number or shoot day.',
+    "action, dialogue, location, shoot day, setup, gear, department status and each department's notes. Narrow by " +
+    'scene number or shoot day.',
   get_schedule:
     "The shoot days in order: date, call and wrap, scenes, frames, setups and hours at the project's minutes per " +
     "setup, locations, how many are called and confirmed, the day's gear; and the frames still to schedule.",

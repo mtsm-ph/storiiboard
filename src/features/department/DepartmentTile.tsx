@@ -242,7 +242,7 @@ export function DepartmentTile() {
           )}
         </section>
 
-        {/* The department's own setting (Kevin, Dec 6): whether an AI assistant may read its files and folders. On by
+        {/* The department's own setting (Kevin, Dec 6): whether an AI assistant may read its files and folders, and (Kevin, Dec 12) its notes on frames. On by
             default; off is a project edit storing `assistant_may_read: false` on the department's record. */}
         <section aria-labelledby={`${base}-assistant`} className="flex flex-col gap-1">
           <h3 id={`${base}-assistant`} className="sb-label border-b-[1.5px] border-border pb-1">
@@ -268,7 +268,7 @@ export function DepartmentTile() {
           </button>
           <p id={`${base}-assistant-note`} className="text-[12px] text-text-muted">
             {mayRead ? t('departmentView.assistantMayReadOn', { department: name }) : t('departmentView.assistantMayReadOff', { department: name })}{' '}
-            {t('departmentView.assistantNoFilesYet')}
+            {t('departmentView.assistantTakesEffect')}
           </p>
         </section>
       </div>

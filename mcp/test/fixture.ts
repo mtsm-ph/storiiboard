@@ -71,7 +71,27 @@ export const IDS = {
   wallS: '10000000-0000-4000-8000-00000000001d',
   /** Sound's department record, written only when a test asks for its flag. */
   soundDepartment: '10000000-0000-4000-8000-00000000001e',
+  /** A sound copy's change of its note on 12A, and a copy of it in the Trash: written only with the department notes. */
+  soundNoteSuggestion: '10000000-0000-4000-8000-00000000001f',
+  trashedSoundNoteSuggestion: '10000000-0000-4000-8000-000000000020',
 } as const;
+
+/**
+ * Departments' own notes on frames (D.3d), written only when a test asks for them (D.8): on 12A, camera's with a phone
+ * number typed in it, and sound's and wardrobe's in the order the app doesn't keep; on 13A (in the Trash), art's. Each
+ * holds a marker the tests search every answer for.
+ */
+export const DEPARTMENT_NOTES = {
+  shotA: {
+    sound: { done: true, note: 'HL-SOUND-NOTE: wild lines of the ferry horn after lunch.' },
+    camera: { priority: true, note: 'HL-CAMERA-NOTE: B body on the dolly. Spare batteries from +1 555 0166.' },
+    wardrobe: { note: 'HL-WARDROBE-NOTE: the blue coat, dried between takes.' },
+  },
+  shotC: { art: { working: true, note: 'HL-TRASHED-NOTE: the rope coil on the bollard.' } },
+} as const;
+
+/** What sound's copy suggests as its note on 12A (D.8), with its marker. */
+export const SOUND_SUGGESTED_NOTE = 'HL-SOUND-SUGGESTED: room tone before the horn.';
 
 let key = 0;
 const nextKey = () => {
@@ -82,7 +102,7 @@ const nextKey = () => {
 const make = (id: string, type: RecordType, parentId: string, props: Props): Change => ({ kind: 'create', record: { id, type, parentId, sortKey: nextKey(), props } });
 
 /** Writes "Harbor Lights" at `path` as the app would (createProject, then ops), and closes it. */
-export async function writeHarborLights(path: string, options: { contacts?: boolean; soundMarkedNo?: boolean } = {}): Promise<void> {
+export async function writeHarborLights(path: string, options: { contacts?: boolean; soundMarkedNo?: boolean; departmentNotes?: boolean } = {}): Promise<void> {
   const project = await createProject(path, { driver: nodeDriver, backups: false });
   const p = project.projectId;
   const c = CONTACTS;
@@ -170,9 +190,21 @@ export async function writeHarborLights(path: string, options: { contacts?: bool
     make(IDS.scene13, 'scene', p, { number: '13', name: 'Deck at night', int_ext: 'EXT', day_night: 'NIGHT', location_id: IDS.pier }),
     make(IDS.day1, 'shoot_day', p, { date: '2026-11-18', call_time: '06:00', wrap_time: '18:00', people_ids: [IDS.robin, IDS.sam], crew: { [IDS.robin]: 'confirmed' }, gear_ids: [IDS.body, IDS.panel] }),
     make(IDS.setup1, 'setup', IDS.scene12, { name: 'Window side' }),
-    make(IDS.shotA, 'shot', IDS.scene12, { number: '12A', size: 'WS', lens_mm: 32, lens_id: IDS.lens, t_stop: 2.8, status: 'need', action: 'Mara counts the till.', shoot_day_id: IDS.day1, setup_id: IDS.setup1, gear_ids: [IDS.body] }),
+    make(IDS.shotA, 'shot', IDS.scene12, {
+      number: '12A',
+      size: 'WS',
+      lens_mm: 32,
+      lens_id: IDS.lens,
+      t_stop: 2.8,
+      status: 'need',
+      action: 'Mara counts the till.',
+      shoot_day_id: IDS.day1,
+      setup_id: IDS.setup1,
+      gear_ids: [IDS.body],
+      ...(options.departmentNotes === true ? { department_status: DEPARTMENT_NOTES.shotA } : {}),
+    }),
     make(IDS.shotB, 'shot', IDS.scene12, { number: '12B', size: 'CU', lens_mm: 50, status: 'need', action: 'Her hands.' }),
-    make(IDS.shotC, 'shot', IDS.scene13, { number: '13A', size: 'EWS', status: 'need' }),
+    make(IDS.shotC, 'shot', IDS.scene13, { number: '13A', size: 'EWS', status: 'need', ...(options.departmentNotes === true ? { department_status: DEPARTMENT_NOTES.shotC } : {}) }),
     ...walls.map(([id, a, b]) => make(id, 'plan_item', IDS.room, wallProps(wallBetween(a, b)))),
     make(IDS.window, 'plan_item', IDS.room, { kind: 'window', wall_id: IDS.wallS, along_m: 2, width_m: 1.2, sill_height_m: 0.9, top_height_m: 2.1 }),
     make(IDS.north, 'plan_item', IDS.room, { kind: 'north', icon: 'production/north', x: 3.5, y: 0.3, width: 0.28, height: 0.6, rotation: 0 }),
@@ -206,9 +238,31 @@ export async function writeHarborLights(path: string, options: { contacts?: bool
       suggested_at: '2026-11-17T11:00:00.000Z',
     }),
   ];
+  if (options.departmentNotes === true) {
+    // Sound's copy suggests a new note on 12A (D.8): its own words in `props`, the frame's note as it saw it in `before`.
+    const soundNote = (id: string) =>
+      make(id, 'suggestion', p, {
+        kind: 'update',
+        status: 'pending',
+        source: 'copy',
+        scope: 'department:sound',
+        target_id: IDS.shotA,
+        target_type: 'shot',
+        target_label: 'SC 12 · 12A',
+        author: { name: 'Sam Ortiz', role: 'crew' },
+        note: 'From the sound copy.',
+        data: {
+          props: { department_status: { sound: { note: SOUND_SUGGESTED_NOTE } } },
+          before: { department_status: { sound: { note: DEPARTMENT_NOTES.shotA.sound.note } } },
+        },
+        suggested_at: '2026-12-12T09:00:00.000Z',
+      });
+    changes.push(soundNote(IDS.soundNoteSuggestion), soundNote(IDS.trashedSoundNoteSuggestion));
+  }
   await apply(project.file, changes);
   // In the Trash: a scene with its frame, and a gear item.
   await apply(project.file, [{ kind: 'trash', id: IDS.scene13 }, { kind: 'trash', id: IDS.shotC }]);
+  if (options.departmentNotes === true) await apply(project.file, [{ kind: 'trash', id: IDS.trashedSoundNoteSuggestion }]);
   await apply(project.file, [{ kind: 'trash', id: IDS.oldDolly }]);
   await project.close();
 }

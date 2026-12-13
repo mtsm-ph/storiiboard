@@ -12,7 +12,8 @@ import {
 import { BREAKDOWN_LISTS, breakdownLines } from '../../src/core/model/breakdown';
 import { callSheet, callSheetIssues } from '../../src/core/model/callsheet';
 import { bodyFields, frameLens, gearKind, lensFields } from '../../src/core/model/cameraGear';
-import { departmentStates, departmentStatuses } from '../../src/core/model/departmentStatus';
+import { DEPARTMENTS } from '../../src/core/model/department';
+import { departmentStates, departmentStatuses, isObject, noteOf } from '../../src/core/model/departmentStatus';
 import { gearFields, gearIdsOf, gearWatts, projectCurrency, projectGear } from '../../src/core/model/gear';
 import { projectLook } from '../../src/core/model/imagePrompt';
 import { frameLocationId, keptHospital, locationFields, locationPhotos, mapPlace, projectLocations } from '../../src/core/model/location';
@@ -65,7 +66,7 @@ export interface ToolContext {
   data: ProjectData;
   /**
    * Department flags (Kevin, Nov 21 and Dec 6): the server passes `departmentFlagsOf` the file (server.ts, `toolContext`).
-   * They hide a department's files and folders only, so nothing until departments by file add them.
+   * They hide a department's folders in Assets and the files in them (D.7), and its notes on frames (D.8, Kevin, Dec 12).
    */
   departments?: DepartmentAccess;
   /** The assistant's app by its own name from the MCP initialize request, cleaned (7.6): who a change file is from. */
@@ -301,6 +302,24 @@ export function listScenes(context: ToolContext, args: { include_trashed?: boole
 
 // -- list_shots --------------------------------------------------------------------------------------------------------
 
+/**
+ * A frame's department notes (D.3d; Kevin, Dec 12), in call-sheet order, only of the departments this version knows
+ * (DEPARTMENTS: one a newer version added can't be told to be marked "may not read" or not): each as the view gives it
+ * (`given`), so scrubbed as any typed text and missing for a department the assistant may not read. A note counts only
+ * where the app reads one (`noteOf` on the stored note: text within its bound).
+ */
+function departmentNotes(shot: SbdRecord, given: Props): Obj[] {
+  const stored = shot.props.department_status;
+  const shown = given.department_status;
+  if (!isObject(stored) || !isObject(shown)) return [];
+  return DEPARTMENTS.flatMap((department) => {
+    const raw = stored[department];
+    const entry = shown[department];
+    if (!isObject(raw) || noteOf(raw.note) === '' || !isObject(entry) || typeof entry.note !== 'string' || entry.note === '') return [];
+    return [{ department, text: entry.note }];
+  });
+}
+
 export function listShots(context: ToolContext, args: { scene?: string; shoot_day?: string; include_trashed?: boolean }): Obj {
   const withTrashed = args.include_trashed === true;
   const r = read(context, withTrashed);
@@ -347,6 +366,7 @@ export function listShots(context: ToolContext, args: { scene?: string; shoot_da
             return item && r.scoped[id]?.trashedAt === null ? [item] : [];
           }),
           departments: departmentStates(departmentStatuses(shot.props), r.data.seen[shot.id] ?? []).map((d) => ({ department: d.department, states: d.states })),
+          notes: shot.trashedAt === null && scene.trashedAt === null ? departmentNotes(shot, given) : [],
           has_picture: fields.mediaId !== null && r.scoped[fields.mediaId] !== undefined,
           // 7.9: whether that picture is marked AI-generated; never the picture itself. A picture in the Trash carries no
           // mark, with include_trashed or without (round 3), as the app reads it.

@@ -728,3 +728,121 @@ describe('a department marked no hides its folders and files (D.7 part 2a)', () 
     for (const answer of [open, hidden]) expect(answer).not.toContain('sharing');
   });
 });
+
+// D.8 (Kevin, Dec 12): a department's notes on frames in list_shots, and a department's "may not read" over them, in
+// list_shots and in a copy's suggestion on a frame, as the tools build their answers.
+describe('a department’s notes on frames (D.8)', () => {
+  const none = new Set<never>();
+  const soundHidden: ToolContext['departments'] = { hidden: new Set(['sound']), exempt: none };
+  const shotWith = (id: string, status: Props, more: Partial<SbdRecord> = {}) => withProps(id, { department_status: status }, more);
+  type Shot = { id: string; number: string; notes: { department: string; text: string }[] };
+  const shotsOf = (answer: unknown) => (answer as { shots: Shot[] }).shots;
+  const made = (id: string, type: SbdRecord['type'], parentId: string, props: Props): SbdRecord => ({
+    id,
+    type,
+    parentId,
+    sortKey: 'z',
+    props,
+    trashedAt: null,
+    trashedBy: null,
+    createdAt: '2026-12-12T10:00:00.000Z',
+    updatedAt: '2026-12-12T10:00:00.000Z',
+  });
+
+  it('sends a phone run together in a note, the scrub can’t tell, as taken out by the last check', () => {
+    const project = changed(shotWith(IDS.shotA, { camera: { note: 'ring Robin on 5550123' } }));
+    const sent = shotsOf(guardedAnswer(project.records, listShots({ data: project }, { scene: '12' }), [], project.projectId));
+    expect(sent.find((s) => s.id === IDS.shotA)?.notes).toEqual([{ department: 'camera', text: `ring Robin on ${TAKEN_OUT}` }]);
+    expect(TAKEN_OUT).toBe('[contact left out]');
+  });
+
+  it('lists no notes of a frame in the Trash in a live scene, nor of a live frame in a scene in the Trash', () => {
+    const inTrashedScene = made('30000000-0000-4000-8000-000000000021', 'shot', IDS.scene13, { number: '13B', department_status: { art: { note: 'HL-ROPE-NOTE: coil it.' } } });
+    const project = changed(
+      shotWith(IDS.shotA, { art: { note: 'HL-LIVE-NOTE: the till drawer.' } }),
+      shotWith(IDS.shotB, { art: { note: 'HL-BIN-NOTE: the gloves.' } }, { trashedAt: '2026-12-12T10:00:00.000Z', trashedBy: 'local' }),
+      inTrashedScene,
+    );
+    const shots = shotsOf(listShots({ data: project }, { include_trashed: true }));
+    expect(shots.map((s) => [s.number, s.notes])).toEqual([
+      ['12A', [{ department: 'art', text: 'HL-LIVE-NOTE: the till drawer.' }]],
+      ['12B', []],
+      ['13A', []],
+      ['13B', []],
+    ]);
+    const all = everyAnswer({ data: project });
+    for (const marker of ['HL-BIN-NOTE', 'HL-ROPE-NOTE']) expect(all).not.toContain(marker);
+  });
+
+  it('gives notes only of the departments this version knows, and of a hidden one only its ticks and approvals', () => {
+    const project = changed(
+      shotWith(IDS.shotA, {
+        sound: { done: true, note: 'HL-SOUND-NOTE', extra: 'HL-SOUND-EXTRA' },
+        hmu: { note: 'HL-HMU-NOTE' },
+        stunts: { note: 'HL-NEWER-NOTE' },
+      }),
+    );
+    const [first] = shotsOf(listShots({ data: project, departments: soundHidden }, { scene: '12' }));
+    expect(first?.notes).toEqual([{ department: 'hmu', text: 'HL-HMU-NOTE' }]);
+    const all = everyAnswer({ data: project, departments: soundHidden });
+    for (const marker of ['HL-SOUND-NOTE', 'HL-SOUND-EXTRA', 'HL-NEWER-NOTE']) expect(all).not.toContain(marker);
+    expect(all).toContain('HL-HMU-NOTE');
+  });
+
+  /** A copy's pending change of sound's note on 12A, the frame's note as stored given. */
+  const copyChange = (id: string, stored: string, suggested: string, before: string) =>
+    changed(
+      shotWith(IDS.shotA, { sound: { note: stored } }),
+      suggestion(id, {
+        source: 'copy',
+        scope: 'department:sound',
+        target_id: IDS.shotA,
+        target_type: 'shot',
+        target_label: 'SC 12 · 12A',
+        note: 'From the sound copy.',
+        data: { props: { department_status: { sound: { note: suggested } } }, before: { department_status: { sound: { note: before } } } },
+      }),
+    );
+  const listed = (project: ProjectData, id: string, departments?: ToolContext['departments']) =>
+    (listSuggestions({ data: project, ...(departments ? { departments } : {}) }, { status: 'all', include_trashed: true }) as { suggestions: Record<string, unknown>[] }).suggestions.find(
+      (s) => s.id === id,
+    );
+
+  it('reviews a copy’s change of a hidden note as if it weren’t there: no flag, field or value depends on it', () => {
+    const id = '30000000-0000-4000-8000-000000000022';
+    // Suggested as stored (no change), suggested anew, and changed since it was sent.
+    const variants = [copyChange(id, 'Wild lines.', 'Wild lines.', 'Wild lines.'), copyChange(id, 'Wild lines.', 'Room tone.', 'Wild lines.'), copyChange(id, 'Room tone.', 'Wild lines.', 'Buzz track.')];
+    const hidden = variants.map((project) => listed(project, id, soundHidden));
+    expect(hidden[0]).toBeDefined();
+    expect(hidden[1]).toEqual(hidden[0]);
+    expect(hidden[2]).toEqual(hidden[0]);
+    expect(hidden[0]?.fields_left_out).toEqual([]);
+    expect(hidden[0]?.data).toEqual({ props: {}, before: {} });
+    // Unmarked, the three read differently: the hidden reading isn't merely blind to the suggestion.
+    const open = variants.map((project) => JSON.stringify(listed(project, id)));
+    expect(new Set(open).size).toBeGreaterThan(1);
+    expect(open[1]).toContain('Room tone.');
+  });
+
+  it('gives a suggested note only within its bound, and none of a frame in the Trash in what it was before', () => {
+    const id = '30000000-0000-4000-8000-000000000023';
+    const long = 'L'.repeat(2001);
+    const project = copyChange(id, 'Wild lines.', long, 'HL-BEFORE-NOTE');
+    expect(listed(project, id)?.data).toEqual({ props: { department_status: { sound: {} } }, before: { department_status: { sound: { note: 'HL-BEFORE-NOTE' } } } });
+    // Taking a note off (null) is given as it is.
+    const off = copyChange(id, 'Wild lines.', 'x', 'HL-BEFORE-NOTE');
+    const offData = { ...off, records: { ...off.records } };
+    const record = offData.records[id];
+    if (!record) throw new Error('The suggestion is there.');
+    offData.records[id] = { ...record, props: { ...record.props, data: { props: { department_status: { sound: { note: null } } }, before: { department_status: { sound: { note: 'HL-BEFORE-NOTE' } } } } } };
+    expect((listed(offData, id)?.data as { props: unknown }).props).toEqual({ department_status: { sound: { note: null } } });
+    // The frame in the Trash: its own note (the `before`) stays in, the suggested one goes as typed.
+    const binned = changed(...Object.values(project.records).filter((r) => r.id === id), shotWith(IDS.shotA, { sound: { note: 'Wild lines.' } }, { trashedAt: '2026-12-12T10:00:00.000Z', trashedBy: 'local' }));
+    const short = { ...binned, records: { ...binned.records } };
+    const s = short.records[id];
+    if (!s) throw new Error('The suggestion is there.');
+    short.records[id] = { ...s, props: { ...s.props, data: { props: { department_status: { sound: { note: 'Room tone.' } } }, before: { department_status: { sound: { note: 'HL-BEFORE-NOTE' } } } } } };
+    expect(listed(short, id)?.data).toEqual({ props: { department_status: { sound: { note: 'Room tone.' } } }, before: { department_status: { sound: {} } } });
+    expect(JSON.stringify(listSuggestions({ data: short }, { status: 'all', include_trashed: true }))).not.toContain('HL-BEFORE-NOTE');
+  });
+});
