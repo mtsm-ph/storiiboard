@@ -14,6 +14,7 @@ import { listedCopies } from '../../core/storage/departmentCopy';
 import { copiesNamingAnotherFile } from '../../core/storage/fileIdentity';
 import { canTrustHere, trustedCopies } from '../../core/storage/copyTrust';
 import { forgetListedCopies } from '../suggestions/copiesListed';
+import { useStoredMimes } from '../assets/storedMimes';
 import { useCopyView } from '../department/copyOpen';
 import { isFolderFile } from '../../core/model/folder';
 import { scriptSensitiveFor } from '../../core/model/sharing';
@@ -135,7 +136,12 @@ export function DepartmentCopyWindow({
     [departments, leaveOutContacts, leaveOutText],
   );
   // The list before the file: worked out by the same function the file is written from.
-  const contents = useMemo(() => (projectId === null || choice.departments.length === 0 ? null : copyContents(records, projectId, choice)), [records, projectId, choice]);
+  // Stored files' kinds by their bytes (D.7 review, L1), for the list of files kept as they came.
+  const stored = useStoredMimes();
+  const contents = useMemo(
+    () => (projectId === null || choice.departments.length === 0 ? null : copyContents(records, projectId, choice, stored ?? undefined)),
+    [records, projectId, choice, stored],
+  );
   // Texts that go as typed and hold a phone number or an email (Kevin, Dec 8): named by where they are, never by what.
   const typed = useMemo(() => (contents ? typedContactsIn(contents, records) : []), [contents, records]);
   const format = COPY_FORMATS[0];

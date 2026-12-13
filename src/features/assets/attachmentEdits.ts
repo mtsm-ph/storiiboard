@@ -18,7 +18,7 @@ import { chooseExportFile, type ExportTarget } from '../../core/storage/exportFi
 type Records = Readonly<Record<string, SbdRecord>>;
 
 /** The key after the parent's last child's, or after its last readable one past an odd imported key (6.23). */
-const nextKey = (records: Records, parentId: string): string =>
+export const nextKey = (records: Records, parentId: string): string =>
   keyAfterKeys(
     Object.values(records)
       .filter((r) => r.parentId === parentId)
@@ -26,7 +26,7 @@ const nextKey = (records: Records, parentId: string): string =>
   );
 
 /** Whether `parentId` is something an attachment can be on, live. */
-function canHold(records: Records, parentId: string): boolean {
+export function canHold(records: Records, parentId: string): boolean {
   const parent = records[parentId];
   return parent !== undefined && parent.trashedAt === null && ['project', 'scene', 'shot', 'location', 'person'].includes(parent.type);
 }
@@ -169,6 +169,19 @@ export async function saveScriptCopy(sha256: string, sourceName: string, format:
 
 /** A copy of a stored PDF, saved where the person chooses: how it's opened outside Storiiboard. */
 export async function savePdfCopy(sha256: string, name: string): Promise<void> {
+  // A name from before names were checked (or a newer version's) is saved under a plain one.
+  await saveStoredCopy(sha256, name, isPdfName(name) ? name : 'attachment.pdf');
+}
+
+/**
+ * A copy of a file kept in Assets (D.7, kind `file`), its stored bytes as they are, saved where the person chooses under
+ * `saveAs` (fileCopyName.ts), through src/core/storage as a PDF's copy is.
+ */
+export async function saveFileCopy(sha256: string, name: string, saveAs: string): Promise<void> {
+  await saveStoredCopy(sha256, name, saveAs);
+}
+
+async function saveStoredCopy(sha256: string, name: string, saveAs: string): Promise<void> {
   const project = projectStore.getState().project;
   if (!project) return;
   const stored = await readOriginal(project.file, sha256);
@@ -176,8 +189,6 @@ export async function savePdfCopy(sha256: string, name: string): Promise<void> {
     showInfo(t('assets.pdfMissing', { name }));
     return;
   }
-  // A name from before names were checked (or a newer version's) is saved under a plain one.
-  const saveAs = isPdfName(name) ? name : 'attachment.pdf';
   let target: ExportTarget | null = null;
   try {
     target = await chooseExportFile(saveAs, isTauriApp);

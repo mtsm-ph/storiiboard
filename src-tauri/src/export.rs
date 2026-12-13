@@ -24,6 +24,22 @@ const COPY_EXTENSIONS: &[&str] = &["txt", "fountain", "spmd", "fdx"];
 /// never into a folder of files. The page signs it; Rust writes the bytes it is given, as for every export.
 const SEND_EXTENSIONS: &[&str] = &["sbdchanges"];
 
+/// What else the Save dialog may write, one file the person names: a copy of a file kept in Assets (D.7, kind `file`),
+/// under its own name. An allow-list of the kinds people keep beside a shoot (documents, pictures and camera raws, sound,
+/// video, edit lists, LUTs, contacts and calendars), never `.sbd` or `.lock`. Left off on purpose: kinds that run script
+/// (a program, a web page, `.svg`), kinds that carry macros (doc, xls, ppt, docm, xlsm, pptm), kinds that embed objects
+/// that run when opened (rtf, eps, and xml, which an Office program can open as a document), and archives (zip), since
+/// a copy saved here is a file someone opens. Assets refuses to add a file it couldn't give back. The page holds the
+/// same list (src/features/assets/fileCopyName.ts, whose test reads this one) and offers no copy of a file whose name
+/// ends otherwise.
+const FILE_COPY_EXTENSIONS: &[&str] = &[
+    "docx", "xlsx", "pptx", "odt", "ods", "odp", "odg", "md", "pages", "numbers", "key", "jpg",
+    "jpeg", "gif", "webp", "tif", "tiff", "heic", "heif", "bmp", "dng", "cr2", "cr3", "nef", "arw",
+    "raf", "orf", "psd", "ai", "mov", "m4v", "mxf", "avi", "mkv", "webm", "wav", "mp3", "m4a",
+    "aif", "aiff", "flac", "cube", "3dl", "srt", "edl", "fcpxml", "ale", "otio", "ics", "vcf",
+    "ase", "spmd",
+];
+
 /// The places chosen this session: whole files from the Save dialog, and folders made for a set of files.
 #[derive(Default)]
 pub struct Chosen {
@@ -91,7 +107,8 @@ fn plain_name(name: &str) -> bool {
     plain_part(name) && extension.is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
 }
 
-/// A plain file name the Save dialog may suggest: an export's, or a kept script's copy (COPY_EXTENSIONS).
+/// A plain file name the Save dialog may suggest: an export's, a kept script's copy (COPY_EXTENSIONS), a change file,
+/// or a copy of a file kept in Assets (FILE_COPY_EXTENSIONS).
 fn plain_save_name(name: &str) -> bool {
     let extension = Path::new(name)
         .extension()
@@ -100,7 +117,9 @@ fn plain_save_name(name: &str) -> bool {
     plain_name(name)
         || (plain_part(name)
             && extension.is_some_and(|e| {
-                COPY_EXTENSIONS.contains(&e.as_str()) || SEND_EXTENSIONS.contains(&e.as_str())
+                COPY_EXTENSIONS.contains(&e.as_str())
+                    || SEND_EXTENSIONS.contains(&e.as_str())
+                    || FILE_COPY_EXTENSIONS.contains(&e.as_str())
             }))
 }
 
@@ -990,6 +1009,60 @@ mod tests {
         assert!(!plain_name(name));
         assert!(!plain_save_name("../Harbor Lights.sbdchanges"));
         assert!(!plain_save_name("Harbor Lights.sbd"));
+    }
+
+    #[test]
+    fn a_copy_of_a_file_kept_in_assets_is_a_save_dialog_name_only() {
+        // D.7: Save a copy of a stored file, under its own name; never a program, a script, a project or its lock.
+        for name in [
+            "Wardrobe fittings.docx",
+            "Recce.heic",
+            "Walkthrough.mov",
+            "Budget.xlsx",
+            "Pier.jpg",
+            "A001_C003.CR3",
+            "Pier.nef",
+            "Reel 1.fcpxml",
+            "Show.3dl",
+        ] {
+            assert!(plain_save_name(name), "{name}");
+            assert!(!plain_name(name), "{name}");
+        }
+        for name in [
+            "evil.exe",
+            "run.bat",
+            "run.cmd",
+            "run.ps1",
+            "run.sh",
+            "page.html",
+            "Harbor Lights.sbd",
+            "Harbor Lights.lock",
+            "../Fittings.docx",
+            ".Fittings.docx",
+            "Fittings",
+            "Old script.doc",
+            "Budget.xls",
+            "Deck.ppt",
+            "Macro.docm",
+            "Budget.xlsm",
+            "Deck.pptm",
+            "Refs.zip",
+            "Call sheet.rtf",
+            "Logo.eps",
+            "Shot list.xml",
+        ] {
+            assert!(!plain_save_name(name), "{name}");
+        }
+        for extension in FILE_COPY_EXTENSIONS {
+            assert!(
+                ![
+                    "sbd", "lock", "exe", "html", "js", "bat", "doc", "xls", "ppt", "docm", "xlsm",
+                    "pptm", "zip", "rtf", "eps", "xml", "svg"
+                ]
+                .contains(extension),
+                "{extension}"
+            );
+        }
     }
 
     #[test]

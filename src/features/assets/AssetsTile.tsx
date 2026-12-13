@@ -1,10 +1,11 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { showInfo, showNotice } from '../../app/notice';
 import { openLink, openPdf } from '../../app/opener';
-import { choosePdfs } from '../../app/pictures';
+import { isTauriApp } from '../../app/fileAccess';
+import { chooseFiles, choosePdfs, onWindowDrop, type PictureFile } from '../../app/pictures';
 import { projectStore, useProject } from '../../app/projectStore';
 import { formatDate, t, tn } from '../../core/i18n';
-import { ATTACHMENT_KIND_LABEL, linkUrl, projectAttachments, sizeLabel, type Attachment } from '../../core/model/attachment';
+import { ATTACHMENT_KIND_LABEL, isMissingFile, linkUrl, projectAttachments, sizeLabel, type Attachment } from '../../core/model/attachment';
 import { keptScriptFields } from '../../core/model/keptScript';
 import { locationFields } from '../../core/model/location';
 import { personFields } from '../../core/model/person';
@@ -13,7 +14,11 @@ import { sceneFields, sceneLabel, shotFields } from '../../core/model/storyboard
 import { Button } from '../../ui/Button';
 import { Select, TextField } from '../../ui/fields';
 import { useScrollLane } from '../../ui/scrollLane';
-import { addPdfs, attachmentName, newLink, renameAttachment, savePdfCopy, saveScriptCopy, trashAttachment } from './attachmentEdits';
+import { AddFilesWindow } from './AddFilesWindow';
+import { addPdfs, attachmentName, newLink, renameAttachment, saveFileCopy, savePdfCopy, saveScriptCopy, trashAttachment } from './attachmentEdits';
+import { fileCopyName } from './fileCopyName';
+import { sizeLineText, useProjectSizes } from './sizeLine';
+import { useStoredMimes } from './storedMimes';
 import { FileFolderSelect, FoldersPanel } from './FoldersPanel';
 import { SharingControl, sharingKey } from './SharingControl';
 
@@ -72,9 +77,31 @@ export function AssetsTile() {
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
   const [adding, setAdding] = useState(false);
+  // Files chosen or dropped, waiting in the window that adds them (D.7 part 3a).
+  const [pending, setPending] = useState<readonly PictureFile[] | null>(null);
+  const sizes = useProjectSizes();
+  const stored = useStoredMimes();
   const listId = useId();
   const body = useRef<HTMLDivElement>(null);
   useScrollLane(body);
+  // Desktop app: files dropped on the tile come through Rust with the point they landed on (the browser build adds them
+  // with Add files…). Change files never reach here (onWindowDrop leaves them out).
+  useEffect(() => {
+    if (!isTauriApp) return;
+    let stop: (() => void) | null = null;
+    let live = true;
+    void onWindowDrop((files, at) => {
+      const inside = body.current?.contains(document.elementFromPoint(at.x, at.y)) === true;
+      if (files.length > 0 && inside) setPending((now) => now ?? files);
+    }).then((unlisten) => {
+      if (live) stop = unlisten;
+      else unlisten();
+    });
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
   if (!project) return <p className="sb-label p-3 text-text-muted">{t('assets.noProject')}</p>;
   const projectId = project.projectId;
   const choices = targets(records, projectId);
@@ -106,7 +133,8 @@ export function AssetsTile() {
   };
 
   return (
-    <div ref={body} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    // data-assets-drops: a file dropped here is the tile's own, never a frame's picture (useBoardDrops.ts).
+    <div ref={body} data-assets-drops="" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="flex flex-col gap-3 border-b border-border p-3">
         <div className="flex flex-wrap items-end gap-3">
           <div className="w-64">
@@ -141,6 +169,24 @@ export function AssetsTile() {
             }}
           >
             {t('assets.addPdf')}
+          </Button>
+          <Button
+            data-add-files-button=""
+            aria-disabled={adding || undefined}
+            onClick={() => {
+              if (adding) return;
+              setAdding(true);
+              void chooseFiles()
+                .then((files) => {
+                  if (files.length > 0) setPending(files);
+                })
+                .catch(showNotice)
+                .finally(() => {
+                  setAdding(false);
+                });
+            }}
+          >
+            {t('assets.addFiles')}
           </Button>
         </div>
         <form
@@ -192,13 +238,27 @@ export function AssetsTile() {
                 <h2 className="sb-label border-b-[1.5px] border-text pb-1">{onLabel(holder)}</h2>
                 <ul>
                   {items.map((item) => (
-                    <AttachmentRow key={item.record.id} item={item} records={records} projectId={projectId} />
+                    <AttachmentRow key={item.record.id} item={item} records={records} projectId={projectId} stored={stored} />
                   ))}
                 </ul>
               </section>
             ) : null,
           )}
         </div>
+      )}
+      <p data-size-line="" className="mt-auto border-t border-border px-3 py-2 font-mono text-[12px]">
+        {sizes ? sizeLineText(sizes) : t('storage.measuring')}
+      </p>
+      {pending && (
+        <AddFilesWindow
+          files={pending}
+          projectId={projectId}
+          parentId={target}
+          parentLabel={choices.find((c) => c.id === target)?.label ?? ''}
+          onClose={() => {
+            setPending(null);
+          }}
+        />
       )}
     </div>
   );
@@ -262,6 +322,8 @@ interface RowProps {
   item: Attachment;
   records: Records;
   projectId: string;
+  /** Each stored file's type, by its bytes (useStoredMimes); null until read. */
+  stored?: ReadonlyMap<string, string> | null;
 }
 
 function AttachmentRow(props: RowProps) {
@@ -270,19 +332,55 @@ function AttachmentRow(props: RowProps) {
   return <FileOrLinkRow {...props} />;
 }
 
-/** A file of D.7's `file` kind: its name, size, folder and Delete. The tile never opens one. */
-function FileRow({ item, records, projectId }: RowProps) {
+/**
+ * A file of D.7's `file` kind: its name, size, folder, Save a copy and Delete. Open only for a PDF, in the PDF reader as
+ * a PDF attachment opens (3.12): nothing else is ever opened outside the app. A file with neither its bytes nor a path
+ * reads as missing.
+ */
+function FileRow({ item, records, projectId, stored: storedKinds }: RowProps) {
   const { record, fields } = item;
   const name = fields.name || t('assets.unnamedFile');
   const named = (shown: string) => t('assets.forItem', { shown, name });
+  const mime = typeof record.props.mime === 'string' ? record.props.mime : '';
+  const missing = isMissingFile(record.props);
+  const stored = /^[0-9a-f]{64}$/.test(fields.file);
+  const saveAs = stored ? fileCopyName(fields.name, storedKinds?.get(fields.file) ?? mime) : null;
   return (
     <li data-attachment={record.id} className="flex flex-wrap items-end gap-2 border-b border-border py-2 text-[13px]">
       <span className="sb-label w-10 shrink-0 pb-2">{ATTACHMENT_KIND_LABEL.file}</span>
       <span data-user-text="" className="min-w-40 flex-1 truncate pb-2 font-bold" title={name}>
         {name}
       </span>
-      {fields.byteSize > 0 && <span className="pb-2 font-mono text-[12px]">{sizeLabel(fields.byteSize)}</span>}
+      {missing ? (
+        <span data-file-missing="" className="sb-label pb-2 text-warning dark:text-text">
+          {t('assets.files.missing')}
+        </span>
+      ) : (
+        fields.byteSize > 0 && <span className="pb-2 font-mono text-[12px]">{sizeLabel(fields.byteSize)}</span>
+      )}
       <FileFolderSelect records={records} projectId={projectId} file={record} name={name} />
+      {/* Only when the bytes' own signature said PDF (the stored row's type), never the record's word for it. */}
+      {stored && storedKinds?.get(fields.file) === 'application/pdf' && (
+        <Button
+          aria-label={named(t('assets.open'))}
+          onClick={() => {
+            void openPdf(fields.file, /\.pdf$/i.test(fields.name) ? fields.name : 'attachment.pdf').catch(showNotice);
+          }}
+        >
+          {t('assets.open')}
+        </Button>
+      )}
+      {stored && (
+        <Button
+          aria-label={named(t('assets.saveCopy'))}
+          onClick={() => {
+            if (saveAs === null) showInfo(t('assets.files.cantSave', { name }));
+            else void saveFileCopy(fields.file, name, saveAs);
+          }}
+        >
+          {t('assets.saveCopy')}
+        </Button>
+      )}
       <Button
         variant="warning"
         aria-label={named(t('assets.delete'))}
