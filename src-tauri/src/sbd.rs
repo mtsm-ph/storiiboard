@@ -4536,17 +4536,17 @@ mod tests {
     fn gives_every_backup_its_own_file_id_and_never_changes_the_projects() {
         let dir = temp_dir("backup-file-id");
         let project_id = "0b6e2d0a-1111-4222-8333-444455556666";
-        let mut file = project_with_id(&dir, "Bey County.sbd", project_id);
+        let mut file = project_with_id(&dir, "Harbor Lights.sbd", project_id);
         // A clone where the drive can (a Mac's APFS), else a full copy: either path.
         let first = file
-            .backup(BackupKind::Scheduled, "Bey County 2026-12-12 09-00.sbd")
+            .backup(BackupKind::Scheduled, "Harbor Lights 2026-12-12 09-00.sbd")
             .unwrap();
         // The full copy's path, whatever the drive: SQLite's backup API, a few pages a step.
         let full = {
             assert!(file
                 .start_backup(
                     BackupKind::Scheduled,
-                    "Bey County 2026-12-12 09-01.sbd",
+                    "Harbor Lights 2026-12-12 09-01.sbd",
                     false
                 )
                 .unwrap()
@@ -4560,7 +4560,7 @@ mod tests {
         let migration = file
             .backup(
                 BackupKind::Migration,
-                "Bey County.sbd.bak-v1-2026-12-12 09-02",
+                "Harbor Lights.sbd.bak-v1-2026-12-12 09-02",
             )
             .unwrap();
         let ids: Vec<String> = [&first, &full, &migration]
@@ -4587,7 +4587,7 @@ mod tests {
             serde_json::json!(project_id)
         );
         drop(file);
-        assert_eq!(file_id_in(&dir.join("Bey County.sbd")), project_id);
+        assert_eq!(file_id_in(&dir.join("Harbor Lights.sbd")), project_id);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4604,7 +4604,7 @@ mod tests {
     fn gives_a_backups_legacy_entries_null_file_ids_and_keeps_the_others() {
         let dir = temp_dir("backup-entries");
         let project_id = "0b6e2d0a-1111-4222-8333-444455556668";
-        let mut file = project_with_id(&dir, "Bey County.sbd", project_id);
+        let mut file = project_with_id(&dir, "Harbor Lights.sbd", project_id);
         let row = format!(
             r#"{{"format":1,"copies":[{{"copy_id":"a1","made":true}},{{"copy_id":"a2","file_id":"{project_id}"}},{{"copy_id":"a3","file_id":null}}]}}"#
         );
@@ -4614,13 +4614,13 @@ mod tests {
         )])
         .unwrap();
         let backup = file
-            .backup(BackupKind::Scheduled, "Bey County 2026-12-12 12-00.sbd")
+            .backup(BackupKind::Scheduled, "Harbor Lights 2026-12-12 12-00.sbd")
             .unwrap();
         let full = {
             assert!(file
                 .start_backup(
                     BackupKind::Scheduled,
-                    "Bey County 2026-12-12 12-01.sbd",
+                    "Harbor Lights 2026-12-12 12-01.sbd",
                     false
                 )
                 .unwrap()
@@ -4638,7 +4638,7 @@ mod tests {
         assert_eq!(copies_in(&full), want);
         // The project's own row is never touched.
         drop(file);
-        assert_eq!(copies_in(&dir.join("Bey County.sbd")), row);
+        assert_eq!(copies_in(&dir.join("Harbor Lights.sbd")), row);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4687,17 +4687,17 @@ mod tests {
     fn gives_a_kept_replaced_version_its_own_file_id() {
         let dir = temp_dir("replaced-file-id");
         let project_id = "0b6e2d0a-1111-4222-8333-444455556667";
-        let mut file = project_with_id(&dir, "Bey County.sbd", project_id);
+        let mut file = project_with_id(&dir, "Harbor Lights.sbd", project_id);
         as_if_swapped(&mut file, &dir);
         let kept = file
-            .keep_replaced("Bey County (replaced 2026-12-12 09-05).sbd")
+            .keep_replaced("Harbor Lights (replaced 2026-12-12 09-05).sbd")
             .unwrap();
         let id = file_id_in(&kept);
         assert!(is_v4(&id), "{id}");
         assert_ne!(id, project_id);
         assert!(!backup::partial_path(&kept).exists());
         drop(file);
-        assert_eq!(file_id_in(&dir.join("Bey County.sbd")), project_id);
+        assert_eq!(file_id_in(&dir.join("Harbor Lights.sbd")), project_id);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -5992,16 +5992,16 @@ mod tests {
     #[test]
     fn copies_a_closed_project_as_a_draft_it_then_names_or_deletes() {
         let dir = temp_dir("copy-draft");
-        drop(new_file(&dir, "Bey County.sbd"));
+        drop(new_file(&dir, "Harbor Lights.sbd"));
         let files = OpenFiles::default();
-        let source = dir.join("Bey County.sbd");
-        let draft = dir.join(".Bey County (from backup) 0a1b2c3d.sbd");
+        let source = dir.join("Harbor Lights.sbd");
+        let draft = dir.join(".Harbor Lights (from backup) 0a1b2c3d.sbd");
         files.copy(&source, &draft).unwrap();
-        let kept = dir.join("Bey County (from backup).sbd");
+        let kept = dir.join("Harbor Lights (from backup).sbd");
         files.keep_copy(&draft, &kept).unwrap();
         assert!(kept.is_file());
         assert!(!draft.exists());
-        let second = dir.join(".Bey County (copy) 0a1b2c3e.sbd");
+        let second = dir.join(".Harbor Lights (copy) 0a1b2c3e.sbd");
         files.copy(&source, &second).unwrap();
         files.drop_copy(&second).unwrap();
         assert!(!second.exists());
@@ -8219,37 +8219,37 @@ mod tests {
     #[test]
     fn knows_open_backups_and_open_a_copys_drafts_and_removes_only_old_ones() {
         assert!(is_copy_draft_name(
-            "Bey County",
-            ".~sbd-draft-0a1b2c3d Bey County (copy).sbd"
+            "Harbor Lights",
+            ".~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd"
         ));
         assert!(is_copy_draft_name(
-            "Bey County",
-            ".~sbd-draft-0a1b2c3d Bey County 2026-12-12 09-00 (from backup).sbd"
+            "Harbor Lights",
+            ".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-12 09-00 (from backup).sbd"
         ));
         assert!(is_copy_draft_name(
-            "Bey County",
-            ".~sbd-draft-0a1b2c3d Bey County 2026-12-12 09-00 (2) (from backup).sbd"
+            "Harbor Lights",
+            ".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-12 09-00 (2) (from backup).sbd"
         ));
         for other in [
             // Versions' drafts, named "copy" and "from backup" too: never one of these.
-            ".Bey County (Board sent to client) 0a1b2c3d.sbd",
-            ".Bey County (copy) 0a1b2c3d.sbd",
-            ".Bey County (from backup) 0a1b2c3d.sbd",
-            ".Bey County 2026-12-12 09-00 (from backup) 0a1b2c3d.sbd",
-            ".~sbd-draft-0A1B2C3D Bey County (copy).sbd",
-            ".~sbd-draft-0a1b2c3 Bey County (copy).sbd",
-            "~sbd-draft-0a1b2c3d Bey County (copy).sbd",
+            ".Harbor Lights (Board sent to client) 0a1b2c3d.sbd",
+            ".Harbor Lights (copy) 0a1b2c3d.sbd",
+            ".Harbor Lights (from backup) 0a1b2c3d.sbd",
+            ".Harbor Lights 2026-12-12 09-00 (from backup) 0a1b2c3d.sbd",
+            ".~sbd-draft-0A1B2C3D Harbor Lights (copy).sbd",
+            ".~sbd-draft-0a1b2c3 Harbor Lights (copy).sbd",
+            "~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd",
             ".~sbd-draft-0a1b2c3d Other (copy).sbd",
-            ".~sbd-draft-0a1b2c3d Bey County notes (from backup).sbd",
-            ".~sbd-draft-0a1b2c3d Bey County (copy).sbd.lock",
+            ".~sbd-draft-0a1b2c3d Harbor Lights notes (from backup).sbd",
+            ".~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd.lock",
         ] {
-            assert!(!is_copy_draft_name("Bey County", other), "{other}");
+            assert!(!is_copy_draft_name("Harbor Lights", other), "{other}");
         }
         let dir = temp_dir("copy-drafts");
-        let mut file = new_file(&dir, "Bey County.sbd");
-        let old = dir.join(".~sbd-draft-0a1b2c3d Bey County (copy).sbd");
-        let fresh = dir.join(".~sbd-draft-0a1b2c3e Bey County (copy).sbd");
-        let version = dir.join(".Bey County (copy) 0a1b2c3d.sbd");
+        let mut file = new_file(&dir, "Harbor Lights.sbd");
+        let old = dir.join(".~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd");
+        let fresh = dir.join(".~sbd-draft-0a1b2c3e Harbor Lights (copy).sbd");
+        let version = dir.join(".Harbor Lights (copy) 0a1b2c3d.sbd");
         for path in [&old, &fresh, &version] {
             fs::write(path, b"draft").unwrap();
         }
@@ -8262,7 +8262,7 @@ mod tests {
                 .set_modified(SystemTime::now() - Duration::from_secs(age * 3600))
                 .unwrap();
         }
-        file.backup(BackupKind::Scheduled, "Bey County 2026-12-12 10-00.sbd")
+        file.backup(BackupKind::Scheduled, "Harbor Lights 2026-12-12 10-00.sbd")
             .unwrap();
         assert!(!old.exists());
         assert!(fresh.exists(), "one written within a day is left alone");
