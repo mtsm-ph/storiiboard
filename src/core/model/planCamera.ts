@@ -5,7 +5,7 @@ import { framesOffCameras } from './cameraLinks';
 import { fieldOfView, type FieldOfView } from './fieldOfView';
 import { cameraFields, planFields, setupPlanOf, type CameraFields } from './plan';
 import type { JsonValue, Props, SbdRecord } from './record';
-import { childrenOf } from './recordIndex';
+import { childrenOf, recordsCache } from './recordIndex';
 import { frameSetupId, setupFrames } from './setup';
 import { aspectRatioValue, projectStoryboard, shotFields } from './storyboard';
 
@@ -52,7 +52,7 @@ export function liveCamera(records: Records, id: string): { record: SbdRecord; f
 // who shoots each frame, on every edit. Each reading of a setup (its plan, frames, cameras and who holds each frame) and
 // of a project's bodies scans every record, so each is kept for the records object it was read from; an edit makes a
 // new records object, and with it new readings.
-const memos = new WeakMap<Records, Map<string, unknown>>();
+const memos = recordsCache<Map<string, unknown>>();
 
 function memo<T>(records: Records, key: string, make: () => T): T {
   let known = memos.get(records);

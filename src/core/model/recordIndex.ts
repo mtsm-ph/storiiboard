@@ -12,7 +12,22 @@ type Records = Readonly<Record<string, SbdRecord>>;
 
 const NONE: readonly SbdRecord[] = [];
 
-const byType = new WeakMap<Records, ReadonlyMap<string, readonly SbdRecord[]>>();
+/**
+ * Every reading kept per records object anywhere, held here so writeInPlace can let a working copy's go (D.5b review):
+ * a module that keeps a reading by records object makes its map with recordsCache, never `new WeakMap` keyed by
+ * records (recordsCaches.test.ts finds one that does). Readings kept by a token (unchangedToken) need nothing: a records
+ * object written in place gets new type lists, so a new token.
+ */
+const caches: WeakMap<Records, unknown>[] = [];
+
+/** A map of readings kept per records object, which writeInPlace empties for a working copy it writes. */
+export function recordsCache<V>(): WeakMap<Records, V> {
+  const made = new WeakMap<Records, V>();
+  caches.push(made);
+  return made;
+}
+
+const byType = recordsCache<ReadonlyMap<string, readonly SbdRecord[]>>();
 let typeIndexings = 0;
 
 /** How many times records have been indexed by type: for tests, which check it is once per records object. */
@@ -38,7 +53,7 @@ export function recordsOfType(records: Records, type: SbdRecord['type']): readon
   return index.get(type) ?? NONE;
 }
 
-const kept = new WeakMap<Records, Map<string, unknown>>();
+const kept = recordsCache<Map<string, unknown>>();
 
 /**
  * A reading kept per records object and key: made on first use, the same value after. What it gives is shared, so its
@@ -118,3 +133,37 @@ export function childrenByParent(records: Records, type: SbdRecord['type']): Rea
 
 /** A parent's children of a type, the Trash's too, in Object.values order. Read-only. */
 export const childrenOf = (records: Records, parentId: string, type: SbdRecord['type']): readonly SbdRecord[] => childrenByParent(records, type).get(parentId) ?? NONE;
+
+/**
+ * Writes records into a working records object in place, and lets every reading kept for it go (D.5b): a trusted copy's
+ * bring-in reviews its file's changes one by one against the records as the earlier ones leave them, and a new records
+ * object per change (every record copied, every reading made again) cost seconds on a large project. Only for a working
+ * copy no one else holds or has read: every records object the app shows is still never changed in place.
+ *
+ * Every map made by recordsCache forgets the object, so each reading is made again on its next use, as for a new object.
+ * The type index alone is kept up: it is made again in Object.values order exactly as a new object would give it (a
+ * record written over keeps its place, a new one goes last), in one pass over every record, with a new list for each
+ * type written (a token compares lists by identity, unchangedToken, so a written type reads as changed).
+ */
+export function writeInPlace(records: Record<string, SbdRecord>, written: readonly SbdRecord[]): void {
+  if (written.length === 0) return;
+  const index = byType.get(records);
+  const types = new Set<string>();
+  for (const record of written) {
+    const was = Object.hasOwn(records, record.id) ? records[record.id] : undefined;
+    if (was) types.add(was.type);
+    types.add(record.type);
+    Object.defineProperty(records, record.id, { value: record, enumerable: true, writable: true, configurable: true });
+  }
+  for (const cache of caches) cache.delete(records);
+  if (!index) return;
+  const next = new Map(index);
+  // New lists for the types written, from one pass over every record (the others keep the lists they had).
+  const lists = new Map<string, SbdRecord[]>([...types].map((type) => [type, []]));
+  for (const record of Object.values(records)) lists.get(record.type)?.push(record);
+  for (const [type, list] of lists) {
+    if (list.length > 0) next.set(type, list);
+    else next.delete(type);
+  }
+  byType.set(records, next);
+}

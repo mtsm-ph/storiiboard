@@ -1,3 +1,4 @@
+import { recordsCache } from '../model/recordIndex';
 import { callSheet } from '../model/callsheet';
 import type { SbdRecord } from '../model/record';
 import { wallInstant } from '../model/sunTimes';
@@ -132,7 +133,7 @@ function notesOf(ctx: CheckContext, forecasts: HeldForecasts, findings: readonly
     noPlace: [...noPlace].map(([locationId, kinds]) => ({ locationId, kinds: order.filter((k) => kinds.has(k)) })),
   };
 }
-const cache = new WeakMap<Readonly<Record<string, SbdRecord>>, Map<string, Cached>>();
+const cache = recordsCache<Map<string, Cached>>();
 const NO_FORECASTS: HeldForecasts = new Map();
 
 // The app's zones map is made again on every draw, so it is compared by what it holds, not by identity.

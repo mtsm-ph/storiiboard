@@ -2,7 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { list, t, tn } from '../core/i18n';
 import { DEPARTMENT_LABELS, type Department } from '../core/model/department';
 import { cleanText, COPY_SOURCE } from '../core/model/suggestion';
-import { copyBringInChanges, copyHolds, createIdsOf, heldSince, readAny, type CopyBroughtIn } from '../core/ops/copyBringIn';
+import { copyBringInChanges, copyHolds, createIdsOf, heldSince, readAny, trustedBringIn, type CopyBroughtIn } from '../core/ops/copyBringIn';
+import { copyStillTrusted } from '../core/storage/copiesSql';
+import { copyTrustOf, type TrustRead } from '../core/storage/copyTrust';
+import { isTrashListedType } from '../features/trash/listedTypes';
+import { trustedDetails } from '../features/suggestions/trustedWords';
+import { editAuthor, profileStore } from './settings/profileStore';
 import { appGroupsEver, bringInManyChanges, everBroughtIn, type BroughtIn } from '../core/ops/suggestions';
 import { readChangeFile, refusalWords, type ChangeFile, type ChangeFileRefusal } from '../core/storage/changeFile';
 import { copiesOf, copyStillHolds } from '../core/storage/departmentCopy';
@@ -140,10 +145,12 @@ export async function bringInBytes(opened: Project, bytes: Uint8Array, appMade?:
  * revoked): its departments come from there alone. The guard (copyStillHolds) goes in the same transaction, so a copy
  * revoked after that read refuses the write whole.
  */
-async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<BringInOutcome> {
+async function bringInCopy(opened: Project, file: SignedChangeFile, untrusted = false): Promise<BringInOutcome> {
   // Set inside the build, at its turn (cast, so the compiler doesn't narrow it to this first value).
   let outcome = { kind: 'not_written' } as BringInOutcome;
-  const written = await projectStore.getState().applyWith(async (records) => {
+  // The copy's trust as the build read it (D.5b): a write refused because it no longer reads so is brought in again untrusted.
+  let trust: TrustRead = { trusted: false, opId: null };
+  const written = await projectStore.getState().applyWith(async (records, slate) => {
     if (projectStore.getState().project !== opened) return { changes: [] };
     // Judged from the update the copy was on when it sent (D.6b), never from the copy as first made.
     const held = copyHolds(await copiesOf(opened.file), file.copyId, file.update);
@@ -153,16 +160,30 @@ async function bringInCopy(opened: Project, file: SignedChangeFile): Promise<Bri
     }
     // The project's gear and plan items since the copy was made, from History: whose they are, as the copy held them.
     const since = await heldSince(opened.file, held.madeAt, createIdsOf(file));
+    // A trusted copy (D.5b), as this file reads it now: only the complete project, never a twin or a copy.
+    trust = untrusted ? { trusted: false, opId: null } : await copyTrustOf(opened.file, file.copyId);
     // The records as they are now: the reads above may have waited.
-    const now = projectStore.getState().project === opened ? projectStore.getState().records : records;
+    const current = projectStore.getState().project === opened;
+    const now = current ? projectStore.getState().records : records;
     // Held to the copy's switches as this project recorded them (D.3b), never as its file says.
-    const broughtIn = copyBringInChanges(now, opened.projectId, file, held.departments, since, held.switches);
+    const base = copyBringInChanges(now, opened.projectId, file, held.departments, since, held.switches);
+    // Each change that passes the strict rule applied in the same group, by the person bringing it in.
+    const broughtIn = trust.trusted ? trustedBringIn(now, opened.projectId, base, { by: editAuthor(profileStore.getState()), slate: current ? projectStore.getState().slateNumbers : slate }) : base;
     outcome = broughtIn.refusal ? { kind: 'refused', refusal: broughtIn.refusal } : { kind: 'copy', broughtIn };
     if (broughtIn.refusal) return { changes: [] };
-    return { changes: broughtIn.changes, alsoWrite: [copyStillHolds(file.copyId)] };
+    // Written only while the copy still reads as trusted as read here: else nothing, and it comes in again untrusted.
+    const trustGuard = trust.trusted && trust.opId !== null ? [copyStillTrusted(file.copyId, trust.opId)] : [];
+    return { changes: broughtIn.changes, alsoWrite: [copyStillHolds(file.copyId), ...trustGuard] };
   });
   // Written, or nothing to write: either way what it found is said. Refused by the store (it said why): nothing.
-  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) return refusedByGuard(opened, file.copyId);
+  if (outcome.kind === 'copy' && outcome.broughtIn.changes.length > 0 && !written) {
+    if (trust.trusted && projectStore.getState().project === opened) {
+      const again = await copyTrustOf(opened.file, file.copyId).catch(() => null);
+      // Trust stopped, revoked or given again since the build read it: the file comes in as an untrusted copy's.
+      if (again !== null && (!again.trusted || again.opId !== trust.opId)) return bringInCopy(opened, file, true);
+    }
+    return refusedByGuard(opened, file.copyId);
+  }
   return outcome;
 }
 
@@ -192,7 +213,12 @@ const copyNamed = (departments: readonly Department[]): string => list(departmen
 function copyWords(broughtIn: CopyBroughtIn): string {
   const copy = copyNamed(broughtIn.departments);
   const parts: string[] = [];
-  if (broughtIn.added > 0) parts.push(tn('changes.copy.broughtIn', broughtIn.added, { copy }));
+  if (broughtIn.added > 0 && broughtIn.applied > 0) {
+    // A trusted copy's (D.5b): what was applied, and what waits for review.
+    const toTrash = broughtIn.appliedTrashes.filter(isTrashListedType).length;
+    const details = trustedDetails({ applied: broughtIn.applied, toTrash, review: broughtIn.added - broughtIn.applied });
+    parts.push(tn('changes.copy.broughtInTrusted', broughtIn.added, { copy, details }));
+  } else if (broughtIn.added > 0) parts.push(tn('changes.copy.broughtIn', broughtIn.added, { copy }));
   if (broughtIn.withdrawn > 0) parts.push(tn('changes.copy.withdrawn', broughtIn.withdrawn, { copy }));
   if (broughtIn.sentAgain > 0) parts.push(tn('changes.copy.sentAgain', broughtIn.sentAgain, { copy }));
   if (parts.length > 0) return parts.join(' ');

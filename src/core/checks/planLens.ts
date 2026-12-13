@@ -1,7 +1,7 @@
 import { cameraFields, planFields } from '../model/plan';
 import { cameraSetupId, framesDiffering } from '../model/planCamera';
 import type { SbdRecord } from '../model/record';
-import { recordsOfType } from '../model/recordIndex';
+import { recordsOfType, recordsCache } from '../model/recordIndex';
 
 // The lens check (6.4; CLAUDE.md "MCP server: Checks": the storyboard lens differs from the camera lens in the
 // bird's-eye plan). A camera placed before it had a frame carries a typed focal length (`lens_mm`); once a frame shot
@@ -23,7 +23,7 @@ export interface PlanLensDiffers {
 }
 
 /** Worked out once per set of records. */
-const cache = new WeakMap<Records, Map<string, PlanLensDiffers[]>>();
+const cache = recordsCache<Map<string, PlanLensDiffers[]>>();
 
 /** Every live camera of the project's live setups whose typed lens differs from a frame shot from it; by plan, frames in board order. */
 export function planLensDiffers(records: Records, projectId: string): PlanLensDiffers[] {

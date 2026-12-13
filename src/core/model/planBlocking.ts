@@ -22,7 +22,7 @@ import {
 } from './plan';
 import { liveCamera } from './planCamera';
 import type { Props, SbdRecord } from './record';
-import { childrenOf, recordsOfType } from './recordIndex';
+import { childrenOf, recordsOfType, recordsCache } from './recordIndex';
 
 // Cast blocking and camera moves on the plan (6.7, docs/PHASE6_DECISIONS.md 2 and 9). A mark is a `plan_item` of kind
 // `mark`: a character's (`character_id`, one of the scene's characters) or a plain one (a T-mark on the floor) sits in
@@ -54,7 +54,7 @@ export function byPositionOrder(a: SbdRecord, b: SbdRecord): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-const memos = new WeakMap<Records, Map<string, unknown>>();
+const memos = recordsCache<Map<string, unknown>>();
 
 function memo<T>(records: Records, key: string, make: () => T): T {
   let known = memos.get(records);

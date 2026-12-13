@@ -1,3 +1,4 @@
+import { recordsCache } from './recordIndex';
 import { wallAxes } from './openings';
 import { isOpening, isSun, isWallFields, normalDegrees, shownItems, wallEnds, type OpeningFields, type PlanItemFields, type Point } from './plan';
 import { openingHeights, type OpeningHeights } from './planHeights';
@@ -273,7 +274,7 @@ export const viewSunZonePoint = (records: Records, view: View): SunZonePoint | n
   return sunId === null ? null : sunZonePointOf(records, sunId);
 };
 
-const memos = new WeakMap<Records, Map<string, readonly WindowSunOf[]>>();
+const memos = recordsCache<Map<string, readonly WindowSunOf[]>>();
 let made = 0;
 
 /** How many times a view's windows have been worked out: for tests, which check it's once per records, view and zone. */

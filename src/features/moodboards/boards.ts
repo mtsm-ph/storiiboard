@@ -1,7 +1,7 @@
 import { t } from '../../core/i18n';
 import { DEPARTMENT_LABELS, DEPARTMENTS, isDepartment, type Department } from '../../core/model/department';
 import type { SbdRecord } from '../../core/model/record';
-import { recordsOfType } from '../../core/model/recordIndex';
+import { recordsOfType, recordsCache } from '../../core/model/recordIndex';
 import type { Change } from '../../core/ops/ops';
 import { keyAfterKeys } from '../../core/ops/order';
 import { sceneFields, sceneLabel } from '../../core/model/storyboard';
@@ -233,7 +233,7 @@ export function boardsLinkedTo(records: Records, projectId: string, kind: LinkKi
  * Which live boards link to each scene, character and location, worked out once per version of the records (the store makes
  * a new object for each change) and read by every list that shows them.
  */
-const linkIndexes = new WeakMap<Records, Map<string, Map<string, SbdRecord[]>>>();
+const linkIndexes = recordsCache<Map<string, Map<string, SbdRecord[]>>>();
 function linkIndex(records: Records, projectId: string): Map<string, SbdRecord[]> {
   let byProject = linkIndexes.get(records);
   if (!byProject) {

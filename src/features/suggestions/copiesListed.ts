@@ -19,11 +19,26 @@ interface ListedState {
   path: string | null;
   key: string;
   copies: ListedCopies;
+  /** The listed copies that are revoked, by id (D.5b): their pending changes are marked "From a revoked copy". */
+  revoked: ReadonlySet<string>;
 }
 
 const NONE: ListedCopies = new Map();
 
-export const copiesListedStore = createStore<ListedState>()(() => ({ path: null, key: '', copies: NONE }));
+const NO_IDS: ReadonlySet<string> = new Set();
+
+export const copiesListedStore = createStore<ListedState>()(() => ({ path: null, key: '', copies: NONE, revoked: NO_IDS }));
+
+/** The listed copies that are revoked, by id (D.5b). Exported for tests. */
+export function listedRevoked(read: CopiesRead): ReadonlySet<string> {
+  if (read.kind !== 'list') return NO_IDS;
+  return new Set(read.copies.flatMap((entry) => (typeof entry.copy_id === 'string' && entry.revoked_at !== null && entry.revoked_at !== undefined ? [entry.copy_id] : [])));
+}
+
+/** The list is read again on its next use (D.5b): a revoke changes it, and is never an op. */
+export function forgetListedCopies(): void {
+  copiesListedStore.setState({ key: '' });
+}
 
 /** Each listed copy's departments, those this version knows, by its id; nothing else of an entry is kept. Exported for tests. */
 export function listedDepartments(read: CopiesRead): ListedCopies {
@@ -46,18 +61,27 @@ async function readListed(file: ProjectFile, key: string): Promise<void> {
   const read = await copiesOf(file).catch((): CopiesRead => ({ kind: 'unreadable' }));
   // Another file opened meanwhile: its list is its own.
   if (projectStore.getState().project?.file !== file) return;
-  copiesListedStore.setState({ path: file.path, key, copies: listedDepartments(read) });
+  copiesListedStore.setState({ path: file.path, key, copies: listedDepartments(read), revoked: listedRevoked(read) });
 }
 
 /** The open project's copies by id, read as its suggestions need them. */
 export function useListedCopies(): ListedCopies {
   const file = useProject((s) => s.project?.file ?? null);
   const key = useProject((s) => (s.project ? copyIdsKey(s.records, s.project.projectId) : ''));
+  const listed = useStore(copiesListedStore);
+  // Read again when the list was let go (forgetListedCopies), as well as for a new file or a copy not read yet.
+  const read = listed.key;
   useEffect(() => {
     // No copy named: nothing to read, and nothing shown by a list.
     if (file === null || key === '') return;
     void readListed(file, key);
-  }, [file, key]);
-  const listed = useStore(copiesListedStore);
+  }, [file, key, read]);
   return file !== null && listed.path === file.path ? listed.copies : NONE;
+}
+
+/** The open project's revoked copies by id, read with useListedCopies (which must be used beside it). */
+export function useRevokedCopies(): ReadonlySet<string> {
+  const file = useProject((s) => s.project?.file ?? null);
+  const listed = useStore(copiesListedStore);
+  return file !== null && listed.path === file.path ? listed.revoked : NO_IDS;
 }

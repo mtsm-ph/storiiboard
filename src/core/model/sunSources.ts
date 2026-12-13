@@ -4,7 +4,7 @@ import { frameLocationId, locationFields, mapPlace } from './location';
 import { cameraSetupFrames } from './planCamera';
 import { liveSun, locationZone, sceneNorth, setupSunBase, sunSetupId, type SunMissing, type SunZone } from './planSun';
 import type { JsonValue, Props, SbdRecord } from './record';
-import { unchangedToken } from './recordIndex';
+import { unchangedToken, recordsCache } from './recordIndex';
 import { lightReferenceOf, photoTakenOf, takenClock, takenDate, type LightReference } from './scoutPhoto';
 import { frameDayId, isDayDate, projectShootDays, type ShootDay } from './shootDay';
 import { isSunUp, solarNoon, sunAt, sunPath, sunPosition, type SunAt, type SunPath } from './sunPath';
@@ -115,7 +115,7 @@ export function ownSunOf(props: Props): OwnSun {
   return { place: latitude !== null && longitude !== null ? { latitude, longitude } : null, date, ownTime: time };
 }
 
-const memos = new WeakMap<Records, Map<string, SetupSources>>();
+const memos = recordsCache<Map<string, SetupSources>>();
 
 /** The project a record sits in, by its ancestors. */
 function projectOf(records: Records, record: SbdRecord): string | null {
