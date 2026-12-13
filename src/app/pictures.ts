@@ -16,7 +16,26 @@ export interface PictureFile {
   /** The browser build's file itself (a video's stand-in reads it whole). */
   file?: File;
   read(): Promise<Blob>;
+  /**
+   * Assets (D.7): its size and first bytes, without reading the rest: by metadata through Rust in the desktop app, from
+   * the File in the browser build. Absent: Assets reads it whole (a test's stand-in).
+   */
+  head?(): Promise<FileHead>;
+  /**
+   * Assets (D.7): its bytes within Assets' caps (a picture's own, or 50 MB), refused with ASSET_OVER_LIMIT before any
+   * byte is read when the file is larger now.
+   */
+  readForAssets?(picture: boolean): Promise<Blob>;
 }
+
+/** A file's size and its first bytes (at most 512). */
+export interface FileHead {
+  size: number;
+  head: Uint8Array;
+}
+
+/** Rust's refusal of a file over its cap in Assets (src-tauri/src/pictures.rs, ASSET_OVER_LIMIT), word for word. */
+export const ASSET_OVER_LIMIT = 'That file is over the limit for Assets.';
 
 const TYPES: Readonly<Record<string, string>> = {
   jpg: 'image/jpeg',
@@ -53,12 +72,24 @@ export function fromPath(path: string): PictureFile {
     name,
     path,
     read: async () => new Blob([await invoke<ArrayBuffer>('pictures_read', { path })], { type: typeOf(name) }),
+    head: async () => {
+      const found = await invoke<{ size: number; head: number[] }>('asset_file_head', { path });
+      return { size: found.size, head: new Uint8Array(found.head) };
+    },
+    readForAssets: async (picture) => new Blob([await invoke<ArrayBuffer>('asset_file_read', { path, picture })]),
   };
 }
 
 /** A file from a file input, a drop in the browser build, or the clipboard. */
 export function fromFile(file: File): PictureFile {
-  return { name: file.name, file, read: () => Promise.resolve(file) };
+  return {
+    name: file.name,
+    file,
+    read: () => Promise.resolve(file),
+    // A File is read lazily: its size is known and only the slice is read.
+    head: async () => ({ size: file.size, head: new Uint8Array(await file.slice(0, 512).arrayBuffer()) }),
+    readForAssets: () => Promise.resolve(file),
+  };
 }
 
 /** The Open dialog for pictures; empty when it's cancelled. */
@@ -102,6 +133,35 @@ export async function choosePdfs(): Promise<PictureFile[]> {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'application/pdf,.pdf';
+    input.multiple = true;
+    input.hidden = true;
+    const done = (files: PictureFile[]) => {
+      input.remove();
+      resolve(files);
+    };
+    input.addEventListener('change', () => {
+      done([...(input.files ?? [])].map(fromFile));
+    });
+    input.addEventListener('cancel', () => {
+      done([]);
+    });
+    document.body.append(input);
+    input.click();
+  });
+}
+
+/**
+ * Any files to keep in Assets (D.7, kind `file`), from the Open dialog with no filter in the desktop app (read through
+ * Rust, as pictures are), or a file input in the browser build. Empty when cancelled.
+ */
+export async function chooseFiles(): Promise<PictureFile[]> {
+  if (isTauriApp) {
+    const paths = await invoke<string[]>('files_choose', { title: t('dialogs.chooseFiles') });
+    return paths.map(fromPath);
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
     input.multiple = true;
     input.hidden = true;
     const done = (files: PictureFile[]) => {

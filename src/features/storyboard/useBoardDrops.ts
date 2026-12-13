@@ -28,12 +28,16 @@ const targetAt = (point: PagePoint) => targetOf(document.elementFromPoint(point.
 
 /**
  * Whether a drop or a paste is someone else's: anything while a modal dialog is open (onboarding, the sketch editor),
- * or one on Settings → Theme, which takes a picture as the project's image, or one on a Moodboard canvas (5.1b) or a
- * plan (6.9).
+ * or one on Settings → Theme, which takes a picture as the project's image, or one on a Moodboard canvas (5.1b), a
+ * plan (6.9) or the Assets tile (D.7).
  */
-function takenElsewhere(element: Element | null): boolean {
-  // A board's canvas (data-moodboard-canvas, 5.1b) and a plan's (data-plan-drops, 6.9: underlays) take their own drops and pastes.
-  return document.querySelector('dialog[open]') !== null || element?.closest('[data-theme-well], [data-theme-tile], [data-moodboard-canvas], [data-plan-drops]') != null;
+export function takenElsewhere(element: Element | null): boolean {
+  // A board's canvas (data-moodboard-canvas, 5.1b), a plan's (data-plan-drops, 6.9: underlays) and the Assets tile
+  // (data-assets-drops, D.7: files to keep) take their own drops and pastes.
+  return (
+    document.querySelector('dialog[open]') !== null ||
+    element?.closest('[data-theme-well], [data-theme-tile], [data-moodboard-canvas], [data-plan-drops], [data-assets-drops]') != null
+  );
 }
 
 function hoverOf(target: PictureTarget | null): DropHover {

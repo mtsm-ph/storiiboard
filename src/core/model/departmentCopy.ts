@@ -705,7 +705,11 @@ let contentsMade = 0;
 /** How many times a copy's contents have been worked out: for tests, which check a review makes none (D.7 part 2b). */
 export const copyContentsMade = (): number => contentsMade;
 
-export function copyContents(records: Records, projectId: string, choice: CopyChoice): CopyContents {
+/**
+ * `stored`: each stored file's type in `media_files` (storedMimes), which `keptAsCame` decides by when given; the
+ * writer doesn't need it.
+ */
+export function copyContents(records: Records, projectId: string, choice: CopyChoice, stored?: ReadonlyMap<string, string>): CopyContents {
   contentsMade += 1;
   const wanted = new Set<string>(choice.departments.filter(isDepartment));
   const days = departmentDays(records, projectId, choice.departments);
@@ -806,7 +810,7 @@ export function copyContents(records: Records, projectId: string, choice: CopyCh
   const pathFolders = goingFolders().path;
   const context: PropContext = { choice, contacts: eligible, locations, days, viewOnly, files, pathFolders };
   const copied = chosen.map((record) => ({ ...record, props: copyProps(record, context) }));
-  const keptAsCame = copied.filter((r) => files.has(r.id) && keptByteForByte(r.props)).map((r) => (typeof r.props.source_name === 'string' ? r.props.source_name : ''));
+  const keptAsCame = copied.filter((r) => files.has(r.id) && keptByteForByte(records[r.id]?.props ?? r.props, stored)).map((r) => (typeof r.props.source_name === 'string' ? r.props.source_name : ''));
   // What the list counts is what goes: a person or a location with a contact set, in the copy as written.
   const contacts = new Set(copied.filter((r) => r.type === 'person' && eligible.has(r.id) && holdsAny(r.props, ['phone', 'email', 'notes', 'custom'])).map((r) => r.id));
   const locationContacts = new Set(copied.filter((r) => r.type === 'location' && holdsAny(r.props, ['contact_name', 'contact_phone'])).map((r) => r.id));
@@ -874,15 +878,33 @@ const REDRAWN = new Set(['image/jpeg', 'image/png']);
  */
 const PLACE_TIME_EXTENSIONS = /\.(pdf|heic|heif|gif|webp|tiff?|mov|mp4|m4v|avi|mkv|mts|mxf|braw|r3d|ari|crm|dng|cr2|cr3|arw|nef|raf)$/i;
 
+/** By a stored type: a PDF, a video, a picture other than a JPEG or a PNG, or bytes of no kind the app knows. */
+function storedMayHoldPlace(stored: string): boolean {
+  const mime = stored.toLowerCase();
+  if (REDRAWN.has(mime)) return false;
+  return mime === 'application/pdf' || mime === 'application/mxf' || mime === 'application/octet-stream' || mime.startsWith('video/') || mime.startsWith('image/');
+}
+
 /**
  * Whether a file kept byte for byte may hold where and when it was made (D.7): a PDF, a video, or a picture other than
- * a JPEG or a PNG (those are redrawn from their pixels). A link holds no bytes.
+ * a JPEG or a PNG (those are redrawn from their pixels). A link holds no bytes. With `stored` (each stored file's type
+ * in `media_files`, written from its bytes' signature: storedMimes, src/core/storage/fileSizes.ts), a stored file is
+ * decided by its bytes alone, never its record's `mime` or name (D.7 review, L1); one whose bytes the project doesn't
+ * hold carries none. Without it, or for a file with no stored bytes, by its record.
  */
-export function keptByteForByte(props: Props): boolean {
+export function keptByteForByte(props: Props, stored?: ReadonlyMap<string, string>): boolean {
   if (props.kind === 'pdf') return true;
   if (props.kind !== 'file') return false;
+  const sha = typeof props.file === 'string' && /^[0-9a-f]{64}$/.test(props.file) ? props.file : null;
+  if (stored && sha !== null) {
+    const kind = stored.get(sha);
+    return kind !== undefined && storedMayHoldPlace(kind);
+  }
   // Either says so: the type it was stored with, or its name.
   const mime = typeof props.mime === 'string' ? props.mime.toLowerCase() : '';
+  // A JPEG or PNG is a picture redrawn from its pixels (D.7 part 3a: a HEIC added in Assets is stored as one), whatever
+  // its name still says.
+  if (REDRAWN.has(mime)) return false;
   const byType = mime === 'application/pdf' || mime === 'application/mxf' || mime.startsWith('video/') || (mime.startsWith('image/') && !REDRAWN.has(mime));
   return byType || (typeof props.source_name === 'string' && PLACE_TIME_EXTENSIONS.test(props.source_name));
 }

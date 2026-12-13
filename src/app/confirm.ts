@@ -2,9 +2,5 @@
 // build alike, so the end-to-end tests answer the same window people see.
 export { confirmForGood } from './ask';
 
-/** "12.4 MB", "640 KB": a size people read at a glance. */
-export function sizeLabel(bytes: number): string {
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;
-}
+// One way of writing a size everywhere (D.7 review, L3): attachment.ts's, with its GB form and "0 KB" for nothing.
+export { sizeLabel } from '../core/model/attachment';

@@ -133,8 +133,38 @@ function byMade(a: SbdRecord, b: SbdRecord): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-/** "2.4 MB", "830 KB": a PDF's size as a file list writes it. */
+/** "1.2 GB", "2.4 MB", "830 KB": a size as the app writes it everywhere (a MB is 1,048,576 bytes; D.7 adds the GB). */
 export function sizeLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;
+  // Nothing at all reads as nothing ("of which files 0 KB"); anything else as at least 1 KB.
+  return bytes <= 0 ? '0 KB' : `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;
+}
+
+/**
+ * A `file` record with neither its bytes inside (`file`) nor a path to them (`source_path`) reads as missing (D.7,
+ * docs/SBD_FORMAT.md, Files). Relink comes with files beside the project (part 3b).
+ */
+export function isMissingFile(props: Props): boolean {
+  if (props.kind !== 'file') return false;
+  const named = (value: JsonValue | undefined) => typeof value === 'string' && value !== '';
+  return !named(props.file) && !named(props.source_path);
+}
+
+/**
+ * The stored files the size line counts (D.7, The size line): each SHA-256 a file names (a PDF that isn't an issued call
+ * sheet, a kept script, a `file`), once, with its size, the Trash's included, since they still take space. Pictures on
+ * frames, locations and boards aren't files, and a link stores nothing.
+ */
+export function storedFileSizes(records: Readonly<Record<string, SbdRecord>>): ReadonlyMap<string, number> {
+  const sizes = new Map<string, number>();
+  for (const record of Object.values(records)) {
+    if (record.type !== 'media') continue;
+    const fields = attachmentFields(record.props);
+    if (!fields || fields.kind === 'link' || !/^[0-9a-f]{64}$/.test(fields.file) || sizes.has(fields.file)) continue;
+    const parent = record.parentId !== null && Object.hasOwn(records, record.parentId) ? records[record.parentId] : undefined;
+    if (fields.kind === 'pdf' && parent?.type === 'callsheet') continue;
+    sizes.set(fields.file, fields.byteSize);
+  }
+  return sizes;
 }
