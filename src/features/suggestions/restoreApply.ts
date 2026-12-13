@@ -57,23 +57,27 @@ export const heldHistoryReads = (): number => historyReads;
  * makes the mark stale and the turn refuses. A copy the project no longer lists as made (or revoked) holds nothing. The
  * last read is reused while the mark and the copy's entry are as they were.
  */
-export async function readHeld(file: ProjectFile, copyId: string): Promise<HeldRead> {
+export async function readHeld(file: ProjectFile, copyId: string, update = 0): Promise<HeldRead> {
   const mark = await logMark(file);
-  const held = copyHolds(await copiesOf(file), copyId);
+  // From the update the suggestion was sent from (D.6b's additions): the project's own `update_times[update-1]`, never a
+  // time from the file. A number the project doesn't list (or one out of shape, -1) holds nothing, so nothing is offered.
+  const held = update < 0 ? ({ ok: false } as const) : copyHolds(await copiesOf(file), copyId, update);
   const madeAt = held.ok ? held.madeAt : null;
   let byCopy = lastHeld.get(file);
   if (!byCopy) {
     byCopy = new Map();
     lastHeld.set(file, byCopy);
   }
-  const known = byCopy.get(copyId);
+  // Kept per copy and per update: two suggestions of one copy sent from different updates are judged from different times.
+  const cacheKey = `${copyId}|${String(update)}`;
+  const known = byCopy.get(cacheKey);
   if (known && known.mark === mark && known.ok === held.ok && known.madeAt === madeAt) return { mark, since: known.since };
   let since = HELD_UNKNOWN;
   if (held.ok) {
     historyReads += 1;
     since = await gearSince(file, madeAt);
   }
-  byCopy.set(copyId, { mark, madeAt, ok: held.ok, since });
+  byCopy.set(cacheKey, { mark, madeAt, ok: held.ok, since });
   return { mark, since };
 }
 
@@ -95,6 +99,18 @@ export function restoreApplyCopy(records: Records, suggestionId: string): string
   if (suggestion.source !== COPY_SOURCE || suggestion.status !== 'pending' || suggestion.kind !== 'update' || suggestion.targetId === null) return null;
   const target = Object.hasOwn(records, suggestion.targetId) ? records[suggestion.targetId] : undefined;
   return target && target.trashedAt !== null ? suggestion.copyId : null;
+}
+
+/**
+ * The update a copy's suggestion was sent from (D.6b's additions, `copy_update`): 0 when it has none (sent from the copy as
+ * first made, or brought in before these additions: judged from `made_at`), the number when it is a whole number from 1,
+ * and -1 for anything else, which holds nothing (Restore and apply isn't offered).
+ */
+export function restoreApplyUpdate(records: Records, suggestionId: string): number {
+  const record = Object.hasOwn(records, suggestionId) ? records[suggestionId] : undefined;
+  if (record?.type !== 'suggestion' || !Object.hasOwn(record.props, 'copy_update')) return 0;
+  const update = record.props.copy_update;
+  return typeof update === 'number' && Number.isSafeInteger(update) && update > 0 ? update : -1;
 }
 
 /**

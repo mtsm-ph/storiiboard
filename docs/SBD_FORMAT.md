@@ -36,7 +36,10 @@ and states aren't checked by SQLite: changing a CHECK means rebuilding the table
 | value | text | |
 
 Keys: `schema_version` (2); `app_version`, the app that last opened the file; and `file_id` (from 1.4), a UUID written
-the first time a file opens, which keys a synced project's local backup folder. v1 files written by 0.5 also had
+the first time a file opens, which keys a synced project's local backup folder and, from D.6b's additions, tells the
+project's own file from its twins when it updates its copies (see D.6b's additions). It is a random v4 UUID
+with nothing of this computer, a path or a person in it; from those additions every backup and every twin the app
+makes gets its own, and no export carries it. v1 files written by 0.5 also had
 `undo_cursor`; schema 2 removes it, since the undo position now lives in op_groups. A department's copy (D.1) has
 `copy` too (see A department's copy).
 
@@ -268,7 +271,8 @@ older app refuses a file at schema 3 ("Update Storiiboard"), so it never meets a
 
 A named version is a named point in History, not a copy (src/core/storage/versions.ts). Open version copies the
 project, gives the copy a `file_id` of its own, restores the copy to that point (a `restore` group in the copy), and
-opens it as a separate project, as Open backup does. The original is never changed.
+opens it as a separate project, as Open backup does. The original is never changed. Its own `file_id` makes the copy a
+twin of the project for its department copies: it updates them only after one question (D.6b's additions).
 
 `versions`
 
@@ -1824,6 +1828,17 @@ the board again.
 - Pruning touches only this project's own backups, never other files in the folder: names are made and parsed in
   src/core/storage/backups.ts, and the Rust side refuses to write or delete any name that isn't this project's.
 - "Open backup" opens a copy of the backup as a separate project. The original is never overwritten without asking.
+  There is no restore of a backup over the project: Open backup is the app's only way back to one.
+- From D.6b's additions every scheduled backup and every migration backup gets a `meta.file_id` of its own, written
+  into the backup before it carries its name (into `<backup>.partial` through the copy's connection for a full copy,
+  into a clone made at `<backup>.partial` on a Mac, then renamed), never into the project, with null `file_id` in each of its `copies`
+  entries still lacking one (within the row's bound, the row never dropped); it is the one write the app makes into a
+  backup, and the rest of the file is as it was. The project itself gives its own entries its id when it opens. The project's id, and so its local backups folder, never changes. So
+  a backup is a twin of the project for its department copies: opened directly, or put back over the project by hand,
+  it asks one question before it updates a copy, and reads every copy as untrusted until it is answered. Open backup's
+  copy gets another id of its own. Before these additions a backup, and Open backup's copy, kept the project's id: a
+  backup made by an older version, opened directly, still reads as the project until it ages out (14 days at most with
+  the default settings).
 - Migration backups (`<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm`, made before any migration) are separate and are never
   pruned.
 
@@ -2467,7 +2482,9 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   undo takes the whole file back. Its props: `kind`, `target_*` and `data` as a version 1 suggestion's of the same kind;
   `source` `copy`; `scope` `department:<id>`; `copy_id` (the verified copy's), `copy_group` (the change's `group`);
   `change_file_id` (the body's `id`); `suggested_at` (the change's `at`); `author` (the change's author, cleaned as
-  version 1 cleans names, shown as the copy's claim: "sent as Robin Vale"); `status` `pending` (or applied in the same group, for a trusted copy: D.5b).
+  version 1 cleans names, shown as the copy's claim: "sent as Robin Vale"); `status` `pending` (or applied in the same group, for a trusted copy: D.5b);
+  and, from D.6b's additions, `copy_update` (the update the body names, a whole number from 1, written only when the
+  project's entry lists that update; absent for a file sent from the copy as first made).
 - `scope` is the department whose row owns the op, among the copy's departments as the project lists them. An op that
   two of them own in parts (a frame's entries for Wardrobe and Art; a day's gear list adding Camera's and Grip's lines)
   is split into one suggestion per department, each with only its part. An op that none of them owns, and the part of a split
@@ -2516,13 +2533,17 @@ suggestions, each applied or rejected by a person, and each is held to the rows 
   scenes. A change whose target is in the project's Trash ("In the Trash since") offers Restore and apply: one op
   group that brings the record back as the Trash's own restore does (with what went to the Trash with it) and then
   writes the change, only when every record the restore brings back is a department row's own as the copy held it
-  (since the copy was made, as the bring-in reads it), and only if what was shown is still what would be written. A revoked copy's pending changes keep Apply and Reject but are never offered Restore and apply. Nothing is stored for
+  (since the copy was made, as the bring-in reads it), and only if what was shown is still what would be written.
+  "Since the copy was made" is the copies entry's `made_at` for a suggestion without `copy_update`, and the project's
+  own `update_times[copy_update-1]` for one with it (D.6b's additions), never a time from the file; a suggestion whose
+  `copy_update` the entry doesn't list is never offered Restore and apply. A revoked copy's pending changes keep Apply and Reject but are never offered Restore and apply. Nothing is stored for
   any of this: it is read from the suggestions and the `copies` entry. A trusted copy's file applies on import (D.5b,
   below).
 
-Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`) and the `copy` source are on `suggestion` records,
-which every version keeps. A version before D.4d reads such a suggestion's `scope` as outside the scope and never
-applies it.
+Additive: the new props (`copy_id`, `copy_group`, `withdrawn_at`, and from D.6b's additions `copy_update`) and the
+`copy` source are on `suggestion` records, which every version keeps. A version before D.4d reads such a suggestion's
+`scope` as outside the scope and never applies it; a version before D.6b's additions reads a suggestion holding
+`copy_update`, a prop it doesn't know, as made by a newer version and can't Apply it: it fails closed.
 
 ### A trusted copy (D.5b)
 
@@ -2552,8 +2573,8 @@ given to a copy, by a person, in the complete project.
   `copy_untrusted` op. (Whether they may also grant it is Kevin's question, Dec 12.)
 - **Read as trusted** only when all hold: the entry says `"trusted": true`; the copy's newest trust op (by the
   `ops_by_record` index) left it trusted; the entry is listed, made and not revoked; and the file is not a twin
-  (Open version, Open backup, an imported Full archive: the twin rule Update copy… already uses) and has no `copy`
-  entry. Anything else reads as not trusted, so a step an older version undid without touching the row fails closed.
+  for that entry (the twin rule Update copy… uses: from D.6b's additions, the entry's `file_id` is this file's, or it
+  has none and this computer doesn't remember the file as a twin) and has no `copy` entry. Anything else reads as not trusted, so a step an older version undid without touching the row fails closed.
 - **Per copy:** a new copy for the same department starts untrusted. Revoke ends trust at once.
 - **On import:** a trusted copy's file is brought in as before (D.4d). In the same op group, each change new in this
   file is reviewed, in the copy's order, against the project as the earlier changes of this file leave it, and applied
@@ -2568,7 +2589,7 @@ given to a copy, by a person, in the complete project.
 - **Words:** the notice and History say "Brought in 12 changes from the Wardrobe copy: 9 applied, 3 to review", with
   "(2 to the Trash)" after "applied" for applied trashes of records the Trash lists (a stretch is removed, not
   trashed, and is counted as applied only).
-- **A revoked copy:** its pending changes are marked "From a revoked copy" in the review.
+- **A revoked copy:** its pending changes are marked "From a revoked copy" in the review (Updates out, beside Revoke).
 - **The assistant** never reads `copies` or a trust op (the MCP server reads no ops and no `copies`).
 - **Older versions:** they keep `trusted` when they rewrite an entry (every write there is in place). From D.6a, a
   version refuses Update copy… for an entry holding a field it doesn't know, so an older version can't update a copy
@@ -2774,14 +2795,14 @@ record a view shows:
 | Key | Where | Value |
 |---|---|---|
 | `copy_key` | the copy | the copy's key, 32 random bytes (`crypto.getRandomValues`) as base64url without padding: 43 characters |
-| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at", "leave_out_contacts", "leave_out_text", "trusted"}]}`: every copy listed by this project, in the order listed; the two switches as chosen (D.3b; absent for one listed before, read as both on); `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6); `trusted` true while a person trusts the copy, absent otherwise (D.5b) |
+| `copies` | the complete project | `{"format": 1, "copies": [{"copy_id", "departments", "made_at", "made_by", "key", "made", "revoked_at", "leave_out_contacts", "leave_out_text", "trusted", "updates", "update_times", "file_id"}]}`: every copy listed by this project, in the order listed; the two switches as chosen (D.3b; absent for one listed before, read as both on); `made` false until the copy's file is whole, then true; `revoked_at` null until the copy is revoked (D.6); `trusted` true while a person trusts the copy, absent otherwise (D.5b); `updates` and `update_times` (D.6a); `file_id` the `meta.file_id` of the file that may update the copy, null where a twin the app made marked an entry that had none, absent in an entry from before D.6b's additions (D.6b's additions) |
 
 - The `copies` entry is written to the project before the copy's file is made, so a copy never exists that its project
   doesn't know; read and written in one transaction, so two copies made at once both stay listed. A copy whose file
   then fails to be made, or is cancelled, stays listed with `made: false`, never used.
 - Export → Project data leaves both rows out, and importing a Project data file drops them, so a project shared
   without its History carries no keys. Export → Full archive keeps them (it is the .sbd as JSON and must round-trip; its
-  description says it holds every copy's key). A twin with the same id and the keys (a Full archive imported, Open
+  description says it holds every copy's key), but for each entry's `file_id`, written as null (D.6b's additions). A twin with the same id and the keys (a Full archive imported, Open
   version, Open backup) can take in the copies' files as the project can: whoever holds it already holds every byte,
   and a change only ever arrives for a person to review. A department's copy never carries `copies`, and carries only its own `copy_key`.
 - Every op group's time is strictly later than every listed copy's `made_at` and every time in its `update_times` (D.6a)
@@ -2799,7 +2820,12 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
 - The Department copy… window lists the project's copies from `copies`: departments, when made, by whom, and whether
   revoked. Revoke asks first, then sets the entry's `revoked_at` (an ISO time), in a transaction as listing does;
   never an op, so undo never un-revokes. A revoked copy's files are refused from then on (D.4b) and it gets no update.
-- Update copy… on a listed, made, unrevoked copy writes an update: a new .sbd made exactly as a copy is (D.1's writer,
+  Changes it sent before it was revoked and still pending are neither refused nor removed: a person still decides each.
+  The Suggestions tile marks their group "From a revoked copy" while any is pending (built with D.5b; Kevin confirmed
+  it Dec 12); they keep Apply and Reject, never Restore and apply (D.5a). Read from the entry's `revoked_at`, nothing
+  stored: no format change.
+- Update copy… on a listed, made, unrevoked copy writes an update, only from the file the entry records (its
+  `file_id`, D.6b's additions): a new .sbd made exactly as a copy is (D.1's writer,
   the departments and the switches the project's entry records, never new ones), with the same `copy_id`, the same
   `copy_key` and the same project id. Its `copy` entry adds two fields:
 
@@ -2808,6 +2834,9 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
   | update | number | 1 for the first update of that copy, then one more each time: the project's entry keeps the count as `updates` (a number, absent for 0) and each update's time as `update_times` (an array of ISO times, `update_times[N-1]` for update N), reserved in one transaction before the file is written, so a failed or cancelled save leaves a gap in the numbers, never a number used twice |
   | taken_through | text or null | The copy's op group id of the newest change the project has brought in from this copy (whatever its status since), as the copy ordered them; null when none |
 
+  From D.6b's additions an update also holds a `pending_groups` meta row: the changes from this copy the project
+  holds pending (D.6b's additions).
+
 - `taken_through` is the "sent through" marker: only the project's word moves it, never a send alone, so a lost file
   still costs nothing. The project reads it from the suggestions it holds from that copy (`copy_id`, `copy_group`),
   newest in the copy's own order (the order of the file it came in, files in the order brought in).
@@ -2815,8 +2844,12 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
   (`createWhole`), and checked by the same raw-bytes gate as a copy.
 - An update is made only when every department and every field of the copy's entry is one this version knows: a newer
   version's department or switch is never dropped from an update.
-- Revoking is never undone in the project, but a backup or a named version from before it is a project with the same
-  id whose entry isn't revoked (as for D.4's list): opening one accepts the copy's files again.
+- Revoking is never undone in the project, but a backup from before it is a project with the same id whose entry
+  isn't revoked (as for D.4's list): opening one accepts the copy's files again. A named version is not such a file:
+  Open version copies the project as it is now and restores only its records, so its copy holds the project's current
+  `copies` row, revokes and counts of updates included. A backup has a `file_id` of its own (D.6b's additions),
+  however it is opened, so it writes no update until a person answers the one question; after that it can update a
+  copy the project has since revoked, since nothing in the backup knows of the revoke.
 - A copy listed before D.3b reads as both switches on, so its update leaves out what the copy itself may hold; taking it
   in the copy (D.6b) takes that text out of the copy.
 - Additive: the new fields are in meta rows (`copies` in the project, `copy` in the file); a version before D.6 reads
@@ -2873,25 +2906,225 @@ after a design review (Dec 9).
   value. A send carries a marked field with the `before` it had before the update,
   so the project shows "Changed since", both values side by side.
 - The window says how many changes were replayed, how many need a look, how many fields the director also changed,
-  and that changes the project took in but hasn't decided leave the copy until it applies them (Kevin may choose to
-  carry them: see Only Kevin).
+  and how many changes the project took in but hasn't decided are kept in the copy as waiting there (`pending_groups`,
+  D.6b's additions). An update without that row (written before them) carries none: those changes leave the copy
+  until the project applies them, and the window says so.
 - A send after an update reads the log only from the latest `update_taken`: its changes are the replayed and later
   groups, named by their original groups, while `undone` keeps D.4c's reach over the whole log (every group since
   "Copy made" not in effect that touched the department's rows, a withdrawal made before the update included); its
   body names `update` (the copy's `on_update`, absent for 0). Ownership "at Copy made"
   reads "at the latest update taken". The project judges what the sender held from `update_times[update-1]`, and
   refuses an `update` above its entry's `updates` or with no time.
-- Until Kevin answers on a project's identity, Update copy… is off in a project opened as a backup, a named version
-  or a Full archive twin, so a twin's older count can't write a stale update: the app remembers such paths on this
-  computer (a setting, never in a project), so a twin moved or opened on another computer isn't recognised; and a file
-  under any folder named `Backups`, or in this computer's local backups, never writes an update (a real project kept in
-  a folder of that name loses Update copy… too, and is told so).
+- A twin's older count can't write a stale update: Update copy… writes only from the file a copy's entry records, by
+  its `file_id` (D.6b's additions, which say how a twin is told and the one question that lets it update). For an
+  entry from before them, which records no file, the app still remembers on this computer the paths of projects it
+  opened as a backup's copy, a named version's copy or an imported Full archive (a setting, never in a project), and
+  such an entry in such a file reads as another file's. A file's place and name no longer count: a file in a folder
+  named `Backups`, in this computer's local backups, or named as a migration backup (`.sbd.bak-v…`) updates its copies
+  as its `file_id` allows (Kevin, Dec 12).
 - An update made at another schema version is refused rather than migrated, at Take update and when opened alone; a
   copy can't take its own file. A marked field's pre-update `before` goes on the first change since the update that
   wrote it.
 - Additive: `update_taken` is a group kind an older version shows as "a step" with nothing to undo; the new `copy`
   fields and `update_marks` are meta rows an older version keeps and never reads; a body's `update` is read only from
   D.6b.
+
+### D.6b's additions (Dec 12)
+
+Kevin's answers of Dec 12 to the three questions D.6b left open, each a format addition inside his limits, and one
+mark with no format change. None of them makes an op: they live in meta rows and in the props a bring-in already
+writes.
+
+#### An update carries the changes the project hasn't decided (`pending_groups`)
+
+Before this, a change the project brought in from a copy but hasn't applied or rejected left the copy at Take update…
+until the project applied it. Now the update carries those changes, so the copy keeps them, shown as waiting in the
+project.
+
+- **Which:** only the project's pending suggestions from that same copy: `source` `copy`, its `copy_id`, `status`
+  `pending`, `scope` one of the copy's departments as the project's entry lists them. Never another copy's, the
+  assistant's, a web reviewer's or a script revision's; never one withdrawn in the copy (the copy undid it). One
+  `outside` the scope (never applied) doesn't go either: its group is listed in `left_out`. Applied and rejected ones
+  are already in the update's records.
+- **Where:** a meta row `pending_groups` in the update file, written with the records in the same import: `{"format":
+  1, "groups": [{"group", "at", "ops": [{"kind", "target", "data"}]}], "left_out": ["<group>", …]}`. A group is the
+  copy's op group (`copy_group`) with its pending suggestions as ops, in the copy's order as `taken_through` reads it;
+  `at` is the change's `at` as brought in; `kind`, `target` and `data` as the signed body's op of that kind. Nothing
+  else of the suggestion goes: no author, note, flags or ids of the project's own. `left_out` lists the copy's own op
+  group ids of the pending changes that couldn't go: the copy's ids, which reveal nothing it doesn't hold.
+- **Nothing the copy wasn't sent rides along:** each op is rebuilt field by field. It goes only when its target is a
+  record this update holds as the copy's department's own (or, for a create, under a parent it holds so); its `data`,
+  the values after and the values before alike, keeps only the props D.1's table sends with that record to this copy
+  (its departments and the switches the project's entry records) that the department's row (D.3) also lets it change.
+  A reorder never goes (a copy never sends one). A group none of whose ops is left goes into `left_out`, at most 2,000
+  ids; the writer checks each group's depth as the reader checks the whole row's.
+- **Bounded like a change file:** version 2's bounds, checked as the writer of a change file checks them: at most
+  2,000 groups and 2,000 ops in all, each op at most 256 KB as UTF-8 JSON, strings at most 10,000 characters and keys
+  100, 18 deep, the row at most 5 MB. Groups are taken whole, oldest first in the copy's order: each is kept while,
+  with it, every bound still holds; the first group that would pass a bound, and every group after it, is left out and
+  listed in `left_out`, so what goes is always the oldest waiting changes, without a gap. Update copy… says "12
+  changes waiting here go with the update", and "3 couldn't go with it" when `left_out` isn't empty.
+- **Read as untrusted:** Take update… reads the row as `update_marks` and a change file are read: bounded, rebuilt
+  clean, each op held again to the copy's own departments' rows. A row it can't read (one that isn't text included), or
+  a group or op out of shape, is left out and counted, `left_out` at most 2,000 ids; nothing in it is trusted, and nothing left out is written into the records.
+- **What the copy does with them:** only a plain field update is ever written into the copy's records: an `update`
+  op with its `before` present, each of whose fields the update's record still holds as that `before`. Its values
+  after are laid on the update's record in the same transaction as the update's records, before the replay, outside
+  the op log (as the rewrite is). Every other waiting change is only listed as waiting in the project and never
+  written into the records: a trash, a create, a stretch, an update without a `before`, one whose
+  `before` no longer matches what the update holds, and one that touches a frame's `department_status` (it sends only
+  the ticks and the note that changed, a part of the field, never the field whole, so it is no plain field update). The copy's unsent work then replays on top as before, so a change
+  the copy made after a laid one finds the value it was made on. A waiting change the copy's own log holds as undone
+  (not in effect there) is never laid, only listed, so the copy's value stands and a later change of its own on that
+  field replays with no false mark. The copy keeps the list it read, with the groups it
+  couldn't read added to `left_out` (or counted, when even the group's id can't be read), in its own meta row
+  `pending_groups`, replaced at each update taken, and written empty when the update carries none.
+- **Shown as waiting in the project, never as the copy's own unsent work:** they are never in the copy's History
+  (laid outside the log, ⌘Z never reaches them), and never sent again: the project already holds them, and a send
+  reads the log only from the latest `update_taken`. Send my changes… counts them apart: "4 changes are waiting in the
+  project". Take update… counts the two kinds apart, in words true for each: "2 changes waiting in the project are
+  kept here as you made them" (laid) and "1 change is waiting in the project (not shown here)" (listed only), and, when
+  `left_out` isn't empty, "3 changes waiting in the project couldn't come with this update". A later edit in the copy on a field a laid change set is the copy's
+  own change, sent with that value as its `before`.
+- **When a later update no longer lists one,** its fields take that update's values as any field does, unless the
+  copy's unsent work wrote them since (the replay). The copy can't tell why (applied, rejected, the bring-in undone,
+  or past the bounds), so Take update… says "2 changes are no longer waiting with this update", never that the
+  project decided them.
+- **Additive:** a version before this neither writes nor reads `pending_groups`; it keeps the row, and its Take
+  update… drops those changes as before.
+
+#### The project's identity (`file_id`)
+
+Each `copies` entry records the `meta.file_id` of the project file that may update the copy, and Update copy… writes
+an update only from that file. Every file the app makes as a twin of the project, and every backup, gets a `file_id`
+of its own, so a twin, whose record of updates may be older than the project's, can't write a stale update without a
+person's say. This replaces the rule about folders named `Backups` (Kevin, Dec 12).
+
+- **The id:** a random v4 UUID with nothing of this computer, a path or a person in it, as every `file_id` has been
+  since 1.4 (`crypto.randomUUID` in the page; a backup's is made in Rust from the system's random source). It is
+  written the first time a file opens when it has none, and given fresh to every new file the app makes: Import
+  project data (always, whether or not the file held a row), a department's copy or update, and every twin and backup
+  below.
+- **Recorded:** a new entry is listed with the file's own `file_id`. An entry without one (listed before this) is
+  given it when the project opens (with its `app_version`, and only when some entry lacks the field, so an open
+  that has nothing to stamp never rewrites the row), when it lists a copy and when it reserves an update,
+  in that same transaction and never as an op, for every entry lacking it; never from a write the op log makes (undo, redo, Restore to a point, Bring back), never in
+  Revoke or Stop trusting, and never in a file this computer remembers as a twin (D.6b). A file with no
+  `meta.file_id` gets its id written before any entry is given it. The stamp happens only inside the open's, the listing's
+  and the reservation's own length checks: when the row with every stamp wouldn't fit (keeping REVOKE_ROOM for every
+  unrevoked entry, so a revoke always fits), nothing is stamped, and those entries stay as they are. Until stamped,
+  such an entry reads as this file's (or, in a remembered twin, as another file's), so an existing project keeps
+  updating its copies with nothing asked.
+- **Read:** an entry whose `file_id` is this file's `meta.file_id` may be updated from this file. Any other value
+  (another file's id, null, anything out of shape) reads as another file's: Update copy… is off for it, saying "This
+  file isn't the one these copies are updated from: it may be a backup, a named version, a copy or an imported
+  archive." It is decided per row: in the same file, an entry that names this file stays updatable. Every copy reads as untrusted in such a file (D.5b's twin rule), whatever its entry says.
+- **The one question:** in such a file, Update copy… offers "Update copies from this file…", which asks once, in
+  plain words: "This file may not know about updates the project has made since. A copy that already has a newer
+  update will refuse one from this file, and a copy that gets updates from two files can lose work. If you say yes,
+  this file updates the project's copies from now on, and no copy stays trusted: trust them again here if you want
+  to. Update copies from this file?" Yes writes this file's `file_id` into every entry of the row and takes `trusted`
+  off every entry, in one transaction, bounded as the stamp is (when it wouldn't fit, nothing is written and the
+  window says so). It is a step in History of a kind of its own, `file_adopted` ("Updates the project's copies from
+  this file"), with `stack_below`, `undo_top` and `redo_top` null: only a reset of the undo and redo stacks, so
+  ⌘Z never undoes it and ⌘⇧Z never redoes a step from before it. It is no starting point for anything else: Restore to
+  a point before it, a named version from before it (Open version), Bring back and putting back an old value all work
+  as before. Trust stays guarded: it holds a `copy_untrusted` op for each copy whose entry said trusted, a restore and
+  Bring back only ever take trust away (D.5b), and nothing in History touches `meta.file_id`, so no step from before it
+  makes a copy read as trusted again; from then on this file updates its copies with nothing asked, and the file the entries
+  named before can too. What it guards against is an older record of updates: the copy refuses an update it already
+  has ("already taken"), and one that reuses a number the project already used reaches only a copy that hasn't taken
+  that number.
+- **Every twin the app makes gets its own id, and its entries are marked:** in the same step that writes the fresh
+  `file_id`, before anything else can write the `copies` row, every entry lacking `file_id` is given `"file_id":
+  null`, bounded as the stamp is: when the nulls wouldn't fit a row this version reads, the twin is written without
+  its `copies` row, whichever twin it is (a row it can't read is left as it is) (a twin holds no copies to update, and the project keeps its own list). `trusted` stays as it was: the
+  entries name another file, so none reads as trusted, and the one question's Yes takes it off anyway. Those files:
+  - Open version's copy: the fresh id and the nulls are written before the copy is restored to the version's step
+    (the restore can write the `copies` row through its trust steps). Open version copies the project as it is now and
+    restores only its records, so the copy holds the project's current `copies` row;
+  - Open backup's copy (before, it kept the backup's id);
+  - Open a copy, offered when another computer has the project open (before, it kept the project's id): it is made by
+    the app, not by hand, and the other file is the live one;
+  - a Full archive imported: a fresh id always, and the nulls.
+  Open backup and Open a copy write their copy first as a hidden draft beside its place
+  (`.~sbd-draft-<8 hex digits> <name>.sbd`: the marker first, so no version's draft, whatever the version or the
+  project is named, can ever read as one), give it its fresh id and nulls there, and only then name it, as a file made from data is
+  made whole: a crash never leaves a copy holding the project's id under a project's name, and a failure deletes the
+  draft. Their draft and name must fit the disk and, on Windows, SQLite's path length, as Open version's do: else they
+  are refused with words, writing nothing. A file that isn't a project is refused as one, never in SQLite's words. A
+  draft a crash left is deleted when the project's next backup starts, by its own pattern only (Files next to a
+  project), and only once it hasn't been written for 24 hours (a draft lives for seconds); a version's draft never is.
+  Project data carries no `copies`.
+- **Every backup gets its own id,** written into the backup, never into the project, before it carries a backup's
+  name:
+  - a scheduled backup made by SQLite's backup API: written through the copy's own connection into
+    `<backup>.partial` after the last step, before it is synced and renamed;
+  - a scheduled backup made as an APFS clone (a Mac): the clone is made at `<backup>.partial`, given its id, then
+    renamed as the full copy is, so a crash never leaves a backup with the project's id; a few pages then stop being
+    shared with the project;
+  - a migration backup (`<name>.sbd.bak-v<from>-…`), which is either of the two above: likewise. Neither Open… nor
+    Open backup… lists one (both pick only `.sbd` files), so it is opened only after a person renames it;
+  - a replaced version kept when a sync replaced the project (`<Project> (replaced …).sbd`, VACUUM INTO): written
+    into its `.partial` before the rename, as a backup's.
+  In the same write, every `copies` entry of the backup still lacking `file_id` is given null, within the row's
+  bound (when that wouldn't fit, the row is left as it is; a backup's row is never dropped); the others name the
+  project's id, which is no longer the backup's. The statement is the page's own text, run by Rust from
+  src-tauri/sql/backup_file_ids.sql. A backup opened directly from `Backups/`, or put back over the project by hand, therefore names another file: it asks the one
+  question before it updates a copy, and reads every copy as untrusted until the question is answered. This is how "a
+  restored project can still update its copies, behind one confirmation" holds; the app itself has no restore over
+  the project (Open backup is its way back). A backup from before a revoke reads that copy as not revoked; after Yes
+  it can update a copy the project has revoked, since nothing in the backup knows of the revoke. A backup made by a
+  version before these additions keeps the project's id and its entries: opened directly, it still reads as the
+  project until it ages out of the backups (14 days at most with the default settings). So does a backup whose
+  `copies` row was too full for the nulls (within REVOKE_ROOM of the 1 MiB bound, only): its legacy entries stay as
+  they were and read as the project's own. Accepted.
+- **The local backups key** (an FNV-1a hash of `file_id` and path, Files next to a project) is read from the open
+  project's own `file_id`, never a backup's: a backup's id is written only into the backup, so the project's key
+  never changes. A backup put back over the project by hand keeps its backup's id, so its later backups go to a
+  folder of their own.
+- **No export carries it:** from this version, Export → Project data and Export → Full archive leave the `meta.file_id`
+  row out (the import gives the new file its own, as it always does), and the Full archive writes each `copies`
+  entry's `file_id` as null. The assistant never reads it: the MCP server reads `meta` only for `schema_version`, and
+  no record holds a `file_id`.
+- **A file copied by hand** (Finder, Explorer) keeps its `file_id` and writes updates as the project can. That costs
+  two files writing updates of one copy: the copy takes whichever comes with a higher number and refuses the other as
+  already taken, and a holder may see one file's work replaced by the other's at the next update. Once two files write
+  updates, "update N" can name a different update in each, so the project's judgement of what a sender held (from its
+  own `update_times[N-1]`) can be looser than what the copy actually held. It is accepted: the app can't tell a copy by
+  hand from a move, a restore from another drive, or a synced file, and refusing those would stop the real project; a
+  person who copies a project by hand has two projects either way.
+- **Twins made before this** (an Open backup or Open version copy, or a Full archive imported, made by an earlier
+  version) kept the project's id or have entries without one. On this computer, while its path is in the remembered
+  list (at most 500), such a file reads as a twin; opened on another computer, or once dropped from the list, it reads
+  as the project and updates its copies with nothing asked. That is no worse than today.
+- **Additive:** an older version keeps `file_id` in an entry and never reads it. From D.6a a version refuses Update
+  copy… for an entry holding a field it doesn't know, so once an entry holds `file_id` an older version can't update
+  that copy. "Never in an export" holds only from this version: an older version's Full archive carries `meta.file_id`
+  and every entry's `file_id`, and its Project data carries the `meta.file_id` row. An older version doesn't give
+  backups or twins ids of their own, so a backup it made reads as the project. An older version opening a Full
+  archive imported here reads its copies as trusted where their entries say so (it never reads `file_id`): accepted.
+  `file_adopted` is a group kind an older version shows as "a step", with nothing to undo.
+- **The id read whole:** a stored `meta.file_id` that holds any text is the file's id, whatever its length, and is read
+  whole everywhere; only a missing row or an empty value gets a fresh one (meta is STRICT, so the value is always text).
+
+#### A copy's suggestion records the update it came from (`copy_update`)
+
+- A bring-in (D.4d) writes `copy_update` on each suggestion from a body that names `update` (1 or more): the number,
+  kept only because the project's entry lists that update (`updates`, `update_times`); a body naming one the entry
+  doesn't list is refused whole, as before. Written in the bring-in's own op, so no op of its own. A version 1 file
+  can never set it.
+- Restore and apply judges what the sender held from the project's own `update_times[copy_update-1]`, never a time
+  from the file; a suggestion without `copy_update` from the entry's `made_at`, as before. One whose number the entry
+  doesn't list (only a hand-edited file holds one) is never offered Restore and apply.
+- The assistant never reads it (as `copy_id` and `copy_group`), and a department's copy never carries suggestions.
+- **Additive:** an older version keeps it, but reads a suggestion holding a prop it doesn't know as made by a newer
+  version and can't Apply it: it fails closed.
+
+#### A revoked copy's pending changes are marked (Kevin, Dec 12)
+
+Already built with D.5b, nothing new: pending changes from a copy since revoked are marked "From a revoked copy" where
+they are reviewed, and stay for a person to decide (Updates out, beside Revoke). No format change.
 
 ## Project data as JSON (2.9)
 
@@ -2900,7 +3133,13 @@ screen) makes a new project from one (src/core/storage/projectJson.ts). It's the
 the other exports it carries everything: every record, live and in the Trash; the History (every op and op group);
 named versions; pictures and thumbnails; LUTs; slate numbers; Seen. Imported, the new file holds exactly what the old
 one did, every value of every row in the same order, but for its own `meta.file_id` (a new file keys its own local
-backups) and `meta.app_version`, which every open writes. SQLite's own row numbers aren't kept, only their order
+backups) and `meta.app_version`, which every open writes, and each `copies` entry's `file_id`, which is null in the
+new file (D.6b's additions). From those additions neither export writes the `meta.file_id` row nor an entry's
+`file_id` (the Full archive writes it as null): the project's identity is never in an export. The import always
+writes the new file a fresh `file_id`, whether the JSON holds the row (a file from an older version) or not, and a
+Full archive's import also writes null into every `copies` entry's `file_id` lacking one, `trusted` kept as it was, or
+leaves the `copies` row out when that wouldn't fit its bound.
+SQLite's own row numbers aren't kept, only their order
 (nothing reads them). Every record keeps its id, the project record's included, so the copy and the original share
 them: a later change file or review copy keyed by project id (Phases 7 and 9) must tell the two files apart by
 `file_id`.
@@ -2919,7 +3158,8 @@ can hold deleted material and everyone's names. It writes every table, with thes
 Everything else is as in the full archive, `slate_numbers` included (a number once on a slate is never given again).
 A record left may name one left out (a frame's location in the Trash): it reads as none, as after Empty Trash.
 Imported, the new project holds exactly what the file did, with no History; exported again it's the same file but for
-`file_id` and `app_version`. The header says which it is: `"contents": "project_data"` or `"full_archive"` (a file from
+`app_version` (and, for a file an older version wrote, the `file_id` row it held: "never in an export" holds only
+from D.6b's additions). The header says which it is: `"contents": "project_data"` or `"full_archive"` (a file from
 before 3.14 has no `contents`, and is a full archive).
 
 ```json
@@ -3011,14 +3251,15 @@ merge a database, so two guards sit around every open project:
 | File | What it is | From | Kept |
 |---|---|---|---|
 | `<Project>.sbd` | The project | 0.4 | |
-| `Backups/<Project> YYYY-MM-DD HH-mm.sbd`, `… HH-mm (2).sbd` to `(99)` | Automatic backups (a minute's later copies numbered, 1.28; a copy Windows Explorer's "Keep both" names `(2)` counts as one too) (APFS clones on a Mac, full copies elsewhere), for a project in an ordinary folder. A project in a synced folder keeps them in the app's data folder on this computer instead, in `Backups/<Project> <key>/`, where `<key>` is 8 hex digits of an FNV-1a hash of its `file_id` and path, so copies of a project never share a folder. Settings → Backups can keep them next to the project | 0.4, 1.4, 1.10b | 12 plus one a day for 14 days; within 5 GB, the newest 3 always |
+| `Backups/<Project> YYYY-MM-DD HH-mm.sbd`, `… HH-mm (2).sbd` to `(99)` | Automatic backups (a minute's later copies numbered, 1.28; a copy Windows Explorer's "Keep both" names `(2)` counts as one too) (APFS clones on a Mac, full copies elsewhere), for a project in an ordinary folder. A project in a synced folder keeps them in the app's data folder on this computer instead, in `Backups/<Project> <key>/`, where `<key>` is 8 hex digits of an FNV-1a hash of its `file_id` and path, so copies of a project never share a folder. Settings → Backups can keep them next to the project. The key reads the open project's own `file_id`, never a backup's; from D.6b's additions each backup has a `file_id` of its own | 0.4, 1.4, 1.10b | 12 plus one a day for 14 days; within 5 GB, the newest 3 always |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd.partial` (or `… (2).sbd.partial`), `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm.partial` | A full copy being made, renamed to its backup name once complete. The migration one sits beside the project, so in a synced folder it uploads while it's written | 1.10b | Deleted when cut off, or when the next backup starts |
-| `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm` | Copy made before a migration | 0.4 | Never pruned |
-| `<Project> YYYY-MM-DD HH-mm (from backup).sbd`, `… HH-mm (2) (from backup).sbd` | A backup opened with Open backup: a separate project, copied out of `Backups/` with VACUUM INTO. A second copy of the same backup is `(from backup 2)` | 0.7 | Like any project |
+| `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm` | Copy made before a migration, with a `file_id` of its own from D.6b's additions. Open… and Open backup… list only `.sbd` files, so it opens only once renamed | 0.4 | Never pruned |
+| `<Project> YYYY-MM-DD HH-mm (from backup).sbd`, `… HH-mm (2) (from backup).sbd` | A backup opened with Open backup: a separate project, copied out of `Backups/` with VACUUM INTO into a hidden draft, given a `file_id` of its own there and then named, so it updates the project's department copies only after one question (D.6b's additions). A second copy of the same backup is `(from backup 2)` | 0.7 | Like any project |
 | `.<Project>.sbd.lock` | While the project is open: which computer has it open. JSON: `app`, `computer` (its name), `machine` (a random id per install), `session`, `opened_at` and `refreshed_at` (ms since the epoch). Hidden: a leading dot on Mac, the hidden attribute on Windows | 1.2 | Deleted on close; rewritten every minute while open; stale after 5 minutes |
-| `<Project> (copy).sbd` | Open a copy, chosen when another computer has the project open. A separate project | 1.2 | Like any project |
-| `<Project> (<version>).sbd` | Open version: a copy restored to a named version's step, a separate project. A second copy of the same version is `(<version> 2)` | 1.23 | Like any project |
+| `<Project> (copy).sbd` | Open a copy, chosen when another computer has the project open. A separate project, with a `file_id` of its own from D.6b's additions (one question before it updates the project's copies) | 1.2 | Like any project |
+| `<Project> (<version>).sbd` | Open version: a copy restored to a named version's step, a separate project with a `file_id` of its own (D.6b's additions: one question before it updates the project's copies). A second copy of the same version is `(<version> 2)` | 1.23 | Like any project |
 | `.<Project> (<version>) <8 hex digits>.sbd` | Open version's draft while it's copied and restored, renamed to the copy's name once it's ready. Hidden: a leading dot on Mac, the hidden attribute on Windows (cleared before the rename) | 1.23 | Deleted if Open version fails. One a crash cuts off stays, hidden, until the person deletes it: the app never deletes a project-shaped file it didn't just make |
+| `.~sbd-draft-<8 hex digits> <Project> (copy).sbd`, `.~sbd-draft-<8 hex digits> <backup's name> (from backup).sbd` | Open a copy's and Open backup's draft (D.6b's additions): the copy given its own file id before it takes its name. Hidden as Open version's; the marker first, so a version's draft never reads as one | D.6b's additions | Deleted if the copy fails. One a crash cuts off is deleted when the project's next backup starts, by its own pattern, once it hasn't been written for 24 hours |
 | `<name>.sbdchanges` | Suggestions, from the assistant (in the folder below) or brought by hand (Import changes…, or dropped on the window) | Phase 7 (import, 7.1; the assistant, 7.6) | Wherever the person saved it; never deleted, moved or written by the app |
 | `<Project> Suggestions/` | The assistant's change files for this project, and its marker `storiiboard-folder.json` (`format`, `project_id`, `project_name`; see Change files). Brought in when the project opens and when the window comes back to the front | 7.1 | Never deleted, moved or written by the app; renamed to match a renamed project only when the person says so |
 | `<name>.sbdpack` | Zip of the .sbd and every linked file (Collect Project) | Phase 8 | |

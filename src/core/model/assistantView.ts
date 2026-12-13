@@ -382,7 +382,7 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
     },
     // D.4d: a department copy's own marks (its copy, its op group there, when the copy undid it). Left out until a
     // brief decides the assistant reads them: no tool needs them, and leaving them out changes nothing it reads today.
-    leftOut: { copy_id: 'not_read', copy_group: 'not_read', withdrawn_at: 'not_read' },
+    leftOut: { copy_id: 'not_read', copy_group: 'not_read', withdrawn_at: 'not_read', copy_update: 'not_read' },
   },
   // Unavailable dates (Phase 7 decision 6) arrive with 7.6's check; no 7.5 tool reads them.
   // A stretch's props as availability.ts stores them (D.3a: the list named props no stretch has).

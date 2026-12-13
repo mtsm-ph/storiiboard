@@ -6,9 +6,10 @@ import type { CopyChoice } from '../model/departmentCopy';
 import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { copyHolds } from '../ops/copyBringIn';
 import { bringInAnyChangeFile } from '../ops/copyBringIn';
-import { apply, BEFORE_UPDATE_TAKEN, history, loadRecords, log, opsBeforeUpdate, redo, restoreTo, undo, UPDATE_TAKEN, type Change } from '../ops/ops';
-import { applySuggestion } from '../ops/suggestions';
-import { copiesOf, COPY_META_KEY, COPY_UPDATE_IN_BACKUPS, COPY_UPDATE_TWIN, inBackupsFolder, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
+import { apply, BEFORE_UPDATE_TAKEN, bringBack, history, loadRecords, log, opsBeforeUpdate, redo, restoreTo, undo, UPDATE_TAKEN, type Change } from '../ops/ops';
+import { applySuggestion, rejectSuggestion } from '../ops/suggestions';
+import { copiesOf, COPY_META_KEY, COPY_UPDATE_TWIN, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
+import { updateCopiesFromThisFile } from '../ops/ops';
 import type { ProjectFile } from './driver';
 import { nodeDriver } from './nodeDriver';
 import { createProject, openProject, UPDATE_OTHER_VERSION, type Project } from './project';
@@ -19,6 +20,7 @@ import { takeUpdate, type TakeResult } from './takeUpdate';
 import { liveMarks, marksStatement, storedMarks, untakenUpdate, updateFields } from './updateState';
 import { makeTestFolder, type TestFolder } from './testFolder';
 import { theirsChange } from '../../features/department/takeUpdate';
+import { shownRun, undoneFacts } from '../../features/history/undone';
 
 // Taking an update in a department's copy (D.6b; docs/SBD_FORMAT.md, "Taking an update: the copy's side"), on real files
 // through the node driver: Harbor Lights makes a Wardrobe copy for Robin Vale; the copy works and sends; the project brings
@@ -671,14 +673,22 @@ describe('break-it findings (D.6b review)', () => {
     expect(done).toMatchObject({ replayed: 0, taken: true });
   });
 
-  it('M5: Update copy… refuses a project in a Backups folder, or one this computer opened as a twin', async () => {
-    mkdirSync(folder.path('Backups'), { recursive: true });
-    const backup = await createProject(folder.path('Backups/Harbor Lights 2026-12-09 10-00.sbd'), { driver: nodeDriver, backups: false });
+  it('M5: Update copy… refuses a backup (its own file id names another file) until the question is answered, and a legacy entry in a file this computer opened as a twin', async () => {
+    await project.file.backup('scheduled', 'Harbor Lights 2026-12-09 10-00.sbd');
+    const backup = await openProject(folder.path('Backups/Harbor Lights 2026-12-09 10-00.sbd'), { driver: nodeDriver, backups: false });
     try {
-      await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), backup.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_UPDATE_IN_BACKUPS);
+      const listed = JSON.stringify(await copiesOf(backup.file));
+      await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), backup.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).rejects.toThrow(COPY_UPDATE_TWIN);
+      // Refused before a number is reserved: the list is as it was.
+      expect(JSON.stringify(await copiesOf(backup.file))).toBe(listed);
+      // Yes to the one question: from then on this file updates its copies.
+      expect(await updateCopiesFromThisFile(backup.file)).toBe(true);
+      await expect(writeCopyUpdate(nodeDriver, folder.path('U.sbd'), backup.file, { copyId, madeBy: null, author: 'Robin Vale', now: at })).resolves.toMatchObject({ meta: { update: 1 } });
     } finally {
       await backup.close();
     }
+    // An entry from before D.6b's additions (no `file_id`), in a file this computer remembers as a twin: refused.
+    await project.file.tx([{ sql: "UPDATE meta SET value = json_remove(value, '$.copies[0].file_id') WHERE key = 'copies'", params: [] }]);
     const kept = new Map<string, string>();
     const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) };
     rememberTwin(project.file.path, storage);
@@ -694,19 +704,16 @@ describe('break-it findings (D.6b review)', () => {
 });
 
 describe('round 2 findings (D.6b review)', () => {
-  it('N4: a file in any folder named Backups, the app’s own backups root, or a pre-migration copy is a backup; a project path isn’t', () => {
-    expect(inBackupsFolder('C:/Users/robin/Films/Harbor Lights.sbd')).toBe(false);
-    expect(inBackupsFolder('C:\\Users\\robin\\Films\\Harbor Lights.sbd')).toBe(false);
-    expect(inBackupsFolder('C:/Users/robin/Films/Backups/Harbor Lights 2026-12-09 10-00.sbd')).toBe(true);
-    // Any ancestor, and in any case on Windows.
-    expect(inBackupsFolder('C:\\Users\\robin\\Films\\backups\\old\\Harbor Lights.sbd')).toBe(true);
-    // The app's own root for a synced project's backups (sbd.rs local_backups_root): `<app data>/Backups/<Project> <key>/`.
-    expect(inBackupsFolder('C:/Users/robin/AppData/Roaming/com.storiiboard.app/Backups/Harbor Lights 1a2b3c4d/Harbor Lights 2026-12-09 10-00.sbd')).toBe(true);
-    expect(inBackupsFolder('/Users/robin/Library/Application Support/com.storiiboard.app/Backups/Harbor Lights 1a2b3c4d/Harbor Lights 2026-12-09 10-00.sbd')).toBe(true);
-    // A pre-migration copy (backups.ts migrationBackupName).
-    expect(inBackupsFolder('/Users/robin/Films/Harbor Lights.sbd.bak-v15-2026-12-09 10-00')).toBe(true);
-    // A folder only named like one isn't.
-    expect(inBackupsFolder('/Users/robin/Films/My Backups 2026/Harbor Lights.sbd')).toBe(false);
+  it('N4: a file’s place no longer counts (D.6b’s additions): a project in a folder named Backups updates its copies as its file id allows', async () => {
+    mkdirSync(folder.path('Backups'), { recursive: true });
+    const there = await createProject(folder.path('Backups/Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
+    try {
+      await apply(there.file, [create('sc9', 'scene', there.projectId, { number: '9', name: 'DOCK' })], ROBIN_PROJECT);
+      const made = await writeDepartmentCopy(nodeDriver, folder.path('Backups/Harbor Lights Wardrobe copy.sbd'), there.file, { choice: WARDROBE, madeBy: null, author: 'Robin Vale', now: at });
+      await expect(writeCopyUpdate(nodeDriver, folder.path('Backups/Harbor Lights Wardrobe update 1.sbd'), there.file, { copyId: made.meta.copy_id, madeBy: null, author: 'Robin Vale', now: at })).resolves.toMatchObject({ meta: { update: 1 } });
+    } finally {
+      await there.close();
+    }
   });
 
   it('N3: an update not yet taken from another schema, lower or higher, is refused at open, unchanged', async () => {
@@ -720,5 +727,94 @@ describe('round 2 findings (D.6b review)', () => {
       await expect(openProject(path, { driver: nodeDriver, backups: false, now: at }), String(shift)).rejects.toThrow(UPDATE_OTHER_VERSION);
       expect(readFileSync(path).equals(before), String(shift)).toBe(true);
     }
+  });
+});
+
+describe('changes waiting in the project (D.6b’s additions)', () => {
+  it('keeps a waiting plain field update as the copy made it, lists a waiting tick without writing it, and says when one is no longer waiting', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 5 } }], ROBIN);
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } }], ROBIN);
+    const pending = await bringIn((await send()).text);
+    expect(pending).toHaveLength(2);
+    const first = await taken(await writeUpdate());
+    expect(first.waiting).toEqual({ laid: 1, listed: 1, couldNotCome: 0, noLonger: 0 });
+    // The quantity is laid as the copy made it; the tick is a part of a field, listed only.
+    expect((await record('coat'))?.props.quantity).toBe(5);
+    expect(status(await record('f1'))).toBeUndefined();
+    // Never in the copy's History, and never sent again.
+    expect(await everything(copy.file)).toContain('"pending_groups"');
+    const again = await copyChangeFile(copy.file, await recordsOf(copy.file), entry, { projectName: 'Harbor Lights', sender: { name: 'Robin Vale' }, now: at });
+    expect(again.kind).toBe('nothing');
+
+    // The project rejects the quantity: the next update no longer lists it, and its value is the project's.
+    const coat = Object.values(await recordsOf(project.file)).find((r) => r.type === 'suggestion' && r.props.kind === 'update' && r.props.target_id === 'coat');
+    expect(await rejectSuggestion(project.file, String(coat?.id), ROBIN_PROJECT)).toBe(true);
+    const second = await taken(await writeUpdate());
+    expect(second.waiting).toEqual({ laid: 0, listed: 1, couldNotCome: 0, noLonger: 1 });
+    expect((await record('coat'))?.props.quantity).toBe(2);
+  });
+
+  it('an update from before the additions (no row) carries none, and says the changes leave the copy', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 5 } }], ROBIN);
+    await bringIn((await send()).text);
+    const path = await writeUpdate();
+    const file = await nodeDriver.open(path);
+    try {
+      await file.tx([{ sql: "DELETE FROM meta WHERE key = 'pending_groups'", params: [] }]);
+    } finally {
+      await file.close();
+    }
+    const done = await taken(path);
+    expect(done.waiting).toBeUndefined();
+    expect((await record('coat'))?.props.quantity).toBe(2);
+    // The copy's own row is written anyway, empty, so nothing waiting from before lingers.
+    const [row] = await copy.file.query("SELECT value FROM meta WHERE key = 'pending_groups'");
+    expect(JSON.parse(String(row?.value))).toEqual({ format: 1, groups: [], left_out: [], unreadable: 0 });
+  });
+});
+
+describe('break-it review (M1, ticks)', () => {
+  it('M1: a waiting change the copy has since undone is never laid, only listed', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 5 } }], ROBIN);
+    await bringIn((await send()).text);
+    await undo(copy.file, ROBIN);
+    expect((await record('coat'))?.props.quantity).toBe(2);
+    const done = await taken(await writeUpdate());
+    expect((await record('coat'))?.props.quantity).toBe(2);
+    expect(done.waiting).toMatchObject({ laid: 0, listed: 1 });
+  });
+
+  it('M1: undone, then changed again and not sent: the new change replays with no false mark', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 5 } }], ROBIN);
+    await bringIn((await send()).text);
+    await undo(copy.file, ROBIN);
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 7 } }], ROBIN);
+    const done = await taken(await writeUpdate());
+    expect((await record('coat'))?.props.quantity).toBe(7);
+    expect(done.directorChanged).toBe(0);
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks).toEqual([]);
+  });
+
+  it('a tick sent and waiting, then another tick unsent: no “director also changed” mark', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true } } } }], ROBIN);
+    await bringIn((await send()).text);
+    await apply(copy.file, [{ kind: 'update', id: 'f1', set: { department_status: { wardrobe: { working: true, done: true } } } }], ROBIN);
+    const done = await taken(await writeUpdate());
+    expect(done.directorChanged).toBe(0);
+    const { marks } = await liveMarks(copy.file, await recordsOf(copy.file));
+    expect(marks).toEqual([]);
+  });
+});
+
+describe('break-it round 2 (L6)', () => {
+  it('History shows no Bring back for an undo from before the update taken, which Bring back can’t take back', async () => {
+    await apply(copy.file, [{ kind: 'update', id: 'coat', set: { quantity: 5 } }], ROBIN);
+    await undo(copy.file, ROBIN);
+    expect(shownRun(undoneFacts(await log(copy.file)), 0)).not.toBeNull();
+    await taken(await writeUpdate());
+    const facts = undoneFacts(await log(copy.file));
+    expect(shownRun(facts, 0)).toBeNull();
+    expect(await bringBack(copy.file, facts.run?.target ?? '')).toBeNull();
   });
 });

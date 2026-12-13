@@ -1,5 +1,5 @@
 import type { ProjectFile } from './driver';
-import { setMeta } from './migrate';
+import { markTwin } from './fileIdentity';
 
 // Named versions (1.23, schema 4, docs/SBD_FORMAT.md): "Board sent to client", "Locked for shoot". Each names the last
 // op group it includes. Naming, renaming and deleting one are not edits to the project, so they're not in History and
@@ -62,7 +62,11 @@ export async function deleteVersion(file: ProjectFile, id: string): Promise<void
   await file.tx([{ sql: 'DELETE FROM versions WHERE id = ?', params: [id] }]);
 }
 
-/** Gives a copy a file id of its own, so its local backups never mix with the original's (docs/PLAN.md, F). */
+/**
+ * Gives a copy a file id of its own, so its local backups never mix with the original's (docs/PLAN.md, F), and marks it a
+ * twin of the project in the same step (D.6b's additions: every `copies` entry lacking `file_id` gets null), before
+ * anything else, a restore's trust steps included, can write its list of copies.
+ */
 export function freshFileId(file: ProjectFile, now = new Date()): Promise<void> {
-  return file.tx([setMeta('file_id', crypto.randomUUID(), now)]);
+  return markTwin(file, now);
 }

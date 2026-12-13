@@ -66,6 +66,11 @@ export interface CopyListed {
    */
   leave_out_contacts?: boolean;
   leave_out_text?: boolean;
+  /**
+   * The `meta.file_id` of the file that may update the copy (D.6b's additions): written when it is listed. Null where a
+   * twin the app made marked an entry that had none; absent in an entry listed before these additions.
+   */
+  file_id?: string | null;
 }
 
 /**

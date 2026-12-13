@@ -627,6 +627,9 @@ function suggestionProps(
   define(props, 'copy_id', file.copyId);
   define(props, 'copy_group', change.group);
   define(props, 'change_file_id', file.id);
+  // The update the copy was on when it sent (D.6b's additions): kept only because the project's entry lists it (copyHolds
+  // refuses the whole file otherwise), so Restore and apply judges from the project's own time for it, never the file's.
+  if (typeof file.update === 'number' && file.update > 0) define(props, 'copy_update', file.update);
   if (afterSuggestion !== null) define(props, 'after_suggestion', afterSuggestion);
   return props;
 }

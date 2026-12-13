@@ -31,6 +31,38 @@ export const readable = (then = '1'): string => `(CASE WHEN typeof(meta.value) =
     AND json_type(meta.value, '$.copies') = 'array' AND NOT EXISTS (SELECT 1 FROM json_each(meta.value, '$.copies') AS e WHERE e.type <> 'object')
   THEN (${then}) ELSE 0 END) ELSE 0 END) = 1`;
 
+/**
+ * The row in `meta.value` with each entry's `file_id` written (D.6b's additions), as SQL text taking one parameter: the
+ * id, or null. `lacking` gives it only to entries without the field (a legacy entry stamped, or a twin's marked null);
+ * `all` to every entry (the one question's Yes). `untrust` also takes `trusted` off every entry. The entries keep their
+ * order. Only inside readable(), and only on `meta.value` itself, so the parameter's place in the text is known.
+ */
+export function withFileIds(mode: 'lacking' | 'all', untrust = false): string {
+  const entry = untrust ? "json_remove(e.value, '$.trusted')" : 'e.value';
+  const given = mode === 'all' ? `json_set(${entry}, '$.file_id', ?)` : `CASE WHEN json_type(e.value, '$.file_id') IS NULL THEN json_set(${entry}, '$.file_id', ?) ELSE ${entry} END`;
+  // The list wrapped in json(): a subquery's result loses its JSON subtype on some SQLite builds (rusqlite's bundled one),
+  // and json_set would then store it as a string.
+  return `json_set(meta.value, '$.copies', json((SELECT json_group_array(json(f.entry)) FROM (SELECT ${given} AS entry FROM json_each(meta.value, '$.copies') AS e ORDER BY e.key) AS f)))`;
+}
+
+/**
+ * The statement that writes the row's entries' ids (withFileIds), only while the result keeps every unrevoked entry's
+ * room (REVOKE_ROOM). Its parameters, in order: the id (or null), `updated_at`, the row's key (`copies`), the id again.
+ */
+export function fileIdsSql(mode: 'lacking' | 'all', untrust = false): string {
+  const value = withFileIds(mode, untrust);
+  // Written only when some entry lacks the field (`lacking`): a write that would change nothing never rewrites the row.
+  const needed = mode === 'lacking' ? " AND EXISTS (SELECT 1 FROM json_each(meta.value, '$.copies') AS n WHERE json_type(n.value, '$.file_id') IS NULL)" : '';
+  return `UPDATE meta SET value = ${value}, updated_at = ? WHERE key = ? AND ${readable(`length(${value}) + ${String(REVOKE_ROOM)} * ${UNREVOKED} <= ${MAX}${needed}`)}`;
+}
+
+/**
+ * What every backup writes besides its own file id (D.6b's additions): null `file_id` in each entry lacking one, within
+ * the bound; never the row dropped. The same text runs in Rust (src-tauri/sql/backup_file_ids.sql, checked equal by
+ * copiesSql.test.ts), with null, a time, `copies` and null.
+ */
+export const BACKUP_FILE_IDS_SQL = fileIdsSql('lacking');
+
 /** Where the row's entry for a copy is (`$.copies[3]`), by its id; null where it lists none. Only inside readable(). */
 export const ENTRY_PATH = `(SELECT e.fullkey FROM json_each(meta.value, '$.copies') AS e WHERE json_extract(e.value, '$.copy_id') = ? LIMIT 1)`;
 

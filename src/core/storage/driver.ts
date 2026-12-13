@@ -608,8 +608,9 @@ export interface SqlDriver {
   createWhole<T>(path: string, fill: (file: ProjectFile) => Promise<T>): Promise<T>;
   open(path: string): Promise<ProjectFile>;
   /**
-   * Copies a .sbd that isn't open, such as a backup, to a new file with VACUUM INTO, for Open backup. Refuses to
-   * overwrite anything.
+   * Copies a .sbd that isn't open, such as a backup, to a new file with VACUUM INTO, for Open backup and Open a copy.
+   * Refuses to overwrite anything. The copy is one of this driver's drafts (hidden on Windows, as saveCopy's are): it
+   * takes its own file id and is then named with keepCopy, or deleted with dropCopy (D.6b's additions).
    */
   copy(source: string, dest: string): Promise<void>;
   /**

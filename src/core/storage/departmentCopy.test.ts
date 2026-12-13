@@ -309,6 +309,56 @@ describe('a department’s copy, read as raw bytes (the gate, answer 1)', () => 
     expect(found(readFileSync(vacuumed))).toEqual([]);
   });
 
+  it('an update with changes waiting in the project (D.6b’s additions) carries only its own copy’s, and nothing it wasn’t sent rides inside them', async () => {
+    const written = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Robin Vale', now: at });
+    const copyId = written.meta.copy_id;
+    const PENDING = {
+      ownNote: 'PENDING-OWN-NOTE',
+      cameraNote: 'MARKER-PENDING-CAMERA',
+      action: 'MARKER-PENDING-ACTION',
+      otherCopy: 'MARKER-PENDING-OTHER-COPY',
+      outside: 'MARKER-PENDING-OUTSIDE',
+      decided: 'MARKER-PENDING-DECIDED',
+    } as const;
+    const waiting = (id: string, copy: string, group: string, props: Record<string, unknown>, scope = 'department:wardrobe', status = 'pending') =>
+      ({
+        kind: 'create',
+        record: {
+          id,
+          type: 'suggestion',
+          parentId: project.projectId,
+          sortKey: id,
+          props: { kind: 'update', target_id: 's1', target_type: 'shot', status, source: 'copy', scope, copy_id: copy, copy_group: group, suggested_at: at().toISOString(), data: { props, before: { department_status: { wardrobe: { working: true } } } } },
+        },
+      }) as Parameters<typeof apply>[1][number];
+    await apply(
+      project.file,
+      [
+        // This copy's own change, with a field its row can't change and another department's entry riding inside it.
+        waiting('w1', copyId, 'g-0001', { department_status: { wardrobe: { working: true, note: PENDING.ownNote }, camera: { note: PENDING.cameraNote } }, action: PENDING.action }),
+        waiting('w2', '7a2d1e3f-9b5c-4d4e-8f30-2b1cad9e8f70', 'g-0002', { department_status: { wardrobe: { note: PENDING.otherCopy } } }),
+        waiting('w3', copyId, 'g-0003', { department_status: { wardrobe: { note: PENDING.outside } } }, 'outside'),
+        waiting('w4', copyId, 'g-0004', { department_status: { wardrobe: { note: PENDING.decided } } }, 'department:wardrobe', 'rejected'),
+      ],
+      { author: 'Robin Vale', now: at },
+    );
+    const updatePath = folder.path('Harbor Lights Wardrobe update 1.sbd');
+    const done = await writeCopyUpdate(nodeDriver, updatePath, project.file, { copyId, madeBy: 'mara', author: 'Robin Vale', now: at });
+    expect(done.pending).toEqual({ carried: 1, leftOut: 1 });
+    await project.close();
+    const update = readFileSync(updatePath);
+    const leftOut = { cameraNote: PENDING.cameraNote, action: PENDING.action, otherCopy: PENDING.otherCopy, outside: PENDING.outside, decided: PENDING.decided };
+    expect(found(update, leftOut)).toEqual([]);
+    expect(found(update)).toEqual([]);
+    expect(update.includes(Buffer.from(PENDING.ownNote, 'utf8'))).toBe(true);
+    const vacuumed = folder.path('pending vacuumed.sbd');
+    const db = new DatabaseSync(updatePath);
+    db.exec(`VACUUM INTO '${vacuumed.replaceAll("'", "''")}'`);
+    db.close();
+    const again = readFileSync(vacuumed);
+    expect([...found(again), ...found(again, leftOut)]).toEqual([]);
+  });
+
   it('an update after another department’s copy holds neither that copy’s key nor the project’s list, nor any switch marker (D.6a review, L7)', async () => {
     await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Art copy.sbd'), project.file, { choice: { departments: ['art'], leaveOutContacts: false, leaveOutText: true }, madeBy: null, author: 'Robin Vale', now: at });
     const wardrobe = await writeDepartmentCopy(nodeDriver, folder.path('Harbor Lights Wardrobe copy.sbd'), project.file, { choice: { ...WARDROBE, leaveOutContacts: true }, madeBy: null, author: 'Robin Vale', now: at });

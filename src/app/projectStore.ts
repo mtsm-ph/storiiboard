@@ -4,7 +4,7 @@ import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
-import { apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, setCopyTrust, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
+import { adoptFile, apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, setCopyTrust, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
 import { newestBackupAt } from '../core/storage/backups';
 import { CHANGED_ON_DISK, type Statement } from '../core/storage/driver';
 import { compactProject, type Compacted } from '../core/storage/compact';
@@ -132,6 +132,11 @@ export interface ProjectState {
    * from the store) when the entry isn't there as the window saw it; the window says so.
    */
   setCopyTrust: (copyId: string, trusted: boolean) => Promise<boolean>;
+  /**
+   * The one question's Yes (D.6b's additions): this file updates the project's copies from now on, one starting point in
+   * History that takes trust off every copy. Resolves to whether it was written (false: the list is full, or unreadable).
+   */
+  adoptFile: () => Promise<boolean>;
   /**
    * Empty Trash (1.21): deletes the Trash for good, after the person has confirmed it. Resolves to what went, and how
    * many pictures frames still show it brought out of the Trash first (`broughtOut`), or null when nothing did either
@@ -522,6 +527,15 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
         await edit(async (project) => {
           const touched = await commit(() => setCopyTrust(project.file, copyId, trusted, { author: author() }));
           outcome.written = true;
+          return touched;
+        });
+        return outcome.written;
+      },
+      adoptFile: async () => {
+        const outcome = { written: false };
+        await edit(async (project) => {
+          const touched = await commit(() => adoptFile(project.file, { author: author() }));
+          outcome.written = touched !== null;
           return touched;
         });
         return outcome.written;

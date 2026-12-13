@@ -7,6 +7,7 @@ import { apply } from '../ops/ops';
 import { COPIES_FULL, COPIES_UNREADABLE, writeDepartmentCopy } from './departmentCopy';
 import { CHANGED_ON_DISK, type ProjectFile, type SqlDriver, type SqlValue } from './driver';
 import { migrate } from './migrate';
+import { fileIdOf } from './fileIdentity';
 import { nodeDriver, nodeDriverFor } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { importProjectJson, projectJsonBytes, readProjectJson, type ProjectJson } from './projectJson';
@@ -97,6 +98,13 @@ afterEach(async () => {
   folder.remove();
 });
 
+/** The `copies` row with each entry's `file_id` null, as a Full archive carries it (D.6b's additions). */
+function withNullFileIds(text: string | null): string | null {
+  if (text === null) return null;
+  const row = JSON.parse(text) as { copies: Record<string, unknown>[] };
+  return JSON.stringify({ ...row, copies: row.copies.map((entry) => ({ ...entry, file_id: null })) });
+}
+
 async function openedCopy(path: string): Promise<Project> {
   return openProject(path, { driver: nodeDriver, backups: false, now: at });
 }
@@ -107,7 +115,9 @@ describe('a copy’s key', () => {
     const { meta } = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: 'mara', author: 'Kevin', now: at });
     const [entry, ...more] = await listed(project.file);
     expect(more).toEqual([]);
-    expect(entry).toEqual({ copy_id: meta.copy_id, departments: ['wardrobe'], made_at: at().toISOString(), made_by: 'mara', key: entry?.key, revoked_at: null, made: true, leave_out_contacts: false, leave_out_text: false });
+    // The entry names the project's own file (D.6b's additions).
+    const own = await fileIdOf(project.file);
+    expect(entry).toEqual({ copy_id: meta.copy_id, departments: ['wardrobe'], made_at: at().toISOString(), made_by: 'mara', key: entry?.key, revoked_at: null, made: true, leave_out_contacts: false, leave_out_text: false, file_id: own });
     const key = String(entry?.key);
     expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(isCopyKey(key)).toBe(true);
@@ -332,7 +342,8 @@ describe('an existing `copies` row this version can’t read is never written ov
     expect(row.note).toBe('later');
     expect(Object.hasOwn(row, '__proto__')).toBe(true);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-    expect(row.copies[0]).toEqual({ copy_id: 'old', key: 'kept as it is', extra: { deep: true } });
+    // Listing a copy stamps an entry from before D.6b's additions with the project's own file id; nothing else changes.
+    expect(row.copies[0]).toEqual({ copy_id: 'old', key: 'kept as it is', extra: { deep: true }, file_id: await fileIdOf(project.file) });
     expect(row.copies[1]).toMatchObject({ copy_id: meta.copy_id, made: true });
   });
 });
@@ -384,7 +395,9 @@ describe('the key in exports and imports', () => {
       await importProjectJson(nodeDriver, target, data, at());
       const back = await openedCopy(target);
       try {
-        expect(await metaValue(back.file, COPIES_META_KEY), name).toBe(kept ? copies : null);
+        // Kevin's "never in an export" (D.6b's additions) excepts the project's identity from the round-trip: each entry's
+        // `file_id` comes back null; every other field byte for byte.
+        expect(await metaValue(back.file, COPIES_META_KEY), name).toBe(kept ? withNullFileIds(copies) : null);
         expect(await metaValue(back.file, COPY_KEY_META_KEY), name).toBe(kept ? 'HANDMADEKEY' : null);
       } finally {
         await back.close();
@@ -400,7 +413,8 @@ describe('the key in exports and imports', () => {
     await importProjectJson(nodeDriver, archived, readProjectJson(new TextDecoder().decode(await projectJsonBytes(project.file, at()))), at());
     const back = await openedCopy(archived);
     try {
-      expect(await metaValue(back.file, COPIES_META_KEY)).toBe(copies);
+      // Every field byte for byte but each entry's `file_id`, null: the identity is never in an export (D.6b's additions).
+      expect(await metaValue(back.file, COPIES_META_KEY)).toBe(withNullFileIds(copies));
     } finally {
       await back.close();
     }

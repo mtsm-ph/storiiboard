@@ -2,7 +2,8 @@ import { COPIES_META_KEY, readCopies } from '../model/copyKeys';
 import { COMPANY_LOGO_ROLE } from '../model/company';
 import { isRecordType, type Props, type RecordType, type SbdRecord } from '../model/record';
 import { COPY_TRUSTED, COPY_UNTRUSTED, isTrustOp, readsTrusted, TRUST_KINDS_SQL, trustCopyId, trustLeft, trustRecordId } from '../model/copyTrust';
-import { changedOneRow, trustMetaStatement } from '../storage/copiesSql';
+import { changedOneRow, MAX, readable, REVOKE_ROOM, trustMetaStatement, UNREVOKED, withFileIds } from '../storage/copiesSql';
+import { ensureFileId, fileIdsStatement } from '../storage/fileIdentity';
 import { forgetSeenStatement } from '../storage/seen';
 import type { ProjectFile, Row, SqlValue, Statement } from '../storage/driver';
 import { loadSlateNumbers, recordSlateNumbers } from '../storage/slateNumbers';
@@ -33,7 +34,7 @@ export type AlsoPurge = (records: readonly SbdRecord[], purgedIds: readonly stri
  * any kind, and History words it "a step". `copy_made` (D.1) is a department's copy's first step: it has no ops and is on
  * neither stack, so ⌘Z never reaches past it; its records were written with the file (src/core/storage/departmentCopy.ts).
  */
-export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made' | 'update_taken';
+export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made' | 'update_taken' | 'file_adopted';
 
 /**
  * A department's copy taking an update (D.6b, src/core/storage/takeUpdate.ts): a new starting point, as `copy_made` is. It
@@ -45,6 +46,15 @@ export const UPDATE_TAKEN = 'update_taken';
 
 /** Said when History is asked to go back before the copy took its latest update (`error.beforeUpdateTaken`). */
 export const BEFORE_UPDATE_TAKEN = 'History can’t go back before this copy took its update.';
+
+/**
+ * The one question's Yes (D.6b's additions, adoptFile): this file starts updating the project's copies. Only a reset of
+ * the undo and redo stacks (on neither stack, so ⌘Z and ⌘⇧Z never cross it); never a starting point for Restore, named
+ * versions, Bring back or an old value put back. Trust stays guarded: a restore and Bring back only ever take trust
+ * away (trustTakenAway), and nothing in History touches `meta.file_id`. It holds a `copy_untrusted` op for each copy
+ * that was trusted.
+ */
+export const FILE_ADOPTED = 'file_adopted';
 
 export interface OpGroup {
   id: string;
@@ -920,6 +930,35 @@ async function trustTakenAway(file: ProjectFile, pointSeq: number, fromSeq: numb
     if (readsTrusted({ entry: entries.get(copyId), newest: await newestTrust(file, recordId), twin: false, isCopy: false })) ops.push(trustOp(copyId, false));
   }
   return ops;
+}
+
+/**
+ * The one question's Yes (D.6b's additions): this file's id written into every entry of the project's `copies` row and
+ * `trusted` taken off every entry, in one op group of kind `file_adopted`, a starting point (off both stacks) holding a
+ * `copy_untrusted` op for each copy whose entry said trusted. Within the row's bound with REVOKE_ROOM kept: when that
+ * wouldn't fit, or there's no list this version reads, nothing is written and it resolves to null.
+ */
+export async function adoptFile(file: ProjectFile, options: OpOptions = {}): Promise<Touched | null> {
+  const { author = 'local', now = () => new Date() } = options;
+  const fileId = await ensureFileId(file, now());
+  const stamp = fileIdsStatement('all', fileId, true, now().toISOString());
+  const value = withFileIds('all', true);
+  const [fits] = await file.query(
+    `SELECT 1 AS fits FROM meta WHERE key = ? AND ${readable(`length(${value}) + ${String(REVOKE_ROOM)} * ${UNREVOKED} <= ${MAX}`)}`,
+    [COPIES_META_KEY, fileId],
+  );
+  if (fits === undefined) return null;
+  const listed = await copyEntries(file);
+  const ops = [...listed].filter(([, entry]) => entry.trusted === true).map(([copyId]) => trustOp(copyId, false));
+  const at = await stepTime(file, now);
+  const { groupId, statements } = groupStatements(await logTop(file), { kind: FILE_ADOPTED, stackBelow: null, undoTop: null, redoTop: null }, ops, author, at, [stamp, changedOneRow()]);
+  await groupTx(file, groupId, statements);
+  return touchedBy(ops);
+}
+
+/** adoptFile, as whether it was written: false when the row wouldn't fit, or there's no list this version reads. */
+export async function updateCopiesFromThisFile(file: ProjectFile, now = new Date(), author = 'local'): Promise<boolean> {
+  return (await adoptFile(file, { author, now: () => now })) !== null;
 }
 
 /**

@@ -142,7 +142,12 @@ describe('trust never leaves the complete project but in a Full archive', () => 
       const trustOps = async (file: ProjectFile) => file.query('SELECT id, seq, group_id, kind, before, after FROM ops WHERE record_id = ? ORDER BY seq', [trustRecordId(copyId)]);
       const copiesRow = async (file: ProjectFile) => (await file.query('SELECT value FROM meta WHERE key = ?', [COPIES_META_KEY]))[0]?.value;
       expect(await trustOps(back.file)).toEqual(await trustOps(project.file));
-      expect(await copiesRow(back.file)).toBe(await copiesRow(project.file));
+      // Every field as the project holds it, `trusted` included, but each entry's `file_id`, null: the identity is never in
+      // an export (D.6b's additions). The imported file names another file, so it reads every copy as untrusted.
+      const own = JSON.parse(String(await copiesRow(project.file))) as { copies: Record<string, unknown>[] };
+      expect(await copiesRow(back.file)).toBe(JSON.stringify({ ...own, copies: own.copies.map((entry) => ({ ...entry, file_id: null })) }));
+      expect((await copyTrustOf(back.file, copyId)).trusted).toBe(false);
+      expect(await trustedCopies(back.file)).toEqual(new Set());
     } finally {
       await back.close();
     }

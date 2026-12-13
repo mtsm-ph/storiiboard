@@ -617,9 +617,11 @@ impl SbdFile {
         Err(CHANGED_ON_DISK.into())
     }
 
-    /// Copies a .sbd that isn't open here, such as a backup, to a new file, for Open backup: the person edits the
-    /// copy, never the backup, which pruning may delete later. The source is opened read-only and copied with
-    /// VACUUM INTO, so a copy is consistent even if another program has the source open. Refuses to overwrite.
+    /// Copies a .sbd that isn't open here, such as a backup, to a new file, for Open backup and Open a copy: the person
+    /// edits the copy, never the backup, which pruning may delete later. The source is opened read-only and copied with
+    /// VACUUM INTO, so a copy is consistent even if another program has the source open. Refuses to overwrite. The copy
+    /// is a hidden draft (D.6b's additions): the page gives it its own file id, then names it (keep_copy), so a crash
+    /// never leaves a copy holding the project's id under a project's name; one cut off by an error is deleted.
     pub fn copy(source: &Path, dest: &Path) -> Result<(), String> {
         check_extension(source)?;
         check_extension(dest)?;
@@ -632,14 +634,24 @@ impl SbdFile {
         let conn =
             Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
         let dest_text = dest.to_str().ok_or("The copy's path isn't valid text.")?;
-        conn.execute("VACUUM INTO ?1", [dest_text])
+        // Made new, empty and hidden first, refusing a file there; VACUUM INTO accepts an empty file.
+        create_draft(dest).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => "A file already exists at that path.".to_string(),
+            _ => text(error),
+        })?;
+        let copied = conn
+            .execute("VACUUM INTO ?1", [dest_text])
+            .map(|_| ())
             .map_err(|error| match error.sqlite_error_code() {
                 Some(rusqlite::ErrorCode::NotADatabase) => {
                     "This file isn't a Storiiboard project.".into()
                 }
                 _ => text(error),
-            })?;
-        Ok(())
+            });
+        if copied.is_err() {
+            let _ = fs::remove_file(dest);
+        }
+        copied
     }
 
     /// Open version (1.23): a consistent copy of this open project, made through its own connection. A second
@@ -731,6 +743,8 @@ impl SbdFile {
             .execute("VACUUM INTO ?1", [draft_text])
             .map(|_| ())
             .map_err(text)
+            // Its own file id (D.6b's additions), as every backup has, before it is synced and named.
+            .and_then(|()| backup::give_file_own_id(&draft))
             .and_then(|()| {
                 // Opened for writing, as Windows needs to flush a file.
                 fs::OpenOptions::new()
@@ -1303,10 +1317,25 @@ impl SbdFile {
             .path
             .with_file_name(format!("{}-journal", self.file_name()?));
         // Any failure (Windows, exFAT, another volume) falls back to a full copy.
-        if clone && !journal.exists() && backup::clone_file(&self.path, &dest).is_ok() {
+        // The clone is made at `<backup>.partial`, given its own file id there, then named, as a full copy is (D.6b's
+        // additions): a crash never leaves a backup carrying the project's id.
+        let partial = backup::partial_path(&dest);
+        if clone
+            && !journal.exists()
+            && !backup::recently_written(&partial)
+            && {
+                let _ = fs::remove_file(&partial);
+                true
+            }
+            && backup::clone_file(&self.path, &partial).is_ok()
+        {
             // A sync that replaced the file just then would have been cloned in its place.
-            if let Err(error) = self.check_unchanged() {
-                let _ = fs::remove_file(&dest);
+            let named = self
+                .check_unchanged()
+                .and_then(|()| backup::give_file_own_id(&partial))
+                .and_then(|()| backup::rename_new(&partial, &dest));
+            if let Err(error) = named {
+                let _ = fs::remove_file(&partial);
                 return Err(error);
             }
             return Ok(Some(dest));
@@ -1330,6 +1359,16 @@ impl SbdFile {
             return Ok(());
         };
         for name in entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()) {
+            // Beside the project: a draft of Open backup's or Open a copy's that a crash cut off before it was named
+            // (D.6b's additions), by its own pattern, never a version's draft or any other file.
+            if matches!(kind, BackupKind::Migration) && is_copy_draft_name(self.stem()?, &name) {
+                let path = dir.join(&name);
+                // Only one untouched for a day: a draft lives for seconds, so this is a crash's leftover.
+                if !backup::written_within(&path, COPY_DRAFT_LEFTOVER) {
+                    let _ = fs::remove_file(path);
+                }
+                continue;
+            }
             let Some(backup) = name.strip_suffix(".partial") else {
                 continue;
             };
@@ -1542,6 +1581,39 @@ pub fn is_replaced_name(stem: &str, name: &str) -> bool {
     };
     // The copy number as a backup's: ` (2)` to ` (99)`, so the shape is checked by the same function.
     is_stamp(stamp) && (copy.is_empty() || is_stamp_copy(&format!("{stamp}{copy}")))
+}
+
+/// How long a draft of Open backup's or Open a copy's must sit untouched before the leftover sweep removes it.
+const COPY_DRAFT_LEFTOVER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A hidden draft of Open a copy (`.~sbd-draft-0a1b2c3d <Project> (copy).sbd`) or of Open backup (`.~sbd-draft-0a1b2c3d
+/// <backup's name> (from backup).sbd`, a backup of this project), as src/core/storage/openBackup.ts (draftBeside) names
+/// them, before they take their names (D.6b's additions). The marker `.~sbd-draft-` and its 8 hex digits come first, so a
+/// version's draft (`.<Project> (<version>) <hex>.sbd`) is never one, whatever the version or the project is named.
+pub fn is_copy_draft_name(stem: &str, name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix(".~sbd-draft-")
+        .and_then(|rest| rest.strip_suffix(".sbd"))
+    else {
+        return false;
+    };
+    let Some((hex, head)) = rest.split_at_checked(8) else {
+        return false;
+    };
+    if !hex
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return false;
+    }
+    let Some(head) = head.strip_prefix(' ') else {
+        return false;
+    };
+    if head.strip_prefix(stem) == Some(" (copy)") {
+        return true;
+    }
+    head.strip_suffix(" (from backup)")
+        .is_some_and(|backup| is_backup_name(stem, &format!("{backup}.sbd")))
 }
 
 /// `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm`, made before a migration.
@@ -2976,6 +3048,18 @@ impl OpenFiles {
         Ok(())
     }
 
+    /// Copies a closed .sbd to a hidden draft (SbdFile::copy) and remembers it as one of this app's drafts, to be named
+    /// with keep_copy or deleted with drop_copy (D.6b's additions).
+    pub fn copy(&self, source: &Path, dest: &Path) -> Result<(), String> {
+        SbdFile::copy(source, dest)?;
+        self.0
+            .lock()
+            .map_err(|_| "Project storage is unavailable.")?
+            .drafts
+            .insert(dest.to_path_buf());
+        Ok(())
+    }
+
     /// Gives a finished draft its name. Refuses a file that isn't one of this app's drafts, one still open, and a
     /// name already taken.
     pub fn keep_copy(&self, draft: &Path, dest: &Path) -> Result<(), String> {
@@ -2988,7 +3072,14 @@ impl OpenFiles {
             }
             // Shown before it takes the version's name, so a copy is never kept under it hidden.
             unhide(draft).map_err(text)?;
-            fs::rename(draft, dest).map_err(text)
+            // Never over a file that appeared meanwhile (D.6b's additions): the same exclusive rename as a backup's.
+            backup::rename_new(draft, dest).map_err(|error| {
+                if dest.exists() {
+                    "A file already exists at that path.".to_string()
+                } else {
+                    error
+                }
+            })
         })();
         if kept.is_err() {
             self.give_back_draft(draft);
@@ -3340,8 +3431,8 @@ pub async fn sbd_copy<R: tauri::Runtime>(
     source: String,
     dest: String,
 ) -> Result<(), String> {
-    on_files(app, move |_| {
-        SbdFile::copy(Path::new(&source), Path::new(&dest))
+    on_files(app, move |files| {
+        files.copy(Path::new(&source), Path::new(&dest))
     })
     .await
     .map_err(text)?
@@ -4392,6 +4483,221 @@ mod tests {
         assert!(file.delete_backup(name).is_err());
         assert!(kept.exists());
         drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file shaped as a project's meta is (D.6b's additions): a `meta` table with the project's `file_id`.
+    fn project_with_id(dir: &Path, name: &str, file_id: &str) -> SbdFile {
+        let mut file = new_file(dir, name);
+        file.tx(&[
+            statement(
+                "CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT",
+                vec![],
+            ),
+            statement(
+                "INSERT INTO meta VALUES ('m1', 'file_id', ?1, '', '')",
+                vec![serde_json::json!(file_id)],
+            ),
+            statement("INSERT INTO shots VALUES ('4A', 35)", vec![]),
+        ])
+        .unwrap();
+        file
+    }
+
+    /// A closed file's `meta.file_id`, read-only.
+    fn file_id_in(path: &Path) -> String {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = 'file_id'", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    fn is_v4(id: &str) -> bool {
+        let parts: Vec<&str> = id.split('-').collect();
+        parts.iter().map(|p| p.len()).collect::<Vec<_>>() == vec![8, 4, 4, 4, 12]
+            && id
+                .chars()
+                .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c))
+            && parts[2].starts_with('4')
+            && matches!(parts[3].chars().next(), Some('8' | '9' | 'a' | 'b'))
+    }
+
+    #[test]
+    fn makes_fresh_v4_file_ids() {
+        let a = backup::fresh_file_id().unwrap();
+        let b = backup::fresh_file_id().unwrap();
+        assert!(is_v4(&a), "{a}");
+        assert!(is_v4(&b), "{b}");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn gives_every_backup_its_own_file_id_and_never_changes_the_projects() {
+        let dir = temp_dir("backup-file-id");
+        let project_id = "0b6e2d0a-1111-4222-8333-444455556666";
+        let mut file = project_with_id(&dir, "Harbor Lights.sbd", project_id);
+        // A clone where the drive can (a Mac's APFS), else a full copy: either path.
+        let first = file
+            .backup(BackupKind::Scheduled, "Harbor Lights 2026-12-12 09-00.sbd")
+            .unwrap();
+        // The full copy's path, whatever the drive: SQLite's backup API, a few pages a step.
+        let full = {
+            assert!(file
+                .start_backup(
+                    BackupKind::Scheduled,
+                    "Harbor Lights 2026-12-12 09-01.sbd",
+                    false
+                )
+                .unwrap()
+                .is_none());
+            loop {
+                if let Some(partial) = file.step_backup().unwrap() {
+                    break partial.save().unwrap();
+                }
+            }
+        };
+        let migration = file
+            .backup(
+                BackupKind::Migration,
+                "Harbor Lights.sbd.bak-v1-2026-12-12 09-02",
+            )
+            .unwrap();
+        let ids: Vec<String> = [&first, &full, &migration]
+            .iter()
+            .map(|p| file_id_in(p))
+            .collect();
+        for (path, id) in [&first, &full, &migration].iter().zip(&ids) {
+            assert!(is_v4(id), "{}: {id}", path.display());
+            assert_ne!(id, project_id, "{}", path.display());
+            assert!(
+                !backup::partial_path(path).exists(),
+                "no partial left beside {}",
+                path.display()
+            );
+            // The rest is the file as it was.
+            assert_eq!(ids_in_copy(path), vec!["4A".to_string()]);
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[1], ids[2]);
+        // The project's own id never changes: it is read through its own connection.
+        assert_eq!(
+            file.query("SELECT value FROM meta WHERE key = 'file_id'", &[])
+                .unwrap()[0]["value"],
+            serde_json::json!(project_id)
+        );
+        drop(file);
+        assert_eq!(file_id_in(&dir.join("Harbor Lights.sbd")), project_id);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A closed file's `copies` row, read-only.
+    fn copies_in(path: &Path) -> String {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = 'copies'", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn gives_a_backups_legacy_entries_null_file_ids_and_keeps_the_others() {
+        let dir = temp_dir("backup-entries");
+        let project_id = "0b6e2d0a-1111-4222-8333-444455556668";
+        let mut file = project_with_id(&dir, "Harbor Lights.sbd", project_id);
+        let row = format!(
+            r#"{{"format":1,"copies":[{{"copy_id":"a1","made":true}},{{"copy_id":"a2","file_id":"{project_id}"}},{{"copy_id":"a3","file_id":null}}]}}"#
+        );
+        file.tx(&[statement(
+            "INSERT INTO meta VALUES ('m2', 'copies', ?1, '', '')",
+            vec![serde_json::json!(row)],
+        )])
+        .unwrap();
+        let backup = file
+            .backup(BackupKind::Scheduled, "Harbor Lights 2026-12-12 12-00.sbd")
+            .unwrap();
+        let full = {
+            assert!(file
+                .start_backup(
+                    BackupKind::Scheduled,
+                    "Harbor Lights 2026-12-12 12-01.sbd",
+                    false
+                )
+                .unwrap()
+                .is_none());
+            loop {
+                if let Some(partial) = file.step_backup().unwrap() {
+                    break partial.save().unwrap();
+                }
+            }
+        };
+        let want = format!(
+            r#"{{"format":1,"copies":[{{"copy_id":"a1","made":true,"file_id":null}},{{"copy_id":"a2","file_id":"{project_id}"}},{{"copy_id":"a3","file_id":null}}]}}"#
+        );
+        assert_eq!(copies_in(&backup), want);
+        assert_eq!(copies_in(&full), want);
+        // The project's own row is never touched.
+        drop(file);
+        assert_eq!(copies_in(&dir.join("Harbor Lights.sbd")), row);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The exact statement the page builds (copiesSql.ts) on this SQLite: json_set and json_group_array as the page's
+    /// SQLite runs them, order kept, an entry with `file_id` left as it is, and nothing written past the bound.
+    #[test]
+    fn runs_the_pages_file_ids_statement_on_the_bundled_sqlite() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)").unwrap();
+        let row = r#"{"format":1,"copies":[{"copy_id":"b2","revoked_at":null},{"copy_id":"b1","file_id":"x"}],"later":{"kept":true}}"#;
+        conn.execute("INSERT INTO meta VALUES ('m', 'copies', ?1, '', '')", [row])
+            .unwrap();
+        let null = rusqlite::types::Null;
+        conn.execute(
+            backup::BACKUP_FILE_IDS_SQL,
+            rusqlite::params![null, "t", "copies", null],
+        )
+        .unwrap();
+        let after: String = conn
+            .query_row("SELECT value FROM meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            after,
+            r#"{"format":1,"copies":[{"copy_id":"b2","revoked_at":null,"file_id":null},{"copy_id":"b1","file_id":"x"}],"later":{"kept":true}}"#
+        );
+        // Past the bound (with each unrevoked entry's room kept): nothing written.
+        // 1 MiB (copyKeys.ts MAX_COPIES_LENGTH) less the row, one entry's revoke room (32) and 5: the null (15) won't fit.
+        let empty = r#"{"format":1,"copies":[{"copy_id":"c1"}],"pad":""}"#;
+        let pad = "x".repeat(1024 * 1024 - empty.len() - 32 - 5);
+        let full = format!(r#"{{"format":1,"copies":[{{"copy_id":"c1"}}],"pad":"{pad}"}}"#);
+        conn.execute("UPDATE meta SET value = ?1", [&full]).unwrap();
+        let changed = conn
+            .execute(
+                backup::BACKUP_FILE_IDS_SQL,
+                rusqlite::params![null, "t", "copies", null],
+            )
+            .unwrap();
+        let kept: String = conn
+            .query_row("SELECT value FROM meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(changed, 0);
+        assert_eq!(kept, full);
+    }
+
+    #[test]
+    fn gives_a_kept_replaced_version_its_own_file_id() {
+        let dir = temp_dir("replaced-file-id");
+        let project_id = "0b6e2d0a-1111-4222-8333-444455556667";
+        let mut file = project_with_id(&dir, "Harbor Lights.sbd", project_id);
+        as_if_swapped(&mut file, &dir);
+        let kept = file
+            .keep_replaced("Harbor Lights (replaced 2026-12-12 09-05).sbd")
+            .unwrap();
+        let id = file_id_in(&kept);
+        assert!(is_v4(&id), "{id}");
+        assert_ne!(id, project_id);
+        assert!(!backup::partial_path(&kept).exists());
+        drop(file);
+        assert_eq!(file_id_in(&dir.join("Harbor Lights.sbd")), project_id);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -5679,6 +5985,34 @@ mod tests {
         );
         assert!(SbdFile::copy(&source, &dir.join("notes.txt")).is_err());
         assert!(SbdFile::copy(&dir.join("Missing.sbd"), &dir.join("Other.sbd")).is_err());
+    }
+
+    /// Open backup and Open a copy (D.6b's additions): the copy is one of the app's drafts, named with keep_copy or
+    /// deleted with drop_copy once the page has given it its own file id.
+    #[test]
+    fn copies_a_closed_project_as_a_draft_it_then_names_or_deletes() {
+        let dir = temp_dir("copy-draft");
+        drop(new_file(&dir, "Harbor Lights.sbd"));
+        let files = OpenFiles::default();
+        let source = dir.join("Harbor Lights.sbd");
+        let draft = dir.join(".Harbor Lights (from backup) 0a1b2c3d.sbd");
+        files.copy(&source, &draft).unwrap();
+        let kept = dir.join("Harbor Lights (from backup).sbd");
+        files.keep_copy(&draft, &kept).unwrap();
+        assert!(kept.is_file());
+        assert!(!draft.exists());
+        let second = dir.join(".Harbor Lights (copy) 0a1b2c3e.sbd");
+        files.copy(&source, &second).unwrap();
+        files.drop_copy(&second).unwrap();
+        assert!(!second.exists());
+        // Never over a file there, and nothing it didn't copy is a draft.
+        assert_eq!(
+            files.copy(&source, &kept).err().unwrap(),
+            "A file already exists at that path."
+        );
+        assert!(files.drop_copy(&kept).is_err());
+        assert!(kept.is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7880,6 +8214,61 @@ mod tests {
             .is_err());
         assert!(dir.join("Backups").join("notes.txt").exists());
         assert_eq!(names(&file), ["Bey 2026-11-02 09-00.sbd"]);
+    }
+
+    #[test]
+    fn knows_open_backups_and_open_a_copys_drafts_and_removes_only_old_ones() {
+        assert!(is_copy_draft_name(
+            "Harbor Lights",
+            ".~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd"
+        ));
+        assert!(is_copy_draft_name(
+            "Harbor Lights",
+            ".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-12 09-00 (from backup).sbd"
+        ));
+        assert!(is_copy_draft_name(
+            "Harbor Lights",
+            ".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-12 09-00 (2) (from backup).sbd"
+        ));
+        for other in [
+            // Versions' drafts, named "copy" and "from backup" too: never one of these.
+            ".Harbor Lights (Board sent to client) 0a1b2c3d.sbd",
+            ".Harbor Lights (copy) 0a1b2c3d.sbd",
+            ".Harbor Lights (from backup) 0a1b2c3d.sbd",
+            ".Harbor Lights 2026-12-12 09-00 (from backup) 0a1b2c3d.sbd",
+            ".~sbd-draft-0A1B2C3D Harbor Lights (copy).sbd",
+            ".~sbd-draft-0a1b2c3 Harbor Lights (copy).sbd",
+            "~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd",
+            ".~sbd-draft-0a1b2c3d Other (copy).sbd",
+            ".~sbd-draft-0a1b2c3d Harbor Lights notes (from backup).sbd",
+            ".~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd.lock",
+        ] {
+            assert!(!is_copy_draft_name("Harbor Lights", other), "{other}");
+        }
+        let dir = temp_dir("copy-drafts");
+        let mut file = new_file(&dir, "Harbor Lights.sbd");
+        let old = dir.join(".~sbd-draft-0a1b2c3d Harbor Lights (copy).sbd");
+        let fresh = dir.join(".~sbd-draft-0a1b2c3e Harbor Lights (copy).sbd");
+        let version = dir.join(".Harbor Lights (copy) 0a1b2c3d.sbd");
+        for path in [&old, &fresh, &version] {
+            fs::write(path, b"draft").unwrap();
+        }
+        // Untouched for a day and an hour; for two hours (they live for seconds, so a day is a crash's leftover).
+        for (path, age) in [(&old, 25), (&version, 25), (&fresh, 2)] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(age * 3600))
+                .unwrap();
+        }
+        file.backup(BackupKind::Scheduled, "Harbor Lights 2026-12-12 10-00.sbd")
+            .unwrap();
+        assert!(!old.exists());
+        assert!(fresh.exists(), "one written within a day is left alone");
+        assert!(version.exists(), "a version's draft is never removed");
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
