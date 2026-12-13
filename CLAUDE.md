@@ -529,6 +529,14 @@
   decides what a department's copy and its updates carry (src/core/model/sharing.ts, `copyContents`): a Sensitive
   folder holds back everything below it; a folder that goes only as a path goes unnamed; `source_path` never goes;
   stored bytes only by the props that name a stored file. The assistant never reads sharing.
+- D.7 parts 2b to 4 (merged Dec 13): a department's rows for its own folders and files in the one scope table (2b);
+  files inside the project, at most 50 MB, stored bytes as a PDF's (3a); a file over 50 MB kept beside the project, a
+  `file` record with only its path, reached through Rust by the video's rule, and copied whole beside a department's
+  copy only when ticked (3b, src-tauri/src/beside.rs); a full-copy backup keeps each stored file once in
+  `Backups/files/<sha-256>` under a lock with its own token, swept only when no readable backup names it (4,
+  docs/SBD_FORMAT.md). "One complete copy" is Kevin's and not built.
+- D.8 (merged Dec 13): `list_shots` gives each shot its departments' notes through the shared filter; a department the
+  assistant may not read keeps its notes out of every answer (docs/MCP.md).
 
 ## Web companion
 - Read-only views: call sheets, compressed storyboard (images only, no video, no tools), latest bird's-eye plans.

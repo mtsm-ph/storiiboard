@@ -13,20 +13,16 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 - **The web page export's six questions** (`private/WEB_PAGE_EXPORT_PLAN.md`) and **the three plans' questions**
   (`private/CONNECT_CLAUDE_CODE_PLAN.md`, `SCRIPT_FORMATS_PLAN.md`, `UNSPLASH_PLAN.md`): his next note. Unblocks:
   building each.
-- **Settings only Kevin can write (Dec 12):** no session can write a Claude Code settings file while
-  `blockWritesOutsideWorkingDirectories` is on, the committed one included. Turning PowerShell off (the committed env,
-  a "PowerShell" deny, and the local file's `"1"`, which wins over the committed one) and the `onFailure` proof are his,
-  as exact text in his private notes. Unblocks: those two items of the hooks work.
-- **Installed apps on the repo:** a session's token can't list them (GitHub needs an app's token). The Vercel app has
-  deployed here (Preview and Production environments, Apr 24 to Nov 10; no secrets). He checks the list on GitHub.
-- **Secret scanning and push protection:** both off. Turning them on is a settings change beyond his note.
-- **`gh api` writes:** whether the hooks refuse every non-GET `gh api` call (with a short allow list for the settings
-  calls his notes ask for). Recommended: yes, once the "set after pins" settings are in.
-- **D.5b, Restore and Bring back:** may Restore to a point and Bring back grant trust, or only take it away (as
-  built)? Recommended: only take it away; ⌘Z/⌘⇧Z of the trust step itself stays two-way, as he asked.
-- **D.5b, redo after trust ends:** ⌘⇧Z (or Bring back) of an undone trusted bring-in re-applies its changes even if
-  the copy was revoked or untrusted since. Recommended: keep it (it is the person's own History step), and say so in
-  SBD_FORMAT.md.
+- **The two settings files (Dec 13):** written whole in his private folder (`settings.json.new`,
+  `settings.local.json.new`, with `.before` copies): PowerShell off and `"onFailure": "block"` on the five hooks. He
+  copies them in; the next chat's first checks and a clean `claude doctor` are the proof, and the committed file then
+  goes in a PR. Unblocks: the `gh api` write refusal (yes, Dec 13; a GraphQL call is a read unless it holds a mutation).
+- **D.7's questions (Dec 13):** one complete copy in the backup store; reorder in v2 change files (folder moves from
+  copies); a History label for roots made for a copy (a format change); Mark-of-the-Web on Save a copy; no reveal for
+  beside files; new files can't come back from a copy; Clean up old pictures and PDF bytes History names; the script
+  switch when a Sensitive folder holds the script back; `read_script`'s refusal words. Unblocks: each, one by one.
+- **Phase 8, the service switch:** read from this repo's raw address, which stops the day the repo goes private; it
+  needs an address that doesn't depend on that (Kevin, Dec 13: build nothing now).
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
   400/660/356, not 276/782/350 and 400/664/352); department notes sit under one "Department notes" fold in the
   Inspector; a camera trashed with its later positions is never offered Restore and apply; a revoked copy's changes
@@ -383,7 +379,20 @@ Lows deferred (noted, not planned yet):
   (a 33-point cube is about 1 MB); a "remove unused LUTs" belongs with Clean up old pictures if they ever add up.
 - Only 3D `.cube` files. A 1D LUT, or a 1D shaper before the 3D one, is refused with words saying why.
 
-### Next session: start here (Dec 13: D.7 parts 1 and 2a and cross-spawn 7.1.2 merged; 2b next)
+### Next session: start here (Dec 13, night: D.7 done but Kevin's questions, D.8's notes merged)
+
+- **Merged:** #350 (D.7 part 2b) on dec13-f; #352 (part 3a) on dec13-g; #353 (part 3b), #354 (part 4) and #355 (D.8's
+  notes) on dec13-h, one after another, each holding `v2`'s head with its own checks green; `v2`'s tree = dec13-h's
+  (204da0ae). Every run green, no flaky test, both launch checks passing every step.
+- **Settings (Dec 13):** allowed actions (GitHub's own plus the four) and SHA pinning were already on; launch-dec13-1
+  proves them on `v2`. Secret scanning and push protection: off → on.
+- **First:** the chat's first checks with Kevin's new settings files in, and a clean `claude doctor`; then the `gh api`
+  write refusal in the hooks (a short allow list; GraphQL a read unless a mutation); then D.5b's redo words (the step
+  and its notice say when the copy is revoked or no longer trusted).
+- **Then:** the tile accent's ResizeObserver numbers on WebKit (before and after #281, two Mac runs); then the second
+  note's four, in its order.
+
+### Earlier: start here (Dec 13: D.7 parts 1 and 2a and cross-spawn 7.1.2 merged; 2b next)
 
 - **Merged:**
   - #346 (D.7 part 1, folders, schema 17) on dec12-g.
