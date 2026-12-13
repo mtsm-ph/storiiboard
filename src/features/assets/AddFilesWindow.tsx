@@ -6,19 +6,22 @@ import { projectStore, useProject } from '../../app/projectStore';
 import { localizeError, t, tn } from '../../core/i18n';
 import { folderPlaces } from '../../core/model/folder';
 import { heldFiles } from '../../core/storage/fileSizes';
+import { rememberBeside } from '../../core/storage/besideFiles';
+import { isTauriApp } from '../../app/fileAccess';
 import { Button } from '../../ui/Button';
 import { Select } from '../../ui/fields';
 import { InAppWindow } from '../../ui/InAppWindow';
-import { addFilesEdit, addRefusal, onlyInto, prepareAssetFile, probeAssetFile, storedSize, type PreparedAssetFile } from './assetFiles';
+import { addFilesEdit, addRefusal, besideAssetFile, onlyInto, prepareAssetFile, probeAssetFile, storedSize, type AddedAssetFile } from './assetFiles';
 import { fileLineText, sizeLineText, useProjectSizes, type FileLineState } from './sizeLine';
 
-// The window that adds files to Assets (D.7 part 3a): each file chosen or dropped with what it adds to the project, the
+// The window that adds files to Assets (D.7 parts 3a and 3b): each file chosen or dropped with what it adds to the project
+// (a file over 50 MB stays beside the project and adds nothing), the
 // size line, the folder they go in, and Add. Files are read and prepared one at a time as the window opens (a picture is
 // redrawn, so it reads "Adds about…" until it is), and all of them land in one edit when Add is pressed.
 
 interface Entry {
   name: string;
-  prepared?: PreparedAssetFile;
+  prepared?: AddedAssetFile;
   line: FileLineState;
 }
 
@@ -74,6 +77,12 @@ export function AddFilesWindow({
             set(index, { line: { kind: 'refused', why: refused } });
             continue;
           }
+          const beside = besideAssetFile(probed);
+          if (beside) {
+            // Kept beside the project (part 3b): never read, so it takes none of the Add's bytes and adds nothing.
+            set(index, { prepared: beside, line: { kind: 'beside' } });
+            continue;
+          }
           total += probed.size;
           set(index, { line: probed.picture ? { kind: 'preparing', size: probed.size } : { kind: 'reading' } });
           const prepared = await prepareAssetFile(probed);
@@ -108,8 +117,11 @@ export function AddFilesWindow({
       .applyWith((now) =>
         onlyInto(openedIn, projectStore.getState().project, () => addFilesEdit(now, projectId, parentId, folderId, ready, openedIn.file.path, new Date())),
       )
-      .then((done) => {
+      .then(async (done) => {
         if (!done || projectStore.getState().project !== openedIn) return;
+        // Each file now kept beside the project is remembered on this computer, so it is reached after a restart; a
+        // cancelled Add remembers nothing (part 3b).
+        for (const file of ready) if (file.kind === 'beside') await rememberBeside(file.path, isTauriApp);
         showInfo(tn('assets.files.added', ready.length), { step: true });
         onClose();
       })

@@ -1140,6 +1140,85 @@ mod files_and_media {
     }
 
     #[test]
+    fn says_nothing_about_a_beside_file_the_page_may_not_ask_about_and_copies_none() {
+        let h = Harness::new("beside");
+        let file = h.path("Fittings.mov");
+        fs::write(&file, b"not offered").unwrap();
+        // D.7 part 3b: not dropped, chosen, remembered or inside an open project's folder: null, "Not checked".
+        assert_eq!(
+            h.call(
+                "beside_status",
+                json!({ "paths": [file, "relative.mov"], "handle": null })
+            ),
+            Ok(json!([null, null]))
+        );
+        // Nor copied beside anything but a staged copy: a made-up handle names no place, and nothing is made.
+        assert_eq!(
+            refused(h.call(
+                "beside_copy_files",
+                json!({ "staged": 7, "paths": [file], "handle": null })
+            )),
+            "That isn't a copy Storiiboard is making."
+        );
+        assert!(!h.dir().join("Harbor Lights Wardrobe copy Files").exists());
+        // Nor saved as a copy where the Save dialog didn't choose.
+        assert!(h
+            .call(
+                "beside_save_copy",
+                json!({ "path": file, "handle": null, "dest": h.path("Copy.mov") })
+            )
+            .is_err());
+        assert_eq!(
+            h.call("beside_copy_remove", json!({ "token": "none" })),
+            Ok(Json::Null)
+        );
+        assert_eq!(
+            h.call("beside_copy_keep", json!({ "token": "none" })),
+            Ok(Json::Null)
+        );
+    }
+
+    #[test]
+    fn remembers_a_beside_file_only_when_the_page_adds_it_never_a_picture() {
+        use std::io::Write;
+        let h = Harness::new("beside-remember");
+        let over = crate::pictures::MAX_FILE_BYTES + 1;
+        let sized = |name: &str, head: &[u8]| {
+            let path = h.dir().join(name);
+            let mut file = fs::File::create(&path).unwrap();
+            file.write_all(head).unwrap();
+            file.set_len(over).unwrap();
+            path
+        };
+        let mov = sized("Fittings.mov", b"\0\0\0\x14ftypqt  ");
+        let jpeg = sized("Pier.jpg", &[0xff, 0xd8, 0xff, 0xe0]);
+        h.app
+            .state::<crate::pictures::Offered>()
+            .offer(&[mov.clone(), jpeg.clone()]);
+        // Looked at by the Add window, then the Add cancelled: nothing remembered.
+        for path in [&mov, &jpeg] {
+            assert!(h.call("asset_file_head", json!({ "path": path })).is_ok());
+        }
+        assert_eq!(h.call("known_videos_count", json!({})), Ok(json!(0)));
+        // Added: the beside file is remembered; a 60 MB picture's original never is, nor reached once the session ends.
+        assert_eq!(
+            h.call("beside_remember", json!({ "path": jpeg })),
+            Ok(json!(false))
+        );
+        assert_eq!(
+            h.call("beside_remember", json!({ "path": mov })),
+            Ok(json!(true))
+        );
+        assert_eq!(h.call("known_videos_count", json!({})), Ok(json!(1)));
+        let known = h.app.state::<crate::video::KnownVideos>();
+        let fresh = crate::pictures::Offered::default();
+        let files = crate::sbd::OpenFiles::default();
+        let later = crate::video::Access::for_test(&fresh, &known, &files);
+        assert!(later.may_reach(&mov, crate::video::Linked::Beside));
+        assert!(!later.may_reach(&jpeg, crate::video::Linked::Beside));
+    }
+
+    #[test]
     fn playback_copies_report_and_keep_their_settings() {
         let h = Harness::new("playback");
         let info = h.call("playback_info", json!({})).unwrap();

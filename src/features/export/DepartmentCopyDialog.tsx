@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { appDriver } from '../../app/fileAccess';
+import { appDriver, isTauriApp } from '../../app/fileAccess';
 import { showInfo, showNotice } from '../../app/notice';
 import { pickNewProjectPath } from '../../app/projects/dialogs';
 import { useProject, type ProjectState } from '../../app/projectStore';
@@ -22,6 +22,10 @@ import { makeCopyRoots } from './copyRoots';
 import { rootsWords } from './departmentCopyFormat';
 import { projectStore } from '../../app/projectStore';
 import { fileName } from '../../core/storage/paths';
+import { besideCopier } from '../../core/storage/besideFiles';
+import { useBesideStatus } from '../assets/besideStatus';
+import { copyBesideFiles } from '../../core/model/besideFile';
+import { sizeLabel } from '../../core/model/attachment';
 
 import { Button } from '../../ui/Button';
 import { Toggle } from '../../ui/fields';
@@ -56,6 +60,27 @@ const COUNTED: readonly (readonly [RecordType, PluralBase])[] = [
   ['board_item', 'count.boardItems'],
 ];
 
+/** What a beside file's state reads beside its switch (L13): found, not checked, not found, or still being checked. */
+export function besideTickState(status: { exists: boolean } | null | undefined): string {
+  if (status === undefined) return t('departmentCopy.besideChecking');
+  if (status === null) return t('departmentCopy.besideNotChecked');
+  return status.exists ? t('departmentCopy.besideFound') : t('departmentCopy.besideNotFound');
+}
+
+/** One beside file's switch, with where the file stands now, read with the switch. */
+function BesideTick({ id, label, checked, disabled, onChange }: { id: string; label: string; checked: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  const status = useBesideStatus(id);
+  const stateId = `department-copy-beside-${id}`;
+  return (
+    <div className="flex flex-col gap-0.5">
+      <Toggle label={label} checked={checked} disabled={disabled} describedBy={`${stateId} department-copy-beside`} onChange={onChange} />
+      <span id={stateId} data-copy-beside-state="" className="font-mono text-[12px]">
+        {besideTickState(status)}
+      </span>
+    </div>
+  );
+}
+
 export function DepartmentCopyDialog() {
   const project = useProject((s) => s.project);
   const records = useProject((s) => s.records);
@@ -82,6 +107,8 @@ export function DepartmentCopyWindow({
   // "Leave out dialogue and action" as the person set it; null until they do, so it starts on for a Sensitive script
   // none of the copy's departments is listed for (D.7, answer 12).
   const [textChosen, setTextChosen] = useState<boolean | null>(null);
+  // The beside files ticked to go with the copy (D.7 part 3b), by record id: each starts off.
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [running, setRunning] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const busy = useRef(false);
@@ -142,6 +169,8 @@ export function DepartmentCopyWindow({
     () => (projectId === null || choice.departments.length === 0 ? null : copyContents(records, projectId, choice, stored ?? undefined)),
     [records, projectId, choice, stored],
   );
+  // The beside files that go (D.7 part 3b), each with its name and size, to tick for copying beside the copy.
+  const besideGoing = useMemo(() => (contents ? copyBesideFiles(contents.records, records) : []), [contents, records]);
   // Texts that go as typed and hold a phone number or an email (Kevin, Dec 8): named by where they are, never by what.
   const typed = useMemo(() => (contents ? typedContactsIn(contents, records) : []), [contents, records]);
   const format = COPY_FORMATS[0];
@@ -229,6 +258,8 @@ export function DepartmentCopyWindow({
           madeBy,
           author: editAuthor(profileStore.getState()),
           ...(update ? { update: { copyId: update.copyId } } : {}),
+          // Only the ticked files that still go with this copy; an update never carries a file.
+          ...(update ? {} : { beside: { ids: besideGoing.filter((b) => ticked.has(b.id)).map((b) => b.id), copier: besideCopier(isTauriApp) } }),
         },
       });
       closeExportDialog();
@@ -400,6 +431,31 @@ export function DepartmentCopyWindow({
           {t('departmentCopy.leftOutAlways')}
         </p>
       </section>
+      {besideGoing.length > 0 && (
+        <fieldset className="flex flex-col gap-2" disabled={running !== null} data-copy-beside="">
+          <legend className="sb-label mb-1">{t('departmentCopy.besideTitle')}</legend>
+          <p id="department-copy-beside" className="text-[12px] text-text-muted">
+            {t('departmentCopy.besideNote')}
+          </p>
+          {besideGoing.map((file) => (
+            <BesideTick
+              key={file.id}
+              id={file.id}
+              label={t('departmentCopy.besideFile', { name: file.name || t('departmentCopy.unnamed'), size: sizeLabel(file.size) })}
+              checked={ticked.has(file.id)}
+              disabled={running !== null}
+              onChange={(on) => {
+                setTicked((before) => {
+                  const next = new Set(before);
+                  if (on) next.add(file.id);
+                  else next.delete(file.id);
+                  return next;
+                });
+              }}
+            />
+          ))}
+        </fieldset>
+      )}
       {failed !== null && (
         <p role="alert" className="sb-label inline-block self-start bg-warning px-[7px] py-1 text-paper-fixed">
           {failed}

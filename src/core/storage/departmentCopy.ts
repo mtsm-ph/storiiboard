@@ -2,9 +2,13 @@ import { version as appVersion } from '../../../package.json';
 import { copyEntry, isCopyId, MAX_COPY_ENTRY_LENGTH, type CopyEntry } from '../model/copyEntry';
 import { COPIES_FORMAT, COPIES_META_KEY, COPY_KEY_META_KEY, makeCopyKey, MAX_COPIES_LENGTH, readCopies, type CopiesRead, type CopyListed } from '../model/copyKeys';
 import { copyRows, newestTaken, updateChoice, updatePlan, type CopyRow } from '../model/copyUpdate';
+import { copyBesideFiles, copyFilePath } from '../model/besideFile';
 import { copyContents, fileHashesOf, type CopyChoice, type CopyContents } from '../model/departmentCopy';
+import { localizeError, t } from '../i18n';
+import { resolveSourcePath } from '../media/video';
 import type { SbdRecord } from '../model/record';
 import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
+import type { BesideCopied, BesideCopier } from './besideFiles';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { ENTRY_PATH, MAX, readable, REVOKE_ROOM, UNREVOKED, withFileIds } from './copiesSql';
@@ -121,6 +125,12 @@ export interface CopyRun {
   author: string;
   now?: () => Date;
   signal?: AbortSignal;
+  /**
+   * The beside files ticked in the window (D.7 part 3b), by record id, and what copies them: each is copied whole into
+   * `<Copy name> Files/` beside the copy before the copy is named, and the copy's record points at it there. A beside file
+   * not ticked goes with its name and size and no path. Never for an update, which carries the record and never the file.
+   */
+  beside?: { ids: readonly string[]; copier: BesideCopier };
 }
 
 /** What was written. */
@@ -162,12 +172,15 @@ async function projectIdOf(file: ProjectFile): Promise<string> {
  * The copy's tables, read from the open project. Read again from the start when an edit landed meanwhile, as the JSON
  * export is, so a picture and the record that names it are never from two moments.
  */
-export function departmentCopyData(file: ProjectFile, run: CopyRun): Promise<{ data: ProjectJson; key: string } & CopyWritten> {
+export function departmentCopyData(file: ProjectFile, run: CopyRun): Promise<CopyData> {
   return copyData(file, run, null);
 }
 
+/** The copy's tables, its key and what goes, and (D.7 part 3b) the beside files it holds, each with its project's path. */
+type CopyData = { data: ProjectJson; key: string; beside: ReturnType<typeof copyBesideFiles> } & CopyWritten;
+
 /** departmentCopyData, or an update's (D.6a) with its copy's identity: only writeCopyUpdate passes one. */
-async function copyData(file: ProjectFile, run: CopyRun, identity: CopyIdentity | null): Promise<{ data: ProjectJson; key: string } & CopyWritten> {
+async function copyData(file: ProjectFile, run: CopyRun, identity: CopyIdentity | null): Promise<CopyData> {
   for (let attempt = 0; attempt < READ_TRIES; attempt += 1) {
     const before = await changes(file);
     const read = await readCopy(file, run, identity);
@@ -176,7 +189,7 @@ async function copyData(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
   throw new ProjectJsonChangedError();
 }
 
-async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity | null): Promise<{ data: ProjectJson; key: string } & CopyWritten> {
+async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity | null): Promise<CopyData> {
   const now = (run.now ?? (() => new Date()))();
   // An update is made at the time its number was reserved with (update_times, D.6a).
   const at = identity?.madeAt ?? now.toISOString();
@@ -287,7 +300,20 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
     contents: 'project_data',
     tables,
   };
-  return { data, key, meta, contents, ...(pending ? { pending: { carried: pending.groups.length, leftOut: pending.left_out.length } } : {}) };
+  // Read in the same pass as the records: where each beside file that goes is, on this computer (never in the copy).
+  const beside = copyBesideFiles(contents.records, records);
+  return { data, key, meta, contents, beside, ...(pending ? { pending: { carried: pending.groups.length, leftOut: pending.left_out.length } } : {}) };
+}
+
+/**
+ * Points each record at its file beside the copy (`<Copy name> Files/<name>`): the one `source_path` the writer sets,
+ * written into the copy's staged file once Rust has copied the files beside it, before the file is named.
+ */
+function pointAtCopied(paths: ReadonlyMap<string, string>, now: Date): Statement[] {
+  return [...paths].map(([id, path]) => ({
+    sql: "UPDATE records SET props = json_set(props, '$.source_path', ?), updated_at = ? WHERE id = ? AND type = 'media'",
+    params: [path, now.toISOString(), id],
+  }));
 }
 
 /** A table's rows from objects by column, in the schema's column order; a column an object lacks is null. */
@@ -583,9 +609,11 @@ function guardSql(): string {
  */
 export async function writeDepartmentCopy(driver: SqlDriver, path: string, file: ProjectFile, run: CopyRun): Promise<CopyWriteResult> {
   if (run.choice.departments.length === 0) throw new Error('A department’s copy is for at least one department.');
-  const { data, key, meta, contents } = await departmentCopyData(file, run);
+  const { data, key, meta, contents, beside } = await departmentCopyData(file, run);
   run.signal?.throwIfAborted();
   const now = (run.now ?? (() => new Date()))();
+  const ticked = new Set(run.beside?.ids ?? []);
+  const copied = beside.filter((b) => ticked.has(b.id));
   // The switches go into the project's own entry too (D.3b): a change from the copy is held to this record of them, never
   // to the copy's file, which its holder can edit.
   const listed: CopyListed = {
@@ -601,7 +629,40 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
   };
   await listCopy(file, listed, now);
   run.signal?.throwIfAborted();
-  const report = await importProjectJson(driver, path, data, now, { copyKey: true });
+  // The ticked beside files (D.7 part 3b): once every row is in the copy's staged file and before it is named, Rust copies
+  // each whole beside that staged file (never a place the page names), and the records are pointed at them. Any failure
+  // after that takes away what was made: the files, their folder and (createWhole) the copy's draft.
+  const copier = run.beside?.copier;
+  // An object, so the catch below sees what the staged step set (a plain `let` reads as always null to the type checker).
+  const made: { run: BesideCopied | null } = { run: null };
+  let report: ImportReport;
+  try {
+    report = await importProjectJson(driver, path, data, now, {
+      copyKey: true,
+      ...(copier && copied.length > 0
+        ? {
+            beforeNamed: async (staged: ProjectFile) => {
+              const done = await copier.make(
+                staged,
+                copied.map((b) => resolveSourcePath(b.path, file.path)),
+                file.nativeHandle,
+              );
+              made.run = done;
+              run.signal?.throwIfAborted();
+              await staged.tx(pointAtCopied(new Map(copied.map((b, i) => [b.id, copyFilePath(done.folder, done.names[i] ?? '')])), now));
+            },
+          }
+        : {}),
+    });
+  } catch (error) {
+    const kept = made.run;
+    if (kept === null || !copier) throw error;
+    const left = await copier.remove(kept.token).catch(() => kept.folder);
+    if (left === null) throw error;
+    // Files that couldn't be removed (a volume with no identity to check them by): said, with where they are.
+    throw new Error(t('departmentCopy.filesLeft', { reason: localizeError(error instanceof Error ? error.message : String(error)), folder: left }));
+  }
+  if (made.run !== null) await copier?.keep(made.run.token).catch(() => undefined);
   await markCopyMade(file, meta.copy_id, now);
   return { meta, contents, report };
 }

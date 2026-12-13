@@ -87,7 +87,7 @@ fn is_video_path(path: &Path) -> bool {
 
 /// One plain name for a file or folder inside another: no folders, no way up, nothing hidden. A colon is refused
 /// too: on Windows `D:evil.png` joined onto a folder is a path on drive D, and `a.png:b` names a stream of `a.png`.
-fn plain_part(name: &str) -> bool {
+pub(crate) fn plain_part(name: &str) -> bool {
     if name.is_empty() || name.contains(['/', '\\', ':', '\0']) || name.starts_with('.') {
         return false;
     }
@@ -121,6 +121,20 @@ fn plain_save_name(name: &str) -> bool {
                     || SEND_EXTENSIONS.contains(&e.as_str())
                     || FILE_COPY_EXTENSIONS.contains(&e.as_str())
             }))
+}
+
+/// Whether a path ends in a kind Save a copy can give back for a file kept in Assets: an export's kind, a kept script's
+/// copy's, or one on FILE_COPY_EXTENSIONS (the page's list, src/features/assets/fileCopyName.ts). A file beside the
+/// project (D.7 part 3b) is reached, saved as a copy and copied beside a department's copy only under such a name.
+pub(crate) fn is_copy_kind(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|e| {
+            EXTENSIONS.contains(&e.as_str())
+                || COPY_EXTENSIONS.contains(&e.as_str())
+                || FILE_COPY_EXTENSIONS.contains(&e.as_str())
+        })
 }
 
 /// `folder/name`, only when that lands right inside `folder`: the name check and the path agree, or nothing.
@@ -521,7 +535,7 @@ fn write_to(target: &Target, bytes: &[u8]) -> Result<(), String> {
 /// Truncated first, as fs::write does, a write that failed partway (a full disk) lost the file the person had agreed
 /// to replace and left a cut-short one in its place. The new file is made with create_new, so a name already there,
 /// a link included, is never written through; on any failure it is removed and the chosen file is as it was.
-fn replace(
+pub(crate) fn replace(
     path: &Path,
     fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {

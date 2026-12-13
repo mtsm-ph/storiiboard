@@ -6,6 +6,7 @@ import { chooseFiles, choosePdfs, onWindowDrop, type PictureFile } from '../../a
 import { projectStore, useProject } from '../../app/projectStore';
 import { formatDate, t, tn } from '../../core/i18n';
 import { ATTACHMENT_KIND_LABEL, isMissingFile, linkUrl, projectAttachments, sizeLabel, type Attachment } from '../../core/model/attachment';
+import { isBesideFile } from '../../core/model/besideFile';
 import { keptScriptFields } from '../../core/model/keptScript';
 import { locationFields } from '../../core/model/location';
 import { personFields } from '../../core/model/person';
@@ -15,6 +16,8 @@ import { Button } from '../../ui/Button';
 import { Select, TextField } from '../../ui/fields';
 import { useScrollLane } from '../../ui/scrollLane';
 import { AddFilesWindow } from './AddFilesWindow';
+import { BesideFileStatus } from './BesideFile';
+import { useCopyView } from '../department/copyOpen';
 import { addPdfs, attachmentName, newLink, renameAttachment, saveFileCopy, savePdfCopy, saveScriptCopy, trashAttachment } from './attachmentEdits';
 import { fileCopyName } from './fileCopyName';
 import { sizeLineText, useProjectSizes } from './sizeLine';
@@ -335,14 +338,18 @@ function AttachmentRow(props: RowProps) {
 /**
  * A file of D.7's `file` kind: its name, size, folder, Save a copy and Delete. Open only for a PDF, in the PDF reader as
  * a PDF attachment opens (3.12): nothing else is ever opened outside the app. A file with neither its bytes nor a path
- * reads as missing.
+ * reads as missing. A file kept beside the project (part 3b) shows where it stands instead (BesideFile.tsx), with
+ * Relink… when it can't be reached, and never Open or a reveal.
  */
 function FileRow({ item, records, projectId, stored: storedKinds }: RowProps) {
   const { record, fields } = item;
   const name = fields.name || t('assets.unnamedFile');
   const named = (shown: string) => t('assets.forItem', { shown, name });
   const mime = typeof record.props.mime === 'string' ? record.props.mime : '';
-  const missing = isMissingFile(record.props);
+  const project = useProject((s) => s.project);
+  const inCopy = useCopyView((v) => v.state.kind === 'copy' && v.project !== null && v.project === project);
+  const beside = isBesideFile(record.props);
+  const missing = !beside && isMissingFile(record.props);
   const stored = /^[0-9a-f]{64}$/.test(fields.file);
   const saveAs = stored ? fileCopyName(fields.name, storedKinds?.get(fields.file) ?? mime) : null;
   return (
@@ -351,7 +358,9 @@ function FileRow({ item, records, projectId, stored: storedKinds }: RowProps) {
       <span data-user-text="" className="min-w-40 flex-1 truncate pb-2 font-bold" title={name}>
         {name}
       </span>
-      {missing ? (
+      {beside ? (
+        <BesideFileStatus record={record} name={name} inCopy={inCopy} named={named} />
+      ) : missing ? (
         <span data-file-missing="" className="sb-label pb-2 text-warning dark:text-text">
           {t('assets.files.missing')}
         </span>

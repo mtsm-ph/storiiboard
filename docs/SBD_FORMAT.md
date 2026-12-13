@@ -3442,8 +3442,8 @@ assistant." (docs/MCP.md, read_script). No tool is added, removed or renamed, an
 ### Files kept inside the project (D.7, part 3a)
 
 Departments decisions 10 and 11 (Nov 16). No schema change: schema 17 (Folders, D.7 part 1) covers the `file` kind.
-Part 3a adds files in Assets, kept inside the project, and the size line. Files larger than the limit, kept beside the
-project, come in part 3b: until then one is refused, and nothing is written.
+Part 3a adds files in Assets, kept inside the project, and the size line. Part 3b keeps a file larger than the limit
+beside the project (Files, Beside).
 
 #### Files
 
@@ -3482,10 +3482,15 @@ trashed media.
   MB), never by 50 MB, so `file`, `mime`, `width`, `height`, `color_space` and `byte_size` are the stored picture's, and `source_path` points at the original as a frame's picture does. A camera's
   JPEG can't be kept byte for byte: the door (6.27b) refuses EXIF in any stored JPEG or PNG. Other pictures (GIF,
   WebP, TIFF) are kept byte for byte.
-- A `file` record with neither `file` nor `source_path` reads as missing ("Missing" in Assets; Relink comes with part
-  3b).
-- Over the limit: refused with "Over 50 MB: files this large come in a later version", and nothing is read or written
-  (a picture over its own cap: "Over 200 MB: a picture this large can't be added").
+- **Beside** (larger than the limit): no `file`; `source_path` points at it where it is, as a video's does (relative
+  to the .sbd's folder when inside it, always with `/`; absolute otherwise). The file is never copied in or moved.
+  Its record also carries `source_name`, `byte_size` and `mime` (from its first bytes, through `asset_file_head`), and
+  only a kind Save a copy can give back is kept beside (src/features/assets/assetFiles.ts, `besideAssetFile`;
+  src/core/model/besideFile.ts). A picture over the limit is still redrawn and stored inside; one
+  over its own cap is refused ("Over 200 MB: a picture this large can't be added"). A browser build's file has no path,
+  so one over the limit there is refused as before ("Over 50 MB: files this large come in a later version").
+- A `file` record with neither `file` nor `source_path` reads as missing ("Missing" in Assets), except a beside file in
+  a department's copy (below).
 - **Open and Save a copy:** Save a copy writes the stored bytes out through src/core/storage, as a PDF's copy does,
   under the file's own name (a redrawn picture's with its stored kind, `.jpg` or `.png`). The desktop app's Save dialog
   writes only names ending in a kind it lists (src-tauri/src/export.rs, `FILE_COPY_EXTENSIONS`: documents, pictures,
@@ -3501,6 +3506,46 @@ trashed media.
   stored bytes' type: a PDF, a video, a picture other than a JPEG or PNG, or bytes of no kind the app knows. A JPEG or
   PNG, a picture redrawn, is never among them, whatever its record's `mime` or name says.
 
+A large file beside the project follows the video's rule (Schema v8) and nothing more:
+- **Reached** only through Rust, and only one the person dropped or chose this session, one remembered on this
+  computer, or one inside the project's own folder by a relative path (no `..`, no link or junction). A path the record
+  names elsewhere is never reached: its row reads "Not checked: Relink…". The video's own mechanism does it
+  (src-tauri/src/video.rs, `Access` with `Linked::Beside`; the project's records through sbd.rs's `links_inside`, which
+  takes a live `file` record with no stored `file`, so never a picture's original). A beside file is only ever a kind
+  Save a copy can give back, even one dropped this session. A file is remembered in the same list as a video
+  (`known-videos.json`; Settings' Forget forgets both) only once the page adds it as a beside file or relinks one to
+  it (`beside_remember`): never a file only looked at by an Add that was cancelled, and never a JPEG, PNG or HEIC by
+  its first bytes.
+- **Missing:** "Not found: Wardrobe fittings.mov (1.2 GB)" with Relink…, as a missing video. Relink sets `source_path`,
+  `source_name` and `byte_size` from the new file in one op. It takes only a file Add would keep beside: over 50 MB,
+  and no picture Assets redraws.
+- **No Open and no reveal:** open.rs opens only links and files the app wrote itself, and reveals only a board
+  picture's original and the backups folder (Kevin's rule). Show in Finder / Show in Explorer for a beside file waits
+  for Kevin's word. Save a copy copies it through Rust (src-tauri/src/beside.rs, `beside_save_copy`) from where it is
+  reached to the file the Save dialog chose, held to the same allow-list as every copy.
+- **Collect project** (Phase 8, not built) packs every beside file a live record names, and points the packed records
+  at them by relative path.
+- **A department's copy** carries a beside file's record when the file goes (Sharing, D.7 part 2a), with its name and
+  size. The Department copy… window lists the beside files that go, each off by default with its size ("Wardrobe
+  fittings.mov, 1.2 GB") and where it stands (found, not checked, not found). One ticked is copied whole into
+  `<Copy name> Files/` beside the copy, and the copy's record points at it as `<Copy name> Files/<name>`, the one
+  `source_path` the copy's writer sets itself. One not ticked has no path in the copy and reads "Not in this copy".
+  - The folder is made new; when `<Copy name> Files/` exists the folder takes the copy's own free name's number
+    (`… Files 2/`), so nothing is ever written into a folder the app didn't just make. Two files of one name inside it
+    are `name (2).ext`.
+  - The files are copied, each to a `.partial` name, synced and renamed, before the copy's .sbd is named. A failure
+    (a file that can't be read, a disk full, a name too long for the disk) stops the copy with the file's name, and the
+    app deletes what it made: the files it wrote, the folder, the draft. It deletes by identity: a file only while it is
+    still the one it made, the folder only once it is empty (src-tauri/src/beside.rs); files it couldn't delete (a
+    volume that keeps no identity) are said, with the folder they are in.
+  - Rust takes the folder's place from the copy's own staged file (`sbd_create_staged`), never from the page, once the
+    copy's rows are in it. Before anything is made: the copy's name is still free, every file is a kind Save a copy can
+    give back and reachable, every name fits the drive, and all of them fit in its free space; a file ticked twice is
+    copied once. Each file is checked again just before it is opened. A reload of the page or a quit stops a copy in
+    flight and deletes what any copy not yet named made.
+  - An update carries the record the same way and never the file: Take update… keeps the copy's own `source_path` on a
+    beside record whose `source_name` and `byte_size` are unchanged.
+
 #### The size line
 
 Where files are added (the Assets tile's foot, and the window that adds files): "This project: 412 MB, of which files
@@ -3509,11 +3554,11 @@ Where files are added (the Assets tile's foot, and the window that adds files): 
   (a token of them, `unchangedToken`) and after Empty Trash, Clean up old pictures and Compact project.
 - "Files": the stored bytes of files (the kinds above) inside the .sbd, each SHA-256 once, the Trash's included, since
   they still take space; a file's size is its record's `byte_size`, counted only while the project holds its bytes.
-  Pictures on frames, locations and boards aren't counted.
+  Beside files and pictures on frames, locations and boards aren't counted.
 - Sizes as the app writes them everywhere (`sizeLabel`, src/core/model/attachment.ts: a MB is 1,048,576 bytes), which
   has a GB form (1,073,741,824 bytes and up: "1.2 GB"); no bytes at all read "0 KB".
-- For the file being added: "Adds 12.4 MB"; "Already in this project: adds nothing" (same SHA-256). A picture reads
-  "Adds about 2.1 MB" (its file's size) until it is prepared.
+- For the file being added: "Adds 12.4 MB"; "Already in this project: adds nothing" (same SHA-256); "Over 50 MB: kept
+  beside the project, adds nothing to it". A picture reads "Adds about 2.1 MB" (its file's size) until it is prepared.
 
 ## Project data as JSON (2.9)
 
@@ -3641,6 +3686,7 @@ merge a database, so two guards sit around every open project:
 |---|---|---|---|
 | `<Project>.sbd` | The project | 0.4 | |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd`, `… HH-mm (2).sbd` to `(99)` | Automatic backups (a minute's later copies numbered, 1.28; a copy Windows Explorer's "Keep both" names `(2)` counts as one too) (APFS clones on a Mac, full copies elsewhere), for a project in an ordinary folder. A project in a synced folder keeps them in the app's data folder on this computer instead, in `Backups/<Project> <key>/`, where `<key>` is 8 hex digits of an FNV-1a hash of its `file_id` and path, so copies of a project never share a folder. Settings → Backups can keep them next to the project. The key reads the open project's own `file_id`, never a backup's; from D.6b's additions each backup has a `file_id` of its own | 0.4, 1.4, 1.10b | 12 plus one a day for 14 days; within 5 GB, the newest 3 always |
+| `<Copy name> Files/` | Beside a department's copy: the files over 50 MB ticked to go with it, which the copy points at by relative path. Made new (`… Files 2/` when the name is taken); deleted with what it holds if the copy fails | D.7 part 3b | Like any project's files |
 | `Backups/<Project> YYYY-MM-DD HH-mm.sbd.partial` (or `… (2).sbd.partial`), `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm.partial` | A full copy being made, renamed to its backup name once complete. The migration one sits beside the project, so in a synced folder it uploads while it's written | 1.10b | Deleted when cut off, or when the next backup starts |
 | `<name>.sbd.bak-v<from>-YYYY-MM-DD HH-mm` | Copy made before a migration, with a `file_id` of its own from D.6b's additions. Open… and Open backup… list only `.sbd` files, so it opens only once renamed | 0.4 | Never pruned |
 | `<Project> YYYY-MM-DD HH-mm (from backup).sbd`, `… HH-mm (2) (from backup).sbd` | A backup opened with Open backup: a separate project, copied out of `Backups/` with VACUUM INTO into a hidden draft, given a `file_id` of its own there and then named, so it updates the project's department copies only after one question (D.6b's additions). A second copy of the same backup is `(from backup 2)` | 0.7 | Like any project |

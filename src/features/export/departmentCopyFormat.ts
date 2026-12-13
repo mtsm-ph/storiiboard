@@ -1,6 +1,7 @@
 import { list, t, tn } from '../../core/i18n';
 import { DEPARTMENT_LABELS, isDepartment, type Department } from '../../core/model/department';
 import type { CopyChoice, CopyContents } from '../../core/model/departmentCopy';
+import type { BesideCopier } from '../../core/storage/besideFiles';
 import type { SqlDriver } from '../../core/storage/driver';
 import { writeCopyUpdate, writeDepartmentCopy } from '../../core/storage/departmentCopy';
 import { ProjectJsonChangedError } from '../../core/storage/projectJson';
@@ -28,6 +29,11 @@ export interface DepartmentCopyRun {
    * of them, read by the writer; `choice` then only names the departments for the words.
    */
   update?: { copyId: string };
+  /**
+   * The beside files ticked to go with a copy (D.7 part 3b), by record id, and what copies them beside it. Never for an
+   * update, which carries the record and never the file.
+   */
+  beside?: { ids: readonly string[]; copier: BesideCopier };
 }
 
 /** The departments' names, in the language in use: "Wardrobe", "Wardrobe and Art". */
@@ -87,7 +93,11 @@ export const departmentCopyFormat: ExportFormat = {
       const who = { madeBy: departmentCopy.madeBy, author: departmentCopy.author, signal };
       written = departmentCopy.update
         ? await writeCopyUpdate(departmentCopy.driver, departmentCopy.path, file, { copyId: departmentCopy.update.copyId, ...who })
-        : await writeDepartmentCopy(departmentCopy.driver, departmentCopy.path, file, { choice: departmentCopy.choice, ...who });
+        : await writeDepartmentCopy(departmentCopy.driver, departmentCopy.path, file, {
+            choice: departmentCopy.choice,
+            ...who,
+            ...(departmentCopy.beside ? { beside: departmentCopy.beside } : {}),
+          });
     } catch (error) {
       if (error instanceof ProjectJsonChangedError) throw new Error(t('export.json.changing'));
       throw error;

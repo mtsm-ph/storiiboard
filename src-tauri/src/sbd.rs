@@ -162,7 +162,7 @@ fn unique_ids(name: &str, remote: bool) -> bool {
 /// refuse every edit; then this is None, and size and time remain the check, as they always were on Windows.
 /// Whether the file system is one that keeps an identity is decided here, once per handle as it opens (on Windows,
 /// `volume_keeps_ids`), never at a later check, where a failed query could read as another file.
-fn stable_identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stable_identity(path: &Path) -> Option<(u64, u64)> {
     identity_on_volume(path).map(|(identity, _)| identity)
 }
 
@@ -2447,7 +2447,7 @@ fn written_key(path: &Path) -> PathBuf {
 ///   and drop_copy, whose rename or delete runs under neither);
 /// - a file's only: `with` (after `entry`; refused once the file is stopping), and through it every command on one
 ///   project, `admit` (after `add`, to take the lock file), `back_up` (one step per `with`, letting go between steps),
-///   `links_video_inside`, `save_copy`'s first half, `close` (waiting for a step in flight on that file alone, then
+///   `links_inside`, `save_copy`'s first half, `close` (waiting for a step in flight on that file alone, then
 ///   dropping it under that lock), `close_all`'s threads (one per file, open or already closing, each taking that file's
 ///   lock alone), and in open.rs, changes.rs, originals.rs and video.rs, `with`.
 ///
@@ -2551,14 +2551,14 @@ fn staged_path(target: &Path) -> Result<PathBuf, String> {
 /// What a no-replace rename left: the file under its new name alone, or under its new name with its staged name still
 /// beside it (`remove_staged_name`), the one hard link whose old name wouldn't go.
 #[derive(Debug, PartialEq)]
-enum Renamed {
+pub(crate) enum Renamed {
     Whole,
     StagedNameLeft,
 }
 
 /// Whether a file name fits the volumes the app writes to: at most 255 UTF-16 units on Windows (NTFS, exFAT), 255 UTF-8
 /// bytes on a Mac (APFS) and Linux.
-fn name_fits(name: &std::ffi::OsStr) -> bool {
+pub(crate) fn name_fits(name: &std::ffi::OsStr) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -2576,7 +2576,7 @@ fn name_fits(name: &std::ffi::OsStr) -> bool {
 /// rename (std's rename replaces there); write-through, so the new name is on disk when this returns. Both paths go in
 /// their extended form when long (`wide_path`).
 #[cfg(windows)]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
     use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let source = wide_path(from).map_err(text)?;
@@ -2597,7 +2597,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
 /// macOS: renamex_np with RENAME_EXCL, which refuses a taken name in the same step. A volume without it (exFAT, FAT,
 /// some SMB shares answer ENOTSUP, EOPNOTSUPP or EINVAL) goes to `link_or_checked_rename`.
 #[cfg(target_os = "macos")]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(from.as_os_str().as_bytes()).map_err(text)?;
@@ -2616,7 +2616,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
 
 /// Linux (tested, not shipped): `link_or_checked_rename`.
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<Renamed, String> {
     link_or_checked_rename(from, to)
 }
 
@@ -3129,8 +3129,21 @@ impl OpenFiles {
     /// (a network share a sent project names) is refused without the disk, or the network, ever being asked. Then the
     /// folders from the project's down are checked one by one, and a symbolic link or junction anywhere on the way is
     /// refused: a folder sent with the project can't point the app at another place.
-    pub fn links_video_inside(&self, handle: u32, video: &Path) -> Result<bool, String> {
+    /// The same rule holds for a file Assets keeps beside the project (`linked` Beside, D.7 part 3b): a live `file` record
+    /// with no stored `file`, so never a picture's original.
+    pub fn links_inside(
+        &self,
+        handle: u32,
+        video: &Path,
+        linked: crate::video::Linked,
+    ) -> Result<bool, String> {
         use std::path::Component;
+        let kind = match linked {
+            crate::video::Linked::Video => "json_extract(props, '$.kind') = 'video'",
+            crate::video::Linked::Beside => {
+                "json_extract(props, '$.kind') = 'file' AND json_type(props, '$.file') IS NULL"
+            }
+        };
         if video
             .components()
             .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
@@ -3149,8 +3162,10 @@ impl OpenFiles {
                 .map(|part| part.as_os_str().to_string_lossy().into_owned())
                 .collect();
             let rows = file.query(
-                "SELECT 1 FROM records WHERE type = 'media' AND trashed_at IS NULL
-                  AND json_extract(props, '$.kind') = 'video' AND json_extract(props, '$.source_path') = ? LIMIT 1",
+                &format!(
+                    "SELECT 1 FROM records WHERE type = 'media' AND trashed_at IS NULL
+                  AND {kind} AND json_extract(props, '$.source_path') = ? LIMIT 1"
+                ),
                 &[Json::String(relative.join("/"))],
             )?;
             Ok((!rows.is_empty()).then(|| folder.to_path_buf()))
@@ -3172,6 +3187,17 @@ impl OpenFiles {
             }
         }
         Ok(true)
+    }
+
+    /// Where a staged file (`create_staged`) goes once whole: what a department's copy's beside files are copied beside
+    /// (beside.rs), so the page never names that place itself. None for a handle that isn't a staged file.
+    pub fn staged_target(&self, handle: u32) -> Option<PathBuf> {
+        self.0
+            .lock()
+            .ok()?
+            .staged
+            .get(&handle)
+            .map(|staged| staged.target.clone())
     }
 
     #[cfg(test)]

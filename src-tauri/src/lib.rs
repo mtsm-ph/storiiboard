@@ -9,6 +9,7 @@ use tauri::{webview::PageLoadEvent, Manager};
 
 mod app_data;
 mod backup;
+mod beside;
 mod changes;
 #[cfg(test)]
 mod command_tests;
@@ -56,6 +57,7 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
         .manage(opened::OpenedFiles::default())
         .manage(pictures::Offered::default())
         .manage(export::Chosen::default())
+        .manage(beside::BesideMade::default())
         .invoke_handler(tauri::generate_handler![
             sbd::sbd_create,
             sbd::sbd_create_staged,
@@ -116,6 +118,12 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             pictures::files_choose,
             pictures::asset_file_head,
             pictures::asset_file_read,
+            beside::beside_status,
+            beside::beside_remember,
+            beside::beside_save_copy,
+            beside::beside_copy_files,
+            beside::beside_copy_remove,
+            beside::beside_copy_keep,
             changes::changes_choose,
             changes::changes_read,
             changes::changes_folder,
@@ -370,6 +378,14 @@ pub fn run() {
         // set the theme. Shown any earlier, a Mac in dark mode flashes the paper window background at launch.
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
+                // A reload: the page that would keep or remove a department copy's beside files is gone, so what it
+                // left unkept goes, and a copy still copying stops (beside.rs).
+                if !launch {
+                    webview
+                        .app_handle()
+                        .state::<beside::BesideMade>()
+                        .drop_all();
+                }
                 // In the launch check only: whether the 3-second net showed the window before this did.
                 let checked = launch && webview.label() == "main";
                 let shown_before = checked && webview.window().is_visible().unwrap_or(false);
@@ -406,6 +422,8 @@ pub fn run() {
                 app.state::<playback::PlaybackCache>().cancel_all();
                 // And a clip being saved (video.rs): its ffmpeg ends, and its unfinished file goes, before the app does.
                 video::stop_clip_for_exit();
+                // And a department copy's beside files being copied, or copied and not yet kept (beside.rs).
+                app.state::<beside::BesideMade>().drop_all();
                 app.state::<sbd::OpenFiles>().close_all();
             }
             // On a Mac a double-click arrives as an Apple Event, whether or not the app was running.
