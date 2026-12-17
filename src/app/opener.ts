@@ -11,7 +11,8 @@ import { projectStore } from './projectStore';
 //
 // And one other thing (5.9; Kevin, Nov 11): a board picture's recorded original shown in its folder, selected, in Finder
 // or Explorer (`originalShown`, `revealOriginal`). Named by the picture's SHA-256 only; Rust finds the path from the open
-// project's own record and only reveals, never opens. A browser build has no such thing: both say no.
+// project's own record and only reveals, never opens. A browser build has no such thing: both say no. The same for a
+// file Assets keeps beside the project (Kevin, Dec 13; `besideShown`, `revealBeside`), named by its record's id alone.
 
 const isWebLink = (url: string): boolean => {
   try {
@@ -117,5 +118,31 @@ export async function revealOriginal(recordId: string, sha256: string): Promise<
   if (dev.failing || !devHas(dev, recordId, sha256)) {
     dev.shown = dev.shown.filter((hash) => hash !== sha256);
     throw new Error(t('moodboard.originalGone'));
+  }
+}
+
+/**
+ * Whether a file Assets keeps beside the project (D.7 part 3b) can be shown in its folder now (Kevin, Dec 13). Named by
+ * its record's id alone: Rust reads the record, and shows only a file inside the project's own folder, by a relative
+ * path, with no link on the way, that is there now. A browser build reaches no beside file: always no.
+ */
+export async function besideShown(recordId: string): Promise<boolean> {
+  const file = projectStore.getState().project?.file;
+  if (!isTauriApp || file?.nativeHandle === undefined) return false;
+  try {
+    return await invoke<boolean>('beside_shown', { handle: file.nativeHandle, recordId });
+  } catch {
+    return false;
+  }
+}
+
+/** Shows the beside file in its folder, selected; throws when it can't (Rust checks it all again, whatever it said before). */
+export async function revealBeside(recordId: string): Promise<void> {
+  const file = projectStore.getState().project?.file;
+  if (!isTauriApp || file?.nativeHandle === undefined) throw new Error(t('error.besideNotShown'));
+  try {
+    await invoke('reveal_beside', { handle: file.nativeHandle, recordId });
+  } catch {
+    throw new Error(t('error.besideNotShown'));
   }
 }

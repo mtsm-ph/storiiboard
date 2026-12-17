@@ -83,6 +83,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] [Mac] [Windows] Open a PDF and a link from Assets; on Windows, Acrobat opens the PDF in Protected View; Save a
   copy… works. (3.12)
 - [ ] [Mac] Assets → Copy link, then paste somewhere: the link is there. (DESKTOP_GAPS B2)
+- [ ] [Mac] Show in Finder / [Windows] Show in Explorer on a file over 50 MB that sits in the project's own folder:
+  it shows selected, never opened. Added from another drive, it has no such button; moved away, the button goes. (D.7)
 - [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
   Empty Trash asks first. (3.11)
 

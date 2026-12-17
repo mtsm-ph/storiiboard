@@ -1831,6 +1831,7 @@ export const es: Messages = {
   'error.pdfGone': 'Ese PDF ya no está en este proyecto.',
   'error.couldNotOpen': 'Storiiboard no pudo abrirlo. Guarda una copia y abre esa.',
   'error.backupsNotShown': 'Storiiboard no pudo mostrar la carpeta de respaldos de este proyecto.',
+  'error.besideNotShown': 'Storiiboard no puede mostrar ese archivo en su carpeta.',
   'error.fileGone': 'Ese archivo ya no está ahí.',
   'error.besideCopyFailedLeft': 'No se pudo copiar {name}, así que no se hizo la copia: {reason} Los archivos que no se pudieron borrar quedaron en {folder}.',
   'error.besideCopyFailed': 'No se pudo copiar {name}, así que no se hizo la copia: {reason}',

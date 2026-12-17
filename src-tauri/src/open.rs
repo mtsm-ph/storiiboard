@@ -11,6 +11,13 @@
 //!   (src-tauri/src/originals.rs, with its path rules), the file is looked at by its metadata and name alone (never
 //!   opened or read, so an online-only file isn't downloaded; whether macOS prompts for a protected folder is checked by
 //!   hand), only a picture's name is let through, and no error here holds a path or a file name;
+//! - `beside_shown` and `reveal_beside` (Kevin, Dec 13) do the same for a file Assets keeps beside the project (D.7 part
+//!   3b), by the opener's reveal only, never an open. The page names the project's handle and the record's id, nothing
+//!   else: Rust reads the record itself (a live `file` with no stored `file`), and shows only a file inside the project's
+//!   own folder by a relative path (no `..`, no absolute, drive or UNC form, no backslash, no link or junction on the way
+//!   or as the file: sbd.rs's `links_inside`), named as Save a copy can give back, and a plain file there now by its
+//!   metadata alone. A beside file anywhere else is never shown, even one this computer reaches. The reveal checks it all
+//!   again, and every refusal has one message;
 //! - `show_backups` (B5, 6.15), behind sbd.rs's `sbd_show_backups`: the open project's own backups folder, shown
 //!   selected in its parent folder in Finder, Explorer or the Linux file manager: the opener's reveal, never an open, so
 //!   nothing can be launched. The page names only the open project's handle; the folder is the one sbd.rs keeps for it,
@@ -32,7 +39,8 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     originals::{self, Pointers},
-    sbd::{on_files, OpenFiles},
+    sbd::{on_files, OpenFiles, BESIDE_KIND},
+    video::Linked,
 };
 
 const NOT_A_LINK: &str = "Storiiboard opens only web links (http or https).";
@@ -41,6 +49,7 @@ const PDF_GONE: &str = "That PDF isn't in this project any more.";
 const ORIGINAL_GONE: &str = "That picture's original isn't where it was.";
 const COULD_NOT_OPEN: &str = "Storiiboard couldn't open it. Save a copy and open that instead.";
 const BACKUPS_NOT_SHOWN: &str = "Storiiboard couldn't show this project's backups folder.";
+const BESIDE_NOT_SHOWN: &str = "Storiiboard can't show that file in its folder.";
 
 /// The longest link opened: longer is no address a person typed.
 const MAX_LINK: usize = 2048;
@@ -338,6 +347,103 @@ pub async fn reveal_original<R: Runtime>(
     })
     .await
     .map_err(|_| COULD_NOT_OPEN.to_owned())?
+}
+
+/// The parts of a beside file's stored path when it stays inside the project's folder: relative, `/` between parts, no
+/// empty, `.` or `..` part, and no backslash or colon anywhere (so no drive, UNC, `\\?\`, stream or Windows-only form on
+/// any system). Path text alone: the disk is not asked.
+fn beside_parts(stored: &str) -> Option<Vec<&str>> {
+    if stored.is_empty() || stored.starts_with('/') || stored.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let parts: Vec<&str> = stored.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    Some(parts)
+}
+
+/// The path to show for the beside file record `record_id` of the open project `handle`, or the one refusal whatever the
+/// reason. The record is read under the file's lock, the disk asked only after: by `links_inside` (the record links the
+/// path, and no link or junction from the project's folder down, the file's own name included) and then the file's own
+/// metadata (a plain file there now; nothing read, so a file online only isn't downloaded). Everything before the plugin
+/// call, so the tests can reach it.
+fn beside_to_show(files: &OpenFiles, handle: u32, record_id: &str) -> Result<PathBuf, String> {
+    let refused = || BESIDE_NOT_SHOWN.to_owned();
+    let found = files
+        .with(handle, |file| {
+            let rows = file.query(
+                &format!(
+                    "SELECT json_extract(props, '$.source_path') AS path FROM records
+                      WHERE id = ? AND type = 'media' AND trashed_at IS NULL AND {BESIDE_KIND}"
+                ),
+                &[Json::String(record_id.to_owned())],
+            )?;
+            let stored = rows.into_iter().find_map(|row| match row.get("path") {
+                Some(Json::String(path)) => Some(path.clone()),
+                _ => None,
+            });
+            Ok(file.folder().map(Path::to_path_buf).zip(stored))
+        })
+        .map_err(|_| refused())?;
+    let (folder, stored) = found.ok_or_else(refused)?;
+    let parts = beside_parts(&stored).ok_or_else(refused)?;
+    let mut path = folder;
+    for part in parts {
+        path.push(part);
+    }
+    // A kind Save a copy can give back, as a beside file is reached (video.rs, `Linked::Beside`): never a program.
+    if !crate::export::is_copy_kind(&path) {
+        return Err(refused());
+    }
+    if !files
+        .links_inside(handle, &path, Linked::Beside)
+        .unwrap_or(false)
+    {
+        return Err(refused());
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(path),
+        _ => Err(refused()),
+    }
+}
+
+/// Whether the beside file record `record_id` can be shown in its folder now (false for anything else, a refusal
+/// included).
+#[tauri::command]
+pub async fn beside_shown<R: Runtime>(
+    app: AppHandle<R>,
+    handle: u32,
+    record_id: String,
+) -> Result<bool, String> {
+    on_files(app, move |files| {
+        beside_to_show(files, handle, &record_id).is_ok()
+    })
+    .await
+    .map_err(|_| BESIDE_NOT_SHOWN.to_owned())
+}
+
+/// Shows the beside file in its folder, selected: the opener's reveal, never an open. `beside_shown`'s answer is never
+/// trusted here: everything is checked again.
+#[tauri::command]
+pub async fn reveal_beside<R: Runtime>(
+    app: AppHandle<R>,
+    handle: u32,
+    record_id: String,
+) -> Result<(), String> {
+    let revealing = app.clone();
+    on_files(app, move |files| {
+        let path = beside_to_show(files, handle, &record_id)?;
+        revealing
+            .opener()
+            .reveal_item_in_dir(path)
+            .map_err(|_| BESIDE_NOT_SHOWN.to_owned())
+    })
+    .await
+    .map_err(|_| BESIDE_NOT_SHOWN.to_owned())?
 }
 
 /// Whether `name` is a local backups folder's name for the project `stem`: `<stem> <8 hex digits>`, as sbd.rs's
@@ -898,5 +1004,251 @@ mod tests {
         assert!(is_sha256(&"a".repeat(64)));
         assert!(!is_sha256("../../etc"));
         assert!(!is_sha256(&"g".repeat(64)));
+    }
+
+    /// A beside file record (D.7 part 3b) pointing at `stored`.
+    fn beside(stored: &str) -> Json {
+        serde_json::json!({ "kind": "file", "source_name": "Fittings.mov", "source_path": stored })
+    }
+
+    /// The project in `dir` with these media records, open in `files`; its handle.
+    fn open_with(files: &OpenFiles, dir: &Path, records: &[(&str, Json)]) -> u32 {
+        files.add_for_test(project_with(dir, records))
+    }
+
+    /// What Rust says for each record: shown (the path), or the one refusal, which names no path.
+    fn beside_answer(files: &OpenFiles, handle: u32, id: &str) -> Result<PathBuf, String> {
+        let answer = beside_to_show(files, handle, id);
+        if let Err(message) = &answer {
+            assert_eq!(message, BESIDE_NOT_SHOWN, "{id}");
+        }
+        answer
+    }
+
+    #[test]
+    fn a_beside_file_in_the_projects_folder_or_below_it_is_shown() {
+        let dir = temp_dir("beside");
+        fs::create_dir_all(dir.join("Wardrobe").join("Day 1")).unwrap();
+        fs::write(dir.join("Fittings.mov"), b"not read").unwrap();
+        fs::write(
+            dir.join("Wardrobe").join("Day 1").join("Fittings.mov"),
+            b"not read",
+        )
+        .unwrap();
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("top", beside("Fittings.mov")),
+                ("below", beside("Wardrobe/Day 1/Fittings.mov")),
+            ],
+        );
+        assert_eq!(
+            beside_answer(&files, handle, "top").unwrap(),
+            dir.join("Fittings.mov")
+        );
+        assert_eq!(
+            beside_answer(&files, handle, "below").unwrap(),
+            dir.join("Wardrobe").join("Day 1").join("Fittings.mov")
+        );
+    }
+
+    #[test]
+    fn a_beside_path_that_leaves_the_folder_or_is_spelled_otherwise_is_refused_by_its_text() {
+        let outer = temp_dir("beside-climb");
+        let dir = outer.join("Harbor Lights");
+        fs::create_dir_all(dir.join("Wardrobe")).unwrap();
+        fs::write(outer.join("Fittings.mov"), b"x").unwrap();
+        fs::write(dir.join("Fittings.mov"), b"x").unwrap();
+        fs::write(dir.join("Wardrobe").join("Fittings.mov"), b"x").unwrap();
+        let absolute = dir.join("Fittings.mov").to_string_lossy().into_owned();
+        let stored = [
+            absolute.clone(),
+            absolute.replace('\\', "/"),
+            "../Fittings.mov".to_owned(),
+            "Wardrobe/../Fittings.mov".to_owned(),
+            "./Fittings.mov".to_owned(),
+            "Wardrobe/./Fittings.mov".to_owned(),
+            "Wardrobe//Fittings.mov".to_owned(),
+            "Wardrobe/Fittings.mov/..".to_owned(),
+            "/Fittings.mov".to_owned(),
+            "C:/Fittings.mov".to_owned(),
+            "C:Fittings.mov".to_owned(),
+            r"C:\Fittings.mov".to_owned(),
+            "//server/share/Fittings.mov".to_owned(),
+            r"\\server\share\Fittings.mov".to_owned(),
+            r"\\?\C:\Fittings.mov".to_owned(),
+            r"Wardrobe\Fittings.mov".to_owned(),
+            r"..\Fittings.mov".to_owned(),
+            "Fittings.mov:stream".to_owned(),
+            String::new(),
+        ];
+        let records: Vec<(String, Json)> = stored
+            .iter()
+            .enumerate()
+            .map(|(i, path)| (format!("r{i}"), beside(path)))
+            .collect();
+        let as_refs: Vec<(&str, Json)> = records
+            .iter()
+            .map(|(id, props)| (id.as_str(), props.clone()))
+            .collect();
+        let files = OpenFiles::default();
+        let handle = open_with(&files, &dir, &as_refs);
+        for (id, _) in &records {
+            assert!(
+                beside_answer(&files, handle, id).is_err(),
+                "{id}: {:?}",
+                stored[id[1..].parse::<usize>().unwrap()]
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_live_beside_records_plain_file_of_a_kind_save_a_copy_gives_back_is_shown() {
+        let dir = temp_dir("beside-records");
+        fs::write(dir.join("Fittings.mov"), b"x").unwrap();
+        fs::write(dir.join("still.jpg"), JPEG).unwrap();
+        fs::write(dir.join("Release.pdf"), b"%PDF-1.7").unwrap();
+        fs::write(dir.join("setup.exe"), b"MZ").unwrap();
+        fs::write(dir.join("Fittings.lnk"), b"L").unwrap();
+        fs::write(dir.join("Fittings.mov.exe"), b"MZ").unwrap();
+        fs::create_dir_all(dir.join("Folder.mov")).unwrap();
+        let files = OpenFiles::default();
+        let mut project = project_with(
+            &dir,
+            &[
+                ("live", beside("Fittings.mov")),
+                ("trashed", beside("Fittings.mov")),
+                (
+                    "stored",
+                    serde_json::json!({ "kind": "file", "file": SHA, "source_path": "Fittings.mov" }),
+                ),
+                (
+                    "pdf",
+                    serde_json::json!({ "kind": "pdf", "source_path": "Release.pdf" }),
+                ),
+                (
+                    "video",
+                    serde_json::json!({ "kind": "video", "source_path": "Fittings.mov" }),
+                ),
+                (
+                    "original",
+                    serde_json::json!({ "kind": "image", "file": SHA, "source_path": "still.jpg" }),
+                ),
+                ("other_type", beside("Fittings.mov")),
+                ("exe", beside("setup.exe")),
+                ("lnk", beside("Fittings.lnk")),
+                ("double", beside("Fittings.mov.exe")),
+                ("folder", beside("Folder.mov")),
+                ("missing", beside("Gone.mov")),
+                ("no_path", serde_json::json!({ "kind": "file" })),
+            ],
+        );
+        project
+            .tx(&[
+                Statement {
+                    sql: "UPDATE records SET trashed_at = '2026-12-13' WHERE id = 'trashed'".into(),
+                    params: vec![],
+                },
+                Statement {
+                    sql: "UPDATE records SET type = 'board_item' WHERE id = 'other_type'".into(),
+                    params: vec![],
+                },
+            ])
+            .unwrap();
+        let handle = files.add_for_test(project);
+        assert!(beside_answer(&files, handle, "live").is_ok());
+        for id in [
+            "trashed",
+            "stored",
+            "pdf",
+            "video",
+            "original",
+            "other_type",
+            "exe",
+            "lnk",
+            "double",
+            "folder",
+            "missing",
+            "no_path",
+            "nothing",
+        ] {
+            assert!(beside_answer(&files, handle, id).is_err(), "{id}");
+        }
+        // A handle that isn't open.
+        assert!(beside_answer(&files, handle + 1000, "live").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_on_the_way_or_as_the_beside_file_is_refused() {
+        let dir = temp_dir("beside-junction");
+        let target = temp_dir("beside-junction-target");
+        fs::write(target.join("Fittings.mov"), b"x").unwrap();
+        for (name, to) in [("Wardrobe", &**target), ("Fittings.mov", &**target)] {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(dir.join(name))
+                .arg(to)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "mklink /J didn't make the junction");
+        }
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("through", beside("Wardrobe/Fittings.mov")),
+                ("itself", beside("Fittings.mov")),
+            ],
+        );
+        assert!(beside_answer(&files, handle, "through").is_err());
+        assert!(beside_answer(&files, handle, "itself").is_err());
+        // Cleared first: removing the folder must not be able to follow a junction into the target.
+        let _ = fs::remove_dir(dir.join("Wardrobe"));
+        let _ = fs::remove_dir(dir.join("Fittings.mov"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_or_as_the_beside_file_is_refused() {
+        let dir = temp_dir("beside-link");
+        let target = temp_dir("beside-link-target");
+        fs::write(target.join("Fittings.mov"), b"x").unwrap();
+        std::os::unix::fs::symlink(&**target, dir.join("Wardrobe")).unwrap();
+        std::os::unix::fs::symlink(target.join("Fittings.mov"), dir.join("Fittings.mov")).unwrap();
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("through", beside("Wardrobe/Fittings.mov")),
+                ("itself", beside("Fittings.mov")),
+            ],
+        );
+        assert!(beside_answer(&files, handle, "through").is_err());
+        assert!(beside_answer(&files, handle, "itself").is_err());
+    }
+
+    #[test]
+    fn a_beside_paths_text_is_split_only_when_it_stays_inside() {
+        assert_eq!(
+            beside_parts("Wardrobe/Day 1/Fittings.mov"),
+            Some(vec!["Wardrobe", "Day 1", "Fittings.mov"])
+        );
+        assert_eq!(beside_parts("Fittings.mov"), Some(vec!["Fittings.mov"]));
+        // A backslash is a separator on Windows and a letter on a Mac: refused on both.
+        for refused in [
+            r"Wardrobe\Fittings.mov",
+            "a/../b.mov",
+            "..",
+            "/a.mov",
+            "C:a.mov",
+            "a\0.mov",
+        ] {
+            assert_eq!(beside_parts(refused), None, "{refused:?}");
+        }
     }
 }

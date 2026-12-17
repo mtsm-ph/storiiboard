@@ -2519,7 +2519,7 @@ fn written_key(path: &Path) -> PathBuf {
 
 /// A live media record kept beside the project (D.7 part 3b): a `file` with no stored `file`, so never a picture's
 /// original. `links_inside` and `names_beside` read it alike.
-const BESIDE_KIND: &str =
+pub(crate) const BESIDE_KIND: &str =
     "json_extract(props, '$.kind') = 'file' AND json_type(props, '$.file') IS NULL";
 
 /// The open projects, by a handle the UI holds. A handle is a plain number, so the UI never sees a connection.

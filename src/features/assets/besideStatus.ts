@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
 import { isTauriApp } from '../../app/fileAccess';
+import { besideShown } from '../../app/opener';
 import { projectStore } from '../../app/projectStore';
 import { resolveSourcePath } from '../../core/media/video';
 import { besidePath } from '../../core/model/besideFile';
@@ -12,13 +13,21 @@ import { besideStatus, type BesideStatus } from '../../core/storage/besideFiles'
 // video's file is checked (src/features/video/videoStatus.ts), when the project opens, when those records change and
 // when the window comes back into focus. Rust answers null for a path it won't reach (one the record names elsewhere,
 // never handed over on this computer): that row reads "Not checked: Relink…".
+//
+// With each answer, for a file found, whether Rust will show it in its folder (Show in Finder / Show in Explorer; Kevin,
+// Dec 13): asked here, when the statuses are read, never by a row on every edit. A browser build is always told no.
 
 interface Statuses {
   /** By record id: what Rust said, null for a path it won't reach. A record not here is still being checked. */
   status: Readonly<Record<string, BesideStatus | null>>;
+  /** By record id: whether Rust will show the file in its folder now; a record not here is told no. */
+  shown: Readonly<Record<string, boolean>>;
 }
 
-export const besideStatusStore = createStore<Statuses>()(() => ({ status: {} }));
+export const besideStatusStore = createStore<Statuses>()(() => ({ status: {}, shown: {} }));
+
+/** Bumped by every check and by `forgetShown`, so an answer older than either is dropped. */
+let latestShown = 0;
 
 /** The live beside records and where each one's file should be. */
 function besideFiles(): { id: string; path: string }[] {
@@ -38,7 +47,8 @@ export async function checkBeside(): Promise<void> {
   const project = projectStore.getState().project;
   const files = besideFiles();
   if (!project || files.length === 0) {
-    besideStatusStore.setState({ status: {} });
+    latestShown += 1;
+    besideStatusStore.setState({ status: {}, shown: {} });
     return;
   }
   let answers: (BesideStatus | null)[];
@@ -52,7 +62,25 @@ export async function checkBeside(): Promise<void> {
     answers = files.map(() => null);
   }
   if (projectStore.getState().project !== project) return;
-  besideStatusStore.setState({ status: Object.fromEntries(files.map((f, i) => [f.id, answers[i] ?? null])) });
+  latestShown += 1;
+  const mine = latestShown;
+  // Only the files found: Rust is asked by each record's id, and looks the path up itself. Until it answers, a found
+  // file keeps what Rust said last (the reveal checks it all again), so the button doesn't blink on every check.
+  const found = files.filter((_, i) => answers[i]?.exists === true).map((f) => f.id);
+  besideStatusStore.setState((s) => ({
+    status: Object.fromEntries(files.map((f, i) => [f.id, answers[i] ?? null])),
+    shown: Object.fromEntries(found.filter((id) => s.shown[id] === true).map((id) => [id, true])),
+  }));
+  if (found.length === 0) return;
+  const shown = await Promise.all(found.map((id) => besideShown(id)));
+  if (mine !== latestShown || projectStore.getState().project !== project) return;
+  besideStatusStore.setState({ shown: Object.fromEntries(found.map((id, i) => [id, shown[i] === true])) });
+}
+
+/** A reveal that failed: the row's Show in Finder goes until the next check says otherwise. */
+export function forgetShown(id: string): void {
+  latestShown += 1;
+  besideStatusStore.setState((s) => ({ shown: { ...s.shown, [id]: false } }));
 }
 
 /**
@@ -108,4 +136,9 @@ export const besideWatching = (): boolean => stopWatching !== null;
 export function useBesideStatus(id: string): BesideStatus | null | undefined {
   useWatched();
   return useStore(besideStatusStore, (s) => (Object.hasOwn(s.status, id) ? s.status[id] : undefined));
+}
+
+/** Whether Rust said this beside file can be shown in its folder; false until it has. */
+export function useBesideShown(id: string): boolean {
+  return useStore(besideStatusStore, (s) => s.shown[id] === true);
 }
