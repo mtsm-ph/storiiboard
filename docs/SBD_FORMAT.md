@@ -2581,8 +2581,12 @@ given to a copy, by a person, in the complete project.
   `copy_untrusted` op. They never grant it (Kevin, Dec 13).
 - **Redo after trust ends** (Kevin, Dec 13): ⌘⇧Z or Bring back of an undone trusted bring-in applies its changes again
   even when the copy has been revoked or stopped being trusted since: it is the person's own History step, not a new
-  bring-in. (Kevin asked that the step and its notice say so when the copy is revoked or no longer trusted; not built
-  yet.)
+  bring-in. Any redo or bring back that applies such changes again (one that names another step too) ends its step in
+  History with "(this copy was revoked)" or "(this copy was no longer trusted)" as of that step, or, where its line names
+  another step, "(the Camera copy was revoked)" or "(the Camera copy was no longer trusted)"; the Redo button's line
+  says "(this copy is revoked)" or "(this copy is no longer trusted)"; and Bring back's notice ends, and a redo's notice
+  says, "The Camera copy is revoked." or "The Camera copy is no longer trusted."; all read from the `copies` entry and
+  the trust ops, never stored.
 - **Read as trusted** only when all hold: the entry says `"trusted": true`; the copy's newest trust op (by the
   `ops_by_record` index) left it trusted; the entry is listed, made and not revoked; and the file is not a twin
   for that entry (the twin rule Update copy… uses: from D.6b's additions, the entry's `file_id` is this file's, or it
