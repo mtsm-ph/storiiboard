@@ -18,6 +18,8 @@ paths:
   - "e2e/emptyTrash.spec.ts"
   - "e2e/notifications.spec.ts"
   - "e2e/undo*.spec.ts"
+  - "src/app/deleteForGood*.ts"
+  - "src/app/forGood*.ts"
 ---
 # History and Trash
 

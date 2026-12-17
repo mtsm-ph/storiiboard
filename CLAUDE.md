@@ -33,10 +33,19 @@
 - State: Zustand. Every canvas: react-konva.
 - Project file: SQLite through Rust commands (rusqlite) in src-tauri; SQL and schema live in src/core/storage.
 - Video: ffmpeg sidecar, LGPL build, for proxies, stills and trims.
+- Network (Kevin, Nov 9): one HTTP client for every need, reqwest with rustls (ring, as Tauri's updater uses it), only
+  in src-tauri/src/net.rs.
 - PDFs: pdf-lib; QR codes: qrcode-generator. Sun times: SunCalc. A place's time zone: tzf-rs in Rust,
   offline (Kevin, Nov 10; src-tauri/src/timezone.rs). This computer's fonts for boards: font-kit in Rust (Kevin, Nov 10). Maps: react-konva, tiles fetched through Rust and cached on disk. 3D (Phase 10): three.js
   through react-three-fiber.
 - Web companion: same React code, Supabase backend, Vercel hosting.
+- CI (Kevin, Nov 4): every PR runs quick checks on Linux (lint, types, unit tests, Rust tests); a newer push cancels
+  the outdated run. A checkpoint run (.github/workflows/checkpoint.yml) adds the end-to-end smoke set
+  (e2e/smoke.spec.ts) on Linux, the whole end-to-end suite in WebKit on a Mac (Kevin, Nov 14) and in Chromium on
+  Linux at one worker per core (`--workers=100%`, Kevin, Nov 18: 4 cores while the repo is public, 2 once private;
+  if timeouts still show, the default, never a longer timeout), and the Mac and Windows installers, each listing what
+  its bundle carries and then starting the app it just built in its launch check (below). A job red only because of
+  GitHub's machine is rerun, never waved through, and the report says so; red twice for the same cause goes to Kevin.
 - Merging on a checkpoint (Kevin, Nov 20): a green job is green, retries and all. A flaky test holds a merge only when
   that checkpoint's own PRs added or changed it, or changed the code it tests; every flaky test is named in the
   report, and one that has been flaky in two checkpoints is fixed before the next. One stack's red doesn't hold
@@ -71,22 +80,24 @@
 - docs: PLAN.md, SBD_FORMAT.md, MCP.md.
 
 ## Rules by area (.claude/rules)
-Each file below loads by itself when a file it covers is read. A new file, a file read through the shell, or a plan
-made without opening one doesn't load it: read it yourself before planning, briefing, reviewing or building in that
-area. A new line about one area goes in its rule file, never here (Kevin, Dec 14).
-- photos.md: HEIC photos on Windows; scout photos, their EXIF and cleaning.
-- network.md: the one HTTP client, net.rs, services and every outside host.
+Each file below loads by itself when a file it covers is read. A new file, a file only searched or read through the
+shell, or a plan made without opening one doesn't load it: read it yourself before planning, briefing, reviewing or
+building in that area. A new line about one area goes in its rule file, never here (Kevin, Dec 14).
+- photos.md: HEIC photos on Windows; scout photos, their EXIF and cleaning; the sun from a photo.
+- network.md: services and every outside host: the service switch, weather, map tiles, geocoding, hospitals.
 - testing.md: Vitest and Playwright set-up; end-to-end tests under the app's policy.
-- ci.md: what CI and a checkpoint run; actions pinned by SHA.
-- launch-check.md: the installers' self-check in the real webviews.
-- project-file.md: whole-or-not files, backups, synced folders, .sbdpack and .sbdchanges.
+- ci.md: pinned actions.
+- launch-check.md: the installers' self-check in the real webviews; which PRs may merge on a `checkpoint/launch-*` run
+  (read it before any such merge).
+- project-file.md: backups, synced folders, .sbdpack and .sbdchanges.
 - presets.md: settings presets.
-- history.md: History, versions, backups as one model; Trash; Notifications.
+- history.md: History, versions, backups as one model ("snapshot" is not a term here); Trash; Notifications.
 - storyboard.md: the storyboard.
 - video.md: the Player, proxies, stills; cloud links; missing media.
-- birdseye.md: the plan: rooms, setups, cameras, lights, sun, heights, export.
+- birdseye.md: the plan: rooms, setups, cameras, lights, sun, heights, export; the canvas's `draw` rule, readers that
+  run per edit, `TILES_ADDED` for any new tile.
 - canvas.md: the tool strip; trackpad mode.
-- department-status.md: status per frame, approvals, perspective views.
+- department-status.md: status per frame, approvals (they survive a format upgrade), perspective views.
 - schedule.md: shoot days; Calendar; which tiles open where.
 - gear-assets.md: the gear catalogue; Assets.
 - callsheets.md: call sheets; the location map.
@@ -94,10 +105,11 @@ area. A new line about one area goes in its rule file, never here (Kevin, Dec 14
 - script.md: script import, breakdown, revised scripts.
 - set-3d.md: 3D set (Phase 10).
 - navigation.md: the sidebar, workspaces, the project menu.
-- themes.md: project themes and the accent reader.
+- themes.md: project themes and the accent reader; `makeCanvas`, never `new OffscreenCanvas`.
 - export.md: the export registry.
 - suggestions.md: suggestions, change files, the review screen.
-- departments-by-file.md: a department's copy, its changes, trust, updates, folders and sharing.
+- departments-by-file.md: a department's copy, its changes, trust, updates, folders and sharing; the backup file store's
+  sweep; what the assistant may read of a department.
 - web.md: the web companion (Phase 9).
 - mcp.md: the MCP server and what the assistant is given.
 
@@ -109,6 +121,9 @@ area. A new line about one area goes in its rule file, never here (Kevin, Dec 14
 - Every table has id (UUID v4), created_at, updated_at.
 - The meta table holds schema_version. Migrations live in src/core/storage/migrations.
 - Copy the file to a backup before running any migration.
+- A new file made from data (Import project data, a department's copy) is whole or not there (Kevin, Dec 8): written
+  under a hidden `.<name>.partial-<hex>` beside the target and renamed without replacing when whole; on a failure only
+  the file it made goes, by its identity (src-tauri/src/sbd.rs, `createWhole` in src/core/storage/driver.ts).
 - Document every schema change in docs/SBD_FORMAT.md.
 - JSON and CSV export must always round-trip without data loss.
 
@@ -143,6 +158,11 @@ area. A new line about one area goes in its rule file, never here (Kevin, Dec 14
 - Each op commits to SQLite in a transaction right away. There is no Save button. The status bar's Saved sign (6.5.4)
   shows the time of the last change that reached the file and of the newest backup, from events the app already
   has: no timer, no polling.
+
+## Network rules
+- Every request goes through src-tauri/src/net.rs (Kevin, Nov 9), only to hosts on its fixed list in the code, over
+  HTTPS, with a generic app name in the User-Agent, never a person's name or email. A new host is added there with
+  the rule it follows. Dependencies are pinned to a release at least two weeks old.
 
 ## Security and privacy
 - No secrets in code or the repo. User keys live in the OS keychain.

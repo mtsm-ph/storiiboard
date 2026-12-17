@@ -22,15 +22,12 @@ paths:
   - "src/features/locations/AddressSearch.tsx"
   - "src/features/locations/HospitalFinder.tsx"
   - "e2e/onlineServices.spec.ts"
+  - "package.json"
+  - "mcp/package.json"
+  - "src-tauri/Cargo.toml"
 ---
 # Network
 
-- Network (Kevin, Nov 9): one HTTP client for every need, reqwest with rustls (ring, as Tauri's updater uses it), only
-  in src-tauri/src/net.rs.
-## Network rules
-- Every request goes through src-tauri/src/net.rs (Kevin, Nov 9), only to hosts on its fixed list in the code, over
-  HTTPS, with a generic app name in the User-Agent, never a person's name or email. A new host is added there with
-  the rule it follows. Dependencies are pinned to a release at least two weeks old.
 - Service switch (4.0, Kevin, Nov 9): a small JSON file in this repo, read through net.rs at most once a day and only
   just before an online service is used. It can turn a service off (with a message where the service is used) or move
   it to another server already on the code's list; it can never add a host. Unreadable: the last copy, then the

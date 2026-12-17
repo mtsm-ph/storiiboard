@@ -23,12 +23,12 @@ paths:
   - "src/app/sameFileOpen.test.ts"
   - "e2e/projects.spec.ts"
   - "docs/SBD_FORMAT.md"
+  - "src-tauri/src/store.rs"
+  - "src/core/storage/projectJson*.ts"
+  - "src/core/storage/compact.ts"
 ---
 # The project file
 
-- A new file made from data (Import project data, a department's copy) is whole or not there (Kevin, Dec 8): written
-  under a hidden `.<name>.partial-<hex>` beside the target and renamed without replacing when whole; on a failure only
-  the file it made goes, by its identity (src-tauri/src/sbd.rs, `createWhole` in src/core/storage/driver.ts).
 - Backups: every 5 minutes, only if the project changed, write a copy named `<Project> YYYY-MM-DD HH-mm.sbd`
   (<Project> is its file name).
   - Where: in `Backups/` next to the .sbd. For a project in a synced folder (iCloud Drive, Dropbox, Google Drive,

@@ -36,6 +36,12 @@ paths:
   - "e2e/sharing.spec.ts"
   - "e2e/folders.spec.ts"
   - "e2e/besideFiles.spec.ts"
+  - "src-tauri/src/store.rs"
+  - "src-tauri/src/sbd.rs"
+  - "mcp/src/tools.ts"
+  - "src/core/model/assistant*.ts"
+  - "src/core/storage/projectJson*.ts"
+  - "src/core/storage/updateState.ts"
 ---
 # Departments by file
 

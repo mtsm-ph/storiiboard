@@ -7,6 +7,8 @@ paths:
   - "src/app/pdfjsUse.test.ts"
   - "src/features/script/readPdf.ts"
   - "src/core/media/makeCanvas.ts"
+  - "src-tauri/src/lib.rs"
+  - "e2e/macWebKit.spec.ts"
 ---
 # Launch check
 

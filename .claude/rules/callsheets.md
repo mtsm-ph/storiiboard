@@ -26,6 +26,9 @@ paths:
   - "e2e/callSheets.spec.ts"
   - "e2e/locations.spec.ts"
   - "docs/PHASE4_DECISIONS.md"
+  - "src/core/storage/migrations/**"
+  - "src/core/model/person*.ts"
+  - "src/features/people/personEdits*.ts"
 ---
 # Call sheets
 

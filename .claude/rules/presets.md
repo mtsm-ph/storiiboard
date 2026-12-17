@@ -4,6 +4,7 @@ paths:
   - "src/app/presets/**"
   - "e2e/presets.spec.ts"
   - "e2e/settingsApply.spec.ts"
+  - "src/app/settings/settingsStore*.ts"
 ---
 # Settings presets
 

@@ -14,6 +14,10 @@ paths:
   - "e2e/departmentStatus.spec.ts"
   - "e2e/departmentWorkspaces.spec.ts"
   - "e2e/perspectiveViews.spec.ts"
+  - "src/core/storage/migrations/**"
+  - "src/core/storage/migrate*.ts"
+  - "e2e/people.spec.ts"
+  - "e2e/team.spec.ts"
 ---
 # Department status
 

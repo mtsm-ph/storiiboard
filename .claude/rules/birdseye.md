@@ -31,6 +31,8 @@ paths:
   - "e2e/library.spec.ts"
   - "e2e/perf.spec.ts"
   - "docs/PHASE6_DECISIONS.md"
+  - "src/ui/canvas/**"
+  - "src/app/shell/docking/layoutStore*.ts"
 ---
 # Bird's-eye view
 

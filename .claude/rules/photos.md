@@ -21,6 +21,12 @@ paths:
   - "e2e/scoutPhotos.spec.ts"
   - "e2e/pictures.spec.ts"
   - "e2e/heicStandIn.ts"
+  - "src/core/media/canvas.ts"
+  - "src-tauri/src/sbd.rs"
+  - "src/core/storage/projectJson*.ts"
+  - "src/app/projects/leftOutFiles*.ts"
+  - "src/core/model/sunSources*.ts"
+  - "src/core/model/planSun*.ts"
 ---
 # Photos
 
