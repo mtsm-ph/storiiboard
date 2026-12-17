@@ -48,21 +48,29 @@ const isAppliedCopySuggestion = (after: unknown): boolean => {
 };
 
 /**
+ * Whether an op makes a copy's suggestion applied: what it left is applied (isAppliedCopySuggestion) and what it found
+ * was not, or nothing. One that only sets or takes off a withdrawn mark on a suggestion already applied applies nothing.
+ */
+const makesApplied = (before: unknown, after: unknown): boolean => isAppliedCopySuggestion(after) && !isAppliedCopySuggestion(before);
+
+/**
  * By step, the copies whose trusted bring-in these steps applied again, in the order first met: each suggestion a step
- * left applied whose first write made it applied (createdApplied). One read for them all, of their suggestions' writes
- * only, each beside its record's first write (ops_by_record).
+ * made applied (makesApplied) whose first write made it applied (createdApplied). Read from the ops themselves, never the
+ * records as they are now: an undo or a restore since may have deleted the row. One read for them all, of their
+ * suggestions' writes only (an `after` that isn't JSON is passed over, never parsed by SQLite), each beside its record's
+ * first write (ops_by_record).
  */
 export async function appliedByCopy(file: ProjectFile, groupIds: readonly string[]): Promise<Map<string, string[]>> {
   const rows = await file.query(
-    `SELECT o.group_id AS group_id, o.after AS after, f.kind AS first_kind, f.after AS first_after FROM ops o
-      JOIN records r ON r.id = o.record_id AND r.type = 'suggestion'
+    `SELECT o.group_id AS group_id, o.before AS before, o.after AS after, f.kind AS first_kind, f.after AS first_after FROM ops o
       JOIN ops f ON f.record_id = o.record_id AND f.seq = (SELECT min(x.seq) FROM ops x WHERE x.record_id = o.record_id)
-      WHERE o.group_id IN (SELECT value FROM json_each(?)) ORDER BY o.seq`,
+      WHERE o.group_id IN (SELECT value FROM json_each(?))
+        AND (CASE WHEN json_valid(o.after) THEN json_extract(o.after, '$.type') END) = 'suggestion' ORDER BY o.seq`,
     [JSON.stringify(groupIds)],
   );
   const by = new Map<string, string[]>();
   for (const row of rows) {
-    if (!isAppliedCopySuggestion(row.after)) continue;
+    if (!makesApplied(row.before, row.after)) continue;
     const copyId = createdApplied(row.first_kind, row.first_after);
     if (copyId === null) continue;
     const id = String(row.group_id);
@@ -136,19 +144,24 @@ export function trustEnded(state: CopyState | undefined, step: Pick<OpGroup, 'se
 /**
  * The last sentences of what a redo or a bring back says (D.5b), when the step just made applied a trusted copy's bring-in
  * again whose copy is revoked or no longer trusted now: "The Camera copy is revoked." One per copy, at most three; null
- * for every other step. Read from `touched`, what the step wrote: each of a copy's suggestions it left applied whose first
- * write made it applied (one read, of those records' first writes); one applied by hand stays out.
+ * for every other step. Read only when `touched`, what the step wrote, holds a copy's suggestion left applied; then from
+ * the step's own op for each (each record's newest, as the step was just written): one it made applied (makesApplied)
+ * whose first write made it applied, in one read beside those records' first writes. One applied by hand stays out, and
+ * so does one the step only marked withdrawn or unmarked.
  */
 export async function trustEndedNotice(file: ProjectFile, touched: Touched | null): Promise<string | null> {
   if (touched === null) return null;
   const ids = [...touched].filter(([, r]) => r?.type === 'suggestion' && r.props.source === COPY_SOURCE && r.props.status === 'approved').map(([id]) => id);
   if (ids.length === 0) return null;
-  const firsts = await file.query(
-    `SELECT f.record_id AS record_id, f.kind AS kind, f.after AS after FROM ops f
-      WHERE f.record_id IN (SELECT value FROM json_each(?)) AND f.seq = (SELECT min(x.seq) FROM ops x WHERE x.record_id = f.record_id) ORDER BY f.seq`,
+  const written = await file.query(
+    `SELECT o.before AS before, o.after AS after, f.kind AS first_kind, f.after AS first_after FROM ops o
+      JOIN ops f ON f.record_id = o.record_id AND f.seq = (SELECT min(x.seq) FROM ops x WHERE x.record_id = o.record_id)
+      WHERE o.record_id IN (SELECT value FROM json_each(?)) AND o.seq = (SELECT max(y.seq) FROM ops y WHERE y.record_id = o.record_id)
+      ORDER BY f.seq`,
     [JSON.stringify(ids)],
   );
-  const copyIds = [...new Set(firsts.flatMap((row) => createdApplied(row.kind, row.after) ?? []))].slice(0, MAX_NAMED);
+  const made = written.filter((row) => makesApplied(row.before, row.after));
+  const copyIds = [...new Set(made.flatMap((row) => createdApplied(row.first_kind, row.first_after) ?? []))].slice(0, MAX_NAMED);
   if (copyIds.length === 0) return null;
   const rows = await listedCopies(file).catch((): 'unreadable' => 'unreadable');
   const states = await copyStates(file, copyIds, rows);

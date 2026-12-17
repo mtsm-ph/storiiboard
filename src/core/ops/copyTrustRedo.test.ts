@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { noticeStore } from '../../app/notice';
 import { broughtBackNotice, loadSteps, undoRedoLines } from '../../features/history/steps';
-import { trustEnded, trustEndedNotice } from '../../features/history/trustEnded';
+import { appliedByCopy, trustEnded, trustEndedNotice } from '../../features/history/trustEnded';
 import { lineText } from '../../features/history/summary';
 import { setLocale } from '../i18n';
 import { COPIES_META_KEY } from '../model/copyKeys';
@@ -38,8 +38,11 @@ async function setCopies(value: string): Promise<void> {
   await project.file.tx([{ sql: 'UPDATE meta SET value = ? WHERE key = ?', params: [value, COPIES_META_KEY] }]);
 }
 
-/** A signed file from the Camera copy: two renames of Camera's own gear, both clean. */
-async function cameraFile(): Promise<Uint8Array> {
+/**
+ * A signed file from the Camera copy: two renames of Camera's own gear, both clean. `more` gives a later file its own id,
+ * and what it sends or marks undone.
+ */
+async function cameraFile(more: Partial<Pick<SignedBody, 'id' | 'changes' | 'undone'>> = {}): Promise<Uint8Array> {
   const rename = (id: string, name: string, was: string): SignedBody['changes'][number]['ops'][number] => ({
     kind: 'update',
     target: { id, type: 'gear_item', label: was, updated_at: at },
@@ -56,6 +59,7 @@ async function cameraFile(): Promise<Uint8Array> {
       { group: group(1), at, author: 'Robin Vale', ops: [rename('cam', 'Alexa 35', 'Alexa Mini')] },
       { group: group(2), at, author: 'Robin Vale', ops: [rename('lens', 'Prime 35', 'Prime 50')] },
     ],
+    ...more,
   };
   return bytes(await writeSignedChangeFile(body, KEY));
 }
@@ -413,5 +417,80 @@ describe('steps that apply a trusted bring-in again through another step (D.5b r
     expect(done?.trustEnded).toBeNull();
     expect(noticeStore.getState()).toMatchObject({ kind: 'warning', message: 'Harbor Lights couldn’t be read.' });
     await store.getState().close();
+  });
+});
+
+describe('what a redo applied, read from its ops (D.5b round 3)', () => {
+  /** Brings the Camera file in, undoes it, revokes the copy and redoes: the redo's group id. */
+  async function redoneAfterRevoke(): Promise<string> {
+    await broughtInAndUndone();
+    await revokeCopy(project.file, CAMERA_COPY, later(60_000));
+    await redo(project.file, { now: () => later(120_000) });
+    return (await log(project.file)).at(-1)?.id ?? '';
+  }
+  const lineOf = async (id: string) => lineText((await loadSteps(project.file, 50)).steps.find((s) => s.group.id === id)?.line ?? []);
+
+  it('keeps the redo’s words once an undo has deleted what it wrote', async () => {
+    const redid = await redoneAfterRevoke();
+    await undo(project.file, { now: () => later(180_000) });
+    expect(await lineOf(redid)).toBe(`Redid: ${BROUGHT} (this copy was revoked)`);
+  });
+
+  it('keeps them after a Restore to a point before the bring-in', async () => {
+    const before = (await log(project.file)).at(-1)?.id ?? null;
+    const redid = await redoneAfterRevoke();
+    await restoreTo(project.file, before, { now: () => later(180_000) });
+    expect(await project.file.query("SELECT id FROM records WHERE type = 'suggestion'")).toEqual([]);
+    expect(await lineOf(redid)).toBe(`Redid: ${BROUGHT} (this copy was revoked)`);
+  });
+
+  /** Trusts and brings the Camera file in, then a later file from the copy that marks its first change undone there. */
+  async function withdrawn(): Promise<void> {
+    await setCopyTrust(project.file, CAMERA_COPY, true);
+    expect(await bringInAnyChangeFile(project.file, projectId, await cameraFile(), { author: 'Robin Vale' })).toMatchObject({ ok: true });
+    const marked = await bringInAnyChangeFile(project.file, projectId, await cameraFile({ id: '8d0f3c52-5a0e-4c47-9a7e-000000000002', changes: [], undone: [group(1)] }), {
+      author: 'Robin Vale',
+    });
+    expect(marked).toMatchObject({ ok: true, broughtIn: { withdrawn: 1 } });
+  }
+
+  /** Undoes the newest step, revokes the copy and redoes it: the redo's group id and what it wrote. */
+  async function undoRevokeRedo() {
+    await undo(project.file);
+    await revokeCopy(project.file, CAMERA_COPY, later(60_000));
+    const touched = await redo(project.file, { now: () => later(120_000) });
+    expect(touched).not.toBeNull();
+    return { id: (await log(project.file)).at(-1)?.id ?? '', touched };
+  }
+
+  it('says nothing for a redone bring-in that only marked an applied change withdrawn', async () => {
+    await withdrawn();
+    const { id, touched } = await undoRevokeRedo();
+    expect(await lineOf(id)).toMatch(/^Redid: /);
+    expect(await lineOf(id)).not.toMatch(/trusted|revoked/);
+    expect(await trustEndedNotice(project.file, touched)).toBeNull();
+  });
+
+  it('says nothing for one that took the mark off (sent again)', async () => {
+    await withdrawn();
+    const again = await bringInAnyChangeFile(project.file, projectId, await cameraFile({ id: '8d0f3c52-5a0e-4c47-9a7e-000000000003' }), { author: 'Robin Vale' });
+    expect(again).toMatchObject({ ok: true, broughtIn: { sentAgain: 1 } });
+    const { id, touched } = await undoRevokeRedo();
+    expect(await lineOf(id)).toMatch(/^Redid: /);
+    expect(await lineOf(id)).not.toMatch(/trusted|revoked/);
+    expect(await trustEndedNotice(project.file, touched)).toBeNull();
+  });
+
+  it('reads a malformed op as nothing applied, and never throws', async () => {
+    const redid = await redoneAfterRevoke();
+    const touched = new Map([...((await opsOfGroups(project.file, [redid])).map((op) => [op.recordId, op.after] as const))]);
+    // A hand-edited file: the log's own check on its JSON passed over.
+    await project.file.tx([
+      { sql: 'PRAGMA ignore_check_constraints = ON', params: [] },
+      { sql: "UPDATE ops SET after = '{\"type\": \"suggestion\", [7' WHERE group_id = ?", params: [redid] },
+      { sql: 'PRAGMA ignore_check_constraints = OFF', params: [] },
+    ]);
+    expect(await appliedByCopy(project.file, [redid])).toEqual(new Map());
+    expect(await trustEndedNotice(project.file, touched)).toBeNull();
   });
 });
