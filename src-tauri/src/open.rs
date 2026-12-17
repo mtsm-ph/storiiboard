@@ -15,17 +15,16 @@
 //!   3b), by the opener's reveal only, never an open. The page names the project's handle and the record's id, nothing
 //!   else: Rust reads the record itself (a live `file` with no stored `file`), and shows only a file inside the project's
 //!   own folder by a relative path (no `..`, no absolute, drive or UNC form, no backslash, no 8.3 short name or device's
-//!   name in any part, no folder named like a program), named as Save a copy can give back, with no link or junction on
-//!   the way or as the file, checked just before the reveal (sbd.rs's `no_link_below`, `links_inside`'s own walk), and a
-//!   plain file there now by its metadata alone. A beside file anywhere else is never shown, even one this computer
-//!   reaches. The reveal checks it all again, and every refusal has one message. `beside_shown` takes a list of record
-//!   ids (at most 2,000) and reads their records once;
-//! - every reveal goes through one function, `reveal`: on Windows the opener's reveal falls back to opening the parent
-//!   folder with its default verb when Explorer can't find the item, so a parent named like a program (`Tools.exe`,
-//!   `STARTS_BY_ITSELF`) is refused, on every system, before the plugin is asked;
+//!   name in any part, no folder named for a shell class id, `.{…}`), named as Save a copy can give back, with no link
+//!   or junction on the way or as the file, checked just before the reveal (sbd.rs's `no_link_below`, `links_inside`'s
+//!   own walk), and a plain file there now by its metadata alone. A beside file anywhere else is never shown, even one
+//!   this computer reaches. The reveal checks it all again, and every refusal has one message. `beside_shown` takes a
+//!   list of record ids (at most 2,000) and reads their records once;
+//! - every reveal goes through one function, `reveal`, and tauri-plugin-opener stays at 2.7.2 until its Windows
+//!   fallback (opening the parent folder when Explorer can't find the item) is read again: a test holds both;
 //! - `show_backups` (B5, 6.15), behind sbd.rs's `sbd_show_backups`: the open project's own backups folder, shown
-//!   selected in its parent folder in Finder, Explorer or the Linux file manager: the opener's reveal, never an open,
-//!   through `reveal` as the others. The page names only the open project's handle; the folder is the one sbd.rs keeps for it,
+//!   selected in its parent folder in Finder, Explorer or the Linux file manager: the opener's reveal, never an open, so
+//!   nothing can be launched. The page names only the open project's handle; the folder is the one sbd.rs keeps for it,
 //!   shown only when it is that project's backups folder (`Backups` next to it, or its own under the app's local backups
 //!   folder). A `Backups` that is a link or a Windows junction to a folder elsewhere (backups moved to another disk,
 //!   which they still write through) is followed, and the folder it resolves to is shown, as long as that is a folder.
@@ -298,62 +297,17 @@ pub async fn open_pdf<R: Runtime>(
         .map_err(|_| COULD_NOT_OPEN.to_owned())
 }
 
-/// Endings Windows starts or opens by itself when a name carrying one is opened with its default verb: programs,
-/// scripts, installers, shortcuts and shell links, and the shell's own files. The opener's reveal, on Windows, falls
-/// back to opening the PARENT folder that way when Explorer can't find the item (tauri-plugin-opener 2.7.2), so a
-/// folder named `Tools.exe`, swapped for a program between our look and that call, would run. A folder named so is
-/// never revealed into, on every system alike (so the tests run everywhere).
-const STARTS_BY_ITSELF: &[&str] = &[
-    "exe",
-    "com",
-    "bat",
-    "cmd",
-    "scr",
-    "pif",
-    "cpl",
-    "msi",
-    "msp",
-    "mst",
-    "lnk",
-    "url",
-    "appref-ms",
-    "application",
-    "jar",
-    "js",
-    "jse",
-    "vbs",
-    "vbe",
-    "wsf",
-    "wsh",
-    "hta",
-    "ps1",
-    "psm1",
-    "reg",
-    "inf",
-    "scf",
-    "msc",
-    "gadget",
-    "library-ms",
-    "search-ms",
-    "searchconnector-ms",
-    "settingcontent-ms",
-];
-
 /// A name as Windows reads it: trailing dots and spaces dropped, any case.
 fn as_windows_reads(name: &str) -> String {
     name.trim_end_matches(['.', ' ']).to_lowercase()
 }
 
-/// Whether Windows would start or open something named `name` by itself: it ends in one of `STARTS_BY_ITSELF`, or in
-/// `.{…}` (a shell class id, which makes a folder a shell object). `v1.2` or `Shoot 2026.11` is a plain name.
-fn names_a_program(name: &str) -> bool {
-    let name = as_windows_reads(name);
-    match name.rsplit_once('.') {
-        Some((_, ending)) => {
-            STARTS_BY_ITSELF.contains(&ending) || (ending.starts_with('{') && ending.ends_with('}'))
-        }
-        None => false,
-    }
+/// Whether `name`, as Windows reads it, ends in `.{…}`: a shell class id, which makes a folder a shell object (a
+/// Control Panel, say) rather than a plain folder. A beside file's folder named so is never shown into.
+fn names_a_class_id(name: &str) -> bool {
+    as_windows_reads(name)
+        .rsplit_once('.')
+        .is_some_and(|(_, ending)| ending.starts_with('{') && ending.ends_with('}'))
 }
 
 /// Whether `name` is one Windows reads otherwise than it is written, held to on every system: an 8.3 short name (`~`
@@ -366,24 +320,11 @@ fn names_otherwise(name: &str) -> bool {
     short || DEVICE_NAMES.contains(&device.as_str())
 }
 
-/// The path, when the opener's reveal may be asked to show it: its parent folder's own name isn't one Windows would
-/// start (`names_a_program`). `refusal` is the reveal's own words. Everything before the plugin call, so the tests can
-/// reach it.
-fn revealable(path: PathBuf, refusal: &str) -> Result<PathBuf, String> {
-    let parent_named = path
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|name| names_a_program(&name.to_string_lossy()));
-    if parent_named {
-        return Err(refusal.to_owned());
-    }
-    Ok(path)
-}
-
 /// The one place the opener's reveal is called (a test holds every other file and function to that): shows `path`
-/// selected in its folder, or answers `refusal` when its parent is named like a program, or when the reveal fails.
+/// selected in its folder, or answers `refusal` when the reveal fails.
+// tauri-plugin-opener 2.7.2's Windows fallback (opening the parent when Explorer can't find the item) compares the error
+// with 2 and can't run; once it can, a folder named like a program could be started: read it again before moving it.
 fn reveal<R: Runtime>(app: &AppHandle<R>, path: PathBuf, refusal: &str) -> Result<(), String> {
-    let path = revealable(path, refusal)?;
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|_| refusal.to_owned())
@@ -413,11 +354,7 @@ pub async fn original_shown<R: Runtime>(
             .with(handle, |file| {
                 originals::record_pointer(file, &record_id, &sha256)
             })
-            .is_ok_and(|found| {
-                original_to_show(found)
-                    .and_then(|path| revealable(path, ORIGINAL_GONE))
-                    .is_ok()
-            })
+            .is_ok_and(|found| original_to_show(found).is_ok())
     })
     .await
     .map_err(|_| COULD_NOT_OPEN.to_owned())
@@ -505,7 +442,7 @@ fn beside_records(
 
 /// The path to show for a beside file record's stored path inside the project's `folder`, or None. Path text first:
 /// relative (`beside_parts`), no part Windows reads otherwise (an 8.3 short name, a device's name), no folder on the
-/// way named like a program (`names_a_program`, as the reveal holds its parent to), a kind Save a copy can give back
+/// way named for a shell class id (`names_a_class_id`), a kind Save a copy can give back
 /// (as a beside file is reached, video.rs's `Linked::Beside`: never a program). Then the disk, inside the folder only:
 /// no link or junction from the folder down, the file's own name included (sbd.rs's `no_link_below`, `links_inside`'s
 /// own walk), and a plain file there now by its metadata alone (nothing read, so a file online only isn't downloaded).
@@ -513,7 +450,7 @@ fn beside_path(folder: &Path, stored: &str) -> Option<PathBuf> {
     let parts = beside_parts(stored)?;
     let (_, folders) = parts.split_last()?;
     if parts.iter().any(|part| names_otherwise(part))
-        || folders.iter().any(|part| names_a_program(part))
+        || folders.iter().any(|part| names_a_class_id(part))
     {
         return None;
     }
@@ -643,7 +580,7 @@ fn backups_folder_to_open(
 
 /// Show backups: the open project's backups folder (sbd.rs keeps where it is), shown selected in its parent folder by
 /// the opener's reveal (Finder on a Mac, Explorer on Windows, the file manager's ShowItems or the desktop portal on
-/// Linux), never opened, through `reveal`: refused when the folder it sits in is named like a program.
+/// Linux), never opened, through `reveal`: a reveal launches nothing, whatever the path turned out to be.
 pub(crate) fn show_backups<R: Runtime>(
     app: &AppHandle<R>,
     files: &OpenFiles,
@@ -1405,48 +1342,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_windows_would_start_is_named_like_a_program_and_a_plain_one_is_not() {
-        for ending in STARTS_BY_ITSELF {
-            assert!(names_a_program(&format!("Tools.{ending}")), "{ending}");
-            assert!(
-                names_a_program(&format!("TOOLS.{}", ending.to_uppercase())),
-                "{ending}"
-            );
-        }
-        for named in [
-            "Tools.exe",
-            "Tools.Exe",
-            "Tools.exe.",
-            "Tools.exe . .",
-            "Tools.exe   ",
-            "Day 1.tar.lnk",
-            ".exe",
-            "Control.{21EC2020-3AEA-1069-A2DD-08002B30309D}",
-            "Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}. ",
-            "Saved.search-ms",
-            "Shares.searchConnector-ms",
-        ] {
-            assert!(names_a_program(named), "{named:?}");
-        }
-        for plain in [
-            "v1.2",
-            "Shoot 2026.11",
-            "Wardrobe",
-            "Day 1",
-            "exe",
-            "Tools.exe2",
-            "Tools.exe-old",
-            "Tools.exes",
-            "Tools.ex",
-            "Fittings.mov",
-            "Set.{not closed",
-            "",
-        ] {
-            assert!(!names_a_program(plain), "{plain:?}");
-        }
-    }
-
-    #[test]
     fn a_short_name_or_a_devices_name_is_read_otherwise() {
         for otherwise in [
             "PROGRA~1",
@@ -1490,81 +1385,35 @@ mod tests {
     }
 
     #[test]
-    fn a_reveal_into_a_folder_named_like_a_program_is_refused_in_its_own_words() {
-        let words = "Those words.";
-        for parent in [
+    fn only_a_shell_class_id_ending_names_a_class_id() {
+        for named in [
+            "Panel.{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+            "Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}. ",
+            "x.{}",
+        ] {
+            assert!(names_a_class_id(named), "{named:?}");
+        }
+        // Ordinary folders keep their button, a client's `acme.com` and a program-like name included.
+        for plain in [
+            "acme.com",
             "Tools.exe",
-            "TOOLS.LNK. ",
-            "Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}",
+            "Setup.lnk",
+            "v1.2",
+            "Shoot 2026.11",
+            "Wardrobe",
+            "Set.{not closed",
+            "{21ec2020-3aea-1069-a2dd-08002b30309d}",
+            "",
         ] {
-            let path = PathBuf::from("Harbor Lights")
-                .join(parent)
-                .join("Fittings.mov");
-            assert_eq!(revealable(path, words), Err(words.to_owned()), "{parent:?}");
-        }
-        // Only the parent's own name counts: a folder further up, or the item's own name, is the item's business.
-        for shown in [
-            PathBuf::from("Tools.exe")
-                .join("Wardrobe")
-                .join("Fittings.mov"),
-            PathBuf::from("Harbor Lights")
-                .join("v1.2")
-                .join("Fittings.mov"),
-            PathBuf::from("Harbor Lights")
-                .join("Shoot 2026.11")
-                .join("Backups"),
-            PathBuf::from("Harbor Lights").join("setup.exe"),
-            PathBuf::from("Fittings.mov"),
-        ] {
-            assert_eq!(revealable(shown.clone(), words), Ok(shown));
-        }
-    }
-
-    #[test]
-    fn a_pictures_original_in_a_folder_named_like_a_program_is_not_revealed() {
-        let named = temp_dir("original-program");
-        let plain = temp_dir("original-plain");
-        for (dir, folder) in [(&named, "Tools.exe"), (&plain, "v1.2")] {
-            fs::create_dir_all(dir.join(folder)).unwrap();
-            fs::write(dir.join(folder).join("still.jpg"), JPEG).unwrap();
-        }
-        // Found as before: only the reveal (and so whether the button shows) refuses it.
-        let found = shown(&project(&named, "Tools.exe/still.jpg")).unwrap();
-        assert_eq!(
-            revealable(found, ORIGINAL_GONE),
-            Err(ORIGINAL_GONE.to_owned())
-        );
-        let found = shown(&project(&plain, "v1.2/still.jpg")).unwrap();
-        assert_eq!(
-            revealable(found, ORIGINAL_GONE),
-            Ok(plain.join("v1.2").join("still.jpg"))
-        );
-    }
-
-    #[test]
-    fn the_backups_folder_of_a_project_in_a_folder_named_like_a_program_is_not_revealed() {
-        let outer = temp_dir("backups-program");
-        let local_root = outer.join("app data").join("Backups");
-        for (folder, refused) in [("Tools.exe", true), ("Shoot 2026.11", false)] {
-            fs::create_dir_all(outer.join(folder)).unwrap();
-            let file = SbdFile::create(&outer.join(folder).join("Harbor Lights.sbd")).unwrap();
-            let dir =
-                backups_folder_to_open(file.file_path(), &file.backups_dir().unwrap(), &local_root)
-                    .unwrap();
-            let answer = revealable(dir.clone(), BACKUPS_NOT_SHOWN);
-            if refused {
-                assert_eq!(answer, Err(BACKUPS_NOT_SHOWN.to_owned()), "{folder}");
-            } else {
-                assert_eq!(answer, Ok(dir), "{folder}");
-            }
+            assert!(!names_a_class_id(plain), "{plain:?}");
         }
     }
 
     #[test]
     fn every_reveal_goes_through_the_one_function() {
-        // The opener's reveal falls back to opening the parent on Windows, so only `reveal`, which holds the parent's
-        // name first, may call it. Spelled in two halves so this test doesn't count itself.
-        let needle = concat!("reveal_item", "_in_dir");
+        // Only `reveal` may call the opener's reveal (the singular call or the plural one, both caught here), so the
+        // plugin's version test below covers every reveal. Spelled in two halves so this test doesn't count itself.
+        let needle = concat!("reveal", "_item");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut folders = vec![root.clone()];
         let mut read = 0;
@@ -1599,14 +1448,45 @@ mod tests {
     }
 
     #[test]
-    fn a_beside_path_with_a_name_windows_reads_otherwise_or_a_folder_named_like_a_program_is_refused(
-    ) {
+    fn the_opener_plugin_stays_at_the_version_whose_windows_fallback_was_read() {
+        let lock = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"))
+            .expect("Cargo.lock");
+        let versions: Vec<&str> = lock
+            .split("[[package]]")
+            .filter(|package| {
+                package
+                    .lines()
+                    .any(|line| line.trim() == "name = \"tauri-plugin-opener\"")
+            })
+            .filter_map(|package| {
+                package
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("version = \""))
+                    .and_then(|rest| rest.strip_suffix('"'))
+            })
+            .collect();
+        assert_eq!(
+            versions,
+            ["2.7.2"],
+            // The file's name in two halves, so the one-function test above doesn't count it.
+            "read the Windows fallback in {}.rs again before moving this version: in 2.7.2 it compares the error \
+             with 2 and can't run; once it can, a folder named like a program could be started (docs/SBD_FORMAT.md has \
+             the rule for a beside file)",
+            concat!("reveal", "_item_in_dir")
+        );
+    }
+
+    #[test]
+    fn a_beside_path_with_a_name_windows_reads_otherwise_or_a_class_id_folder_is_refused() {
         let dir = temp_dir("beside-names");
+        let class_id = "Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}";
         for folder in [
             "Tools.exe",
+            "acme.com",
             "Wardrobe/v1.2",
             "Shoot 2026.11",
             "Wardrobe/PROGRA~1",
+            class_id,
         ] {
             fs::create_dir_all(dir.join(folder)).unwrap();
             fs::write(dir.join(folder).join("Fittings.mov"), b"x").unwrap();
@@ -1619,12 +1499,12 @@ mod tests {
             &[
                 ("v12", beside("Wardrobe/v1.2/Fittings.mov")),
                 ("shoot", beside("Shoot 2026.11/Fittings.mov")),
-                ("program", beside("Tools.exe/Fittings.mov")),
-                ("program_up", beside("Tools.exe/Wardrobe/Fittings.mov")),
-                ("program_case", beside("Wardrobe/TOOLS.LNK. /Fittings.mov")),
+                ("acme", beside("acme.com/Fittings.mov")),
+                ("tools", beside("Tools.exe/Fittings.mov")),
+                ("class_id", beside(&format!("{class_id}/Fittings.mov"))),
                 (
-                    "class_id",
-                    beside("Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}/Fittings.mov"),
+                    "class_id_case",
+                    beside("Wardrobe/Panel.{21EC2020-3AEA-1069-A2DD-08002B30309D}. /Fittings.mov"),
                 ),
                 ("short_folder", beside("Wardrobe/PROGRA~1/Fittings.mov")),
                 ("short_file", beside("FITTIN~1.MOV")),
@@ -1634,13 +1514,13 @@ mod tests {
                 ("device_super", beside("lpt\u{b9}/Fittings.mov")),
             ],
         );
-        assert!(beside_answer(&files, handle, "v12").is_ok());
-        assert!(beside_answer(&files, handle, "shoot").is_ok());
+        let shown = ["v12", "shoot", "acme", "tools"];
+        for id in shown {
+            assert!(beside_answer(&files, handle, id).is_ok(), "{id}");
+        }
         let refused = [
-            "program",
-            "program_up",
-            "program_case",
             "class_id",
+            "class_id_case",
             "short_folder",
             "short_file",
             "device_file",
@@ -1652,7 +1532,7 @@ mod tests {
             assert!(beside_answer(&files, handle, id).is_err(), "{id}");
         }
         // The yes/no answer alike, so no button shows.
-        let ids: Vec<String> = ["v12", "shoot"]
+        let ids: Vec<String> = shown
             .iter()
             .chain(refused.iter())
             .map(|id| id.to_string())
@@ -1662,7 +1542,7 @@ mod tests {
             .iter()
             .map(Result::is_ok)
             .collect();
-        let mut expected = vec![true, true];
+        let mut expected = vec![true; shown.len()];
         expected.extend(refused.iter().map(|_| false));
         assert_eq!(answers, expected);
     }
