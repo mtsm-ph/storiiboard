@@ -747,6 +747,57 @@ describe('deletes.ts', () => {
         'cat test-results/b.json | gh api -X POST repos/harbor/lights/labels --input -',
       ])('refuses a write through another spelling of gh: %s', (command) => { refusedEverywhere(command); });
 
+      // T6, the break-it review: a method that is another option's value, Bash's $'...' escapes, an option before api, GH_HOST.
+      it.each([
+        ...['--template', '--preview', '--jq', '--input', '--cache', '--hostname'].map(
+          (option) => `gh api repos/harbor/lights/labels -f name=x ${option} --method=GET`,
+        ),
+        'gh api repos/harbor/lights/labels -f name=x --template -XGET',
+        'gh -i repos/harbor/lights/labels api -f name=x',
+        'gh --preview x api repos/harbor/lights/labels -f name=x',
+        'gh --paginate repos/harbor/lights/labels api -f name=x',
+        'gh --silent repos/harbor/lights/labels api -f name=x',
+        'gh --verbose repos/harbor/lights/labels api -f name=x',
+        'gh -i repos/harbor/lights/labels api -X PUT',
+      ])('refuses a write gh reads differently (T6): %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        "gh api -X POST $'repos/harbor\\x2flights\\x2flabels\\x3f/q/issues/3/comments' -f name=x",
+        "gh api -X POST $'repos/harbor/lights/labels\\x3f/issues/3/comments' -f name=x",
+        "gh api graphql -f query=$'\\x6dutation { addStar(input: {}) { clientMutationId } }'",
+        "gh api graphql -f query=$'\\155utation { addStar(input: {}) { clientMutationId } }'",
+        "git push origin $'--forc\\x65'",
+        'GH_HOST=example.invalid gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'env GH_HOST=example.invalid gh api -X POST repos/harbor/lights/actions/runs/123/cancel',
+        'export GH_HOST=example.invalid; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'export GH_HOST=$H; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+      ])('refuses in Bash (T6): %s', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each([
+        "$env:GH_HOST='example.invalid'; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x",
+        "$env:GH_HOST = 'example.invalid'; gh api -X POST repos/harbor/lights/actions/runs/123/rerun",
+        'gh api graphql -f "query=`u{6d}utation { addStar(input: {}) { clientMutationId } }"',
+      ])('refuses in PowerShell (T6): %s', (command) => {
+        expect(on(command, 'feat/x', 'PowerShell')).toMatch(github);
+      });
+
+      it.each([
+        "gh api repos/x/y/pulls --template '{{.}}'",
+        'gh api -i repos/x/y/pulls',
+        'gh api rate_limit --jq .rate',
+        'gh -i rate_limit api',
+        'gh api repos/harbor/lights/pulls --template --method=GET',
+        'GH_HOST=github.com gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'GH_HOST=example.invalid gh api repos/harbor/lights/pulls',
+      ])('lets an everyday call through (T6): %s', (command) => { passes(command); });
+
+      it.each(["gh api -X POST $'repos/harbor/lights/issues/3/comments' -f body=$'line one\\nline two'", "export GH_HOST='github.com'; gh api -X POST repos/harbor/lights/actions/runs/123/cancel"])(
+        'lets an allowed write through in Bash (T6): %s',
+        (command) => { expect(on(command, 'feat/x', 'Bash')).toBeNull(); },
+      );
+
       it('lets a gh call whose subcommand is not api through when a value says api', () => {
         passes('gh pr comment 5 --body api');
       });

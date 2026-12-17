@@ -374,6 +374,12 @@ class Lexer {
         }
         return j + 1;
       }
+      // PowerShell 7's `u{6d} is any character: kept as written, so the word stays unreadable (T6).
+      if (ch === '`' && this.at(j + 1) === 'u' && this.at(j + 2) === '{') {
+        this.add('`u');
+        j += 2;
+        continue;
+      }
       if (ch === '`' && j + 1 < this.text.length) {
         this.add(this.at(j + 1));
         j += 2;
@@ -444,12 +450,8 @@ class Lexer {
         }
         if (c === '$' && next === "'") {
           let j = i + 2;
-          while (j < text.length && this.at(j) !== "'") {
-            if (this.at(j) === '\\' && j + 1 < text.length) {
-              this.add(this.at(j + 1));
-              j += 2;
-            } else this.add(this.at(j++));
-          }
+          while (j < text.length && this.at(j) !== "'") j += this.at(j) === '\\' && j + 1 < text.length ? 2 : 1;
+          this.add(ansiC(text.slice(i + 2, j)));
           this.inWord = true;
           i = j + 1;
           continue;
@@ -515,6 +517,11 @@ class Lexer {
           continue;
         }
       } else if (mode === 'pwsh') {
+        if (c === '`' && next === 'u' && this.at(i + 2) === '{') {
+          this.add('`u');
+          i += 2;
+          continue;
+        }
         if (c === '`') {
           if (next === '\r' && this.at(i + 2) === '\n') i += 3;
           else {
@@ -1038,6 +1045,62 @@ export function resolvePath(path: string, base: string): string {
 
 export function isAbsolute(path: string): boolean {
   return /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('/') || path.startsWith('\\');
+}
+
+const ANSI_C_SIMPLE: Record<string, string> = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?',
+};
+
+/**
+ * The text of a Bash `$'...'` word as Bash makes it (T6): `\n` and the like, `\nnn` octal, `\xHH`, `\uHHHH`,
+ * `\UHHHHHHHH` and `\cX`, so `$'\x2f'` reads as `/`, never as `x2f`. An unknown escape keeps its backslash, and a NUL
+ * ends the text, as in Bash.
+ */
+export function ansiC(body: string): string {
+  let out = '';
+  for (let k = 0; k < body.length; k++) {
+    const c = body.charAt(k);
+    if (c !== '\\' || k + 1 >= body.length) {
+      out += c;
+      continue;
+    }
+    const e = body.charAt(k + 1);
+    let code: number | null = null;
+    let used = 1;
+    const digits = (pattern: RegExp, from: number, max: number): string => {
+      let found = '';
+      while (found.length < max && pattern.test(body.charAt(from + found.length))) found += body.charAt(from + found.length);
+      return found;
+    };
+    if (e in ANSI_C_SIMPLE) {
+      out += ANSI_C_SIMPLE[e] ?? '';
+      k += 1;
+      continue;
+    }
+    if (/[0-7]/.test(e)) {
+      const oct = digits(/^[0-7]$/, k + 1, 3);
+      code = parseInt(oct, 8) & 0xff;
+      used = oct.length;
+    } else if (e === 'x' || e === 'u' || e === 'U') {
+      const hex = digits(/^[0-9A-Fa-f]$/, k + 2, e === 'x' ? 2 : e === 'u' ? 4 : 8);
+      if (hex !== '') {
+        code = parseInt(hex, 16);
+        used = 1 + hex.length;
+      }
+    } else if (e === 'c' && k + 2 < body.length) {
+      const x = body.charAt(k + 2);
+      code = x === '?' ? 0x7f : x.toUpperCase().charCodeAt(0) & 0x1f;
+      used = 2;
+    }
+    if (code === null) {
+      out += c;
+      continue;
+    }
+    if (code === 0) return out;
+    out += code <= 0x10ffff ? String.fromCodePoint(code) : '�';
+    k += used;
+  }
+  return out;
 }
 
 /** Commands that change the folder later commands in the same call run in. */

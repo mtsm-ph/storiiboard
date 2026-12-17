@@ -248,6 +248,8 @@ interface PushContext {
   configEnv: boolean;
   /** Where a `cd` went: undefined for none, null for a folder that can't be read. */
   cd: string | null | undefined;
+  /** GH_HOST was set to something other than github.com (its value as written, or `?` when it can't be read). */
+  ghHost?: string;
 }
 
 function branchName(ref: string): string {
@@ -618,11 +620,14 @@ interface GhField {
 }
 
 /**
- * `gh api`'s words: the positional ones past `api` (the endpoint among them) and its fields (`-f`, `-F`, `--field`,
- * `--raw-field`, clusters and `=` forms included), its headers (`-H`, `--header`) and its hosts (`--hostname`).
+ * `gh api`'s words as gh reads them, each option's value skipped: the positional ones but the `api` that names the
+ * subcommand (the endpoint among them; an option before `api` may put it there), its methods (`-X`, `--method`), its
+ * fields (`-f`, `-F`, `--field`, `--raw-field`, clusters and `=` forms included), headers (`-H`, `--header`) and hosts
+ * (`--hostname`). `--template --method=GET` is a template, not a method (T6).
  */
-function ghApiParts(args: readonly string[]): { positional: string[]; fields: GhField[]; headers: string[]; hosts: string[] } {
+function ghApiParts(args: readonly string[]): { positional: string[]; methods: string[]; fields: GhField[]; headers: string[]; hosts: string[] } {
   const positional: string[] = [];
+  const methods: string[] = [];
   const fields: GhField[] = [];
   const headers: string[] = [];
   const hosts: string[] = [];
@@ -638,6 +643,7 @@ function ghApiParts(args: readonly string[]): { positional: string[]; fields: Gh
       const takes = eq < 0 && GH_API_LONG_VALUES.has(name);
       const value = eq < 0 ? (takes ? (args[k + 1] ?? '') : null) : arg.slice(eq + 1);
       if (takes) k++;
+      if (name === '--method' && value !== null) methods.push(value);
       if ((name === '--field' || name === '--raw-field') && value !== null) fields.push({ typed: name === '--field', value });
       if (name === '--header' && value !== null) headers.push(value);
       if (name === '--hostname' && value !== null) hosts.push(value);
@@ -655,6 +661,7 @@ function ghApiParts(args: readonly string[]): { positional: string[]; fields: Gh
         const rest = head.slice(j + 1).replace(/^=/, '');
         const value = rest === '' ? (args[k + 1] ?? '') : rest;
         if (rest === '') k++;
+        if (c === 'X') methods.push(value);
         if (c === 'f' || c === 'F') fields.push({ typed: c === 'F', value });
         if (c === 'H') headers.push(value);
         break;
@@ -662,7 +669,8 @@ function ghApiParts(args: readonly string[]): { positional: string[]; fields: Gh
     }
   }
   const api = positional.findIndex((word) => word.toLowerCase() === 'api');
-  return { positional: positional.slice(api + 1), fields, headers, hosts };
+  if (api >= 0) positional.splice(api, 1);
+  return { positional, methods, fields, headers, hosts };
 }
 
 /** Headers that ask a server to read the request as another method: a POST that GitHub could take as a DELETE. */
@@ -723,10 +731,12 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
 /**
  * A `gh api` write that isn't on `GH_API_WRITES`, named, or null (Kevin, Dec 13). A read is every given method GET or
  * HEAD, or no method and no body (`-X GET -f x=1` stays a read: the fields become a query). GraphQL is a read unless it
- * holds a mutation or a query that can't be read first.
+ * holds a mutation or a query that can't be read first. The methods are gh's own reading (`ghApiParts`), never the
+ * wider one the DELETE checks use: a method that is another option's value doesn't make a read. `envHost` is GH_HOST's
+ * value when the command set it to another host.
  */
-function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], methods: readonly string[]): string | null {
-  const { positional, fields, headers, hosts } = ghApiParts(args);
+function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined): string | null {
+  const { positional, methods, fields, headers, hosts } = ghApiParts(args);
   // On every call, read or write: an override header turns a GET or an allowed POST into another method, and one that
   // can't be read may be one.
   for (const header of headers) {
@@ -752,13 +762,14 @@ function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], methods: readonly 
   // The list is for github.com: a write to another host, or one whose endpoint carries a fragment, isn't on it.
   const host = hosts.find((name) => name.toLowerCase() !== 'github.com');
   if (host !== undefined) return `it runs "gh api ${endpoint}" with ${said} on --hostname ${host}, a write the allow list (GH_API_WRITES) is not for`;
+  if (envHost !== undefined) return `it runs "gh api ${endpoint}" with ${said} after GH_HOST=${envHost}, a write the allow list (GH_API_WRITES) is not for`;
   if (endpoint.includes('#')) return `it runs "gh api ${endpoint}" with ${said} and a fragment (#), a write that isn't on this hook's short allow list (GH_API_WRITES)`;
   const post = methods.every((method) => method.toUpperCase() === 'POST');
   if (post && !hidden && GH_API_WRITE_PATTERNS.some((pattern) => pattern.test(ghApiPath(endpoint)))) return null;
   return `it runs "gh api ${endpoint}" with ${said}, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
 }
 
-function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean): string | null {
+function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean, envHost: string | undefined): string | null {
   const methods = ghMethods(args);
   for (const method of methods) {
     if (opaque(method, 'bash', false)) return `it runs "gh api" with a method that can't be read before it runs (${method})`;
@@ -774,10 +785,25 @@ function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[],
     if (mutation !== null) return `it runs "gh api graphql" with ${mutation[0]}`;
   }
   // The write rule (Dec 13) reads only a call whose subcommand is api: `gh pr comment --body api` is no api call.
-  return isApi ? ghApiWriteRefusal(cmd, args, methods) : null;
+  return isApi ? ghApiWriteRefusal(cmd, args, envHost) : null;
 }
 
-function ghRefusal(cmd: Cmd, words: readonly string[]): string | null {
+/**
+ * The subcommand as gh's root finds it (cobra's stripFlags, T6): the root knows only help and version, so every other
+ * option takes the next word with it (`gh -i x api` runs api), save a short cluster or a `=` form.
+ */
+function ghRootSubcommand(args: readonly string[]): string | undefined {
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg === '--') return args[k + 1]?.toLowerCase();
+    if (!arg.startsWith('-') || arg === '-') return arg === '' ? undefined : arg.toLowerCase();
+    if (arg.includes('=') || ['-h', '--help', '--version'].includes(arg)) continue;
+    if (arg.startsWith('--') || arg.length === 2) k++;
+  }
+  return undefined;
+}
+
+function ghRefusal(cmd: Cmd, words: readonly string[], envHost?: string): string | null {
   if (baseName(words[0]) !== 'gh') return null;
   const args = words.slice(1);
   const quoted = argsQuoted(cmd, args);
@@ -788,7 +814,9 @@ function ghRefusal(cmd: Cmd, words: readonly string[]): string | null {
   if (heads.slice(0, 3).some((word) => word.startsWith('delete') || word.endsWith('-delete'))) return `it runs "${said}"`;
   const has = (word: string): boolean => all.includes(word);
   if (has('api')) {
-    const api = ghApiRefusal(cmd, args, all, heads[0] === 'api');
+    // Either reading may be gh's: ghWords skips the values of gh's known options, the root's own skips one word per option.
+    const isApi = heads[0] === 'api' || ghRootSubcommand(args) === 'api';
+    const api = ghApiRefusal(cmd, args, all, isApi, envHost);
     if (api !== null) return api;
   }
   if (has('pr') && (has('merge') || has('close'))) {
@@ -808,9 +836,24 @@ function ghRefusal(cmd: Cmd, words: readonly string[]): string | null {
   return null;
 }
 
+/**
+ * The value a command gives GH_HOST (`GH_HOST=x`, `export GH_HOST=x`, `$env:GH_HOST = 'x'`, `${env:GH_HOST}=x`), or `?`
+ * when the reader's list says it sets GH_HOST in a form read no further (Set-Item, SetEnvironmentVariable).
+ */
+function ghHostValue(cmd: Cmd): string {
+  const words = cmd.words;
+  for (let k = 0; k < words.length; k++) {
+    const word = words[k] ?? '';
+    const joined = /^(?:\$\{?env:)?GH_HOST\}?=(.*)$/i.exec(word);
+    if (joined !== null) return joined[1] ?? '?';
+    if (/^\$\{?env:GH_HOST\}?$/i.test(word) && words[k + 1] === '=') return words[k + 2] ?? '?';
+  }
+  return '?';
+}
+
 /** A push or a gh call that changes GitHub's branches, history or settings, named, or null. */
 function githubRefusal(cmd: Cmd, words: readonly string[], input: HookInput, ctx: PushContext): string | null {
-  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words);
+  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words, ctx.ghHost);
 }
 
 /** True when a path, read from `base` (or as written when no folder is known), runs through a `.git` folder. */
@@ -912,6 +955,10 @@ export function check(input: HookInput): string | null {
       const vars = assignedVars(cmd, words);
       if (vars.includes('GIT_DIR') || vars.includes('GIT_WORK_TREE')) ctx.gitEnv = true;
       if (vars.some((variable) => GIT_CONFIG_ENV.test(variable))) ctx.configEnv = true;
+      if (vars.includes('GH_HOST')) {
+        const host = ghHostValue(cmd);
+        if (host.toLowerCase() !== 'github.com') ctx.ghHost = host;
+      }
       ctx.cd = runsElsewhere(cmd, words) ? null : cds.at(cmd.nest ?? 0);
       const github = githubRefusal(cmd, words, input, ctx);
       if (github !== null) return refusal(HOOK, github, GITHUB_WHY);
