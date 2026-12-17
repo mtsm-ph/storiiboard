@@ -3508,7 +3508,11 @@ trashed media.
   sound, video, zip; never a program or a script), and the page holds the same list (src/features/assets/
   fileCopyName.ts); a file whose name ends otherwise says it can't be saved as a copy. Open is offered only for a file
   whose stored bytes' signature said PDF (its `media_files` row), in the PDF reader as a PDF attachment opens (3.12);
-  nothing else is ever opened outside the app.
+  nothing else is ever opened outside the app. Every Save a copy (a stored PDF, an issued sheet, a file kept byte for
+  byte, a redrawn picture, the kept script) is marked as a download is, Mark-of-the-Web on Windows and the quarantine
+  flag on a Mac (src-tauri/src/mark.rs), under its temporary name before it takes its own; where the drive can't hold
+  the mark the file is saved all the same and the notice says it will open without a warning. The app's own exports,
+  an .sbd and a change file are never marked.
 - **Clean up old pictures** never deletes the bytes of a `file` stored byte for byte that History still names: they
   stay as a kept script's do, until Empty Trash purges the record. A `file` that is a picture redrawn goes as a picture
   does, and a PDF attachment's bytes as before (3.11).
@@ -3549,7 +3553,9 @@ A large file beside the project follows the video's rule (Schema v8) and nothing
   2.7.2 that fallback compares the error with 2 and can't run. Once it can, a folder named like a program
   (`Tools.exe`) could be started, so the fallback is read again before the version moves.
   Save a copy copies it through Rust (src-tauri/src/beside.rs, `beside_save_copy`) from where it is reached to the file
-  the Save dialog chose, held to the same allow-list as every copy.
+  the Save dialog chose, held to the same allow-list as every copy, and marked as every Save a copy is (above); so is
+  each beside file copied into a department's copy's `<Copy name> Files/`, and the window counts any the drive couldn't
+  mark.
 - **Collect project** (Phase 8, not built) packs every beside file a live record names, and points the packed records
   at them by relative path.
 - **A department's copy** carries a beside file's record when the file goes (Sharing, D.7 part 2a), with its name and

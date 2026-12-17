@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::mark::Mark;
+
 /// What an export may write: the file extensions of its formats.
 const EXTENSIONS: &[&str] = &["csv", "png", "pdf", "mp4", "json", "ase"];
 
@@ -391,13 +393,34 @@ pub async fn export_write<R: Runtime>(
         end_file(&app.state::<Chosen>(), &header);
         return Ok(String::new());
     }
+    // Fail toward marking: only a write that says it is one of the app's own exports goes unmarked.
+    let own = header.action.as_deref() == Some(OWN);
     let target = target_of(&app.state::<Chosen>(), &header)?;
     let bytes = bytes.to_vec();
-    tauri::async_runtime::spawn_blocking(move || write_to(&target, &bytes))
-        .await
-        .map_err(|error| error.to_string())??;
-    Ok(String::new())
+    let mark = tauri::async_runtime::spawn_blocking(move || {
+        if own {
+            write_to(&target, &bytes).map(|()| None)
+        } else {
+            write_marked(&target, &bytes).map(Some)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(if mark == Some(Mark::NotMarked) {
+        NOT_MARKED.into()
+    } else {
+        String::new()
+    })
 }
+
+/// The action a single file's write carries when it is one of the app's own exports (a storyboard PDF, a CSV, a call
+/// sheet, a change file): written without the mark a file from a project gets (mark.rs). A write that says nothing, or
+/// anything else, is marked. Folder runs (5.6a) write only the export formats' own kinds and carry no mark.
+const OWN: &str = "own";
+
+/// What `export_write` answers for one file the drive couldn't mark: the page adds a sentence to the copy's notice.
+/// Otherwise the answer is empty, as it always was.
+const NOT_MARKED: &str = "not_marked";
 
 /// One step of a set of files written into a folder made for them (5.6a). Files are staged under temporary names and
 /// renamed to their own once every page is made, so a stopped or failed export has nothing to show for it but what it
@@ -552,6 +575,30 @@ fn target_of(chosen: &Chosen, header: &WriteHeader) -> Result<Target, String> {
     }
 }
 
+/// `write_to`, marked as coming from elsewhere (mark.rs) before the file has its name: a Save a copy of bytes a project
+/// holds. The file is written whole whether or not the drive keeps the mark; the answer says which.
+fn write_marked(target: &Target, bytes: &[u8]) -> Result<Mark, String> {
+    match target {
+        Target::Chosen(path) => replace_marked(path, |file| file.write_all(bytes)),
+        Target::New(path) => {
+            // Made under its own name in one step (create_new, as write_to does), so it is marked while still empty,
+            // before a byte of what it holds is in it.
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|error| error.to_string())?;
+            let mark = crate::mark::mark(path);
+            file.write_all(bytes).map_err(|error| {
+                drop(file);
+                let _ = fs::remove_file(path);
+                error.to_string()
+            })?;
+            Ok(mark)
+        }
+    }
+}
+
 fn write_to(target: &Target, bytes: &[u8]) -> Result<(), String> {
     match target {
         Target::Chosen(path) => replace(path, |file| file.write_all(bytes)),
@@ -587,6 +634,24 @@ pub(crate) fn replace(
     path: &Path,
     fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    replace_with(path, false, fill).map(|_| ())
+}
+
+/// `replace`, with the file marked as coming from elsewhere (mark.rs) under its temporary name, before the rename that
+/// gives it its own, so it is never there under its name without the mark. A mark the drive refuses fails nothing: the
+/// copy is renamed into place all the same, and the answer says it isn't marked.
+pub(crate) fn replace_marked(
+    path: &Path,
+    fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<Mark, String> {
+    replace_with(path, true, fill).map(|mark| mark.unwrap_or(Mark::DoesNotApply))
+}
+
+fn replace_with(
+    path: &Path,
+    marked: bool,
+    fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<Option<Mark>, String> {
     let folder = path.parent().unwrap_or(Path::new(""));
     let name = path
         .file_name()
@@ -612,8 +677,11 @@ pub(crate) fn replace(
     let written = fill(&mut file).and_then(|()| file.sync_all());
     // Closed before the rename: Windows won't move a file that is still open.
     drop(file);
+    // Marked only once whole, and before the rename; a rename in one folder keeps the mark (mark.rs).
+    let mark = (marked && written.is_ok()).then(|| crate::mark::mark(&temp));
     written
         .and_then(|()| fs::rename(&temp, path))
+        .map(|()| mark)
         .map_err(|error| {
             let _ = fs::remove_file(&temp);
             error.to_string()
@@ -1283,5 +1351,91 @@ mod tests {
         ] {
             assert!(split_body(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    use crate::mark::{
+        has_mark, refusing, stray_making, with_writer, APPLIES, REFUSED_HERE, TAKEN_HERE,
+    };
+
+    #[test]
+    fn a_saved_copy_of_a_stored_file_is_marked_and_the_apps_own_export_is_not() {
+        let dir = temp("mark-copy");
+        let copy = dir.join("Harbor Lights contract.docx");
+        let chosen = Chosen::default();
+        remember(&chosen.files, &copy);
+        let target = target_of(&chosen, &header(&copy, None)).unwrap();
+        assert_eq!(write_marked(&target, b"stored bytes"), Ok(TAKEN_HERE));
+        assert_eq!(fs::read(&copy).unwrap(), b"stored bytes");
+        assert_eq!(has_mark(&copy), APPLIES);
+
+        let own = dir.join("Harbor Lights storyboard.pdf");
+        remember(&chosen.files, &own);
+        let target = target_of(&chosen, &header(&own, None)).unwrap();
+        write_to(&target, b"%PDF own").unwrap();
+        assert!(!has_mark(&own));
+        assert_eq!(
+            names_in(&dir),
+            [
+                "Harbor Lights contract.docx",
+                "Harbor Lights storyboard.pdf"
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_over_a_file_already_there_is_marked_and_a_failed_one_leaves_the_old_file() {
+        let dir = temp("mark-over");
+        let pdf = dir.join("Harbor Lights sheet.pdf");
+        fs::write(&pdf, b"%PDF old").unwrap();
+        let failed = replace_marked(&pdf, |file| {
+            file.write_all(b"%PDF new, half")?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(failed.unwrap_err().contains("disk full"));
+        assert_eq!(fs::read(&pdf).unwrap(), b"%PDF old");
+        assert!(!has_mark(&pdf));
+        assert_eq!(names_in(&dir), ["Harbor Lights sheet.pdf"]);
+        assert_eq!(
+            replace_marked(&pdf, |file| file.write_all(b"%PDF new")),
+            Ok(TAKEN_HERE)
+        );
+        assert_eq!(fs::read(&pdf).unwrap(), b"%PDF new");
+        assert_eq!(has_mark(&pdf), APPLIES);
+        assert_eq!(names_in(&dir), ["Harbor Lights sheet.pdf"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_drive_that_cant_hold_the_mark_still_gets_the_whole_copy() {
+        let dir = temp("mark-refused");
+        let pdf = dir.join("Harbor Lights sheet.pdf");
+        for writer in [refusing as crate::mark::Writer, stray_making] {
+            let answer = with_writer(writer, || {
+                replace_marked(&pdf, |file| file.write_all(b"%PDF whole"))
+            });
+            assert_eq!(answer, Ok(REFUSED_HERE));
+            assert_eq!(fs::read(&pdf).unwrap(), b"%PDF whole");
+            assert!(!has_mark(&pdf));
+            // No stray: neither the temporary file nor a mark made into a file of its own.
+            assert_eq!(names_in(&dir), ["Harbor Lights sheet.pdf"]);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_in_a_folder_made_for_it_is_marked_before_it_holds_anything() {
+        let dir = temp("mark-new");
+        let file = dir.join("Harbor Lights notes.md");
+        assert_eq!(
+            write_marked(&Target::New(file.clone()), b"notes"),
+            Ok(TAKEN_HERE)
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"notes");
+        assert_eq!(has_mark(&file), APPLIES);
+        // Never over a file there.
+        assert!(write_marked(&Target::New(file.clone()), b"again").is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"notes");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

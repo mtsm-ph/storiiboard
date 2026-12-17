@@ -85,6 +85,9 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] [Mac] Assets → Copy link, then paste somewhere: the link is there. (DESKTOP_GAPS B2)
 - [ ] [Mac] Show in Finder / [Windows] Show in Explorer on a file over 50 MB that sits in the project's own folder:
   it shows selected, never opened. Added from another drive, it has no such button; moved away, the button goes. (D.7)
+- [ ] [Mac] [Windows] Save a copy of a PDF and of a Word file from Assets and open each: on Windows each opens in
+  Protected View; on a Mac the system asks the "downloaded" question. Save a copy once more onto an exFAT stick: the
+  file is saved and the notice says it will open without a warning. (Save a copy marks)
 - [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
   Empty Trash asks first. (3.11)
 

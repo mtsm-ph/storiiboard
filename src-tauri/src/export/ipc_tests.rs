@@ -124,3 +124,43 @@ fn ends_a_single_file_export_so_the_file_chosen_cant_be_written() {
     );
     assert!(!h.dir().join("Bey County.csv").exists());
 }
+
+/// Save a copy through the command: a write whose header says nothing is marked as coming from elsewhere (mark.rs), and
+/// one that says it is the app's own export (`action: "own"`) is not. Either answers "" when nothing needs saying.
+#[test]
+fn a_write_that_says_nothing_is_marked_and_the_apps_own_is_not() {
+    let h = Harness::new("export-mark");
+    let copy = h.path("Harbor Lights contract.docx");
+    remember(
+        &h.app.state::<Chosen>().files,
+        &h.dir().join("Harbor Lights contract.docx"),
+    );
+    assert_eq!(
+        h.call_raw(
+            "export_write",
+            raw_body(&json!({ "path": copy }), b"stored")
+        ),
+        Ok(json!(""))
+    );
+    assert_eq!(
+        crate::mark::has_mark(&h.dir().join("Harbor Lights contract.docx")),
+        crate::mark::APPLIES
+    );
+    let own = h.path("Harbor Lights.csv");
+    remember(
+        &h.app.state::<Chosen>().files,
+        &h.dir().join("Harbor Lights.csv"),
+    );
+    assert_eq!(
+        h.call_raw(
+            "export_write",
+            raw_body(&json!({ "path": own, "action": "own" }), b"scene,shot")
+        ),
+        Ok(json!(""))
+    );
+    assert_eq!(
+        fs::read(h.dir().join("Harbor Lights.csv")).unwrap(),
+        b"scene,shot"
+    );
+    assert!(!crate::mark::has_mark(&h.dir().join("Harbor Lights.csv")));
+}

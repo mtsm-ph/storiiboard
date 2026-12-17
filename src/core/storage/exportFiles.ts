@@ -25,7 +25,24 @@ export interface ExportTarget {
    * target without it holds nothing to give back.
    */
   end?(): Promise<void>;
+  /**
+   * After a write: true when Rust couldn't mark the file as coming from another project (src-tauri/src/mark.rs: a drive
+   * with no streams or attributes, such as exFAT). The file is saved all the same; the copy's notice says it isn't
+   * marked. Never true for the app's own exports, which carry no mark, nor in the browser build.
+   */
+  readonly notMarked?: boolean;
 }
+
+/**
+ * What a single file the Save dialog picked holds (Kevin, Dec 13): `own` for what the app makes itself (an export, a call
+ * sheet's PDF, a change file), written as it is; `copy` for Save a copy of bytes a project holds (a stored PDF, an issued
+ * sheet, a file kept byte for byte, the kept script), which Rust marks as a download is marked. Every caller says which;
+ * a write that says nothing is marked, as Rust reads it (export.rs, `OWN`).
+ */
+export type ExportOrigin = 'own' | 'copy';
+
+/** export_write's answer for one file the drive couldn't mark (export.rs, `NOT_MARKED`). */
+const NOT_MARKED = 'not_marked';
 
 /** Packs a header and bytes for export_write: a 4-byte big-endian length, the JSON header, then the bytes. */
 function writeBody(header: { path: string; name?: string; folder?: string; action?: string; token?: string }, bytes: Uint8Array): Uint8Array {
@@ -59,18 +76,26 @@ const downloading = (name: string, bytes: Uint8Array): Promise<void> => {
   return Promise.resolve();
 };
 
-/** The Save dialog for one file, suggesting `name`; null when cancelled. */
-export async function chooseExportFile(name: string, desktop: boolean): Promise<ExportTarget | null> {
+/**
+ * The Save dialog for one file, suggesting `name`; null when cancelled. `origin` says whether it is the app's own export
+ * or a copy of bytes a project holds (ExportOrigin); left out, the file is marked.
+ */
+export async function chooseExportFile(name: string, desktop: boolean, origin?: ExportOrigin): Promise<ExportTarget | null> {
   if (!desktop) return { label: name, write: downloading };
   const path = await invoke<string | null>('export_choose_file', { name });
   if (path === null) return null;
   // Rust lets the file be written once; until then it stays writable, so an export that stops first says it is over.
   let open = true;
+  let notMarked = false;
   return {
     label: lastPart(path),
+    get notMarked() {
+      return notMarked;
+    },
     write: async (_file, bytes) => {
       open = false;
-      await invoke('export_write', writeBody({ path }, bytes));
+      const answer = await invoke<string>('export_write', writeBody(origin === 'own' ? { path, action: 'own' } : { path }, bytes));
+      notMarked = answer === NOT_MARKED;
     },
     end: async () => {
       if (!open) return;

@@ -103,7 +103,7 @@ export async function exportCallSheetPdf(options: ExportCallSheetOptions): Promi
   let label = '';
   let target: ExportTarget | null = null;
   try {
-    target = await chooseExportFile(callSheetFileName(before.title || options.projectName, before.day.number, before.day.fields.date), isTauriApp);
+    target = await chooseExportFile(callSheetFileName(before.title || options.projectName, before.day.number, before.day.fields.date), isTauriApp, 'own');
     if (!target) return;
     label = target.label;
     // A call typed just before pressing Export is saved on the blur, in the queue: wait for it (and anything else queued

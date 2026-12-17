@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 
+use crate::mark::Mark;
 use crate::sbd::{name_fits, rename_no_replace, stable_identity, OpenFiles, Renamed};
 use crate::video::{Access, FileStatus, Linked};
 
@@ -191,6 +192,8 @@ pub struct BesideCopied {
     token: String,
     folder: String,
     names: Vec<String>,
+    /// How many of the files the drive couldn't mark as coming from elsewhere (mark.rs): copied all the same.
+    unmarked: usize,
 }
 
 /// `<parent>/<stem> Files`, or ` Files 2` and on when that is taken: always a folder made new now, so nothing is ever
@@ -271,13 +274,14 @@ impl<R: Read> Read for Stoppable<'_, R> {
 /// The partial is noted in `made` before a byte is written, and taken off again once it has its name (noted under that),
 /// so a failure at any point leaves `made` naming exactly what is on disk. A rename that leaves the partial's name
 /// beside the file (`Renamed::StagedNameLeft`, a second name of the same file) keeps it noted too, so it goes with the
-/// rest if the copy fails.
+/// rest if the copy fails. Marked as coming from elsewhere (mark.rs) before it takes its name; a mark the drive refuses
+/// fails nothing, and the answer says so.
 fn copy_whole(
     source: impl Read,
     folder: &Path,
     name: &str,
     made: &mut Made,
-) -> std::io::Result<()> {
+) -> std::io::Result<Mark> {
     let partial = folder.join(partial_name());
     // Hidden while it is written on Windows (as a draft is), never named .sbd or as the file itself.
     let mut out = crate::sbd::create_draft(&partial)?;
@@ -303,6 +307,8 @@ fn copy_whole(
     written?;
     // Shown before it takes its name, as a kept draft is.
     crate::sbd::unhide(&partial)?;
+    // A beside file can be anyone's (a department's copy carries it to someone else), so it goes as a download does.
+    let mark = crate::mark::mark(&partial);
     let target = folder.join(name);
     let renamed = rename_no_replace(&partial, &target).map_err(std::io::Error::other)?;
     let identity = made.files.last().and_then(|(_, identity)| *identity);
@@ -310,7 +316,7 @@ fn copy_whole(
         made.files.pop();
     }
     made.files.push((target, identity));
-    Ok(())
+    Ok(mark)
 }
 
 /// What a copy's run is checked against and may be stopped by.
@@ -335,11 +341,22 @@ fn failed(made: &Made, name: &str, reason: impl std::fmt::Display) -> String {
 /// the target is still free, every file is a kind Save a copy can give back, reachable, named so a drive takes it, and
 /// all of them fit in the drive's free space. A failure stops at that file, says its name, and removes what this run
 /// made. A path given twice is copied once.
+#[cfg(test)]
 pub(crate) fn copy_beside(
     target: &Path,
     sources: &[PathBuf],
     run: &Run,
 ) -> Result<(Made, Vec<String>), String> {
+    copy_beside_marked(target, sources, run).map(|(made, names, _)| (made, names))
+}
+
+/// `copy_beside`, also counting the files the drive couldn't mark (mark.rs): each is copied all the same, and the
+/// window says how many open without a warning.
+pub(crate) fn copy_beside_marked(
+    target: &Path,
+    sources: &[PathBuf],
+    run: &Run,
+) -> Result<(Made, Vec<String>, usize), String> {
     let is_sbd = target
         .extension()
         .and_then(|e| e.to_str())
@@ -396,6 +413,7 @@ pub(crate) fn copy_beside(
         staged: 0,
     };
     let folder = made.folder.clone();
+    let mut unmarked = 0;
     for (source, free) in &distinct {
         let shown = source
             .file_name()
@@ -416,13 +434,15 @@ pub(crate) fn copy_beside(
                 &mut made,
             )
         });
-        if let Err(error) = copied {
-            return Err(failed(&made, &shown, error));
+        match copied {
+            Ok(Mark::NotMarked) => unmarked += 1,
+            Ok(_) => {}
+            Err(error) => return Err(failed(&made, &shown, error)),
         }
     }
     sync_folder(&made.folder);
     let names = order.iter().map(|&at| distinct[at].1.clone()).collect();
-    Ok((made, names))
+    Ok((made, names, unmarked))
 }
 
 /// The folder's own entries on disk too, where the system lets a folder be synced (not Windows, which syncs a rename
@@ -512,14 +532,15 @@ pub async fn beside_remember<R: Runtime>(
 }
 
 /// Save a copy of a beside file: from where it is reached to the file the Save dialog chose (`export_choose_file`),
-/// once, filled beside it and renamed over it only when whole (export.rs, `replace`). Never over the file itself.
+/// once, filled beside it, marked as coming from elsewhere and renamed over it only when whole (export.rs,
+/// `replace_marked`). Never over the file itself. Answers whether the mark took (mark.rs).
 #[tauri::command]
 pub async fn beside_save_copy<R: Runtime>(
     app: AppHandle<R>,
     path: String,
     handle: Option<u32>,
     dest: String,
-) -> Result<(), String> {
+) -> Result<Mark, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let source = PathBuf::from(&path);
         Access::of(&app, handle).reachable(&source, Linked::Beside)?;
@@ -534,14 +555,14 @@ pub async fn beside_save_copy<R: Runtime>(
 }
 
 /// The copy itself, refused onto the file it copies (by path, and by identity where the volume keeps one).
-fn save_copy(source: &Path, dest: &Path) -> Result<(), String> {
+fn save_copy(source: &Path, dest: &Path) -> Result<Mark, String> {
     let same = source == dest
         || matches!((stable_identity(source), stable_identity(dest)), (Some(a), Some(b)) if a == b);
     if same {
         return Err("A copy can't be saved over the file it copies.".into());
     }
     let (mut file, _) = crate::changes::open_regular(source).map_err(|error| error.to_string())?;
-    crate::export::replace(dest, |out| std::io::copy(&mut file, out).map(|_| ()))
+    crate::export::replace_marked(dest, |out| std::io::copy(&mut file, out).map(|_| ()))
 }
 
 /// Where a staged copy goes once whole: the one place its beside files are copied beside. Refused for a handle that
@@ -588,7 +609,7 @@ pub async fn beside_copy_files<R: Runtime>(
             stop: &stopped,
             free: &crate::os::free_bytes,
         };
-        let (mut made, names) = copy_beside(&target, &sources, &run)?;
+        let (mut made, names, unmarked) = copy_beside_marked(&target, &sources, &run)?;
         made.staged = staged;
         #[cfg(test)]
         if let Some(hook) = BEFORE_INSERT.lock().unwrap().as_ref() {
@@ -618,6 +639,7 @@ pub async fn beside_copy_files<R: Runtime>(
             token,
             folder,
             names,
+            unmarked,
         })
     })
     .await
@@ -1205,5 +1227,55 @@ mod tests {
             ),
             Ok(serde_json::Value::Null)
         );
+    }
+
+    #[test]
+    fn a_saved_copy_of_a_beside_file_is_marked_and_its_source_is_left_as_it_was() {
+        use crate::mark::{has_mark, APPLIES, TAKEN_HERE};
+        let temp = TempDir::new("save-mark");
+        let source = temp.0.join("Fittings.mov");
+        fs::write(&source, b"take one").unwrap();
+        let dest = temp.0.join("Fittings copy.mov");
+        assert_eq!(save_copy(&source, &dest), Ok(TAKEN_HERE));
+        assert_eq!(fs::read(&dest).unwrap(), b"take one");
+        assert_eq!(has_mark(&dest), APPLIES);
+        assert!(!has_mark(&source));
+        // Over a copy already there: marked again, and whole.
+        fs::write(&source, b"take two").unwrap();
+        assert_eq!(save_copy(&source, &dest), Ok(TAKEN_HERE));
+        assert_eq!(fs::read(&dest).unwrap(), b"take two");
+        assert_eq!(has_mark(&dest), APPLIES);
+        assert_eq!(names_in(&temp.0), ["Fittings copy.mov", "Fittings.mov"]);
+    }
+
+    #[test]
+    fn files_copied_beside_a_department_copy_are_marked_and_the_unmarked_counted() {
+        use crate::mark::{has_mark, refusing, with_writer, APPLIES};
+        let temp = TempDir::new("files-mark");
+        let source = temp.0.join("Fittings.mov");
+        fs::write(&source, b"take one").unwrap();
+        let notes = temp.0.join("Notes.docx");
+        fs::write(&notes, b"notes").unwrap();
+        let out = temp.0.join("Out");
+        fs::create_dir_all(&out).unwrap();
+        let target = out.join("Harbor Lights Wardrobe copy.sbd");
+        let (made, names, unmarked) =
+            copy_beside_marked(&target, &[source.clone(), notes.clone()], &ANY).unwrap();
+        assert_eq!(unmarked, 0);
+        for name in &names {
+            assert_eq!(has_mark(&made.folder.join(name)), APPLIES);
+        }
+        assert!(!has_mark(&source));
+
+        // A drive that can't hold the mark: every file copied whole all the same, and counted; nothing stray.
+        let second = out.join("Harbor Lights Art copy.sbd");
+        let (made, names, unmarked) = with_writer(refusing, || {
+            copy_beside_marked(&second, &[source.clone(), notes.clone()], &ANY)
+        })
+        .unwrap();
+        assert_eq!(unmarked, if APPLIES { 2 } else { 0 });
+        assert_eq!(names_in(&made.folder), ["Fittings.mov", "Notes.docx"]);
+        assert_eq!(fs::read(made.folder.join(&names[1])).unwrap(), b"notes");
+        assert!(!has_mark(&made.folder.join(&names[0])));
     }
 }

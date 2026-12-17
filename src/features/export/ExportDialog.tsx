@@ -176,7 +176,7 @@ function ExportDialog() {
     setRunning(CHOOSING);
     setFailed(null);
     try {
-      const chosen = output === 'file' ? await chooseExportFile(name, isTauriApp) : await chooseExportFolder(name, isTauriApp);
+      const chosen = output === 'file' ? await chooseExportFile(name, isTauriApp, 'own') : await chooseExportFolder(name, isTauriApp);
       if (!chosen) return;
       opened = chosen;
       if (controller.signal.aborted) return;
