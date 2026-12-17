@@ -1356,15 +1356,20 @@ mod files_and_media {
             ] }),
         )
         .unwrap();
-        let shown = |handle: &Json, record: &str| {
+        // One ask for many records, answered in the same order.
+        let shown = |handle: &Json, records: &[&str]| {
             h.call(
                 "beside_shown",
-                json!({ "handle": handle, "recordId": record }),
+                json!({ "handle": handle, "recordIds": records }),
             )
         };
-        assert_eq!(shown(&handle, "f1"), Ok(json!(true)));
+        assert_eq!(shown(&handle, &["f1"]), Ok(json!([true])));
+        assert_eq!(
+            shown(&handle, &["f2", "f1", "f3", "f4", "nothing", "f1"]),
+            Ok(json!([false, true, false, false, false, true]))
+        );
+        assert_eq!(shown(&handle, &[]), Ok(json!([])));
         for record in ["f2", "f3", "f4", "nothing"] {
-            assert_eq!(shown(&handle, record), Ok(json!(false)), "{record}");
             assert_eq!(
                 h.call(
                     "reveal_beside",
@@ -1374,9 +1379,21 @@ mod files_and_media {
                 "{record}"
             );
         }
-        assert_eq!(shown(&json!(9999), "f1"), Ok(json!(false)));
+        assert_eq!(
+            shown(&json!(9999), &["f1", "f2"]),
+            Ok(json!([false, false]))
+        );
+        // At most 2,000 ids in one ask: more is refused whole.
+        assert_eq!(
+            shown(&handle, &["f1"; 2000]).map(|answers| answers.as_array().map(Vec::len)),
+            Ok(Some(2000))
+        );
+        assert_eq!(
+            shown(&handle, &["f1"; 2001]),
+            Err(json!("Storiiboard can't show that file in its folder."))
+        );
         fs::remove_file(h.dir().join("Wardrobe").join("Fittings.mov")).unwrap();
-        assert_eq!(shown(&handle, "f1"), Ok(json!(false)));
+        assert_eq!(shown(&handle, &["f1"]), Ok(json!([false])));
         assert_eq!(
             h.call(
                 "reveal_beside",
@@ -1385,6 +1402,8 @@ mod files_and_media {
             Err(json!("Storiiboard can't show that file in its folder."))
         );
         h.call("sbd_close", json!({ "handle": handle })).unwrap();
+        // A handle closed since: no to every one.
+        assert_eq!(shown(&handle, &["f1", "f2"]), Ok(json!([false, false])));
     }
 }
 

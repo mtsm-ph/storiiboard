@@ -121,19 +121,33 @@ export async function revealOriginal(recordId: string, sha256: string): Promise<
   }
 }
 
+/** The most record ids one `beside_shown` ask carries: Rust refuses a longer list whole. */
+export const BESIDE_SHOWN_MAX = 2000;
+
 /**
- * Whether a file Assets keeps beside the project (D.7 part 3b) can be shown in its folder now (Kevin, Dec 13). Named by
- * its record's id alone: Rust reads the record, and shows only a file inside the project's own folder, by a relative
- * path, with no link on the way, that is there now. A browser build reaches no beside file: always no.
+ * Whether each file Assets keeps beside the project (D.7 part 3b) can be shown in its folder now (Kevin, Dec 13), in the
+ * same order. Named by their records' ids alone, in one ask per 2,000: Rust reads the records once, and shows only a
+ * file inside the project's own folder, by a relative path, with no link on the way, that is there now. A browser build
+ * reaches no beside file: always no.
  */
-export async function besideShown(recordId: string): Promise<boolean> {
+export async function besideShown(recordIds: readonly string[]): Promise<boolean[]> {
   const file = projectStore.getState().project?.file;
-  if (!isTauriApp || file?.nativeHandle === undefined) return false;
-  try {
-    return await invoke<boolean>('beside_shown', { handle: file.nativeHandle, recordId });
-  } catch {
-    return false;
+  if (!isTauriApp || file?.nativeHandle === undefined || recordIds.length === 0) return recordIds.map(() => false);
+  const handle = file.nativeHandle;
+  const asks: Promise<boolean[]>[] = [];
+  for (let at = 0; at < recordIds.length; at += BESIDE_SHOWN_MAX) {
+    const ids = recordIds.slice(at, at + BESIDE_SHOWN_MAX);
+    asks.push(
+      Promise.resolve()
+        .then(() => invoke<unknown>('beside_shown', { handle, recordIds: ids }))
+        .then(
+        // Anything but one yes or no per id asked reads as no for all of them.
+        (answer) => (Array.isArray(answer) && answer.length === ids.length ? answer.map((a) => a === true) : ids.map(() => false)),
+        () => ids.map(() => false),
+      ),
+    );
   }
+  return (await Promise.all(asks)).flat();
 }
 
 /** Shows the beside file in its folder, selected; throws when it can't (Rust checks it all again, whatever it said before). */

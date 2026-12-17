@@ -3533,16 +3533,19 @@ A large file beside the project follows the video's rule (Schema v8) and nothing
   and no picture Assets redraws.
 - **No Open; a reveal only inside the project's folder:** open.rs opens only links and files the app wrote itself.
   Show in Finder / Show in Explorer (Kevin, Dec 13) sits beside Save a copy, through the opener's reveal only, never an
-  open: `beside_shown` and `reveal_beside` take the open project's handle and the record's id, nothing else. Rust reads
-  the record itself (a live `media` of kind `file` with no stored `file`) and shows the file only when its
-  `source_path` is relative (no `..`, `.` or empty part, no absolute, drive or UNC form, no backslash or colon), a kind
-  Save a copy can give back, with no link or junction from the project's folder down or as the file (sbd.rs's
-  `links_inside`), and a plain file there now by its metadata alone (nothing read, so a file online only isn't
-  downloaded). A beside file anywhere else (another drive, an absolute path, one only remembered on this computer)
-  gets no button, even when the app reaches it. The reveal checks it all again; every refusal has one message, with
-  no path. A browser build shows none. Save a copy copies it through Rust (src-tauri/src/beside.rs,
-  `beside_save_copy`) from where it is reached to the file the Save dialog chose, held to the same allow-list as every
-  copy.
+  open: `beside_shown` takes the open project's handle and a list of record ids (at most 2,000, answered in the same
+  order after one read of the records), `reveal_beside` the handle and one record's id, nothing else. Rust reads the
+  record itself (a live `media` of kind `file` with no stored `file`) and shows the file only when its `source_path`
+  is relative (no `..`, `.` or empty part, no absolute, drive or UNC form, no backslash or colon), no part is an 8.3
+  short name (`~` and a digit) or a Windows device's name (CON, NUL, COM1.mov…), no folder on the way is named like a
+  program (`Tools.exe`, open.rs's `STARTS_BY_ITSELF`), it is a kind Save a copy can give back, with no link or junction
+  from the project's folder down or as the file, checked just before the reveal (sbd.rs's `no_link_below`), and a
+  plain file there now by its metadata alone (nothing read, so a file online only isn't downloaded). A beside file
+  anywhere else (another drive, an absolute path, one only remembered on this computer) gets no button, even when the
+  app reaches it. The reveal checks it all again; every refusal has one message, with no path. Finder and Explorer
+  draw the folder's other files themselves (icons, thumbnails), as when a person opens it. A browser build shows none.
+  Save a copy copies it through Rust (src-tauri/src/beside.rs, `beside_save_copy`) from where it is reached to the file
+  the Save dialog chose, held to the same allow-list as every copy.
 - **Collect project** (Phase 8, not built) packs every beside file a live record names, and points the packed records
   at them by relative path.
 - **A department's copy** carries a beside file's record when the file goes (Sharing, D.7 part 2a), with its name and

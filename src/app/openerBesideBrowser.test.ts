@@ -16,7 +16,7 @@ beforeEach(() => {
 
 describe('a browser build', () => {
   it('is always told no, and the reveal refuses without asking anything', async () => {
-    expect(await besideShown('fit')).toBe(false);
+    expect(await besideShown(['fit', 'kept'])).toEqual([false, false]);
     await expect(revealBeside('fit')).rejects.toThrow("Storiiboard can't show that file in its folder.");
     expect(invoke).not.toHaveBeenCalled();
   });

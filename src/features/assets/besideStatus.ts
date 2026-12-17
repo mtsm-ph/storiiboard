@@ -26,8 +26,14 @@ interface Statuses {
 
 export const besideStatusStore = createStore<Statuses>()(() => ({ status: {}, shown: {} }));
 
-/** Bumped by every check and by `forgetShown`, so an answer older than either is dropped. */
+/** Bumped by every check, so an answer older than the latest check is dropped. */
 let latestShown = 0;
+
+/**
+ * By record id: the check under way when that row's reveal failed (`forgetShown`). An answer from that check is dropped
+ * for that row alone; the other rows keep theirs. Cleared as each check begins, since it asks afresh.
+ */
+const forgotten = new Map<string, number>();
 
 /** The live beside records and where each one's file should be. */
 function besideFiles(): { id: string; path: string }[] {
@@ -48,6 +54,7 @@ export async function checkBeside(): Promise<void> {
   const files = besideFiles();
   if (!project || files.length === 0) {
     latestShown += 1;
+    forgotten.clear();
     besideStatusStore.setState({ status: {}, shown: {} });
     return;
   }
@@ -63,23 +70,27 @@ export async function checkBeside(): Promise<void> {
   }
   if (projectStore.getState().project !== project) return;
   latestShown += 1;
+  forgotten.clear();
   const mine = latestShown;
-  // Only the files found: Rust is asked by each record's id, and looks the path up itself. Until it answers, a found
-  // file keeps what Rust said last (the reveal checks it all again), so the button doesn't blink on every check.
+  // Only the files found: Rust is asked by the records' ids, all in one ask, and looks the paths up itself. Until it
+  // answers, a found file keeps what Rust said last (the reveal checks it all again), so the button doesn't blink on
+  // every check.
   const found = files.filter((_, i) => answers[i]?.exists === true).map((f) => f.id);
   besideStatusStore.setState((s) => ({
     status: Object.fromEntries(files.map((f, i) => [f.id, answers[i] ?? null])),
     shown: Object.fromEntries(found.filter((id) => s.shown[id] === true).map((id) => [id, true])),
   }));
   if (found.length === 0) return;
-  const shown = await Promise.all(found.map((id) => besideShown(id)));
+  const shown = await besideShown(found);
   if (mine !== latestShown || projectStore.getState().project !== project) return;
-  besideStatusStore.setState({ shown: Object.fromEntries(found.map((id, i) => [id, shown[i] === true])) });
+  besideStatusStore.setState({
+    shown: Object.fromEntries(found.map((id, i) => [id, shown[i] === true && forgotten.get(id) !== mine])),
+  });
 }
 
-/** A reveal that failed: the row's Show in Finder goes until the next check says otherwise. */
+/** A reveal that failed: that row's Show in Finder goes until the next check says otherwise; the other rows keep theirs. */
 export function forgetShown(id: string): void {
-  latestShown += 1;
+  forgotten.set(id, latestShown);
   besideStatusStore.setState((s) => ({ shown: { ...s.shown, [id]: false } }));
 }
 

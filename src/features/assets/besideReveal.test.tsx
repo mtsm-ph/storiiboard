@@ -2,7 +2,7 @@ import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Show in Finder / Show in Explorer for a file kept beside the project (Kevin, Dec 13): beside Save a copy, only for a
-// file found and only when Rust says so, asked when the statuses are read (one ask per found file, by its record's id),
+// file found and only when Rust says so, asked when the statuses are read (one ask for every found file, by the records' ids),
 // and gone after a failed reveal with focus kept in the row. Made-up project: Harbor Lights; made-up paths only.
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -68,23 +68,20 @@ describe('the beside file row’s Show in Finder (Kevin, Dec 13)', () => {
     expect(parts({ exists: true }, true)).toMatch(/Mostrar en (Finder|el Explorador|la carpeta)/);
   });
 
-  it('is asked of Rust when the statuses are read, once per found file and by its record’s id alone', async () => {
+  it('is asked of Rust when the statuses are read, in one ask for every found file and by their records’ ids alone', async () => {
     projectStore.setState({
       project: { file: { nativeHandle: 7, path: PROJECT_PATH } } as never,
-      records: { here: beside('here'), gone: beside('gone'), kept: beside('kept') },
+      records: { here: beside('here'), gone: beside('gone'), kept: beside('kept'), also: beside('also') },
     });
-    invoke.mockImplementation((cmd: string, args: { paths?: string[]; recordId?: string }) => {
+    invoke.mockImplementation((cmd: string, args: { paths?: string[]; recordIds?: string[] }) => {
       if (cmd === 'beside_status') return Promise.resolve(args.paths?.map((path) => (path.includes('gone') ? { exists: false, size: null } : { exists: true, size: 1 })));
-      if (cmd === 'beside_shown') return Promise.resolve(args.recordId === 'here');
+      if (cmd === 'beside_shown') return Promise.resolve(args.recordIds?.map((id) => id !== 'kept'));
       return Promise.reject(new Error(cmd));
     });
     await checkBeside();
     const asked = invoke.mock.calls.filter(([cmd]) => cmd === 'beside_shown').map(([, args]) => args as unknown);
-    expect(asked).toEqual([
-      { handle: 7, recordId: 'here' },
-      { handle: 7, recordId: 'kept' },
-    ]);
-    expect(besideStatusStore.getState().shown).toEqual({ here: true, kept: false });
+    expect(asked).toEqual([{ handle: 7, recordIds: ['here', 'kept', 'also'] }]);
+    expect(besideStatusStore.getState().shown).toEqual({ here: true, kept: false, also: true });
   });
 
   it('goes after a failed reveal, says so, and keeps focus in the row', async () => {
@@ -105,20 +102,49 @@ describe('the beside file row’s Show in Finder (Kevin, Dec 13)', () => {
 
   it('an answer older than a failed reveal is dropped', async () => {
     projectStore.setState({ project: { file: { nativeHandle: 7, path: PROJECT_PATH } } as never, records: { fit: beside('fit') } });
-    let answer: (value: boolean) => void = () => undefined;
+    let answer: (value: boolean[]) => void = () => undefined;
     invoke.mockImplementation((cmd: string) => {
       if (cmd === 'beside_status') return Promise.resolve([{ exists: true, size: 1 }]);
-      return new Promise<boolean>((resolve) => {
+      return new Promise<boolean[]>((resolve) => {
         answer = resolve;
       });
     });
     const checking = checkBeside();
     await vi.waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('beside_shown', { handle: 7, recordId: 'fit' });
+      expect(invoke).toHaveBeenCalledWith('beside_shown', { handle: 7, recordIds: ['fit'] });
     });
     forgetShown('fit');
-    answer(true);
+    answer([true]);
     await checking;
     expect(besideStatusStore.getState().shown.fit).toBe(false);
+  });
+
+  it('a failed reveal drops only its own row’s answer in flight; the other rows keep theirs', async () => {
+    projectStore.setState({
+      project: { file: { nativeHandle: 7, path: PROJECT_PATH } } as never,
+      records: { fit: beside('fit'), kept: beside('kept'), also: beside('also') },
+    });
+    let answer: (value: boolean[]) => void = () => undefined;
+    invoke.mockImplementation((cmd: string, args: { paths?: string[] }) => {
+      if (cmd === 'beside_status') return Promise.resolve(args.paths?.map(() => ({ exists: true, size: 1 })));
+      return new Promise<boolean[]>((resolve) => {
+        answer = resolve;
+      });
+    });
+    const checking = checkBeside();
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('beside_shown', { handle: 7, recordIds: ['fit', 'kept', 'also'] });
+    });
+    forgetShown('kept');
+    answer([true, true, true]);
+    await checking;
+    expect(besideStatusStore.getState().shown).toEqual({ fit: true, kept: false, also: true });
+    // The next check asks afresh, the forgotten row included.
+    invoke.mockImplementation((cmd: string, args: { paths?: string[]; recordIds?: string[] }) => {
+      if (cmd === 'beside_status') return Promise.resolve(args.paths?.map(() => ({ exists: true, size: 1 })));
+      return Promise.resolve(args.recordIds?.map(() => true));
+    });
+    await checkBeside();
+    expect(besideStatusStore.getState().shown).toEqual({ fit: true, kept: true, also: true });
   });
 });
