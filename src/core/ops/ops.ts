@@ -1845,7 +1845,8 @@ export async function emptyTrash(
  * step does (a picture added and undone, say). Clean up old pictures deletes them for good; those steps then show
  * "picture removed". A picture a named version's point shows isn't one of them (1.23): it stays until the version is
  * deleted (CLAUDE.md: Going back in time), so Clean up never takes a picture Open version would show. Nor is a kept
- * script's text (7.7): one any step names as a script's stays while the log names it.
+ * script's text (7.7): one any step names as a script's stays while the log names it. Nor anything stored that isn't a
+ * picture by its own stored type (a PDF, a file kept byte for byte): this action deletes pictures only.
  *
  * Settings → Storage reads this after every edit, and on the desktop each query holds the file, so its cost must not
  * grow with versions times the log. It narrows in steps: the pictures no record shows (usually none, and then it's
@@ -1856,10 +1857,15 @@ export async function emptyTrash(
  * deletes what this finds.
  */
 export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: boolean } = {}): Promise<StoredPicture[]> {
+  // Pictures only (Kevin, Dec 13): what a row is, is its own stored type, never a record's word. Every picture the app
+  // stores is redrawn as a JPEG or a PNG (store.ts, StoredFile); a PDF (an attachment, an issued sheet), a kept script's
+  // text and a file kept byte for byte are stored under their own types, so their bytes stay while History names them,
+  // and an orphan row of any of those stays too. Empty Trash frees them when it deletes their record; one whose record
+  // was undone stays (docs/SBD_FORMAT.md, Clean up old pictures).
   let loose = (
     await file.query(
       `SELECT f.sha256, ${PICTURE_SIZE} AS size FROM media_files f
-        WHERE f.sha256 NOT IN (
+        WHERE f.mime IN ('image/jpeg', 'image/png') AND f.sha256 NOT IN (
           SELECT json_extract(props, '$.file') AS sha FROM records WHERE type = 'media' AND sha IS NOT NULL
         )`,
     )
@@ -1871,8 +1877,8 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
   // as long as the log names it (docs/SBD_FORMAT.md "The kept script"). Only Empty Trash, purging the record, frees it.
   if (scripts.size > 0) loose = loose.filter((p) => !scripts.has(p.sha256));
   // Nor a `file`'s bytes stored byte for byte that History names (D.7 review, L8): they stay as a script's do. A `file`
-  // that is a picture redrawn is stored as one (a JPEG or PNG row) and goes as a picture does. A PDF attachment's still
-  // go as before (purge.test.ts holds that).
+  // that is a picture redrawn is stored as one (a JPEG or PNG row) and goes as a picture does. The type test above
+  // already keeps both, so these two tests change nothing now. A PDF's bytes stay by that test alone (purge.test.ts).
   if (files.size > 0) {
     const kept = new Set<string>();
     for (const p of loose.filter((x) => files.has(x.sha256))) {
