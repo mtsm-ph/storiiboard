@@ -9,7 +9,8 @@
 //! service, a tile not in the cache) would contact a real service; ffmpeg's commands (`video_probe`, `video_still`,
 //! `playback_make`, `playback_find`, `clip_save`; `heic_picture`, which needs only a photo's bytes and the app's
 //! cache folder, is the one tested here) and the opener's (`open_link`, `open_pdf`, `reveal_original`,
-//! `sbd_show_backups`) start another program; `projects_folder_for_new` can make a folder in this computer's Videos.
+//! `sbd_show_backups`; `reveal_beside` only where it refuses) start another program; `projects_folder_for_new` can
+//! make a folder in this computer's Videos.
 //! `clip_cancel` reads and sets video.rs's `CLIP_BUSY` and `CLIP_STOP`, which belong to the process, not to an app:
 //! where the ffmpeg sidecars exist, video.rs's clip test holds the busy flag across its saves and asserts on both
 //! flags, so a call from here running beside it would race it both ways (6.16's review). Every other command here
@@ -1330,6 +1331,79 @@ mod files_and_media {
         fs::remove_file(h.dir().join("still.png")).unwrap();
         assert_eq!(shown("m1"), Ok(json!(false)));
         h.call("sbd_close", json!({ "handle": handle })).unwrap();
+    }
+
+    /// Show in Finder for a file kept beside the project (opener.ts's `besideShown`, `revealBeside`): the handle and the
+    /// record's id only. The reveal is called only where it is refused, as a shown one would start Finder or Explorer.
+    #[test]
+    fn a_beside_file_by_its_record_and_the_reveal_refused_alike() {
+        let h = Harness::new("beside-reveal");
+        let handle = h.project(
+            "Harbor Lights.sbd",
+            "CREATE TABLE records (id TEXT PRIMARY KEY, type TEXT, props TEXT, trashed_at TEXT)",
+        );
+        fs::create_dir_all(h.dir().join("Wardrobe")).unwrap();
+        fs::write(h.dir().join("Wardrobe").join("Fittings.mov"), b"not read").unwrap();
+        fs::write(h.dir().join("setup.exe"), b"MZ").unwrap();
+        let props = |path: &str| json!({ "kind": "file", "source_path": path }).to_string();
+        h.call(
+            "sbd_tx",
+            json!({ "handle": handle, "statements": [
+                { "sql": "INSERT INTO records VALUES ('f1', 'media', ?, NULL)", "params": [props("Wardrobe/Fittings.mov")] },
+                { "sql": "INSERT INTO records VALUES ('f2', 'media', ?, NULL)", "params": [props("../Fittings.mov")] },
+                { "sql": "INSERT INTO records VALUES ('f3', 'media', ?, NULL)", "params": [props("setup.exe")] },
+                { "sql": "INSERT INTO records VALUES ('f4', 'media', ?, '2026-12-13')", "params": [props("Wardrobe/Fittings.mov")] },
+            ] }),
+        )
+        .unwrap();
+        // One ask for many records, answered in the same order.
+        let shown = |handle: &Json, records: &[&str]| {
+            h.call(
+                "beside_shown",
+                json!({ "handle": handle, "recordIds": records }),
+            )
+        };
+        assert_eq!(shown(&handle, &["f1"]), Ok(json!([true])));
+        assert_eq!(
+            shown(&handle, &["f2", "f1", "f3", "f4", "nothing", "f1"]),
+            Ok(json!([false, true, false, false, false, true]))
+        );
+        assert_eq!(shown(&handle, &[]), Ok(json!([])));
+        for record in ["f2", "f3", "f4", "nothing"] {
+            assert_eq!(
+                h.call(
+                    "reveal_beside",
+                    json!({ "handle": handle, "recordId": record })
+                ),
+                Err(json!("Storiiboard can't show that file in its folder.")),
+                "{record}"
+            );
+        }
+        assert_eq!(
+            shown(&json!(9999), &["f1", "f2"]),
+            Ok(json!([false, false]))
+        );
+        // At most 2,000 ids in one ask: more is refused whole.
+        assert_eq!(
+            shown(&handle, &["f1"; 2000]).map(|answers| answers.as_array().map(Vec::len)),
+            Ok(Some(2000))
+        );
+        assert_eq!(
+            shown(&handle, &["f1"; 2001]),
+            Err(json!("Storiiboard can't show that file in its folder."))
+        );
+        fs::remove_file(h.dir().join("Wardrobe").join("Fittings.mov")).unwrap();
+        assert_eq!(shown(&handle, &["f1"]), Ok(json!([false])));
+        assert_eq!(
+            h.call(
+                "reveal_beside",
+                json!({ "handle": handle, "recordId": "f1" })
+            ),
+            Err(json!("Storiiboard can't show that file in its folder."))
+        );
+        h.call("sbd_close", json!({ "handle": handle })).unwrap();
+        // A handle closed since: no to every one.
+        assert_eq!(shown(&handle, &["f1", "f2"]), Ok(json!([false, false])));
     }
 }
 

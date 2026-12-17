@@ -78,6 +78,14 @@ thread_local! {
     static FAIL_FINGERPRINT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: how many queries (`SbdFile::query`) and how many holds of an open file (`OpenFiles::with`) this
+    /// thread has made, so a test can count the work one call does instead of timing it.
+    pub(crate) static QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static HOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The file at the path as a fingerprint, or why it couldn't be read, so `swapped_out` can tell a file that's gone
 /// (`is_not_found`) from one that couldn't be read just now.
 fn read_fingerprint(path: &Path) -> std::io::Result<Fingerprint> {
@@ -1311,6 +1319,8 @@ impl SbdFile {
     }
 
     pub fn query(&self, sql: &str, params: &[Json]) -> Result<Vec<Row>, String> {
+        #[cfg(test)]
+        QUERIES.with(|count| count.set(count.get() + 1));
         let params = to_sql(params)?;
         let mut statement = self.conn.prepare(sql).map_err(text)?;
         let names: Vec<String> = statement
@@ -2519,7 +2529,7 @@ fn written_key(path: &Path) -> PathBuf {
 
 /// A live media record kept beside the project (D.7 part 3b): a `file` with no stored `file`, so never a picture's
 /// original. `links_inside` and `names_beside` read it alike.
-const BESIDE_KIND: &str =
+pub(crate) const BESIDE_KIND: &str =
     "json_extract(props, '$.kind') = 'file' AND json_type(props, '$.file') IS NULL";
 
 /// The open projects, by a handle the UI holds. A handle is a plain number, so the UI never sees a connection.
@@ -3269,20 +3279,7 @@ impl OpenFiles {
         let Some(folder) = folder else {
             return Ok(false);
         };
-        // Only now the disk, and only inside the project's folder: each step down, without following a link. A part
-        // that isn't there ends the walk; the file is then missing, which the missing flag says.
-        let mut at = folder;
-        for part in video.strip_prefix(&at).map_err(text)?.components() {
-            at.push(part);
-            match fs::symlink_metadata(&at) {
-                Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                // Can't be looked at (access denied, say): what's below it wasn't checked, so no.
-                Err(_) => return Ok(false),
-            }
-        }
-        Ok(true)
+        no_link_below(&folder, video)
     }
 
     /// Notes that a staged file's target came through the app's own Save dialog (sbd_create_staged).
@@ -3359,6 +3356,8 @@ impl OpenFiles {
         handle: u32,
         run: impl FnOnce(&mut SbdFile) -> Result<T, String>,
     ) -> Result<T, String> {
+        #[cfg(test)]
+        HOLDS.with(|count| count.set(count.get() + 1));
         let shared = self.entry(handle)?;
         let mut file = shared
             .lock()
@@ -3376,6 +3375,29 @@ impl OpenFiles {
         }
         result
     }
+}
+
+/// `links_inside`'s half on the disk, once the records have said the path is linked: from the project's `folder` down
+/// to `path`, each step looked at without following a link, and a symbolic link or junction anywhere on the way (the
+/// file's own name included) refused. A part that isn't there ends the walk; the file is then missing, which the
+/// missing flag says. A `path` not under `folder` is refused. Also what open.rs's `beside_shown` asks for many files
+/// after one read of their records.
+pub(crate) fn no_link_below(folder: &Path, path: &Path) -> Result<bool, String> {
+    let Ok(rest) = path.strip_prefix(folder) else {
+        return Ok(false);
+    };
+    let mut at = folder.to_path_buf();
+    for part in rest.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            // Can't be looked at (access denied, say): what's below it wasn't checked, so no.
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// Runs a command's body on a blocking thread of its own, with the open files: never on one of the async runtime's few

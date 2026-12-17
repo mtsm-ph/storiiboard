@@ -176,6 +176,8 @@ building in that area. A new line about one area goes in its rule file, never he
     exists. Rust finds the path from the picture's own record in the open .sbd (src-tauri/src/open.rs, built in 5.9:
     not in the Trash, a picture's file name, checked by metadata alone so nothing is read or downloaded); the page
     never names one.
+    - A file Assets keeps beside the project (Kevin, Dec 13; `reveal_beside`): the same reveal, by its record's id,
+      only by a relative path inside its folder, no `..`, no link on the way checked just before it, only if it exists.
   - Show backups: the project's own backups folder, through open.rs (6.15, B5).
 
 ## Code style

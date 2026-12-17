@@ -147,6 +147,8 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             open::open_pdf,
             open::original_shown,
             open::reveal_original,
+            open::beside_shown,
+            open::reveal_beside,
             region::region_week,
             fonts::fonts_list,
             fonts::font_bytes,

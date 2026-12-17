@@ -339,7 +339,7 @@ function AttachmentRow(props: RowProps) {
  * A file of D.7's `file` kind: its name, size, folder, Save a copy and Delete. Open only for a PDF, in the PDF reader as
  * a PDF attachment opens (3.12): nothing else is ever opened outside the app. A file with neither its bytes nor a path
  * reads as missing. A file kept beside the project (part 3b) shows where it stands instead (BesideFile.tsx), with
- * Relink… when it can't be reached, and never Open or a reveal.
+ * Relink… when it can't be reached, Show in Finder / Show in Explorer only when Rust says so, and never Open.
  */
 function FileRow({ item, records, projectId, stored: storedKinds }: RowProps) {
   const { record, fields } = item;
