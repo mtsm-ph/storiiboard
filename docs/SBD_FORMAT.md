@@ -1470,7 +1470,9 @@ The Trash holds deleted items until they're restored or the Trash is emptied. It
   is unchanged; a step that brings such a record back shows its picture as removed. It deletes pictures only (Kevin,
   Dec 13): a row is a picture by its own stored type (`media_files.mime` `image/jpeg` or `image/png`), never a
   record's word, so a kept script's text (7.7, "The kept script"), a PDF's bytes (an attachment, an issued call sheet)
-  and a file kept byte for byte are never among them; only Empty Trash frees those, with their record.
+  and a file kept byte for byte are never among them. Empty Trash frees those when it deletes their record. One whose
+  record was undone stays for the life of the project, unless History brings the record back and it is then trashed
+  and the Trash emptied, or what it was under is deleted for good.
 
 ## Boards (5.0)
 

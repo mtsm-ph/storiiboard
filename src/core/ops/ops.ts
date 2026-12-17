@@ -1860,7 +1860,8 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
   // Pictures only (Kevin, Dec 13): what a row is, is its own stored type, never a record's word. Every picture the app
   // stores is redrawn as a JPEG or a PNG (store.ts, StoredFile); a PDF (an attachment, an issued sheet), a kept script's
   // text and a file kept byte for byte are stored under their own types, so their bytes stay while History names them,
-  // and an orphan row of any of those stays too. Only Empty Trash frees them, with their record.
+  // and an orphan row of any of those stays too. Empty Trash frees them when it deletes their record; one whose record
+  // was undone stays (docs/SBD_FORMAT.md, Clean up old pictures).
   let loose = (
     await file.query(
       `SELECT f.sha256, ${PICTURE_SIZE} AS size FROM media_files f
@@ -1877,7 +1878,7 @@ export async function historyOnlyPictures(file: ProjectFile, options: { fresh?: 
   if (scripts.size > 0) loose = loose.filter((p) => !scripts.has(p.sha256));
   // Nor a `file`'s bytes stored byte for byte that History names (D.7 review, L8): they stay as a script's do. A `file`
   // that is a picture redrawn is stored as one (a JPEG or PNG row) and goes as a picture does. The type test above
-  // already keeps both; these stay as a second guard. A PDF's bytes stay by that test alone (purge.test.ts holds it).
+  // already keeps both, so these two tests change nothing now. A PDF's bytes stay by that test alone (purge.test.ts).
   if (files.size > 0) {
     const kept = new Set<string>();
     for (const p of loose.filter((x) => files.has(x.sha256))) {
