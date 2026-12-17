@@ -619,11 +619,13 @@ interface GhField {
 
 /**
  * `gh api`'s words: the positional ones past `api` (the endpoint among them) and its fields (`-f`, `-F`, `--field`,
- * `--raw-field`, clusters and `=` forms included).
+ * `--raw-field`, clusters and `=` forms included), its headers (`-H`, `--header`) and its hosts (`--hostname`).
  */
-function ghApiParts(args: readonly string[]): { positional: string[]; fields: GhField[] } {
+function ghApiParts(args: readonly string[]): { positional: string[]; fields: GhField[]; headers: string[]; hosts: string[] } {
   const positional: string[] = [];
   const fields: GhField[] = [];
+  const headers: string[] = [];
+  const hosts: string[] = [];
   for (let k = 0; k < args.length; k++) {
     const arg = args[k] ?? '';
     if (arg === '--') {
@@ -637,6 +639,8 @@ function ghApiParts(args: readonly string[]): { positional: string[]; fields: Gh
       const value = eq < 0 ? (takes ? (args[k + 1] ?? '') : null) : arg.slice(eq + 1);
       if (takes) k++;
       if ((name === '--field' || name === '--raw-field') && value !== null) fields.push({ typed: name === '--field', value });
+      if (name === '--header' && value !== null) headers.push(value);
+      if (name === '--hostname' && value !== null) hosts.push(value);
       continue;
     }
     if (!/^-./.test(arg)) {
@@ -652,13 +656,17 @@ function ghApiParts(args: readonly string[]): { positional: string[]; fields: Gh
         const value = rest === '' ? (args[k + 1] ?? '') : rest;
         if (rest === '') k++;
         if (c === 'f' || c === 'F') fields.push({ typed: c === 'F', value });
+        if (c === 'H') headers.push(value);
         break;
       }
     }
   }
   const api = positional.findIndex((word) => word.toLowerCase() === 'api');
-  return { positional: positional.slice(api + 1), fields };
+  return { positional: positional.slice(api + 1), fields, headers, hosts };
 }
+
+/** Headers that ask a server to read the request as another method: a POST that GitHub could take as a DELETE. */
+const METHOD_OVERRIDE = /^\s*x-(http-)?method-override\s*(:|$)/i;
 
 /** The endpoint as the allow list reads it: past `https://api.github.com/` or one `/`, without a query or a last `/`. */
 function ghApiPath(endpoint: string): string {
@@ -718,7 +726,13 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
  * holds a mutation or a query that can't be read first.
  */
 function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], methods: readonly string[]): string | null {
-  const { positional, fields } = ghApiParts(args);
+  const { positional, fields, headers, hosts } = ghApiParts(args);
+  // On every call, read or write: an override header turns a GET or an allowed POST into another method, and one that
+  // can't be read may be one.
+  for (const header of headers) {
+    if (METHOD_OVERRIDE.test(header)) return `it runs "gh api" with the header "${header}", which asks for another method`;
+    if (opaque(header.split(':')[0] ?? '', cmd.mode, false)) return `it runs "gh api" with a header that can't be read before it runs (${header})`;
+  }
   const [endpoint] = positional;
   const hidden = endpoint !== undefined && opaque(endpoint.replace(/\{(owner|repo|branch)\}/g, ''), cmd.mode, false);
   if (positional.length === 1 && endpoint !== undefined && !hidden && ghApiPath(endpoint).toLowerCase() === 'graphql') {
@@ -735,6 +749,10 @@ function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], methods: readonly 
     const found = positional.length === 0 ? 'no endpoint' : 'more than one endpoint';
     return `it runs "gh api" with ${said} and ${found} the hook can read, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
   }
+  // The list is for github.com: a write to another host, or one whose endpoint carries a fragment, isn't on it.
+  const host = hosts.find((name) => name.toLowerCase() !== 'github.com');
+  if (host !== undefined) return `it runs "gh api ${endpoint}" with ${said} on --hostname ${host}, a write the allow list (GH_API_WRITES) is not for`;
+  if (endpoint.includes('#')) return `it runs "gh api ${endpoint}" with ${said} and a fragment (#), a write that isn't on this hook's short allow list (GH_API_WRITES)`;
   const post = methods.every((method) => method.toUpperCase() === 'POST');
   if (post && !hidden && GH_API_WRITE_PATTERNS.some((pattern) => pattern.test(ghApiPath(endpoint)))) return null;
   return `it runs "gh api ${endpoint}" with ${said}, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;

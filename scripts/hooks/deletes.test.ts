@@ -687,6 +687,66 @@ describe('deletes.ts', () => {
         ]);
       });
 
+      it.each(
+        ['X-HTTP-Method-Override: DELETE', 'x-method-override:PUT', 'X-METHOD-OVERRIDE: PATCH', ' x-http-method-override : DELETE'].flatMap((header) => [
+          `gh api -H "${header}" repos/harbor/lights/pulls`,
+          `gh api -H"${header}" repos/harbor/lights/pulls`,
+          `gh api "--header=${header}" repos/harbor/lights/pulls`,
+          `gh api --header "${header}" repos/harbor/lights/pulls`,
+          `gh api -iH "${header}" repos/harbor/lights/pulls`,
+          `gh api -X POST repos/harbor/lights/issues/3/comments -f body=x -H "${header}"`,
+          `gh api graphql -H "${header}" -f query='{ viewer { login } }'`,
+        ]),
+      )('refuses a method override header on any gh api call: %s', (command) => { refusedEverywhere(command); });
+
+      it('refuses a header whose name can\'t be read before it runs', () => {
+        expect(on('gh api -H "$H" repos/harbor/lights/pulls', 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each(["gh api -H 'Accept: application/vnd.github+json' repos/harbor/lights/pulls", "gh api -X POST repos/harbor/lights/issues/3/comments -f body=x -H 'Accept: application/json'"])(
+        'lets an ordinary header through: %s',
+        (command) => { passes(command); },
+      );
+
+      it.each([
+        'gh api --hostname example.invalid -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'gh api --hostname=example.invalid -X POST repos/harbor/lights/actions/runs/123/cancel',
+        'gh api -X POST repos/harbor/lights/actions/runs/123/rerun --hostname github.example.invalid',
+        'gh api --hostname github.com --hostname example.invalid -X POST repos/harbor/lights/actions/runs/123/rerun',
+      ])('refuses a write to a host other than github.com: %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        'gh api --hostname github.com -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'gh api --hostname=GitHub.com -X POST repos/harbor/lights/actions/runs/123/cancel',
+        'gh api --hostname example.invalid repos/harbor/lights/pulls',
+      ])('lets github.com\'s writes and any host\'s reads through: %s', (command) => { passes(command); });
+
+      it.each([
+        "gh api -X POST 'repos/harbor/lights/issues/3/comments#x' -f body=x",
+        "gh api -X POST 'repos/harbor/lights/actions/runs/123/rerun?a=1#/../../merges'",
+        "gh api -X POST 'https://api.github.com/repos/harbor/lights/actions/runs/123/cancel#'",
+      ])('refuses an allowed write whose endpoint has a fragment: %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        "sh -c 'gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true'",
+        "bash -c 'gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true'",
+        'env X=1 gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'X=1 gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        '"gh" "api" -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'gh api \\\n  -X PUT repos/harbor/lights/actions/permissions \\\n  -F enabled=true',
+        'cat test-results/b.json | gh api repos/harbor/lights/labels --input -',
+      ])('refuses a write through a wrapper in Bash: %s', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each([
+        'gh.exe api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'GH api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'GH.EXE api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'C:/tools/gh.exe api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'cat test-results/b.json | gh api -X POST repos/harbor/lights/labels --input -',
+      ])('refuses a write through another spelling of gh: %s', (command) => { refusedEverywhere(command); });
+
       it('lets a gh call whose subcommand is not api through when a value says api', () => {
         passes('gh pr comment 5 --body api');
       });
