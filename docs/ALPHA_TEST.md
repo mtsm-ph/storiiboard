@@ -1,7 +1,7 @@
 # Alpha test (by hand)
 
 What to try by hand in the installed app, by feature, in the order a production uses it: one pass, when the alpha is
-fully built. It starts from the by-hand checklists of Phases 1 to 6 (docs/HANDOFF.md, docs/PLAN.md,
+fully built. It starts from the by-hand checklists of Phases 1 to 6 (docs/handoff-archive.md, docs/PLAN.md,
 docs/DESKTOP_GAPS.md); every milestone adds its own items here. Each item is an action and what should happen, with
 its milestone in parentheses. Items the docs record as already checked and closed are left out.
 
