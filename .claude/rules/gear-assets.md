@@ -20,4 +20,6 @@ paths:
   the project, a scene, a frame, a location or a person, as `media` records of kind `pdf` or `link`. Open (3.12: a
   PDF as a read-only copy in the PDF reader, a link in the browser), Save a copy, Copy link.
 - Save a copy marks every file it writes as a download (src-tauri/src/mark.rs: Mark-of-the-Web, the Mac's quarantine flag),
-  beside files copied with a department's copy too; the app's own exports, .sbd files and change files never.
+  beside files copied with a department's copy too; the app's own exports, .sbd files and change files never. The mark
+  warns only where the system or program reads it (Word and Excel's Protected View on Windows, apps and programs on a
+  Mac): never promise a warning for every file.

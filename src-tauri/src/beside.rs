@@ -351,7 +351,7 @@ pub(crate) fn copy_beside(
 }
 
 /// `copy_beside`, also counting the files the drive couldn't mark (mark.rs): each is copied all the same, and the
-/// window says how many open without a warning.
+/// window says how many may open without a warning.
 pub(crate) fn copy_beside_marked(
     target: &Path,
     sources: &[PathBuf],

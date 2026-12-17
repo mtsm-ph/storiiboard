@@ -3510,9 +3510,14 @@ trashed media.
   whose stored bytes' signature said PDF (its `media_files` row), in the PDF reader as a PDF attachment opens (3.12);
   nothing else is ever opened outside the app. Every Save a copy (a stored PDF, an issued sheet, a file kept byte for
   byte, a redrawn picture, the kept script) is marked as a download is, Mark-of-the-Web on Windows and the quarantine
-  flag on a Mac (src-tauri/src/mark.rs), under its temporary name before it takes its own; where the drive can't hold
-  the mark the file is saved all the same and the notice says it will open without a warning. The app's own exports,
-  an .sbd and a change file are never marked.
+  flag on a Mac (src-tauri/src/mark.rs), under its temporary name before it takes its own. What the mark does is the
+  system's and the program's: on Windows, Word and Excel open such a file in Protected View and Properties shows it came
+  from another computer, while a PDF depends on the reader; on a Mac the system asks before an app or a program first
+  opens, and what is unpacked from a marked zip carries the mark on, but a document mostly opens with no question.
+  Where the drive can't hold the mark the file is saved all the same and the notice says the computer may open it
+  without a warning. On Windows, a new file beside it that is the mark made into a file of its own (its name, one to
+  three characters, `Zone.Identifier`, and exactly the mark's words) is taken away again; anything else is left alone.
+  The app's own exports, an .sbd and a change file are never marked.
 - **Clean up old pictures** never deletes the bytes of a `file` stored byte for byte that History still names: they
   stay as a kept script's do, until Empty Trash purges the record. A `file` that is a picture redrawn goes as a picture
   does, and a PDF attachment's bytes as before (3.11).
