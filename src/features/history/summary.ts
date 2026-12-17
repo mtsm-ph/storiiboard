@@ -2144,6 +2144,26 @@ function copyLine(ops: readonly LoggedOp[]): Line | null {
   return made > 0 ? line(pluralKey('history.copyBroughtIn', made), {}, { count: made, copy }) : line(pluralKey('history.copyWithdrawn', marked), {}, { count: marked, copy });
 }
 
+/**
+ * The copy a trusted copy's bring-in (D.5b) came from: the step reads "Brought in … from the … copy: N applied …", and
+ * every suggestion it made names one copy (`copy_id`). Null for any other step, or one whose suggestions name more than
+ * one copy or none.
+ */
+export function trustedBringInCopy(ops: readonly LoggedOp[]): string | null {
+  if (trustLine(ops, new Map()) !== null || revisionLine(ops) !== null || copyLine(ops) === null) return null;
+  let copyId: string | null = null;
+  let applied = false;
+  for (const op of ops) {
+    const made = op.after;
+    if (op.kind !== 'create' || made?.type !== 'suggestion' || made.props.source !== COPY_SOURCE) continue;
+    if (made.props.status === 'approved') applied = true;
+    const id = made.props.copy_id;
+    if (typeof id !== 'string' || id === '' || (copyId !== null && copyId !== id)) return null;
+    copyId = id;
+  }
+  return applied ? copyId : null;
+}
+
 /** Whether two props differ in `withdrawn_at` alone. */
 function onlyWithdrawnMark(before: Props, after: Props): boolean {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);

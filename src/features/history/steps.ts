@@ -1,12 +1,12 @@
 import type { PlanUnit } from '../../core/model/length';
 import type { SbdRecord } from '../../core/model/record';
-import { APP_SOURCE } from '../../core/model/suggestion';
-import { UPDATE_TAKEN, opsBeforeUpdate, childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup } from '../../core/ops/ops';
+import { APP_SOURCE, COPY_SOURCE } from '../../core/model/suggestion';
+import { UPDATE_TAKEN, opsBeforeUpdate, childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup, type Touched } from '../../core/ops/ops';
 import type { ProjectFile } from '../../core/storage/driver';
 import { listVersions, type NamedVersion } from '../../core/storage/versions';
 import { latestTaken } from '../../core/storage/updateState';
-import { byStep, describeGroup, keptText, lineText, moveTarget, peopleDiff, scheduledScene, stepPictures, stepScene, type CopyNames, type Line } from './summary';
-import { isTrustOp, TRUST_KINDS_SQL, trustRecordId } from '../../core/model/copyTrust';
+import { byStep, describeGroup, keptText, lineText, moveTarget, peopleDiff, scheduledScene, stepPictures, stepScene, trustedBringInCopy, type CopyNames, type Line } from './summary';
+import { isTrustOp, TRUST_KINDS_SQL, trustLeft, trustRecordId } from '../../core/model/copyTrust';
 import { listedCopies } from '../../core/storage/departmentCopy';
 import { DEPARTMENT_LABELS } from '../../core/model/department';
 import { list, t, tn } from '../../core/i18n';
@@ -113,7 +113,14 @@ async function describeSteps(
   file: ProjectFile,
   groups: readonly OpGroup[],
   unit?: PlanUnit,
-  { everyOp = true }: { everyOp?: boolean } = {},
+  {
+    everyOp = true,
+    redoNow = null,
+  }: {
+    everyOp?: boolean;
+    /** The step Redo would take now (the top bar's): when it is a trusted copy's bring-in, its line says the copy's state now. */
+    redoNow?: string | null;
+  } = {},
 ): Promise<{ titles: Map<string, Line>; byGroup: Map<string, LoggedOp[]> }> {
   const kinds = new Map(groups.map((g) => [g.id, g.kind]));
   // Only an edit's line reads its own ops (an Empty Trash's counts them from the log's own count); History reads every
@@ -131,16 +138,14 @@ async function describeSteps(
   // Oldest first, so the step an undo, redo or restore names already has its line.
   const titles = new Map<string, Line>();
   const byId = new Map(groups.map((g) => [g.id, g]));
-  // What a bring_back brought back: the step its undo undid, or the step that was current just before its restore.
-  const brought = (group: OpGroup): string | null => {
-    const target = group.kind === 'bring_back' ? byId.get(group.targetGroupId ?? '') : undefined;
-    if (target?.kind === 'undo') return target.targetGroupId;
-    return target?.kind === 'restore' ? (stepBefore(groups, target.seq)?.id ?? null) : null;
-  };
+  const brought = (group: OpGroup): string | null => broughtStep(group, byId, groups);
   // Only the copy's latest update taken has its number (D.6b, the entry's `on_update`): read once, and only when one shows.
   const taken = groups.some((g) => g.kind === UPDATE_TAKEN) ? await latestTaken(file) : null;
   // A trust step names its copy (D.5b): the project's list read once, and only when one shows.
-  const copies = ops.some(isTrustOp) ? await copyNames(file) : new Map<string, string>();
+  // The project's list of copies, read at most once for these lines, by the trust steps' names and by sayTrustEnded.
+  let listed: Promise<Listed> | null = null;
+  const readListed = (): Promise<Listed> => (listed ??= listedCopies(file).catch((): 'unreadable' => 'unreadable'));
+  const copies = ops.some(isTrustOp) ? copyNames(await readListed()) : new Map<string, string>();
   for (const group of groups) {
     titles.set(
       group.id,
@@ -159,12 +164,150 @@ async function describeSteps(
       ),
     );
   }
+  await sayTrustEnded(file, groups, byGroup, titles, brought, redoNow, readListed);
   return { titles, byGroup };
 }
 
-/** The project's copies by id, named by their departments (D.5b); none when its list can't be read. */
-async function copyNames(file: ProjectFile): Promise<CopyNames> {
+/** What a bring_back brought back: the step its undo undid, or the step that was current just before its restore. */
+function broughtStep(group: OpGroup, byId: ReadonlyMap<string, OpGroup>, groups: readonly OpGroup[]): string | null {
+  const target = group.kind === 'bring_back' ? byId.get(group.targetGroupId ?? '') : undefined;
+  if (target?.kind === 'undo') return target.targetGroupId;
+  return target?.kind === 'restore' ? (stepBefore(groups, target.seq)?.id ?? null) : null;
+}
+
+/**
+ * A redo or bring back of a trusted copy's bring-in (D.5b, Kevin Dec 13) still applies it, as the person's own step; its
+ * line says so at its end when, at the time of that step, the copy was revoked or no longer trusted. Added after every
+ * line is made, so an undo of the redo, or a restore to it, says nothing new. The Redo button's step (`redoNow`) says the
+ * copy's state now. The copies list and the trust ops are read only when such a step shows, once for them all.
+ */
+async function sayTrustEnded(
+  file: ProjectFile,
+  groups: readonly OpGroup[],
+  byGroup: ReadonlyMap<string, readonly LoggedOp[]>,
+  titles: Map<string, Line>,
+  brought: (group: OpGroup) => string | null,
+  redoNow: string | null,
+  readListed: () => Promise<Listed>,
+): Promise<void> {
+  const kinds = new Map(groups.map((g) => [g.id, g.kind]));
+  const trustedIn = new Map<string, string>();
+  for (const [id, written] of byGroup) {
+    if (kinds.get(id) !== 'edit') continue;
+    const copyId = trustedBringInCopy(written);
+    if (copyId !== null) trustedIn.set(id, copyId);
+  }
+  if (trustedIn.size === 0) return;
+  const redone = groups.flatMap((group) => {
+    const target = group.kind === 'redo' ? group.targetGroupId : group.kind === 'bring_back' ? brought(group) : null;
+    const copyId = trustedIn.get(target ?? '');
+    return copyId === undefined ? [] : [{ group, copyId }];
+  });
+  const nowCopy = redoNow === null ? undefined : trustedIn.get(redoNow);
+  const ids = [...new Set([...redone.map((r) => r.copyId), ...(nowCopy === undefined ? [] : [nowCopy])])];
+  if (ids.length === 0) return;
+  const states = await copyStates(file, ids, await readListed());
+  const add = (id: string, words: string) => titles.set(id, [...(titles.get(id) ?? [t('history.aStep')]), words]);
+  for (const { group, copyId } of redone) {
+    const ended = trustEnded(states.get(copyId), group);
+    if (ended !== null) add(group.id, t(ended === 'revoked' ? 'history.copyWasRevoked' : 'history.copyWasUntrusted'));
+  }
+  if (redoNow !== null && nowCopy !== undefined) {
+    const ended = trustEnded(states.get(nowCopy), null);
+    if (ended !== null) add(redoNow, t(ended === 'revoked' ? 'history.copyIsRevoked' : 'history.copyIsUntrusted'));
+  }
+}
+
+/** Why a redo of a trusted copy's bring-in reads differently (D.5b): its copy revoked, or no longer trusted. */
+export type TrustEnded = 'revoked' | 'untrusted';
+
+/** A copy as its words read it: never its key. */
+interface CopyState {
+  /** Its departments, as History names it; '' for none this version knows. */
+  name: string;
+  /** Null: not revoked. `at` null: revoked at a time that can't be read. */
+  revoked: { at: string | null } | null;
+  /** Its trust ops, oldest first, each with its group's place in the log and kind. */
+  trust: { groupSeq: number; kind: string; groupKind: string }[];
+}
+
+/**
+ * These copies as the project lists them (`rows`, read by the caller), with their trust ops: one read of the log by the
+ * trust ops' own ids. A copy the list doesn't hold, or a list that can't be read, is left out: its words say nothing, never a guess.
+ */
+async function copyStates(file: ProjectFile, copyIds: readonly string[], rows: Listed): Promise<Map<string, CopyState>> {
+  const states = new Map<string, CopyState>();
+  if (rows === 'unreadable') return states;
+  const wanted = rows.filter((row) => copyIds.includes(row.copyId));
+  if (wanted.length === 0) return states;
+  for (const row of wanted) {
+    states.set(row.copyId, {
+      name: list(row.departments.map((d) => DEPARTMENT_LABELS[d])),
+      revoked: row.revoked ? { at: row.revokedAt } : null,
+      trust: [],
+    });
+  }
+  const ops = await file.query(
+    `SELECT o.record_id AS record_id, o.kind AS kind, g.seq AS group_seq, g.kind AS group_kind FROM ops o JOIN op_groups g ON g.id = o.group_id
+      WHERE o.record_id IN (SELECT value FROM json_each(?)) AND o.kind IN ${TRUST_KINDS_SQL} ORDER BY o.seq`,
+    [JSON.stringify(wanted.map((row) => trustRecordId(row.copyId)))],
+  );
+  for (const op of ops) {
+    const state = states.get(String(op.record_id).slice(trustRecordId('').length));
+    const groupSeq = Number(op.group_seq);
+    if (state !== undefined && Number.isFinite(groupSeq)) state.trust.push({ groupSeq, kind: String(op.kind), groupKind: String(op.group_kind) });
+  }
+  return states;
+}
+
+/**
+ * Whether a copy was revoked or no longer trusted at the time of `step`, or now (null). Revoked: its `revoked_at` at or
+ * before the step's time; a time that can't be read says nothing. Trusted: by its newest trust op before the step's group
+ * (trustLeft's rule). Revoked wins when both hold.
+ */
+export function trustEnded(state: CopyState | undefined, step: Pick<OpGroup, 'seq' | 'timestamp'> | null): TrustEnded | null {
+  if (state === undefined) return null;
+  if (state.revoked !== null) {
+    if (step === null) return 'revoked';
+    const at = state.revoked.at === null ? Number.NaN : Date.parse(state.revoked.at);
+    const time = Date.parse(step.timestamp);
+    if (Number.isNaN(at) || Number.isNaN(time)) return null;
+    if (at <= time) return 'revoked';
+  }
+  const newest = (step === null ? state.trust : state.trust.filter((op) => op.groupSeq < step.seq)).at(-1);
+  return newest !== undefined && trustLeft(newest.kind, newest.groupKind) ? null : 'untrusted';
+}
+
+/**
+ * The last sentence of what a redo or a bring back says (D.5b), when the step just made applied a trusted copy's
+ * bring-in again whose copy is revoked or no longer trusted now: "The Camera copy is revoked." Null for every other step.
+ * `touched` is what the step wrote: only a step that wrote a copy's applied suggestion reads anything more.
+ */
+export async function trustEndedNotice(file: ProjectFile, touched: Touched | null): Promise<string | null> {
+  if (touched === null) return null;
+  const maybe = [...touched.values()].some((r) => r?.type === 'suggestion' && r.props.source === COPY_SOURCE && r.props.status === 'approved');
+  if (!maybe) return null;
+  const [newest] = await logBefore(file, [Number.MAX_SAFE_INTEGER]);
+  if (newest === undefined || (newest.kind !== 'redo' && newest.kind !== 'bring_back')) return null;
+  const groups = await withNamed(file, [newest.id]);
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  const target = byId.get((newest.kind === 'redo' ? newest.targetGroupId : broughtStep(newest, byId, groups)) ?? '');
+  if (target?.kind !== 'edit') return null;
+  const copyId = trustedBringInCopy(await opsOfGroups(file, [target.id]));
+  if (copyId === null) return null;
   const rows = await listedCopies(file).catch((): 'unreadable' => 'unreadable');
+  const state = (await copyStates(file, [copyId], rows)).get(copyId);
+  const ended = trustEnded(state, null);
+  if (state === undefined || ended === null) return null;
+  if (state.name === '') return t(ended === 'revoked' ? 'history.copyRevokedNoticeAny' : 'history.copyUntrustedNoticeAny');
+  return t(ended === 'revoked' ? 'history.copyRevokedNotice' : 'history.copyUntrustedNotice', { copy: state.name });
+}
+
+/** The project's list of its copies as read, or a list that can't be read. */
+type Listed = Awaited<ReturnType<typeof listedCopies>>;
+
+/** The project's copies by id, named by their departments (D.5b); none when its list can't be read. */
+function copyNames(rows: Listed): CopyNames {
   if (rows === 'unreadable') return new Map();
   return new Map(rows.map((row) => [row.copyId, list(row.departments.map((d) => DEPARTMENT_LABELS[d]))]));
 }
@@ -184,7 +327,7 @@ export interface UndoRedoLines {
 export async function undoRedoLines(file: ProjectFile, unit?: PlanUnit): Promise<UndoRedoLines> {
   const { undoTop, redoTop } = await undoTops(file);
   const found = await withNamed(file, [undoTop, redoTop].filter((id): id is string => id !== null));
-  const { titles } = await describeSteps(file, found, unit, { everyOp: false });
+  const { titles } = await describeSteps(file, found, unit, { everyOp: false, redoNow: redoTop });
   const line = (id: string | null): Line | null => (id === null ? null : (titles.get(id) ?? [t('history.aStep')]));
   return { undo: line(undoTop), redo: line(redoTop) };
 }
@@ -546,12 +689,18 @@ async function dayLines(file: ProjectFile, ops: readonly LoggedOp[], have: Reado
 
 /**
  * What the tile says after Bring back what was undone (item 7): how many changes came back, and what stayed as it is
- * now and why ("Brought back 3 changes. 4A’s lens kept its later edit.").
+ * now and why ("Brought back 3 changes. 4A’s lens kept its later edit."), and last, when it applied a trusted copy's
+ * bring-in again, that the copy is revoked or no longer trusted (`trustEnded`).
  */
-export function broughtBackNotice(done: Pick<BroughtBack, 'written' | 'kept'> & { deleted?: number }, unit?: PlanUnit): string {
+export function broughtBackNotice(
+  done: Pick<BroughtBack, 'written' | 'kept'> & { deleted?: number; trustEnded?: string | null },
+  unit?: PlanUnit,
+): string {
   const said = done.written > 0 ? tn('history.broughtBackNotice', done.written) : t('history.nothingBroughtBack');
   const deleted = done.deleted ?? 0;
-  return done.kept.length > 0 || deleted > 0 ? `${said} ${keptText(done.kept, unit, deleted)}` : said;
+  const kept = done.kept.length > 0 || deleted > 0 ? `${said} ${keptText(done.kept, unit, deleted)}` : said;
+  // A trusted copy's bring-in brought back while its copy is revoked or no longer trusted (D.5b): trustEndedNotice.
+  return done.trustEnded ? `${kept} ${done.trustEnded}` : kept;
 }
 
 /**
