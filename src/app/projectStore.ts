@@ -2,7 +2,6 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import type { SbdRecord } from '../core/model/record';
 import { NO_SLATE_NUMBERS, type SlateNumbers } from '../core/model/shotNumbers';
-import { COPY_SOURCE } from '../core/model/suggestion';
 import { forgetDecoded } from '../core/media/decoded';
 import { forgetImageUrls, releaseImageUrls } from '../core/media/urls';
 import { adoptFile, apply, type AlsoPurge, bringBack, type BroughtBack, cleanUpPictures, emptyTrash, failedGroupId, history, lastOpTime, loadRecords, picturesShownInTrashBy, type PicturePointer, redo, restoreTo, setCopyTrust, startStepClock, undo, type Change, type OpOptions, type Touched } from '../core/ops/ops';
@@ -17,6 +16,7 @@ import { slateNumbersAfter, slateNumbersUnknown } from '../core/storage/slateNum
 import { untakenUpdate } from '../core/storage/updateState';
 import { clearStepNotice, showInfo, showNotice, showOpenNote } from './notice';
 import { broughtOutLine } from '../features/trash/broughtOutLine';
+import { trustEndedNotice } from '../features/history/trustEnded';
 import { editAuthor, profileStore } from './settings/profileStore';
 import { dropProjectDraftsOnSwitch } from './settings/drafts';
 import { settledThrough, settleUndone } from './undoSettle';
@@ -644,7 +644,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       bringBack: async (targetGroupId) => {
         // A holder, since the edit sets it inside a callback.
         const outcome: { done: (BroughtBack & { trustEnded: string | null }) | null } = { done: null };
-        await edit(async (project) => {
+        const merged = await edit(async (project) => {
           // A settled undo never joins the run: only the part after the settled place comes back.
           const done = await commit(() => bringBack(project.file, targetGroupId, { author: author(), settledThrough: settledThrough(project.file) }));
           outcome.done = done && { ...done, trustEnded: await trustEndedOf(project.file, done.touched) };
@@ -652,6 +652,8 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           if (done?.written === 0) await settleUndone(project.file);
           return done?.touched ?? null;
         });
+        // A merge that failed after the write has said its error: no trust sentence goes over it (D.5b review).
+        if (!merged && outcome.done !== null) return { ...outcome.done, trustEnded: null };
         return outcome.done;
       },
       cleanUpPictures: async (only) => {
@@ -671,15 +673,16 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
       redo: async () => {
         // A holder, since the edit sets it inside a callback.
         const outcome: { changed: boolean; trustEnded: string | null } = { changed: false, trustEnded: null };
-        await edit(async (project) => {
+        const merged = await edit(async (project) => {
           const touched = await commit(() => redo(project.file, { author: author() }));
           outcome.changed = touched !== null;
           outcome.trustEnded = await trustEndedOf(project.file, touched);
           return touched;
         });
         if (outcome.changed) clearStepNotice();
-        // A redo shows no notice, but one of a trusted copy's bring-in whose copy is revoked or no longer trusted (D.5b).
-        if (outcome.trustEnded !== null) showInfo(outcome.trustEnded, { step: true });
+        // A redo shows no notice, but one of a trusted copy's bring-in whose copy is revoked or no longer trusted (D.5b);
+        // never over an error the edit has said.
+        if (merged && outcome.trustEnded !== null) showInfo(outcome.trustEnded, { step: true });
       },
       compact: async () => {
         if (get().compacting) return null;
@@ -704,15 +707,9 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
   });
 }
 
-/**
- * The last sentence of a redo's or a bring back's notice (D.5b): only a step that wrote a copy's applied suggestion loads
- * History's words for it, so every other redo costs nothing. Never throws: a redo already written still stands.
- */
+/** The last sentences of a redo's or a bring back's notice (D.5b), or null. Never throws: a step already written stands. */
 async function trustEndedOf(file: Project['file'], touched: Touched | null): Promise<string | null> {
-  const maybe = touched !== null && [...touched.values()].some((r) => r?.type === 'suggestion' && r.props.source === COPY_SOURCE && r.props.status === 'approved');
-  if (!maybe) return null;
   try {
-    const { trustEndedNotice } = await import('../features/history/steps');
     return await trustEndedNotice(file, touched);
   } catch {
     return null;

@@ -4899,6 +4899,10 @@ export const es: Messages = {
   // A redo or bring back of a trusted copy's bring-in, once its copy is revoked or no longer trusted (D.5b, Dec 17)
   'history.copyWasRevoked': ' (esta copia estaba revocada)',
   'history.copyWasUntrusted': ' (esta copia ya no era de confianza)',
+  'history.namedCopyWasRevoked': ' (la copia de {copy} estaba revocada)',
+  'history.namedCopyWasUntrusted': ' (la copia de {copy} ya no era de confianza)',
+  'history.anyCopyWasRevoked': ' (la copia de un departamento estaba revocada)',
+  'history.anyCopyWasUntrusted': ' (la copia de un departamento ya no era de confianza)',
   'history.copyIsRevoked': ' (esta copia está revocada)',
   'history.copyIsUntrusted': ' (esta copia ya no es de confianza)',
   'history.copyRevokedNotice': 'La copia de {copy} está revocada.',

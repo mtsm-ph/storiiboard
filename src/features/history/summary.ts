@@ -2150,6 +2150,8 @@ function copyLine(ops: readonly LoggedOp[]): Line | null {
  * one copy or none.
  */
 export function trustedBringInCopy(ops: readonly LoggedOp[]): string | null {
+  // Most steps make no applied copy suggestion: the line readers below run only for one that does.
+  if (!ops.some((op) => op.kind === 'create' && op.after?.type === 'suggestion' && op.after.props.source === COPY_SOURCE && op.after.props.status === 'approved')) return null;
   if (trustLine(ops, new Map()) !== null || revisionLine(ops) !== null || copyLine(ops) === null) return null;
   let copyId: string | null = null;
   let applied = false;

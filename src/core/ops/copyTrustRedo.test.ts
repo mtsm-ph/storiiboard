@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { noticeStore } from '../../app/notice';
-import { broughtBackNotice, loadSteps, trustEnded, trustEndedNotice, undoRedoLines } from '../../features/history/steps';
+import { broughtBackNotice, loadSteps, undoRedoLines } from '../../features/history/steps';
+import { trustEnded, trustEndedNotice } from '../../features/history/trustEnded';
 import { lineText } from '../../features/history/summary';
 import { setLocale } from '../i18n';
 import { COPIES_META_KEY } from '../model/copyKeys';
@@ -13,7 +14,7 @@ import { revokeCopy } from '../storage/departmentCopy';
 import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { bringInAnyChangeFile } from './copyBringIn';
-import { apply, bringBack, log, redo, setCopyTrust, undo } from './ops';
+import { apply, bringBack, log, opsOfGroups, redo, restoreTo, setCopyTrust, undo } from './ops';
 
 // A redo or bring back of a trusted copy's bring-in (D.5b, Kevin Dec 13) applies it again whatever the copy's trust is
 // now: the step, the Redo button's line and the notice say when the copy is revoked or no longer trusted. Words only,
@@ -268,7 +269,149 @@ describe('trustEnded', () => {
     expect(trustEnded(state({ at: '2026-12-10T10:00:00.000Z' }, [trusted, untrusted]), step)).toBe('revoked');
     expect(trustEnded(state({ at: '2026-12-10T11:00:00.000Z' }, [trusted]), step)).toBeNull();
     expect(trustEnded(state({ at: null }, [trusted]), step)).toBeNull();
+    // A time that can't be read is passed over: the trust ops still speak.
+    expect(trustEnded(state({ at: null }, [trusted, untrusted]), step)).toBe('untrusted');
     expect(trustEnded(state({ at: null }, [trusted]), null)).toBe('revoked');
     expect(trustEnded(undefined, step)).toBeNull();
+  });
+});
+
+describe('steps that apply a trusted bring-in again through another step (D.5b review)', () => {
+  // An edit the Camera file doesn't touch, so both its changes still apply after it.
+  const venice = () =>
+    apply(project.file, [{ kind: 'create', record: { id: 'dolly', type: 'gear_item', parentId: projectId, sortKey: 'c', props: { name: 'Dolly', department: 'grip-electric', quantity: 1, source: 'owned' } } }]);
+  const bringIn = async () => {
+    const done = await bringInAnyChangeFile(project.file, projectId, await cameraFile(), { author: 'Robin Vale' });
+    expect(done).toMatchObject({ ok: true, broughtIn: { added: 2, applied: 2 } });
+  };
+  const notice = async (touched: Awaited<ReturnType<typeof bringBack>>) => trustEndedNotice(project.file, touched?.touched ?? null);
+
+  it('(a) a run that undid Trust and the bring-in: named, as the line is about the trust step', async () => {
+    await setCopyTrust(project.file, CAMERA_COPY, true);
+    await bringIn();
+    await undo(project.file);
+    await undo(project.file);
+    const done = await bringBack(project.file, await newestUndo());
+    expect(await newestLine()).toBe('Brought back: Trusted the Camera copy (the Camera copy was no longer trusted)');
+    // The trust step's op names no record, so bringing it back leaves the copy untrusted, as the undo left it.
+    expect(await notice(done)).toBe('The Camera copy is no longer trusted.');
+  });
+
+  it('(b) a run that undid an edit and the bring-in, then Stop trusting: the line about the edit names the copy', async () => {
+    await setCopyTrust(project.file, CAMERA_COPY, true);
+    await venice();
+    await bringIn();
+    await undo(project.file);
+    await undo(project.file);
+    const undoId = await newestUndo();
+    await setCopyTrust(project.file, CAMERA_COPY, false);
+    const done = await bringBack(project.file, undoId);
+    expect(await newestLine()).toMatch(/^Brought back: .*Dolly.* \(the Camera copy was no longer trusted\)$/);
+    expect(await notice(done)).toBe('The Camera copy is no longer trusted.');
+    setLocale('es');
+    expect(await newestLine()).toMatch(/ \(la copia de Cámara ya no era de confianza\)$/);
+  });
+
+  it('(c) a redo of a bring back says it too', async () => {
+    await broughtInAndUndone();
+    const undoId = await newestUndo();
+    await setCopyTrust(project.file, CAMERA_COPY, false);
+    await bringBack(project.file, undoId);
+    await undo(project.file);
+    const touched = await redo(project.file);
+    expect(await newestLine()).toBe(`Redid: Brought back: ${BROUGHT} (this copy was no longer trusted)`);
+    expect(await trustEndedNotice(project.file, touched)).toBe('The Camera copy is no longer trusted.');
+  });
+
+  it('(d) a bring back of a restore that had undone the bring-in, with a later edit before it: named', async () => {
+    await setCopyTrust(project.file, CAMERA_COPY, true);
+    const trustStep = (await log(project.file)).at(-1)?.id ?? null;
+    await bringIn();
+    await apply(project.file, [{ kind: 'update', id: 'lens', set: { name: 'Prime 85' } }]);
+    await restoreTo(project.file, trustStep);
+    const restore = (await log(project.file)).at(-1)?.id ?? '';
+    await setCopyTrust(project.file, CAMERA_COPY, false);
+    const done = await bringBack(project.file, restore);
+    expect(await newestLine()).toMatch(/^Brought back: .*Prime 85 \(the Camera copy was no longer trusted\)$/);
+    expect(await notice(done)).toBe('The Camera copy is no longer trusted.');
+  });
+
+  it('says nothing for a run with the bring-in and an edit while the copy is still trusted', async () => {
+    await setCopyTrust(project.file, CAMERA_COPY, true);
+    await venice();
+    await bringIn();
+    await undo(project.file);
+    await undo(project.file);
+    const done = await bringBack(project.file, await newestUndo());
+    expect(await newestLine()).toMatch(/^Brought back: .*Dolly/);
+    expect(await newestLine()).not.toMatch(/trusted|revoked/);
+    expect(await notice(done)).toBeNull();
+  });
+
+  it('says nothing for a copy’s suggestion applied by hand', async () => {
+    await bringIn().catch(() => undefined);
+    const made = (await log(project.file)).at(-1)?.id ?? '';
+    const [suggestion] = (await opsOfGroups(project.file, [made])).filter((op) => op.after?.type === 'suggestion');
+    expect(suggestion?.after?.props.status).toBe('pending');
+    await apply(project.file, [{ kind: 'update', id: suggestion?.recordId ?? '', set: { status: 'approved' } }]);
+    await undo(project.file);
+    const touched = await redo(project.file);
+    expect(await newestLine()).toMatch(/^Redid: /);
+    expect(await newestLine()).not.toMatch(/trusted|revoked/);
+    expect(await trustEndedNotice(project.file, touched)).toBeNull();
+  });
+
+  it('after Stop trusting, a revoked_at that can’t be read still says no longer trusted', async () => {
+    await broughtInAndUndone();
+    const undoId = await newestUndo();
+    await setCopyTrust(project.file, CAMERA_COPY, false);
+    await bringBack(project.file, undoId);
+    await setCopies(JSON.stringify({ format: 1, copies: [entry({ revoked_at: 'not a time' })] }));
+    expect(await newestLine()).toBe(`Brought back: ${BROUGHT} (this copy was no longer trusted)`);
+  });
+
+  it('keeps the merge’s error: no trust sentence goes over it', async () => {
+    await broughtInAndUndone();
+    await revokeCopy(project.file, CAMERA_COPY, later(60_000));
+    const store = createProjectStore();
+    await store.getState().open(project);
+    noticeStore.setState({ message: null });
+    // The merge's read of the stacks fails, after the redo is written: the redo's own read of them is the first.
+    const file = project.file;
+    const real = file.query.bind(file);
+    let tops = 0;
+    file.query = (sql: string, params?: readonly SqlValue[]) => {
+      if (/SELECT undo_top, redo_top FROM op_groups/.test(sql) && ++tops === 2) return Promise.reject(new Error('Harbor Lights couldn’t be read.'));
+      return real(sql, params);
+    };
+    await store.getState().redo();
+    file.query = real;
+    expect(noticeStore.getState()).toMatchObject({ kind: 'warning', message: 'Harbor Lights couldn’t be read.' });
+    await store.getState().close();
+  });
+
+  it('gives a bring back no trust sentence when its merge fails', async () => {
+    // Open first: an undo already in the file when a project opens is settled, and never brought back.
+    const store = createProjectStore();
+    await store.getState().open(project);
+    await broughtInAndUndone();
+    const undoId = await newestUndo();
+    await setCopyTrust(project.file, CAMERA_COPY, false);
+    const file = project.file;
+    const real = file.query.bind(file);
+    // The merge's read of the stacks fails, once the bring back is written.
+    file.query = async (sql: string, params?: readonly SqlValue[]) => {
+      if (/SELECT undo_top, redo_top FROM op_groups/.test(sql)) {
+        const [newest] = await real('SELECT kind FROM op_groups ORDER BY seq DESC LIMIT 1');
+        if (newest?.kind === 'bring_back') throw new Error('Harbor Lights couldn’t be read.');
+      }
+      return real(sql, params);
+    };
+    const done = await store.getState().bringBack(undoId);
+    file.query = real;
+    expect(done?.written).toBeGreaterThan(0);
+    expect(done?.trustEnded).toBeNull();
+    expect(noticeStore.getState()).toMatchObject({ kind: 'warning', message: 'Harbor Lights couldn’t be read.' });
+    await store.getState().close();
   });
 });

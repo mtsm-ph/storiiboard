@@ -4914,6 +4914,10 @@ export const en = {
   // A redo or bring back of a trusted copy's bring-in, once its copy is revoked or no longer trusted (D.5b, Dec 17)
   'history.copyWasRevoked': ' (this copy was revoked)',
   'history.copyWasUntrusted': ' (this copy was no longer trusted)',
+  'history.namedCopyWasRevoked': ' (the {copy} copy was revoked)',
+  'history.namedCopyWasUntrusted': ' (the {copy} copy was no longer trusted)',
+  'history.anyCopyWasRevoked': ' (a department’s copy was revoked)',
+  'history.anyCopyWasUntrusted': ' (a department’s copy was no longer trusted)',
   'history.copyIsRevoked': ' (this copy is revoked)',
   'history.copyIsUntrusted': ' (this copy is no longer trusted)',
   'history.copyRevokedNotice': 'The {copy} copy is revoked.',
