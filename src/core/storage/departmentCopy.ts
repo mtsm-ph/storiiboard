@@ -144,6 +144,11 @@ export interface CopyWritten {
 /** What was written, and what the import's door left out (a stored file whose bytes aren't the ones its name says). */
 export interface CopyWriteResult extends CopyWritten {
   report: ImportReport;
+  /**
+   * How many beside files copied with it the drive couldn't mark as coming from another project (src-tauri/src/mark.rs):
+   * copied all the same. Only when there are any.
+   */
+  besideUnmarked?: number;
 }
 
 /** How many times the read is tried again when an edit lands while it reads. */
@@ -673,7 +678,8 @@ export async function writeDepartmentCopy(driver: SqlDriver, path: string, file:
     throw new Error(t('departmentCopy.filesLeft', { reason: localizeError(error instanceof Error ? error.message : String(error)), folder: left }));
   }
   await markCopyMade(file, meta.copy_id, now);
-  return { meta, contents, report };
+  const unmarked = made.run?.unmarked ?? 0;
+  return { meta, contents, report, ...(unmarked > 0 ? { besideUnmarked: unmarked } : {}) };
 }
 
 /**

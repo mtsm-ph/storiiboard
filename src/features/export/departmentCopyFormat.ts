@@ -115,9 +115,12 @@ export const departmentCopyFormat: ExportFormat = {
     const what = written.meta.update !== undefined ? t('departmentCopy.updateWhat', { departments, update: written.meta.update }) : t('departmentCopy.what', { departments });
     // An update's waiting changes (D.6b's additions): how many went with it, and how many couldn't.
     const pending = written.pending;
-    const note = pending && pending.carried + pending.leftOut > 0
+    const pendingNote = pending && pending.carried + pending.leftOut > 0
       ? [...(pending.carried > 0 ? [tn('departmentCopy.pendingCarried', pending.carried)] : []), ...(pending.leftOut > 0 ? [tn('departmentCopy.pendingLeftOut', pending.leftOut)] : [])].join(' ')
       : '';
+    // Beside files a drive couldn't mark as coming from another project (src-tauri/src/mark.rs): said once, with the count.
+    const unmarked = written.besideUnmarked ?? 0;
+    const note = [pendingNote, ...(unmarked > 0 ? [tn('departmentCopy.filesNotMarked', unmarked)] : [])].filter((part) => part !== '').join(' ');
     return { what, ...(warning === '' ? {} : { warning }), ...(note === '' ? {} : { note }) };
   },
 };

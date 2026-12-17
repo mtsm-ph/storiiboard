@@ -10,6 +10,7 @@ import { MAX_PDF_BYTES, sizeLabel } from '../../core/model/attachment';
 import { besidePath, besideState, isBesideFile, relinkBesideChange, type BesideState } from '../../core/model/besideFile';
 import type { SbdRecord } from '../../core/model/record';
 import { rememberBeside, saveBesideCopy } from '../../core/storage/besideFiles';
+import { savedCopyWords } from './savedCopy';
 import { Button } from '../../ui/Button';
 import { platformOf, showOriginalKey } from '../moodboards/showOriginal';
 import { checkBeside, forgetShown, useBesideShown, useBesideStatus } from './besideStatus';
@@ -80,7 +81,7 @@ async function saveCopy(record: SbdRecord, name: string): Promise<void> {
   }
   try {
     const saved = await saveBesideCopy(resolveSourcePath(besidePath(record.props), project.file.path), project.file.nativeHandle, saveAs);
-    if (saved !== null) showInfo(t('assets.pdfSaved', { name: saved }));
+    if (saved !== null) showInfo(savedCopyWords(saved.name, saved.notMarked));
   } catch (error) {
     showNotice(reason(error));
   }

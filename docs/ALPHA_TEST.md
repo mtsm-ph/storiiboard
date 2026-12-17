@@ -85,6 +85,13 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] [Mac] Assets → Copy link, then paste somewhere: the link is there. (DESKTOP_GAPS B2)
 - [ ] [Mac] Show in Finder / [Windows] Show in Explorer on a file over 50 MB that sits in the project's own folder:
   it shows selected, never opened. Added from another drive, it has no such button; moved away, the button goes. (D.7)
+- [ ] [Windows] Save a copy of a Word file from a project: it opens in Protected View, and Properties shows "This file
+  came from another computer". (Save a copy marks)
+- [ ] [Mac] Save a copy of a file from a project, then `xattr -p com.apple.quarantine "<the file>"` in Terminal prints a
+  line that starts with 0081, and the file still opens. (Save a copy marks)
+- [ ] [Windows] Save a copy onto an exFAT stick: the notice says it isn't marked, and the file opens. (Save a copy
+  marks)
+- [ ] [Mac] Save a copy onto the same exFAT stick: no notice. (Save a copy marks)
 - [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
   Empty Trash asks first. (3.11)
 

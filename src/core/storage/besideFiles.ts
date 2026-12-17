@@ -21,14 +21,15 @@ export function besideStatus(paths: readonly string[], handle: number | undefine
 
 /**
  * Save a copy of a beside file (D.7 part 3b): the Save dialog suggests `saveAs`, then Rust copies the file from where it
- * is reached to the file chosen, written whole before it takes that name. Resolves to the name saved under, or null when
- * the dialog was cancelled.
+ * is reached to the file chosen, written whole and marked as coming from another project (src-tauri/src/mark.rs) before
+ * it takes that name. Resolves to the name saved under and whether the drive couldn't hold the mark (the file is saved
+ * all the same), or null when the dialog was cancelled.
  */
-export async function saveBesideCopy(path: string, handle: number | undefined, saveAs: string): Promise<string | null> {
+export async function saveBesideCopy(path: string, handle: number | undefined, saveAs: string): Promise<{ name: string; notMarked: boolean } | null> {
   const dest = await invoke<string | null>('export_choose_file', { name: saveAs });
   if (dest === null) return null;
-  await invoke('beside_save_copy', { path, handle: handle ?? null, dest });
-  return dest.split(/[/\\]/).pop() ?? saveAs;
+  const mark = await invoke<'marked' | 'not_marked' | 'does_not_apply'>('beside_save_copy', { path, handle: handle ?? null, dest });
+  return { name: dest.split(/[/\\]/).pop() ?? saveAs, notMarked: mark === 'not_marked' };
 }
 
 /**
@@ -50,6 +51,8 @@ export interface BesideCopied {
   folder: string;
   /** Each file's name in the folder, in the order given (`name (2).ext` for a second of one name). */
   names: string[];
+  /** How many of them the drive couldn't mark as coming from another project (src-tauri/src/mark.rs): copied all the same. */
+  unmarked?: number;
 }
 
 /**
