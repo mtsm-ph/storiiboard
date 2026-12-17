@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setLocale, tn } from '../i18n';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { emptyTrashConfirmed } from '../../app/deleteForGood';
+import { cleanUpConfirmed, emptyTrashConfirmed } from '../../app/deleteForGood';
+import { writeIssue } from '../../features/callsheets/issueCallSheet';
 import { openVersionCopy } from '../../app/openVersion';
 import { createProjectStore } from '../../app/projectStore';
 import { addScene, addShot, moveItem, setSceneLocation, setSceneNumber, trashShot } from '../../features/storyboard/board';
@@ -622,22 +623,120 @@ describe('Clean up old pictures and the kept script (7.7)', () => {
     expect(await readOriginal(project.file, sha(DRAFT))).not.toBeNull();
   });
 
-  it('still cleans up a PDF in the same cases, as before', async () => {
+  it('keeps a PDF’s bytes that History names, in every case', async () => {
+    const pdfOf = (hash: string) => Object.values(records()).find((r) => r.type === 'media' && r.props.file === hash);
     // Undone, then a new edit clears redo.
     const undone = await attachPdf(1);
     await store.getState().undo();
     await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
-    expect(await loose()).toEqual([undone]);
-    // Undone, on the redo stack.
+    expect(store.getState().canRedo).toBe(false);
+    expect(await loose()).not.toContain(undone);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, undone)).not.toBeNull();
+    // Undone, on the redo stack: Clean up leaves it, and the redo brings the PDF back with its bytes.
     const redoable = await attachPdf(2);
     await store.getState().undo();
-    expect((await loose()).sort()).toEqual([undone, redoable].sort());
-    // Undone, then Empty Trash ends the stacks.
+    expect(pdfOf(redoable)).toBeUndefined();
+    expect(await loose()).not.toContain(redoable);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, redoable)).not.toBeNull();
+    await store.getState().redo();
+    expect(pdfOf(redoable)?.props.kind).toBe('pdf');
+    expect((await readOriginal(project.file, redoable))?.mime).toBe('application/pdf');
+    await store.getState().undo();
+    // Undone, then Empty Trash ends the stacks: both still never listed, never deleted.
     await emptyTheTrash();
-    expect((await loose()).sort()).toEqual([undone, redoable].sort());
-    expect((await store.getState().cleanUpPictures())?.removed).toBe(2);
-    expect(await readOriginal(project.file, undone)).toBeNull();
-    expect(await readOriginal(project.file, redoable)).toBeNull();
+    expect(store.getState().canUndo).toBe(false);
+    expect(await loose()).not.toContain(undone);
+    expect(await loose()).not.toContain(redoable);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, undone)).not.toBeNull();
+    expect(await readOriginal(project.file, redoable)).not.toBeNull();
+  });
+
+  it('deletes a loose picture and keeps a loose PDF: the count and the confirm’s number are the picture’s alone', async () => {
+    const shot = await frame();
+    const pictureSha = await withPicture(shot, 21);
+    await store.getState().undo();
+    const pdf = await attachPdf(3);
+    await store.getState().undo();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    const counted = new Set(await loose());
+    expect([...counted]).toEqual([pictureSha]);
+    let asked = '';
+    const done = await cleanUpConfirmed(store, { current: false }, counted, (text) => {
+      asked = text;
+      return Promise.resolve(true);
+    });
+    expect(asked).toBe(tn('storage.cleanUpConfirm', 1));
+    expect(done.ran && done.result?.removed).toBe(1);
+    expect(await readOriginal(project.file, pictureSha)).toBeNull();
+    expect(await readOriginal(project.file, pdf)).not.toBeNull();
+  });
+
+  it('keeps an issued call sheet’s PDF that was undone', async () => {
+    await store.getState().apply([
+      { kind: 'create', record: { id: 'day1', type: 'shoot_day', parentId: project.projectId, sortKey: 'a', props: { date: '2030-11-16', call_time: '07:00' } } },
+      { kind: 'create', record: { id: 'f1', type: 'shot', parentId: 'sc4', sortKey: 'a', props: { number: '4A', shoot_day_id: 'day1' } } },
+    ]);
+    const bytes = new TextEncoder().encode('%PDF-1.4\n% Harbor Lights call sheet, day 1\n');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const issued = await writeIssue(store, {
+      projectId: project.projectId, dayId: 'day1', version: 1, author: 'local', issuedAt: new Date('2030-11-16T23:04:00Z'),
+      zone: 'America/New_York', sha256: hash, bytes, byteSize: bytes.length, name: 'Call sheet.pdf', fingerprint: 'f',
+    });
+    expect(issued.kind).toBe('issued');
+    await store.getState().undo();
+    expect(Object.values(records()).some((r) => r.props.file === hash)).toBe(false);
+    expect(await loose()).not.toContain(hash);
+    await store.getState().cleanUpPictures();
+    expect((await readOriginal(project.file, hash))?.mime).toBe('application/pdf');
+  });
+
+  it('lets Empty Trash delete a PDF’s bytes once its record is deleted for good, as before', async () => {
+    const hash = await attachPdf(4);
+    const id = Object.values(records()).find((r) => r.props.file === hash)?.id ?? '';
+    await store.getState().apply([{ kind: 'trash', id }]);
+    expect(await store.getState().emptyTrash()).not.toBeNull();
+    expect(records()[id]).toBeUndefined();
+    expect(await readOriginal(project.file, hash)).toBeNull();
+  });
+
+  it('decides by the stored type: a record of kind pdf whose stored bytes are a JPEG is a picture, and goes', async () => {
+    const jpeg = picture(22).image;
+    await store.getState().apply(
+      [{ kind: 'create', record: { id: 'odd', type: 'media', parentId: project.projectId, sortKey: 'Y', props: { kind: 'pdf', file: jpeg.original.sha256, source_name: 'Sheet.pdf', byte_size: jpeg.original.bytes.length } } }],
+      { alsoWrite: imageStatements(jpeg, new Date()) },
+    );
+    await store.getState().undo();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    expect(await loose()).toEqual([jpeg.original.sha256]);
+    expect((await store.getState().cleanUpPictures())?.removed).toBe(1);
+    expect(await readOriginal(project.file, jpeg.original.sha256)).toBeNull();
+  });
+
+  it('decides by the stored type when one hash is named by a PDF record and by a picture record', async () => {
+    // JPEG bytes named by both: a picture, so it goes once neither names it live.
+    const jpeg = picture(23).image;
+    const jpegSha = jpeg.original.sha256;
+    await store.getState().apply(
+      [
+        { kind: 'create', record: { id: 'asPdf', type: 'media', parentId: project.projectId, sortKey: 'Y', props: { kind: 'pdf', file: jpegSha, source_name: 'Sheet.pdf', byte_size: jpeg.original.bytes.length } } },
+        { kind: 'create', record: { id: 'asImage', type: 'media', parentId: project.projectId, sortKey: 'Z', props: mediaProps(jpeg) } },
+      ],
+      { alsoWrite: imageStatements(jpeg, new Date()) },
+    );
+    await store.getState().undo();
+    // PDF bytes named by both (a hand-edited image record naming a PDF's hash): not a picture, so it stays.
+    const pdf = await attachPdf(5);
+    await store.getState().apply([{ kind: 'create', record: { id: 'imageOfPdf', type: 'media', parentId: project.projectId, sortKey: 'Zz', props: { kind: 'image', file: pdf, mime: 'image/jpeg', width: 10, height: 10 } } }]);
+    await store.getState().undo();
+    await store.getState().undo();
+    await store.getState().apply([{ kind: 'update', id: 'sc4', set: { name: 'Road' } }]);
+    expect(await loose()).toEqual([jpegSha]);
+    await store.getState().cleanUpPictures();
+    expect(await readOriginal(project.file, jpegSha)).toBeNull();
+    expect(await readOriginal(project.file, pdf)).not.toBeNull();
   });
 
   it('lets Empty Trash delete the text once the script record itself is deleted for good', async () => {
