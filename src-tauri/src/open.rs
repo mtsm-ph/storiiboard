@@ -1547,7 +1547,7 @@ mod tests {
         let local_root = outer.join("app data").join("Backups");
         for (folder, refused) in [("Tools.exe", true), ("Shoot 2026.11", false)] {
             fs::create_dir_all(outer.join(folder)).unwrap();
-            let file = SbdFile::create(&outer.join(folder).join("Bey County.sbd")).unwrap();
+            let file = SbdFile::create(&outer.join(folder).join("Harbor Lights.sbd")).unwrap();
             let dir =
                 backups_folder_to_open(file.file_path(), &file.backups_dir().unwrap(), &local_root)
                     .unwrap();
