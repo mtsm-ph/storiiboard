@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { HOOKS } from './replay';
-import { commandWords, decide, gitCall, MAX_BYTES, parse, readInput, segments, stringLiterals, type HookInput } from './shell';
+import { ansiC, assignedVars, commandWords, decide, gitCall, MAX_BYTES, parse, readInput, segments, stringLiterals, UNREADABLE, type HookInput } from './shell';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -301,11 +301,90 @@ describe('commandWords and gitCall', () => {
     expect(commandWords(words)).toEqual(expected);
   });
 
+  it.each([
+    [['X+=1', 'rm', '-rf', '../x'], ['rm', '-rf', '../x']],
+    [['X[0]=1', 'rm', '-rf', '../x'], ['rm', '-rf', '../x']],
+    [['X[0]+=1', 'git', 'push', '--force', 'origin', 'v2'], ['git', 'push', '--force', 'origin', 'v2']],
+    [['X+=1', 'git', 'add', '-A'], ['git', 'add', '-A']],
+    [['A=1', 'X+=1', 'gh', 'api', '-X', 'PUT'], ['gh', 'api', '-X', 'PUT']],
+    [['X+=1', 'ls'], ['ls']],
+    [['PATH+=:/opt/bin', 'git', 'status'], ['git', 'status']],
+  ])('takes an assignment of any form off the front (T7): %j', (words, expected) => {
+    expect(commandWords(words)).toEqual(expected);
+  });
+
+  it.each([
+    ['X+=1 git add -A', 'X'],
+    ['X[0]=1 rm x', 'X'],
+    ['export GH_HOST+=example.invalid', 'GH_HOST'],
+  ])('reads an assignment of any form as one (T7): %s', (command, name) => {
+    const [cmd] = parse(command, 'Bash').filter((c) => c.kind === 'command');
+    expect(cmd === undefined ? [] : assignedVars(cmd)).toContain(name);
+  });
+
+  it.each([["$env:GH_HOST+='example.invalid'", 'GH_HOST'], ["$env:GH_HOST += 'example.invalid'", 'GH_HOST']])(
+    'reads PowerShell\'s $env:X+= as an assignment (T7): %s',
+    (command, name) => {
+      const [cmd] = parse(command, 'PowerShell').filter((c) => c.kind === 'command');
+      expect(cmd === undefined ? [] : assignedVars(cmd)).toContain(name);
+    },
+  );
+
   it('reads past git options to the subcommand', () => {
     expect(gitCall(['git', '-C', 'C:/Users/robin/repo', '--no-pager', 'log', '-1'])).toEqual({ sub: 'log', args: ['-1'], config: false });
     expect(gitCall(['git', '-c', 'core.pager=cat', 'log'])).toEqual({ sub: 'log', args: [], config: true });
     expect(gitCall(['C:/Program Files/Git/bin/git.exe', 'status'])?.sub).toBe('status');
     expect(gitCall(['gitk'])).toBeNull();
+  });
+});
+
+describe("Bash $'...' and PowerShell `u{...} (T6)", () => {
+  const words = (command: string, tool: 'Bash' | 'PowerShell' = 'Bash'): string[][] =>
+    parse(command, tool).filter((cmd) => cmd.kind === 'command').map((cmd) => cmd.words);
+
+  it.each([
+    [String.raw`a\x2fb`, 'a/b'],
+    [String.raw`a\x3fb`, 'a?b'],
+    [String.raw`\x6dutation`, 'mutation'],
+    [String.raw`a\057b`, 'a/b'],
+    [String.raw`a\57b`, 'a/b'],
+    [String.raw`\u006d\U0000006d`, 'mm'],
+    [String.raw`a\nb\tc\rd\ve\ff\ag\bh\ei\Ej`, 'a\nb\tc\rd\ve\ff\x07g\bh\x1bi\x1bj'],
+    [String.raw`\cA\c?`, '\x01\x7f'],
+    [String.raw`a\\b\'c\"d\?e`, 'a\\b\'c"d?e'],
+    [String.raw`a\qb\xg\u`, 'a\\qb\\xg\\u'],
+    [String.raw`a\x00b`, 'a'],
+    [String.raw`a\0b`, 'a'],
+    [String.raw`\c\\x41`, '\x1cx41'],
+  ])("reads $'%s' as Bash makes it", (body, expected) => {
+    expect(ansiC(body)).toBe(expected);
+    expect(words(`echo $'${body}'`)).toEqual([['echo', expected]]);
+  });
+
+  it("finds the end of $'...' past an escaped quote", () => {
+    expect(words(String.raw`echo $'it\'s' done`)).toEqual([['echo', "it's", 'done']]);
+  });
+
+  it('keeps PowerShell 7\'s `u{...} in double quotes as written, unreadable', () => {
+    const [word] = (words('echo "mu`u{74}ation"', 'PowerShell')[0] ?? []).slice(1);
+    expect(word).toBe('mu`u{74}ation');
+    expect(UNREADABLE.test(word ?? '')).toBe(true);
+  });
+
+  it('keeps an unquoted `u as written, unreadable (the reader splits a bare word at its brace)', () => {
+    const [word] = (words('echo mu`u{74}ation', 'PowerShell')[0] ?? []).slice(1);
+    expect(UNREADABLE.test(word ?? '')).toBe(true);
+  });
+
+  it.each([
+    "echo $'a\\nb'",
+    "printf $'a\\tb\\n'",
+    "printf '%s\\n' $'line one\\nline two'",
+    "git commit -m $'line one\\nline two'",
+  ])("no hook refuses an everyday $'...': %s", (command) => {
+    for (const [name, check] of HOOKS) {
+      expect(check({ tool: 'Bash', command, subagent: false, cwd: 'C:/Users/robin/harbor-lights', projectDir: REPO }), name).toBeNull();
+    }
   });
 });
 

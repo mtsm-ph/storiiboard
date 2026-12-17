@@ -283,6 +283,8 @@ building in that area. A new line about one area goes in its rule file, never he
   and GitHub's side: a push that deletes, forces (`-f`, `--force-with-lease`, `+ref`), mirrors, prunes or pushes all,
   a push to v2 or main (a bare push reads `.git/HEAD`), any gh `delete…`, `gh api -X DELETE`, `gh pr merge|close -d`,
   `gh pr merge --admin`, `gh repo edit|archive|rename`. A push of v2 to a checkpoint branch passes.
+  Any write through `gh api` is refused but five, each a POST: rerun a run, its failed jobs or a job, cancel a run,
+  comment on a PR (`GH_API_WRITES`; Kevin, Dec 13). GraphQL is a read unless it holds a mutation or can't be read first.
 - scripts/hooks/installs.ts: npx of a tool not in node_modules/.bin, `npx vitest`, downloads run as scripts, installs
   without an exact version; npm, pnpm and yarn update, upgrade and audit fix; `cargo update` unless it names one crate
   with `--precise <exact version>`. scripts/hooks/merge.ts: a subagent's merge, push or rebase. The shared reader:
