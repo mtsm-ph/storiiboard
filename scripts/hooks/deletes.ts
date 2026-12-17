@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 // @ts-expect-error -- Node runs these files as they are and needs the extension (TS5097); the types still come through.
-import { argsQuoted, assignedVars, baseName, CdTracker, commandWords, findCommands, gitCall, isAbsolute, isEntry, parse, opaque, pwshSplits, refusal, resolvePath, run, runsElsewhere, sameFolder, scanText, UNREADABLE, xargsCommand, type Cmd, type HookInput } from './shell.ts';
+import { argsQuoted, ASSIGNMENT, assignedVars, ENV_ASSIGNMENT, baseName, CdTracker, commandWords, findCommands, gitCall, isAbsolute, isEntry, parse, opaque, pwshSplits, refusal, resolvePath, run, runsElsewhere, sameFolder, scanText, UNREADABLE, xargsCommand, type Cmd, type HookInput } from './shell.ts';
 
 export { resolvePath };
 
@@ -546,6 +546,16 @@ function ghWords(args: readonly string[]): { all: string[]; heads: string[] } {
 /** gh api's short options that take a value (the rest of the cluster, or the next word). */
 const GH_API_VALUES = 'FfHpqt';
 
+/**
+ * The value a short option gets from `rest`, the text after it in its word, as gh's flag library reads it (T7): nothing
+ * takes the next word; exactly `=` is the value `=` and the next word stays its own; `=abc` is `abc`; else the text.
+ */
+function shortValue(rest: string, next: string | undefined): { value: string; takesNext: boolean } {
+  if (rest === '') return { value: next ?? '', takesNext: true };
+  if (rest === '=') return { value: '=', takesNext: false };
+  return { value: rest.startsWith('=') ? rest.slice(1) : rest, takesNext: false };
+}
+
 /** Every HTTP method `gh api` is given: `-X DELETE`, `-XDELETE`, `-X=DELETE`, `-iX DELETE`, `--method[=]DELETE`. */
 function ghMethods(args: readonly string[]): string[] {
   const out: string[] = [];
@@ -564,17 +574,11 @@ function ghMethods(args: readonly string[]): string[] {
     const head = arg.slice(1);
     for (let j = 0; j < head.length; j++) {
       const c = head.charAt(j);
-      if (c === 'X') {
-        const rest = head.slice(j + 1).replace(/^=/, '');
-        if (rest === '') {
-          out.push(args[k + 1] ?? '');
-          k++;
-        } else out.push(rest);
-        break;
-      }
       if (c === '=') break;
-      if (GH_API_VALUES.includes(c)) {
-        if (j === head.length - 1) k++;
+      if (c === 'X' || GH_API_VALUES.includes(c)) {
+        const { value, takesNext } = shortValue(head.slice(j + 1), args[k + 1]);
+        if (c === 'X') out.push(value);
+        if (takesNext) k++;
         break;
       }
     }
@@ -658,9 +662,8 @@ function ghApiParts(args: readonly string[]): { positional: string[]; methods: s
       const c = head.charAt(j);
       if (c === '=') break;
       if (c === 'X' || c === 'R' || GH_API_VALUES.includes(c)) {
-        const rest = head.slice(j + 1).replace(/^=/, '');
-        const value = rest === '' ? (args[k + 1] ?? '') : rest;
-        if (rest === '') k++;
+        const { value, takesNext } = shortValue(head.slice(j + 1), args[k + 1]);
+        if (takesNext) k++;
         if (c === 'X') methods.push(value);
         if (c === 'f' || c === 'F') fields.push({ typed: c === 'F', value });
         if (c === 'H') headers.push(value);
@@ -735,7 +738,7 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
  * wider one the DELETE checks use: a method that is another option's value doesn't make a read. `envHost` is GH_HOST's
  * value when the command set it to another host.
  */
-function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined): string | null {
+function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined, wider: readonly string[]): string | null {
   const { positional, methods, fields, headers, hosts } = ghApiParts(args);
   // On every call, read or write: an override header turns a GET or an allowed POST into another method, and one that
   // can't be read may be one.
@@ -748,13 +751,16 @@ function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | 
   if (positional.length === 1 && endpoint !== undefined && !hidden && ghApiPath(endpoint).toLowerCase() === 'graphql') {
     return ghGraphqlRefusal(cmd, args, fields);
   }
-  const reads = methods.length > 0 ? methods.every((method) => ['GET', 'HEAD'].includes(method.toUpperCase())) : !ghApiSendsBody(args);
+  const readMethod = (method: string): boolean => ['GET', 'HEAD'].includes(method.toUpperCase());
+  // A belt (T7): a read only when the wider reading (`ghMethods`) names no other method either. Telling when its extra
+  // method is only an option's value isn't simple, so the doubt is a refusal.
+  const reads = (methods.length > 0 ? methods.every(readMethod) : !ghApiSendsBody(args)) && wider.every(readMethod);
   if (reads) {
     // An endpoint that can't be read may be graphql: a mutation sent to it is still a write.
     if (hidden && /\bmutation\b/i.test(args.join(' '))) return `it runs "gh api ${endpoint}" with a mutation, on an endpoint that can't be read before it runs`;
     return null;
   }
-  const said = methods.length > 0 ? methods.join(' then ') : 'POST (it sends a body)';
+  const said = methods.length > 0 ? methods.join(' then ') : wider.length > 0 ? `${wider.join(' then ')} (as one reading has it)` : 'POST (it sends a body)';
   if (positional.length !== 1 || endpoint === undefined) {
     const found = positional.length === 0 ? 'no endpoint' : 'more than one endpoint';
     return `it runs "gh api" with ${said} and ${found} the hook can read, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
@@ -785,7 +791,7 @@ function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[],
     if (mutation !== null) return `it runs "gh api graphql" with ${mutation[0]}`;
   }
   // The write rule (Dec 13) reads only a call whose subcommand is api: `gh pr comment --body api` is no api call.
-  return isApi ? ghApiWriteRefusal(cmd, args, envHost) : null;
+  return isApi ? ghApiWriteRefusal(cmd, args, envHost, methods) : null;
 }
 
 /**
@@ -837,18 +843,25 @@ function ghRefusal(cmd: Cmd, words: readonly string[], envHost?: string): string
 }
 
 /**
- * The value a command gives GH_HOST (`GH_HOST=x`, `export GH_HOST=x`, `$env:GH_HOST = 'x'`, `${env:GH_HOST}=x`), or `?`
- * when the reader's list says it sets GH_HOST in a form read no further (Set-Item, SetEnvironmentVariable).
+ * Every value a command gives GH_HOST (`GH_HOST=x`, `export GH_HOST=x`, `$env:GH_HOST = 'x'`, `${env:GH_HOST}=x`; T7:
+ * all of them, not the first), with `?` for one that adds to it (`+=`) or sets an element, and `['?']` when the
+ * reader's list says it sets GH_HOST in a form read no further (Set-Item, SetEnvironmentVariable).
  */
-function ghHostValue(cmd: Cmd): string {
+function ghHostValues(cmd: Cmd): string[] {
   const words = cmd.words;
+  const out: string[] = [];
   for (let k = 0; k < words.length; k++) {
     const word = words[k] ?? '';
-    const joined = /^(?:\$\{?env:)?GH_HOST\}?=(.*)$/i.exec(word);
-    if (joined !== null) return joined[1] ?? '?';
-    if (/^\$\{?env:GH_HOST\}?$/i.test(word) && words[k + 1] === '=') return words[k + 2] ?? '?';
+    const plain = ASSIGNMENT.exec(word);
+    if (plain !== null && plain[1]?.toUpperCase() === 'GH_HOST') out.push(plain[0] === `${plain[1]}=` ? word.slice(plain[0].length) : '?');
+    const env = ENV_ASSIGNMENT.exec(word);
+    if (env === null || env[1]?.toUpperCase() !== 'GH_HOST') continue;
+    const op = env[2] === '' ? (words[k + 1] ?? '') : env[2];
+    const value = env[2] === '' ? words[k + 2] : word.slice(env[0].length);
+    if (op === '=') out.push(value ?? '?');
+    else if (op === '+=') out.push('?');
   }
-  return '?';
+  return out.length > 0 ? out : ['?'];
 }
 
 /** A push or a gh call that changes GitHub's branches, history or settings, named, or null. */
@@ -956,8 +969,8 @@ export function check(input: HookInput): string | null {
       if (vars.includes('GIT_DIR') || vars.includes('GIT_WORK_TREE')) ctx.gitEnv = true;
       if (vars.some((variable) => GIT_CONFIG_ENV.test(variable))) ctx.configEnv = true;
       if (vars.includes('GH_HOST')) {
-        const host = ghHostValue(cmd);
-        if (host.toLowerCase() !== 'github.com') ctx.ghHost = host;
+        const host = ghHostValues(cmd).find((value) => value.toLowerCase() !== 'github.com');
+        if (host !== undefined) ctx.ghHost = host;
       }
       ctx.cd = runsElsewhere(cmd, words) ? null : cds.at(cmd.nest ?? 0);
       const github = githubRefusal(cmd, words, input, ctx);

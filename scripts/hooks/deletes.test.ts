@@ -798,6 +798,52 @@ describe('deletes.ts', () => {
         (command) => { expect(on(command, 'feat/x', 'Bash')).toBeNull(); },
       );
 
+      // T7, round 2: `-t=` takes `=` as its value, never the next word; `X+=1` and `X[0]=1` before a command; every GH_HOST.
+      it.each([
+        ...['-t=', '-p=', '-q=', '-H='].map((option) => `gh api ${option} --method=PUT repos/harbor/lights/pulls/3/merge`),
+        'gh api -t= -X PUT repos/harbor/lights/pulls/3/merge',
+        'gh api -q= -X PUT repos/harbor/lights/actions/workflows/7/disable',
+        'gh api -X= repos/harbor/lights/pulls',
+        'gh api repos/harbor/lights/labels --jq -XPUT',
+      ])('refuses a write a short option\'s value hid (T7): %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        'X+=1 gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'X[0]=1 gh api -X PUT repos/harbor/lights/actions/permissions -F enabled=true',
+        'X+=1 git push --force origin v2',
+        'X[0]+=1 git push --force origin v2',
+        'GH_HOST+=example.invalid gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'GH_HOST+=github.com gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'GH_HOST=github.com GH_HOST=example.invalid gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'env GH_HOST=github.com GH_HOST=example.invalid gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'export GH_HOST=github.com GH_HOST=example.invalid; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+        'export GH_HOST+=example.invalid; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x',
+      ])('refuses in Bash (T7): %s', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each([
+        "$env:GH_HOST+='example.invalid'; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x",
+        "$env:GH_HOST += 'example.invalid'; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x",
+        "$env:GH_HOST='github.com'; $env:GH_HOST='example.invalid'; gh api -X POST repos/harbor/lights/issues/3/comments -f body=x",
+      ])('refuses in PowerShell (T7): %s', (command) => {
+        expect(on(command, 'feat/x', 'PowerShell')).toMatch(github);
+      });
+
+      it.each(['gh api -t= rate_limit', 'gh api -q=.rate rate_limit', 'gh api -X=GET repos/harbor/lights/pulls'])(
+        'lets an everyday call through (T7): %s',
+        (command) => { passes(command); },
+      );
+
+      it.each(['X+=1 ls', 'PATH+=:/opt/bin git status', 'GH_HOST=github.com GH_HOST=github.com gh api -X POST repos/harbor/lights/actions/runs/123/cancel'])(
+        'lets an assignment before an everyday command through in Bash (T7): %s',
+        (command) => { expect(on(command, 'feat/x', 'Bash')).toBeNull(); },
+      );
+
+      it.each(['X+=1 rm -rf ../x', 'X[0]=1 rm -rf ../x', 'X[1]+=a rm -rf ../x'])('refuses a delete behind an assignment (T7): %s', (command) => {
+        expect(call(command)).toMatch(/^Refused by scripts\/hooks\/deletes\.ts: .*rm/);
+      });
+
       it('lets a gh call whose subcommand is not api through when a value says api', () => {
         passes('gh pr comment 5 --body api');
       });

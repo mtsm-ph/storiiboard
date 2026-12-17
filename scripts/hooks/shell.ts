@@ -733,11 +733,11 @@ export function commandWords(words: readonly string[]): string[] {
   let k = 0;
   while (k < words.length) {
     const word = words[k] ?? '';
-    if (PREFIXES.has(word.toLowerCase()) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+    if (PREFIXES.has(word.toLowerCase()) || ASSIGNMENT.test(word)) {
       k++;
       continue;
     }
-    if (word.startsWith('$') && words[k + 1] === '=') {
+    if (word.startsWith('$') && ASSIGN_OPERATORS.has(words[k + 1] ?? '')) {
       k += 2;
       continue;
     }
@@ -1090,7 +1090,8 @@ export function ansiC(body: string): string {
     } else if (e === 'c' && k + 2 < body.length) {
       const x = body.charAt(k + 2);
       code = x === '?' ? 0x7f : x.toUpperCase().charCodeAt(0) & 0x1f;
-      used = 2;
+      // Bash 5.2 reads `\c\\` as one control character, both backslashes taken (T7).
+      used = x === '\\' && body.charAt(k + 3) === '\\' ? 3 : 2;
     }
     if (code === null) {
       out += c;
@@ -1102,6 +1103,18 @@ export function ansiC(body: string): string {
   }
   return out;
 }
+
+/**
+ * A word that assigns a variable (T7: the one pattern every hook uses): `A=1`, `A+=1`, `A[0]=1`, `A[0]+=1`. Its first
+ * group is the name.
+ */
+export const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=/;
+
+/** PowerShell's `$env:A=1`, `$env:A+=1`, `${env:A}=1`, or a bare `$env:A` before a separate `=` or `+=`. */
+export const ENV_ASSIGNMENT = /^\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?(\+?=|$)/i;
+
+/** The operators of a PowerShell assignment written as its own word (`$x = 1`, `$env:A += 'b'`). */
+export const ASSIGN_OPERATORS: ReadonlySet<string> = new Set(['=', '+=']);
 
 /** Commands that change the folder later commands in the same call run in. */
 export const CD_NAMES = new Set(['cd', 'set-location', 'sl', 'chdir', 'pushd', 'push-location', 'popd', 'pop-location']);
@@ -1138,15 +1151,15 @@ export function assignedVars(cmd: Cmd, named: readonly string[] = commandWords(c
   const raw = cmd.words;
   const front = raw.slice(0, raw.length - named.length + 1);
   for (const word of front) {
-    const plain = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(word);
+    const plain = ASSIGNMENT.exec(word);
     if (plain !== null && word !== named[0]) out.push(plain[1] ?? '');
-    const env = /^\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?(=|$)/i.exec(word);
+    const env = ENV_ASSIGNMENT.exec(word);
     if (env !== null) out.push(env[1] ?? '');
   }
   const name = baseName(named[0]);
   if (['export', 'declare', 'typeset', 'local', 'readonly', 'set', 'setx'].includes(name)) {
     for (const word of named.slice(1)) {
-      const set = /^([A-Za-z_][A-Za-z0-9_]*)(=|$)/.exec(word);
+      const set = ASSIGNMENT.exec(word) ?? /^([A-Za-z_][A-Za-z0-9_]*)$/.exec(word);
       if (set !== null) out.push(set[1] ?? '');
     }
   }
