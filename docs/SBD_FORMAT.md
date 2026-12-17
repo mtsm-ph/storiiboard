@@ -1255,8 +1255,8 @@ older version keeps the record as it is (its Assets tile lists only PDFs and lin
   op's `before` or `after`, so an undone revision, an import undone and then overtaken by a new edit, and the text a
   revision replaced all keep their bytes, whatever Empty Trash did to the undo stack; and Settings → Storage never
   counts or lists a script's text as an old picture. Empty Trash deletes the text when the script record itself is
-  deleted for good (its ops' `before` and `after` are emptied with it) and nothing else names it. A PDF attachment is
-  cleaned up as before.
+  deleted for good (its ops' `before` and `after` are emptied with it) and nothing else names it. A PDF's bytes (an
+  attachment, an issued call sheet) likewise stay while History names them (Kevin, Dec 13).
 
 ## Scene breakdown (7.7)
 
@@ -1467,8 +1467,12 @@ The Trash holds deleted items until they're restored or the Trash is emptied. It
   sat under a deleted parent at that point stays where it is.
 - Clean up old pictures (1.21, Settings → Storage, after a confirm) deletes stored pictures no record uses, live or
   in the Trash, though older ops may (a picture added and undone), and no named version's step shows (1.23). The log
-  is unchanged; a step that brings such a record back shows its picture as removed. A kept script's text is never one
-  of them (7.7, "The kept script").
+  is unchanged; a step that brings such a record back shows its picture as removed. It deletes pictures only (Kevin,
+  Dec 13): a row is a picture by its own stored type (`media_files.mime` `image/jpeg` or `image/png`), never a
+  record's word, so a kept script's text (7.7, "The kept script"), a PDF's bytes (an attachment, an issued call sheet)
+  and a file kept byte for byte are never among them. Empty Trash frees those when it deletes their record. One whose
+  record was undone stays for the life of the project, unless History brings the record back and it is then trashed
+  and the Trash emptied, or what it was under is deleted for good.
 
 ## Boards (5.0)
 
@@ -3515,7 +3519,7 @@ trashed media.
   nothing else is ever opened outside the app.
 - **Clean up old pictures** never deletes the bytes of a `file` stored byte for byte that History still names: they
   stay as a kept script's do, until Empty Trash purges the record. A `file` that is a picture redrawn goes as a picture
-  does, and a PDF attachment's bytes as before (3.11).
+  does; a PDF's bytes stay while History names them, as these do (3.11).
 - A department's copy (Sharing, D.7 part 2a) carries an inside file that goes with its bytes (`FILE_HASH_PROPS`).
   "Leave out contact details" names the files kept byte for byte that may hold where and when they were made, by their
   stored bytes' type: a PDF, a video, a picture other than a JPEG or PNG, or bytes of no kind the app knows. A JPEG or
