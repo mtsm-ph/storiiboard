@@ -11,6 +11,7 @@ import { keyAfterKeys } from '../../core/ops/order';
 import type { Change } from '../../core/ops/ops';
 import type { Statement } from '../../core/storage/driver';
 import { chooseExportFile, type ExportTarget } from '../../core/storage/exportFiles';
+import { savedCopyWords } from './savedCopy';
 
 // The edits the Assets tile makes (3.11): PDFs and links added to the project or one of its items, renamed, sent to the
 // Trash. Each is one op group, so one ⌘Z; a PDF's bytes are written with it, by SHA-256, as a picture's are.
@@ -156,10 +157,10 @@ export async function saveScriptCopy(sha256: string, sourceName: string, format:
   const saveAs = scriptCopyName(sourceName, format);
   let target: ExportTarget | null = null;
   try {
-    target = await chooseExportFile(saveAs, isTauriApp);
+    target = await chooseExportFile(saveAs, isTauriApp, 'copy');
     if (!target) return;
     await target.write(saveAs, stored.bytes);
-    showInfo(t('assets.pdfSaved', { name: saveAs }));
+    showInfo(savedCopyWords(saveAs, target.notMarked === true));
   } catch (error) {
     showNotice(error);
   } finally {
@@ -191,10 +192,10 @@ async function saveStoredCopy(sha256: string, name: string, saveAs: string): Pro
   }
   let target: ExportTarget | null = null;
   try {
-    target = await chooseExportFile(saveAs, isTauriApp);
+    target = await chooseExportFile(saveAs, isTauriApp, 'copy');
     if (!target) return;
     await target.write(saveAs, stored.bytes);
-    showInfo(t('assets.pdfSaved', { name: saveAs }));
+    showInfo(savedCopyWords(saveAs, target.notMarked === true));
   } catch (error) {
     showNotice(error);
   } finally {

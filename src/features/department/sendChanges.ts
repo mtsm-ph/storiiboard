@@ -88,7 +88,7 @@ export async function sendMyChanges(): Promise<void> {
       else showNotice(new Error(words ?? ''));
       return;
     }
-    const target = await chooseExportFile(changeFileName(title, entry, now), isTauriApp);
+    const target = await chooseExportFile(changeFileName(title, entry, now), isTauriApp, 'own');
     if (target === null) return;
     try {
       await target.write(target.label, new TextEncoder().encode(read.text));

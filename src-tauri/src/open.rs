@@ -224,13 +224,11 @@ fn write_copy(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String
     let path = own.join(copy_name(name));
     fs::write(&path, bytes).map_err(|_| COULD_NOT_OPEN.to_owned())?;
     // Marked as from the internet, as a download would be: a PDF from someone else's project then opens in the
-    // reader's protected view. Best effort; the copy opens either way.
+    // reader's protected view. Best effort; the copy opens either way. Through mark.rs, the one writer of the mark, on
+    // Windows only: whether the opener still opens a PDF carrying a Mac's quarantine flag in Preview without a question
+    // hasn't been seen on a Mac yet, so the Mac's copy stays unmarked, as it was.
     #[cfg(windows)]
-    {
-        let mut stream = path.clone().into_os_string();
-        stream.push(":Zone.Identifier");
-        let _ = fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
-    }
+    let _ = crate::mark::mark(&path);
     if let Ok(meta) = fs::metadata(&path) {
         let mut permissions = meta.permissions();
         permissions.set_readonly(true);

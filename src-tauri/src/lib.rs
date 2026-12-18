@@ -22,6 +22,7 @@ mod hospital;
 mod launch_check;
 mod licences;
 mod lock;
+mod mark;
 mod mcp_http;
 mod net;
 mod open;
