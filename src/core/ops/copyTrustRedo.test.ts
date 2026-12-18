@@ -594,4 +594,16 @@ describe('a revoke’s time comes from History’s clock (C4)', () => {
     const ahead = new Date(Date.now() + DAY).toISOString();
     expect(await stepAfterReopenWith(ahead)).toBe(new Date(Date.parse(ahead) + 1).toISOString());
   });
+
+  it('after a reopen on a clock more than a year behind the file, the next step still comes after every revoke', async () => {
+    const ART_COPY = '7a2d1e3f-9b5c-4d4e-8f3a-2b1c0d9e8f7a';
+    await setCopies(JSON.stringify({ format: 1, copies: [entry(), entry({ copy_id: ART_COPY, departments: ['art'] })] }));
+    // A step stamped two years ahead, as a computer whose clock ran far ahead would have; this computer is behind it.
+    await apply(project.file, [{ kind: 'update', id: 'cam', set: { name: 'Alexa 35' } }], { now: () => later(2 * 366 * DAY) });
+    expect(await revokeCopy(project.file, CAMERA_COPY, new Date())).toBe(true);
+    expect(await revokeCopy(project.file, ART_COPY, new Date())).toBe(true);
+    await reopen();
+    await apply(project.file, [{ kind: 'update', id: 'lens', set: { name: 'Prime 35' } }], { now: () => new Date() });
+    expect(await newestTime()).toBeGreaterThan(Date.parse((await revokedAt(ART_COPY)) ?? ''));
+  });
 });

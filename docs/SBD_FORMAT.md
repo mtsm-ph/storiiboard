@@ -2848,9 +2848,10 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
   alone: later than every time that clock holds for the file (its steps' times and each copy's `made_at`,
   `update_times` and `revoked_at`), and the next step strictly later. The clock is read again from those times
   whenever the file is opened, so this holds after a close and reopen, on another computer or in an opened backup;
-  a `revoked_at` that isn't a time, or is more than a year ahead, adds nothing to it, as a `made_at` doesn't. History
-  reads a step at or after `revoked_at` as made after the revoke ("this copy was revoked"), even when the file's last
-  step is ahead of this computer's clock (Kevin, Dec 18). The field and its shape are unchanged: no field is added. A
+  a `revoked_at` that isn't a time, or is more than a year ahead of the newer of the opening computer's clock and the
+  file's newest step, adds nothing to it, as a `made_at` doesn't: a later step can then come at or before it, and
+  History reads that step as made before the revoke. History reads a step at or after `revoked_at` as made after the
+  revoke ("this copy was revoked"), even when the file's last step is ahead of this computer's clock (Kevin, Dec 18). The field and its shape are unchanged: no field is added. A
   revoked copy's files are refused from then on (D.4b) and it gets no update.
   Changes it sent before it was revoked and still pending are neither refused nor removed: a person still decides each.
   The Suggestions tile marks their group "From a revoked copy" while any is pending (built with D.5b; Kevin confirmed

@@ -4834,7 +4834,7 @@ export const es: Messages = {
   'departmentCopy.revokedDone': 'Se revocó la copia de {departments}.',
   'departmentCopy.revokeFailed': 'No se pudo revocar la copia de {departments}: la lista de este proyecto ya no la tiene.',
   'departmentCopy.revokeUnreadable': 'No se pudo revocar la copia de {departments}: no se puede leer la lista de copias de este proyecto.',
-  'departmentCopy.revokeError': 'No se pudo revocar esta copia. No se cambió nada.',
+  'departmentCopy.revokeError': 'No se pudo revocar esta copia. Revisa la lista y vuelve a intentarlo.',
   // src/features/department/CopySheet.tsx (D.2)
   'copySheet.title': 'Sobre esta copia',
   'copySheet.what': 'Una copia de {project} para {departments}, hecha el {date}.',
