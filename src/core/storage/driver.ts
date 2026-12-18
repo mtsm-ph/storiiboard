@@ -566,10 +566,11 @@ export interface BackupStoreStatus {
   blocked?: boolean;
   kept: { count: number; bytes: number } | null;
   /**
-   * This run's last whole attempt for the project failed its check (docs/SBD_FORMAT.md, "Backups: the one complete
-   * copy"): Settings → Backups says so, with the complete copy that still stands from its own list, if any.
+   * The day (`YYYY-MM-DD`, from the backup's name) this run's last whole attempt for the project failed its check, null
+   * when it didn't (docs/SBD_FORMAT.md, "Backups: the one complete copy"): Settings → Backups says so on that day only,
+   * with the complete copy that still stands from its own list, if any.
    */
-  wholeFailed?: boolean;
+  wholeFailedDay?: string | null;
 }
 
 /**

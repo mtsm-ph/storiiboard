@@ -1,5 +1,5 @@
 import { renderToString } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import type { BackupStoreStatus } from '../../core/storage/driver';
 import { BackupsView, type BackupEntry } from './BackupsView';
@@ -84,7 +84,17 @@ describe('the complete copy in Settings → Backups', () => {
 });
 
 describe('the line after a whole copy failed its check', () => {
-  const failed = { inUse: true, kept: null, wholeFailed: true };
+  const failed = { inUse: true, kept: null, wholeFailedDay: '2026-12-18' };
+
+  // The line says "Today’s": it is about the day the attempt failed, here the 18th, in local time.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 18, 12, 0));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const FAILED =
     'Today’s complete backup didn’t pass its check and was kept as an ordinary backup. The project file or the backups drive may be damaged.';
 
@@ -100,9 +110,18 @@ describe('the line after a whole copy failed its check', () => {
   });
 
   it('shows nothing while the last whole attempt didn’t fail', () => {
-    for (const store of [{ inUse: true, kept: null }, { inUse: true, kept: null, wholeFailed: false }, null]) {
+    for (const store of [{ inUse: true, kept: null }, { inUse: true, kept: null, wholeFailedDay: null }, null]) {
       expect(view([entry(18), entry(17, true)], store)).not.toContain('data-backups-whole-failed');
     }
+  });
+
+  it('shows only on the day the attempt failed, never the day after or before', () => {
+    vi.setSystemTime(new Date(2026, 11, 19, 0, 5));
+    expect(view([entry(18), entry(17, true)], failed)).not.toContain('data-backups-whole-failed');
+    vi.setSystemTime(new Date(2026, 11, 17, 23, 55));
+    expect(view([entry(17, true)], failed)).not.toContain('data-backups-whole-failed');
+    vi.setSystemTime(new Date(2026, 11, 18, 0, 0));
+    expect(view([entry(18), entry(17, true)], failed)).toContain('data-backups-whole-failed');
   });
 
   it('says it in Spanish', () => {

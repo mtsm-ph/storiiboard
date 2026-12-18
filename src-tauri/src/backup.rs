@@ -149,13 +149,25 @@ fn remove_mark(conn: &Connection) -> Result<(), String> {
 }
 
 /// Opens a partial for writing as every writer of one does: no journal (a `-journal` beside it would be a file the
-/// leftover cleanup doesn't know) and no syncs while it is written; the caller syncs it whole.
+/// leftover cleanup doesn't know) and no syncs while it is written; the caller syncs it whole. Never creates one: a
+/// partial gone meanwhile (an antivirus, a cleanup) fails the open, so no empty file is ever named as a backup. It
+/// waits on a busy file as the check does.
 fn open_partial(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open(path).map_err(text)?;
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+    conn.busy_timeout(CHECK_BUSY_WAIT).map_err(text)?;
     conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
         .map_err(text)?;
     conn.pragma_update(None, "synchronous", "OFF")
         .map_err(text)?;
+    #[cfg(test)]
+    AFTER_REOPEN.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(&conn);
+        }
+    });
     Ok(conn)
 }
 
@@ -185,6 +197,20 @@ thread_local! {
     /// Tests only: runs in a whole copy's save after the mark is written, synced and touched, just before the check.
     pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<TestHook>> =
         const { std::cell::RefCell::new(None) };
+    /// Tests only: runs as `open_partial` returns, with the partial's new connection.
+    pub(crate) static AFTER_REOPEN: std::cell::RefCell<Option<MarkHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Tests only: set, the touch of a whole copy's partial before its check is refused, as a share may refuse it.
+    pub(crate) static TOUCH_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets a partial's modified time to now, on its open handle.
+fn touch(file: &fs::File) -> std::io::Result<()> {
+    #[cfg(test)]
+    if TOUCH_REFUSED.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("touch refused"));
+    }
+    file.set_modified(std::time::SystemTime::now())
 }
 
 /// How long the check waits for a copy another connection holds before it couldn't read it just now.
@@ -231,7 +257,8 @@ pub fn check_whole(
     checked
 }
 
-/// An error met while checking: a read refused, busy or locked couldn't read just now; anything else is damage.
+/// An error met while checking: a read refused, busy, locked or read-only couldn't read just now; anything else is
+/// damage.
 fn read_error(error: rusqlite::Error) -> Checked {
     use rusqlite::ErrorCode;
     match error.sqlite_error_code() {
@@ -240,6 +267,8 @@ fn read_error(error: rusqlite::Error) -> Checked {
             | ErrorCode::DatabaseLocked
             | ErrorCode::CannotOpen
             | ErrorCode::PermissionDenied
+            // A journal it can't roll back or recover on a read-only connection: unread, not damage.
+            | ErrorCode::ReadOnly
             | ErrorCode::SystemIoFailure
             | ErrorCode::FileLockingProtocolFailed
             | ErrorCode::OutOfMemory
@@ -977,7 +1006,7 @@ impl Partial {
     /// Writes the copy to disk and gives it the backup's name. Syncing hundreds of MB takes a while, so it's called
     /// after letting go of the project, and edits go on meanwhile. A store file the backup names that is gone once it is
     /// named can't be written again here: the backup fails (`save_with` asks the project). Tests only: the app saves
-    /// through `save_with`.
+    /// through `save_as`.
     #[cfg(test)]
     pub fn save(self) -> Result<PathBuf, String> {
         self.save_with(&mut |_| Ok(None))
@@ -997,7 +1026,7 @@ impl Partial {
     /// `save_as`, which this is with no whole copy.
     #[cfg(test)]
     pub fn save_with(self, refill: &mut store::Refill<'_>) -> Result<PathBuf, String> {
-        self.save_as(None, refill)
+        self.save_as(None, &mut || {}, refill)
             .map(|saved| saved.path().to_path_buf())
     }
 
@@ -1024,10 +1053,12 @@ impl Partial {
     /// a copy that passed is named with its mark. One that failed, or couldn't be read just now, has the mark deleted on
     /// a new connection to the partial and goes on as an ordinary backup (the store step, or as it is), so there are
     /// never fewer backups than without it. A failure to write, sync or delete the mark fails the backup, and the copy
-    /// is deleted, as a cut-off copy is.
+    /// is deleted, as a cut-off copy is; a touch refused never does. `failed` runs as soon as the check finds damage,
+    /// before anything after it, so the caller remembers a failed check even when the backup then fails.
     pub fn save_as(
         mut self,
         whole: Option<Whole>,
+        failed: &mut dyn FnMut(),
         refill: &mut store::Refill<'_>,
     ) -> Result<Saved, String> {
         let Some(whole) = whole else {
@@ -1046,7 +1077,11 @@ impl Partial {
             .open(&self.path)
             .and_then(|file| {
                 file.sync_all()?;
-                file.set_modified(std::time::SystemTime::now())
+                // Best effort: the mark's commit has just written the file, so its time is already recent; the touch
+                // only keeps the leftover cleanup further away during a long check. A share that refuses to set a
+                // file's time must not fail every backup of the project.
+                let _ = touch(&file);
+                Ok(())
             })
             .map_err(text)?;
         #[cfg(test)]
@@ -1071,7 +1106,10 @@ impl Partial {
                 rename_new(&self.path, &self.backup_path)?;
                 return Ok(Saved::Marked(self.backup_path.clone()));
             }
-            Checked::Failed(why) => (true, why),
+            Checked::Failed(why) => {
+                failed();
+                (true, why)
+            }
             Checked::Unread(why) => (false, why),
         };
         let conn = open_partial(&self.path)?;
@@ -1176,7 +1214,9 @@ pub(crate) type TestHook = Box<dyn FnMut(&Path)>;
 
 #[cfg(test)]
 thread_local! {
-    /// Tests only: runs in `save_with` just before the lock's last check before the rename, with the partial's path.
+    /// Tests only: runs just before the rename, with the partial's path: in `save_ordinary` (`save_as` with no whole
+    /// copy, or after a whole copy's check didn't pass) before the store lock's last check, and in `save_as` after a
+    /// whole copy's check passed.
     pub(crate) static BEFORE_RENAME: std::cell::RefCell<Option<TestHook>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -1281,6 +1321,22 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A read-only connection that meets a hot journal it can't roll back or recover couldn't read the copy just now;
+    /// it found no damage.
+    #[test]
+    fn a_read_only_journal_error_is_unread_not_damage() {
+        for code in [
+            ffi::SQLITE_READONLY,
+            ffi::SQLITE_READONLY_ROLLBACK,
+            ffi::SQLITE_READONLY_RECOVERY,
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(matches!(read_error(error), Checked::Unread(_)), "{code}");
+        }
+        let corrupt = rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), None);
+        assert!(matches!(read_error(corrupt), Checked::Failed(_)));
     }
 
     /// A backup written by hand, its `meta` as a project's (file id `id-harbor`, app version 0.9.0), with `mark` as the
