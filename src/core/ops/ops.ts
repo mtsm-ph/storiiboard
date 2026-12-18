@@ -301,6 +301,17 @@ async function stepTime(file: ProjectFile, now: () => Date): Promise<string> {
 }
 
 /**
+ * A time from History's clock (stepTime) for a writer that makes no step: Revoke's `revoked_at` (C4, Kevin Dec 18).
+ * History sets that time against its steps' times ("(this copy was revoked)", src/features/history/trustEnded.ts), so it
+ * must come from the same clock: when the file's newest step is ahead of this computer's clock, the computer's time
+ * would put the revoke before steps already made. The time is used up as a step's is, so the next step is strictly
+ * later; the clock's rules don't change.
+ */
+export function historyTime(file: ProjectFile, now: Date): Promise<string> {
+  return stepTime(file, () => now);
+}
+
+/**
  * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), and every update's time in its entries'
  * `update_times` (D.6a review, M5), as one JSON array of texts, read in the same
  * statement as the newest step's time. Nested CASEs, so no JSON function runs on text that isn't JSON (it would throw),

@@ -2844,7 +2844,10 @@ Departments decisions 8 and 9 (Nov 16) and Kevin's answer of Dec 8 on the "sent 
 
 - The Department copy… window lists the project's copies from `copies`: departments, when made, by whom, and whether
   revoked. Revoke asks first, then sets the entry's `revoked_at` (an ISO time), in a transaction as listing does;
-  never an op, so undo never un-revokes. A revoked copy's files are refused from then on (D.4b) and it gets no update.
+  never an op, so undo never un-revokes. The time comes from History's clock (6.24), never this computer's clock
+  alone: at least a millisecond after the file's newest step, and the next step strictly later, because History sets
+  it against its steps' times ("this copy was revoked") even when the file's last step is ahead of this computer's
+  clock (Kevin, Dec 18). The field and its shape are unchanged: no field is added. A revoked copy's files are refused from then on (D.4b) and it gets no update.
   Changes it sent before it was revoked and still pending are neither refused nor removed: a person still decides each.
   The Suggestions tile marks their group "From a revoked copy" while any is pending (built with D.5b; Kevin confirmed
   it Dec 12); they keep Apply and Reject, never Restore and apply (D.5a). Read from the entry's `revoked_at`, nothing

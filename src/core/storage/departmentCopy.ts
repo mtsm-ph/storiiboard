@@ -7,7 +7,7 @@ import { copyContents, fileHashesOf, type CopyChoice, type CopyContents } from '
 import { localizeError, t } from '../i18n';
 import { resolveSourcePath } from '../media/video';
 import type { SbdRecord } from '../model/record';
-import { copyListedAt, loadRecords, stepAfter } from '../ops/ops';
+import { copyListedAt, historyTime, loadRecords, stepAfter } from '../ops/ops';
 import type { BesideCopied, BesideCopier } from './besideFiles';
 import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
@@ -412,10 +412,13 @@ export async function markCopyMade(file: ProjectFile, copyId: string, now: Date)
  * in the row as it is then, as markCopyMade does. Not an op: no History step, so ⌘Z never un-revokes. A copy revoked
  * already keeps its first time; a row that can't be read, or doesn't list the copy, is left as it is. A row the time would
  * take past its bound is left as it is too, and said (COPIES_FULL_NO_REVOKE). Resolves to whether the copy reads as
- * revoked afterwards. From then on its change files are refused (readSignedChangeFile) and it gets no update.
+ * revoked afterwards. From then on its change files are refused (readSignedChangeFile) and it gets no update. The time
+ * is `now` as History's clock gives it (historyTime): never before the file's newest step, and never one a step shares.
  */
 export async function revokeCopy(file: ProjectFile, copyId: string, now: Date): Promise<boolean> {
-  const at = now.toISOString();
+  // History's clock, never `now` alone (C4): History sets this time against its steps' times (trustEnded), so a file
+  // whose newest step is ahead of this computer's clock still gets a revoke after every step made before it.
+  const at = await historyTime(file, now);
   const value = `json_set(meta.value, ${ENTRY_PATH} || '.revoked_at', ?)`;
   await file.tx([
     {
