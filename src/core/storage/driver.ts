@@ -520,7 +520,26 @@ export interface BackupFile {
    * on a Mac, only what no other file shares, which starts at nothing (src-tauri/src/backup.rs).
    */
   bytes: number;
+  /**
+   * How it reads (BackupForm); absent reads as `complete`, as every backup before the one complete copy did. Absent
+   * also when a listing without `now` didn't read it (nothing cached): with `marked` absent too, never the complete copy.
+   */
+  form?: BackupForm;
+  /** Whether it reads as complete and carries its own mark (backup.rs, `marked`); absent is not marked. */
+  marked?: boolean;
+  /**
+   * Whether Rust found it the project's complete copy by the `now` the list was asked with (sbd.rs, `complete_copy`).
+   * The page decides by the same table (backups.ts, `newestComplete`).
+   */
+  complete?: boolean;
 }
+
+/**
+ * How a backup reads (docs/SBD_FORMAT.md, "Backups: the one complete copy"): `complete` (a `meta` with its
+ * `schema_version`, its files inside it), `store` (its files in the backups folder's store), `other` (not a project: an
+ * ordinary backup that doesn't read as complete), or `unknown` (couldn't be read just now: never deleted in that pass).
+ */
+export type BackupForm = 'complete' | 'store' | 'other' | 'unknown';
 
 /** A file kept in a backups folder's store (D.7 part 4): its SHA-256 and its size. */
 export interface StoredFile {
@@ -593,8 +612,12 @@ export interface ProjectFile {
    * replaced the file. Make a backup first (src/core/storage/compact.ts does).
    */
   compact(): Promise<void>;
-  /** This project's scheduled backups, in name order, with the space each takes. */
-  listBackups(): Promise<BackupFile[]>;
+  /**
+   * This project's scheduled backups, in name order, with the space each takes and how each reads. `now`, the page's
+   * clock, leaves names dated after it out of the complete copy (Rust has no local clock). Given, every backup's form
+   * is read and the listed complete copy is recorded for the delete guard; without it, forms come from the cache alone.
+   */
+  listBackups(now?: Date): Promise<BackupFile[]>;
   deleteBackup(fileName: string): Promise<void>;
   /**
    * Decides where scheduled backups go and returns the folder: `Backups/` beside the project, or for a project in a

@@ -441,6 +441,8 @@ export const es: Messages = {
   'backups.storeKeepWhole': 'Mantén entera la carpeta Backups: los archivos de un respaldo están en su carpeta files.',
   'backups.storeFileAt': '{name} ({place})',
   'backups.storePictureOn': 'una imagen en {place}',
+  'backups.complete': 'Completo',
+  'backups.completeNote': 'El respaldo marcado como Completo guarda dentro todos sus archivos, así que se abre aunque se pierda la carpeta files de los respaldos. Se hace uno nuevo la primera vez que se respalda el proyecto cada día.',
   // src/app/projects/dialogs.ts
   'dialogs.projectFilter': 'Proyecto de Storiiboard',
   'dialogs.newProjectName': 'Nombre del proyecto nuevo',
@@ -1871,6 +1873,8 @@ export const es: Messages = {
   'error.backupStoreNameTaken': 'Algo que no es un archivo guardado tiene el nombre de un archivo en la carpeta Backups, así que se borró el respaldo. El siguiente guarda ese archivo dentro de sí.',
   'error.backupFilesUnreadable': 'No se pueden leer los archivos guardados de este respaldo.',
   'error.backupStoreFileGone': 'Un archivo que este respaldo guarda en la carpeta Backups ya no está en el proyecto, así que se borró el respaldo. El siguiente se hace como siempre.',
+  'error.backupCompleteKept': 'Ese respaldo es el marcado como Completo, así que se conservó.',
+  'error.backupUnreadKept': 'Ese respaldo no se pudo leer ahora, así que se conservó.',
   'error.heic': 'Esta es una foto HEIC, que Storiiboard todavía no puede leer en esta computadora. Conviértela primero a JPEG.',
   'error.notAnImage': 'Este archivo no es una imagen que Storiiboard pueda leer. Sirven JPEG, PNG y WebP.',
   'error.cantDrawImages': 'Esta computadora no puede dibujar imágenes para el storyboard.',

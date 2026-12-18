@@ -425,7 +425,43 @@ pub struct BackupFile {
     pub name: String,
     /// The space only this backup takes (backup::own_bytes): all of a full copy, next to nothing for a fresh clone.
     pub bytes: u64,
+    /// `complete`, `store`, `other` (not a project) or `unknown` (`backup::Form`, a marked one being `complete`), read
+    /// off the project's lock by the listing command; `unknown` in a list that didn't read them (`SbdFile::backups`).
+    /// Empty (`NOT_READ`), and so left off the wire, for a backup a listing without `now` didn't take from the cache:
+    /// the page's `newestComplete` takes an absent form as complete and an absent mark as not marked, so it never picks
+    /// one, and no caller without `now` uses forms.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub form: &'static str,
+    /// Whether it reads as complete and carries its own mark (`backup::marked`).
+    pub marked: bool,
+    /// Whether it is the project's complete copy (`complete_copy`, by the page's `now` when it gave one).
+    pub complete: bool,
 }
+
+impl backup::Form {
+    /// The form as the page names it (driver.ts, `BackupForm`).
+    fn page_name(self) -> &'static str {
+        match self {
+            backup::Form::Store => "store",
+            backup::Form::Complete | backup::Form::Marked => "complete",
+            backup::Form::Other => "other",
+            backup::Form::Unknown => "unknown",
+        }
+    }
+}
+
+/// A backup's form as read, with the size and modified time the file had then: the cache's answer stands only while
+/// the file still has both (`OpenFiles::backup_form`).
+#[derive(Clone, Copy)]
+struct CachedForm {
+    len: u64,
+    modified: Option<SystemTime>,
+    form: backup::Form,
+}
+
+/// A backup's form in a listing that didn't read it (`OpenFiles::list_backups` with no `now`, not cached): left off the
+/// wire.
+const NOT_READ: &str = "";
 
 /// A statement with its values bound: SQL and parameters, bytes included.
 pub type Bound = (String, Vec<Value>);
@@ -1557,33 +1593,27 @@ impl SbdFile {
 
     /// This project's scheduled backups, by file name, with the space each takes. Other files in the folder, and
     /// copies still being made, are left out.
+    /// Opens none of them, so it may run under the project's lock; their forms are read by the listing command
+    /// (`sbd_backups`) off it.
     pub fn backups(&self) -> Result<Vec<BackupFile>, String> {
-        let dir = self.backups_dir()?;
-        if !dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let stem = self.stem()?;
-        let mut found: Vec<BackupFile> = fs::read_dir(&dir)
-            .map_err(text)?
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| is_backup_name(stem, name))
-            .filter_map(|name| {
-                // A backup deleted between the listing and here is simply not there.
-                let bytes = backup::own_bytes(&dir.join(&name)).ok()?;
-                Some(BackupFile { name, bytes })
-            })
-            .collect();
-        found.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(found)
+        list_backups(&self.backups_dir()?, self.stem()?)
     }
 
-    /// Pruning goes through here, so it can only ever delete this project's own scheduled backups.
-    pub fn delete_backup(&self, file_name: &str) -> Result<(), String> {
+    /// The name check every delete makes, under the project's lock: only this project's own scheduled backups.
+    fn check_backup_name(&self, file_name: &str) -> Result<(), String> {
         if !is_backup_name(self.stem()?, file_name) {
             return Err(format!(
                 "\"{file_name}\" isn't a backup name for this project."
             ));
         }
+        Ok(())
+    }
+
+    /// Tests only: a delete with the name check and no guard. The app deletes through `OpenFiles::delete_backup`, which
+    /// adds the delete guard off the project's lock.
+    #[cfg(test)]
+    pub fn delete_backup(&self, file_name: &str) -> Result<(), String> {
+        self.check_backup_name(file_name)?;
         fs::remove_file(self.backups_dir()?.join(file_name)).map_err(text)
     }
 
@@ -1642,6 +1672,136 @@ pub fn is_backup_name(stem: &str, name: &str) -> bool {
         .and_then(|rest| rest.strip_prefix(' '))
         .and_then(|rest| rest.strip_suffix(".sbd"))
         .is_some_and(|rest| is_stamp(rest) || is_stamp_copy(rest))
+}
+
+/// A backup name's place in the one order of a project's backups: the stamp in its name, then its copy number (1 for
+/// none). None for a name that isn't one of this project's backups, or whose stamp names no real minute (`2026-02-30`):
+/// the page's `parseBackup` refuses those too.
+fn backup_key<'a>(stem: &str, name: &'a str) -> Option<(&'a str, u8)> {
+    if !is_backup_name(stem, name) {
+        return None;
+    }
+    let rest = &name[stem.len() + 1..name.len() - ".sbd".len()];
+    let (stamp, copy) = rest.split_at(16);
+    if !is_calendar_stamp(stamp) {
+        return None;
+    }
+    let copy = copy
+        .strip_prefix(" (")
+        .and_then(|copy| copy.strip_suffix(')'))
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or(1);
+    Some((stamp, copy))
+}
+
+/// The one order of a project's backups, the same in Rust and the page (backups.ts, `newestFirst`), tested by both from
+/// one table (testdata/backup-order.json): by the time in the name, then by copy number, `(2)` after none and `(10)`
+/// after `(9)`. A name that isn't one of this project's backups sorts before every backup.
+pub fn backup_order(stem: &str, a: &str, b: &str) -> std::cmp::Ordering {
+    backup_key(stem, a).cmp(&backup_key(stem, b))
+}
+
+/// Whether a backup's name is dated after `now`, a stamp (`YYYY-MM-DD HH-mm`, the page's local time or a new backup's
+/// own name): a clock set back, or another computer's ahead. To the minute, as names are.
+pub fn dated_after(stem: &str, name: &str, now: &str) -> bool {
+    backup_key(stem, name).is_some_and(|(stamp, _)| stamp > now)
+}
+
+/// The project's complete copy among `backups` (each name with its form; docs/SBD_FORMAT.md, "Backups: the one
+/// complete copy"): the newest marked backup by `backup_order`, names dated after `now` left out, with `true`. When no
+/// marked name is dated at or before now, the newest marked one still is, for the label and protection only, with
+/// `false`: it isn't one for deciding whether today's copy is whole. With no `now`, nothing is left out. Pure: it reads
+/// no file and no clock.
+pub fn complete_copy<'a>(
+    stem: &str,
+    backups: impl IntoIterator<Item = (&'a str, backup::Form)>,
+    now: Option<&str>,
+) -> Option<(&'a str, bool)> {
+    let marked: Vec<&'a str> = backups
+        .into_iter()
+        .filter(|(name, form)| *form == backup::Form::Marked && backup_key(stem, name).is_some())
+        .map(|(name, _)| name)
+        .collect();
+    let newest =
+        |names: &mut dyn Iterator<Item = &'a str>| names.max_by(|a, b| backup_order(stem, a, b));
+    let at_or_before = newest(
+        &mut marked
+            .iter()
+            .copied()
+            .filter(|name| !now.is_some_and(|now| dated_after(stem, name, now))),
+    );
+    match at_or_before {
+        Some(name) => Some((name, true)),
+        None => newest(&mut marked.iter().copied()).map(|name| (name, false)),
+    }
+}
+
+/// Rust's delete guard's refusal (`error.backupCompleteKept`, in the page's words).
+pub const COMPLETE_KEPT: &str = "That backup is the one marked Complete, so it was kept.";
+
+/// Rust's delete guard's refusal of a backup it couldn't read just now (`error.backupUnreadKept`).
+pub const UNREAD_KEPT: &str = "That backup couldn’t be read just now, so it was kept.";
+
+/// Rust's delete guard (docs/SBD_FORMAT.md, "Backups: the one complete copy"), with no clock: `target` with its form,
+/// `known` this project's other backups whose forms are cached (never read for this). Refuses the newest marked backup
+/// by name order (names dated after now included: with no now, that can only protect more); `last_named`, the marked
+/// copy this run last named, while it reads as marked (brief 2 remembers it; nothing does yet, so None); and `listed`,
+/// the complete copy the last listing with the page's clock picked for this project, while it reads as marked or
+/// unknown, so a mark dated in the future never leaves the real complete copy unguarded. A backup whose form is unknown
+/// is refused when its name is dated after the newest marked backup whose form is known, or always when none is known:
+/// it could be a newer complete copy, and one older than a known marked backup can't be.
+fn guard_delete(
+    stem: &str,
+    target: &str,
+    target_form: backup::Form,
+    known: &[(String, backup::Form)],
+    last_named: Option<&str>,
+    listed: Option<&str>,
+) -> Result<(), String> {
+    let newest_known = known
+        .iter()
+        .filter(|(name, form)| *form == backup::Form::Marked && name != target)
+        .map(|(name, _)| name.as_str())
+        .max_by(|a, b| backup_order(stem, a, b));
+    let newer_than_known =
+        || newest_known.is_none_or(|newest| backup_order(stem, target, newest).is_gt());
+    match target_form {
+        backup::Form::Marked
+            if last_named == Some(target) || listed == Some(target) || newer_than_known() =>
+        {
+            Err(COMPLETE_KEPT.into())
+        }
+        backup::Form::Unknown if listed == Some(target) || newer_than_known() => {
+            Err(UNREAD_KEPT.into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// This project's scheduled backups in `dir`, by file name, with the space each takes; their forms not read
+/// (`unknown`). Other files in the folder, and copies still being made, are left out. Opens no file.
+fn list_backups(dir: &Path, stem: &str) -> Result<Vec<BackupFile>, String> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<BackupFile> = fs::read_dir(dir)
+        .map_err(text)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| is_backup_name(stem, name))
+        .filter_map(|name| {
+            // A backup deleted between the listing and here is simply not there.
+            let bytes = backup::own_bytes(&dir.join(&name)).ok()?;
+            Some(BackupFile {
+                name,
+                bytes,
+                form: "unknown",
+                marked: false,
+                complete: false,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
 }
 
 /// `YYYY-MM-DD HH-mm (2)`: a second backup in the same minute, and on to `(99)` (backups.ts MAX_COPIES). A copy number
@@ -1737,6 +1897,29 @@ fn is_stamp(stamp: &str) -> bool {
             10 => b == b' ',
             _ => b.is_ascii_digit(),
         })
+}
+
+/// A stamp that names a real minute, as the page's `parseBackup` reads one (backups.ts): month 1 to 12, a day the month
+/// has in that year, hour 0 to 23, minute 0 to 59, and a year of four digits from 1000 (the page writes a year without
+/// leading zeros, so it never reads one below). The order of backups and the complete copy use it, and the page's `now`
+/// must pass it; `is_stamp`'s other uses (the name checks before a write or delete) keep the shape alone, as the page's
+/// `isBackupName` does. No time zone is known here, so a local minute a clock change skips still passes.
+fn is_calendar_stamp(stamp: &str) -> bool {
+    if !is_stamp(stamp) {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| stamp[range].parse::<u32>().unwrap_or(u32::MAX);
+    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+    let (hour, minute) = (number(11..13), number(14..16));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year >= 1000 && (1..=days).contains(&day) && hour < 24 && minute < 60
 }
 
 /// The door's refusal (6.27b), in the same words as the page's `error.pictureNotSaved` (src/core/storage/driver.ts has
@@ -2617,6 +2800,12 @@ struct Files {
     quitting: bool,
     /// Tests only set it: `close_all`'s limit, QUIT_WAIT when None.
     quit_wait: Option<Duration>,
+    /// Every backup's form read this run, by path, app-wide (`OpenFiles::backup_form`): read once, off every lock, and
+    /// read again only once its size or modified time changed. An unknown form is never kept.
+    forms: HashMap<PathBuf, CachedForm>,
+    /// Beside the forms: the complete copy the last listing with the page's clock picked, by backups folder and project
+    /// stem, which the delete guard refuses too. None picked leaves no entry.
+    listed_complete: HashMap<(PathBuf, String), String>,
 }
 
 /// A new project being written under a staged name beside its target (`OpenFiles::create_staged`).
@@ -3375,6 +3564,162 @@ impl OpenFiles {
         }
         result
     }
+
+    /// A backup's size and modified time now, which a cached form must match; None when it can't be looked at.
+    fn form_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+        fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()))
+    }
+
+    /// The cached form of the backup at `path`, while it still has the size and modified time it was read at. Looks at
+    /// the file's metadata, never opens it.
+    fn cached_form(&self, path: &Path) -> Option<backup::Form> {
+        let (len, modified) = Self::form_stamp(path)?;
+        let files = self.0.lock().ok()?;
+        files
+            .forms
+            .get(path)
+            .filter(|cached| cached.len == len && cached.modified == modified)
+            .map(|cached| cached.form)
+    }
+
+    /// One backup's form: the cached one, else read (backup::read_form) and kept unless unknown. Never call it with a
+    /// project's lock held: it opens the backup. The outer lock is held only to look up and keep the answer.
+    fn backup_form(&self, path: &Path, name: &str) -> backup::Form {
+        if let Some(form) = self.cached_form(path) {
+            return form;
+        }
+        // Taken before the read, so a file written meanwhile has another stamp next time and is read again.
+        let Some((len, modified)) = Self::form_stamp(path) else {
+            return backup::Form::Unknown;
+        };
+        let form = backup::read_form(path, name);
+        if form != backup::Form::Unknown {
+            if let Ok(mut files) = self.0.lock() {
+                files.forms.insert(
+                    path.to_path_buf(),
+                    CachedForm {
+                        len,
+                        modified,
+                        form,
+                    },
+                );
+            }
+        }
+        form
+    }
+
+    /// Drops the cached forms of this project's backups in `dir` that aren't among `names` (deleted or renamed), so the
+    /// cache holds no more than the folders' backups. Another project's backups in the same folder keep theirs.
+    fn forget_forms(&self, dir: &Path, stem: &str, names: &[&str]) {
+        if let Ok(mut files) = self.0.lock() {
+            files.forms.retain(|path, _| {
+                let name = path.file_name().and_then(|name| name.to_str());
+                path.parent() != Some(dir)
+                    || name.is_none_or(|name| !is_backup_name(stem, name) || names.contains(&name))
+            });
+        }
+    }
+
+    /// Settings → Backups' and pruning's list (`sbd_backups`): the stem and the backups folder read under the project's
+    /// lock, then, let go of, the backups listed. With `now` (the page's local time as a stamp; Rust has no local clock)
+    /// each one's form is read (cached, so a file is opened again only once it changed) and the complete copy marked by
+    /// it, and kept for the delete guard. Without `now` (a project opening, a new backup's name, whether one is still
+    /// there) no backup is opened: forms come from the cache alone, the rest not read (`NOT_READ`, absent on the wire).
+    /// A `now` that isn't a real minute is taken as none, so the listing never fails because of it.
+    pub(crate) fn list_backups(
+        &self,
+        handle: u32,
+        now: Option<&str>,
+    ) -> Result<Vec<BackupFile>, String> {
+        let now = now.filter(|now| is_calendar_stamp(now));
+        let (dir, stem) = self.with(handle, |file| {
+            Ok((file.backups_dir()?, file.stem()?.to_owned()))
+        })?;
+        let mut listed = list_backups(&dir, &stem)?;
+        for backup in &mut listed {
+            let path = dir.join(&backup.name);
+            let form = if now.is_some() {
+                Some(self.backup_form(&path, &backup.name))
+            } else {
+                self.cached_form(&path)
+            };
+            backup.form = form.map_or(NOT_READ, backup::Form::page_name);
+            backup.marked = form == Some(backup::Form::Marked);
+        }
+        self.forget_forms(
+            &dir,
+            &stem,
+            &listed
+                .iter()
+                .map(|backup| backup.name.as_str())
+                .collect::<Vec<_>>(),
+        );
+        let complete = complete_copy(
+            &stem,
+            listed.iter().map(|backup| {
+                let form = if backup.marked {
+                    backup::Form::Marked
+                } else {
+                    backup::Form::Complete
+                };
+                (backup.name.as_str(), form)
+            }),
+            now,
+        )
+        .map(|(name, _)| name.to_owned());
+        for backup in &mut listed {
+            backup.complete = complete.as_deref() == Some(backup.name.as_str());
+        }
+        if now.is_some() {
+            if let Ok(mut files) = self.0.lock() {
+                let key = (dir.clone(), stem.clone());
+                match complete {
+                    Some(name) => files.listed_complete.insert(key, name),
+                    None => files.listed_complete.remove(&key),
+                };
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Every delete the page asks for (`sbd_delete_backup`): the name checked under the project's lock, then, let go
+    /// of, the delete guard (`guard_delete`) from the cached forms and the last listing's complete copy, reading only
+    /// this one file's form when none is cached, with no clock; then the delete. A target that's no longer there skips
+    /// the guard and gets the system's own not-found answer, as every delete did before the guard.
+    pub(crate) fn delete_backup(&self, handle: u32, file_name: &str) -> Result<(), String> {
+        let (dir, stem) = self.with(handle, |file| {
+            file.check_backup_name(file_name)?;
+            Ok((file.backups_dir()?, file.stem()?.to_owned()))
+        })?;
+        let path = dir.join(file_name);
+        if matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return fs::remove_file(&path).map_err(text);
+        }
+        let target = self.backup_form(&path, file_name);
+        let known: Vec<(String, backup::Form)> = list_backups(&dir, &stem)?
+            .into_iter()
+            .filter(|backup| backup.name != file_name)
+            .filter_map(|backup| {
+                let form = self.cached_form(&dir.join(&backup.name))?;
+                Some((backup.name, form))
+            })
+            .collect();
+        let listed = self.0.lock().ok().and_then(|files| {
+            files
+                .listed_complete
+                .get(&(dir.clone(), stem.clone()))
+                .cloned()
+        });
+        guard_delete(&stem, file_name, target, &known, None, listed.as_deref())?;
+        fs::remove_file(&path).map_err(text)?;
+        if let Ok(mut files) = self.0.lock() {
+            files.forms.remove(&path);
+        }
+        Ok(())
+    }
 }
 
 /// `links_inside`'s half on the disk, once the records have said the path is linked: from the project's `folder` down
@@ -3898,12 +4243,16 @@ pub async fn sbd_compact<R: tauri::Runtime>(
         .map_err(text)?
 }
 
+/// This project's backups with their forms and its complete copy (OpenFiles::list_backups). `now`: the page's local time
+/// as a stamp (`YYYY-MM-DD HH-mm`), optional. Given, it leaves names dated after it out of the complete copy, has every
+/// backup's form read (absent, forms come from the cache alone) and records the listed complete copy for the delete guard.
 #[tauri::command]
 pub async fn sbd_backups<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     handle: u32,
+    now: Option<String>,
 ) -> Result<Vec<BackupFile>, String> {
-    on_files(app, move |files| files.with(handle, |file| file.backups()))
+    on_files(app, move |files| files.list_backups(handle, now.as_deref()))
         .await
         .map_err(text)?
 }
@@ -3994,11 +4343,9 @@ pub async fn sbd_delete_backup<R: tauri::Runtime>(
     handle: u32,
     file_name: String,
 ) -> Result<(), String> {
-    on_files(app, move |files| {
-        files.with(handle, |file| file.delete_backup(&file_name))
-    })
-    .await
-    .map_err(text)?
+    on_files(app, move |files| files.delete_backup(handle, &file_name))
+        .await
+        .map_err(text)?
 }
 
 #[cfg(test)]
@@ -9503,5 +9850,665 @@ mod store_tests {
         assert!(store::has_table(&read_only(&clone), "meta").unwrap());
         drop(file);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// The one complete copy (docs/SBD_FORMAT.md): the order, the listing's forms and the delete guard, with marks
+/// written by hand (brief 2's writer doesn't exist yet).
+#[cfg(test)]
+mod complete_copy_tests {
+    use super::*;
+    use crate::backup::Form;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::UNIX_EPOCH;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sbd-complete-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn new_file(dir: &Path, name: &str) -> SbdFile {
+        let mut file = SbdFile::create(&dir.join(name)).unwrap();
+        file.tx(&[Statement {
+            sql: "CREATE TABLE shots (id TEXT PRIMARY KEY)".into(),
+            params: vec![],
+        }])
+        .unwrap();
+        file
+    }
+
+    fn table() -> Json {
+        let path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "testdata", "backup-order.json"]
+            .iter()
+            .collect();
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn strings(value: &Json) -> Vec<String> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The shared table (testdata/backup-order.json; the page's side is src/core/storage/backupsComplete.test.ts).
+    #[test]
+    fn orders_backups_and_finds_the_complete_copy_by_the_shared_table() {
+        let table = table();
+        for case in table["order"].as_array().unwrap() {
+            let stem = case["stem"].as_str().unwrap();
+            let mut names: Vec<String> = strings(&case["names"])
+                .into_iter()
+                .filter(|name| is_backup_name(stem, name))
+                .collect();
+            names.sort_by(|a, b| backup_order(stem, b, a));
+            assert_eq!(names, strings(&case["newestFirst"]), "{}", case["case"]);
+        }
+        for case in table["complete"].as_array().unwrap() {
+            let stem = case["stem"].as_str().unwrap();
+            let backups: Vec<(String, Form)> = case["backups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|backup| {
+                    let form = if backup["marked"].as_bool().unwrap() {
+                        Form::Marked
+                    } else {
+                        Form::Complete
+                    };
+                    (backup["name"].as_str().unwrap().to_owned(), form)
+                })
+                .collect();
+            let found = complete_copy(
+                stem,
+                backups.iter().map(|(name, form)| (name.as_str(), *form)),
+                case["now"].as_str(),
+            );
+            assert_eq!(
+                found.map(|(name, _)| name),
+                case["complete"].as_str(),
+                "{}",
+                case["case"]
+            );
+            assert_eq!(
+                found.is_some_and(|(_, for_whole)| for_whole),
+                case["forWhole"].as_bool().unwrap(),
+                "{}",
+                case["case"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_dated_after_now_is_after_it_only_past_its_minute() {
+        let stem = "Harbor Lights";
+        assert!(!dated_after(
+            stem,
+            "Harbor Lights 2026-12-18 09-05 (3).sbd",
+            "2026-12-18 09-05"
+        ));
+        assert!(dated_after(
+            stem,
+            "Harbor Lights 2026-12-18 09-06.sbd",
+            "2026-12-18 09-05"
+        ));
+        assert!(!dated_after(
+            stem,
+            "Robin Vale 2027-12-18 09-06.sbd",
+            "2026-12-18 09-05"
+        ));
+    }
+
+    #[test]
+    fn the_guard_refuses_the_newest_marked_and_an_unknown_that_could_be_newer() {
+        let stem = "Harbor Lights";
+        let older = "Harbor Lights 2026-12-17 09-00.sbd";
+        let newer = "Harbor Lights 2026-12-18 09-00.sbd";
+        let between = "Harbor Lights 2026-12-17 18-00.sbd";
+        let later = "Harbor Lights 2026-12-18 09-00 (2).sbd";
+        let both = [
+            (older.to_owned(), Form::Marked),
+            (newer.to_owned(), Form::Marked),
+        ];
+        assert_eq!(
+            guard_delete(stem, newer, Form::Marked, &both, None, None),
+            Err(COMPLETE_KEPT.to_string())
+        );
+        assert_eq!(
+            guard_delete(stem, older, Form::Marked, &both, None, None),
+            Ok(())
+        );
+        // The marked copy this run last named, while it reads as marked (brief 2 remembers it).
+        assert!(guard_delete(stem, older, Form::Marked, &both, Some(older), None).is_err());
+        assert_eq!(
+            guard_delete(stem, older, Form::Complete, &both, Some(older), None),
+            Ok(())
+        );
+        // An unknown: refused when dated after the newest known marked, or with none known.
+        assert!(guard_delete(stem, later, Form::Unknown, &both, None, None).is_err());
+        assert_eq!(
+            guard_delete(stem, between, Form::Unknown, &both, None, None),
+            Ok(())
+        );
+        assert!(guard_delete(stem, between, Form::Unknown, &[], None, None).is_err());
+        // None marked and none unknown: everything goes.
+        let none = [
+            (older.to_owned(), Form::Complete),
+            (newer.to_owned(), Form::Store),
+        ];
+        for (name, form) in [
+            (older, Form::Complete),
+            (newer, Form::Store),
+            (between, Form::Other),
+        ] {
+            assert_eq!(guard_delete(stem, name, form, &none, None, None), Ok(()));
+        }
+    }
+
+    /// A backup written by hand beside a project: `meta` as a project's, and a mark naming `marked_as` when given.
+    fn write_backup(dir: &Path, name: &str, marked_as: Option<&str>) {
+        let conn = Connection::open(dir.join(name)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);
+             INSERT INTO meta VALUES ('1', 'schema_version', '17', '', ''), ('2', 'file_id', 'id-harbor', '', ''),
+               ('3', 'app_version', '0.9.0', '', '');",
+        )
+        .unwrap();
+        if let Some(marked_as) = marked_as {
+            let mark = serde_json::json!({
+                "name": marked_as, "file_id": "id-harbor", "app_version": "0.9.0", "at": "2026-12-18T14:05:31Z"
+            });
+            conn.execute(
+                "INSERT INTO meta VALUES ('4', ?1, ?2, '', '')",
+                [backup::MARK_KEY, &mark.to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    /// A project open in `files`, with its Backups folder: the folder, and the handle.
+    fn open_project(dir: &Path, files: &OpenFiles) -> (PathBuf, u32) {
+        let handle = files.add_for_test(new_file(dir, "Harbor Lights.sbd"));
+        let backups = dir.join("Backups");
+        fs::create_dir_all(&backups).unwrap();
+        (backups, handle)
+    }
+
+    /// Counts every form read on this thread, and fails the test if one runs while `handle`'s lock is held.
+    fn watch_reads(
+        files: &Arc<OpenFiles>,
+        handle: u32,
+        unknown: Option<&'static str>,
+    ) -> Rc<Cell<usize>> {
+        let reads = Rc::new(Cell::new(0));
+        let (counted, files) = (Rc::clone(&reads), Arc::clone(files));
+        backup::READ_FORM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                counted.set(counted.get() + 1);
+                let entry = files.entry(handle).unwrap();
+                assert!(
+                    entry.try_lock().is_ok(),
+                    "a backup opened under the project's lock"
+                );
+                let named = path.file_name().and_then(|name| name.to_str());
+                (named.is_some() && named == unknown).then_some(Form::Unknown)
+            }));
+        });
+        reads
+    }
+
+    fn unwatch() {
+        backup::READ_FORM.with(|hook| *hook.borrow_mut() = None);
+    }
+
+    #[test]
+    fn lists_each_backups_form_off_the_lock_once_and_its_complete_copy() {
+        let dir = temp_dir("complete-list");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let older = "Harbor Lights 2026-12-17 09-00.sbd";
+        let newer = "Harbor Lights 2026-12-18 09-00.sbd";
+        let ahead = "Harbor Lights 2026-12-20 09-00.sbd";
+        let plain = "Harbor Lights 2026-12-18 09-05.sbd";
+        let empty = "Harbor Lights 2026-12-18 09-10.sbd";
+        write_backup(&backups, older, Some(older));
+        write_backup(&backups, newer, Some(newer));
+        write_backup(&backups, ahead, Some(ahead));
+        write_backup(&backups, plain, None);
+        fs::write(backups.join(empty), b"").unwrap();
+        // Another project's marked backup in the same folder is never this one's.
+        write_backup(
+            &backups,
+            "Robin Vale 2026-12-19 09-00.sbd",
+            Some("Robin Vale 2026-12-19 09-00.sbd"),
+        );
+        let reads = watch_reads(&files, handle, None);
+
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        let row = |name: &str| listed.iter().find(|backup| backup.name == name).unwrap();
+        assert_eq!(listed.len(), 5);
+        assert_eq!(
+            (row(older).form, row(older).marked, row(older).complete),
+            ("complete", true, false)
+        );
+        assert_eq!(
+            (row(newer).form, row(newer).marked, row(newer).complete),
+            ("complete", true, true)
+        );
+        // Dated after now: never the complete copy while one at or before now is marked.
+        assert_eq!((row(ahead).marked, row(ahead).complete), (true, false));
+        assert_eq!((row(plain).form, row(plain).marked), ("complete", false));
+        assert_eq!((row(empty).form, row(empty).marked), ("other", false));
+        assert_eq!(reads.get(), 5);
+
+        // Read again: nothing opened, every answer from the cache.
+        let again = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert_eq!(again, listed);
+        assert_eq!(reads.get(), 5);
+        // With no now, nothing is left out; with the clock set back, the newest marked one, for the label.
+        let no_now = files.list_backups(handle, None).unwrap();
+        assert!(
+            no_now
+                .iter()
+                .find(|backup| backup.name == ahead)
+                .unwrap()
+                .complete
+        );
+        let back = files
+            .list_backups(handle, Some("2026-12-01 08-00"))
+            .unwrap();
+        assert!(
+            back.iter()
+                .find(|backup| backup.name == ahead)
+                .unwrap()
+                .complete
+        );
+
+        // A file that changed is read again: opened in place, its app version rewritten, it unmarks.
+        Connection::open(backups.join(newer))
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = '0.9.1-longer' WHERE key = 'app_version'",
+                [],
+            )
+            .unwrap();
+        let changed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert_eq!(reads.get(), 6);
+        let row = |name: &str| changed.iter().find(|backup| backup.name == name).unwrap();
+        assert_eq!((row(newer).marked, row(newer).complete), (false, false));
+        assert!(row(older).complete);
+
+        // A now it can't read, or one naming no real minute, is taken as none: the listing never fails for it.
+        let no_now = files.list_backups(handle, None).unwrap();
+        for unreadable in ["2026-12-18 12:00", "2026-02-30 09-00"] {
+            assert_eq!(
+                files.list_backups(handle, Some(unreadable)).unwrap(),
+                no_now
+            );
+        }
+        assert_eq!(reads.get(), 6);
+        unwatch();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_a_backup_it_cant_read_as_unknown_and_reads_it_again_next_time() {
+        let dir = temp_dir("complete-unknown");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let name = "Harbor Lights 2026-12-18 09-00.sbd";
+        write_backup(&backups, name, Some(name));
+        let reads = watch_reads(&files, handle, Some(name));
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert_eq!(
+            (listed[0].form, listed[0].marked, listed[0].complete),
+            ("unknown", false, false)
+        );
+        unwatch();
+        let reads_before = reads.get();
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert_eq!(
+            (listed[0].form, listed[0].marked, listed[0].complete),
+            ("complete", true, true)
+        );
+        assert_eq!(reads_before, 1);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mark_read_that_meets_a_lock_is_unknown_and_never_cached() {
+        let dir = temp_dir("complete-mark-busy");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let name = "Harbor Lights 2026-12-18 09-00.sbd";
+        write_backup(&backups, name, Some(name));
+        let reads = watch_reads(&files, handle, None);
+        // Between the form's read and the mark's, another connection takes the file (the read's own transaction ended
+        // by hand, as a gap would leave it): the mark's query is refused as busy.
+        let holder: Rc<std::cell::RefCell<Option<Connection>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let (held, at) = (Rc::clone(&holder), backups.join(name));
+        backup::MARK_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |conn: &Connection| {
+                conn.execute_batch("ROLLBACK").unwrap();
+                let other = Connection::open(&at).unwrap();
+                other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                *held.borrow_mut() = Some(other);
+            }));
+        });
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        backup::MARK_READ.with(|hook| *hook.borrow_mut() = None);
+        if let Some(other) = holder.borrow_mut().take() {
+            other.execute_batch("COMMIT").unwrap();
+        } else {
+            panic!("the mark's read never ran");
+        }
+        assert_eq!(
+            (listed[0].form, listed[0].marked, listed[0].complete),
+            ("unknown", false, false)
+        );
+        // Not cached: the next listing reads it again, finds it marked, and keeps that.
+        for _ in 0..2 {
+            let listed = files
+                .list_backups(handle, Some("2026-12-18 12-00"))
+                .unwrap();
+            assert_eq!(
+                (listed[0].form, listed[0].marked, listed[0].complete),
+                ("complete", true, true)
+            );
+        }
+        assert_eq!(reads.get(), 2);
+        unwatch();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_delete_guard_keeps_the_newest_marked_backup_and_opens_nothing_under_the_lock() {
+        let dir = temp_dir("complete-guard");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let older = "Harbor Lights 2026-12-17 09-00.sbd";
+        let newer = "Harbor Lights 2026-12-18 09-00.sbd";
+        let plain = "Harbor Lights 2026-12-18 09-05.sbd";
+        for (name, marked) in [(older, true), (newer, true), (plain, false)] {
+            write_backup(&backups, name, marked.then_some(name));
+        }
+        // With no cached answer: only that one file is read, and with nothing else known it is the newest marked.
+        let reads = watch_reads(&files, handle, None);
+        assert_eq!(
+            files.delete_backup(handle, newer),
+            Err(COMPLETE_KEPT.to_string())
+        );
+        assert_eq!(reads.get(), 1);
+        assert!(backups.join(newer).exists());
+        // From the cache, once listed: the newest is refused, an older marked one goes, and an unmarked one.
+        files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        let listed_reads = reads.get();
+        assert_eq!(
+            files.delete_backup(handle, newer),
+            Err(COMPLETE_KEPT.to_string())
+        );
+        files.delete_backup(handle, older).unwrap();
+        files.delete_backup(handle, plain).unwrap();
+        assert_eq!(reads.get(), listed_reads, "answered from the cache");
+        assert!(!backups.join(older).exists() && !backups.join(plain).exists());
+        assert!(backups.join(newer).exists());
+        // The name check still comes first.
+        assert_eq!(
+            files.delete_backup(handle, "Robin Vale 2026-12-18 09-00.sbd"),
+            Err(
+                "\"Robin Vale 2026-12-18 09-00.sbd\" isn't a backup name for this project."
+                    .to_string()
+            )
+        );
+        unwatch();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_delete_guard_leaves_an_unknown_backup_that_could_be_newer() {
+        let dir = temp_dir("complete-guard-unknown");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let marked = "Harbor Lights 2026-12-17 09-00.sbd";
+        let before = "Harbor Lights 2026-12-16 09-00.sbd";
+        let after = "Harbor Lights 2026-12-18 09-00.sbd";
+        write_backup(&backups, marked, Some(marked));
+        write_backup(&backups, before, None);
+        write_backup(&backups, after, None);
+        files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        // Changed since it was read, and now it can't be read.
+        for name in [before, after] {
+            fs::write(backups.join(name), b"changed").unwrap();
+        }
+        watch_reads(&files, handle, Some(after));
+        assert_eq!(
+            files.delete_backup(handle, after),
+            Err(UNREAD_KEPT.to_string())
+        );
+        unwatch();
+        watch_reads(&files, handle, Some(before));
+        files.delete_backup(handle, before).unwrap();
+        unwatch();
+        assert!(backups.join(after).exists() && !backups.join(before).exists());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_delete_guard_allows_any_backup_where_none_is_marked_or_unknown() {
+        let dir = temp_dir("complete-guard-none");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let names = [
+            "Harbor Lights 2026-12-17 09-00.sbd",
+            "Harbor Lights 2026-12-18 09-00.sbd",
+            "Harbor Lights 2026-12-18 09-00 (2).sbd",
+        ];
+        for name in names {
+            write_backup(&backups, name, None);
+        }
+        fs::write(backups.join("Harbor Lights 2026-12-19 09-00.sbd"), b"").unwrap();
+        for name in names.iter().rev() {
+            files.delete_backup(handle, name).unwrap();
+        }
+        files
+            .delete_backup(handle, "Harbor Lights 2026-12-19 09-00.sbd")
+            .unwrap();
+        assert!(files.list_backups(handle, None).unwrap().is_empty());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_without_now_opens_no_backup_and_sends_no_form_it_did_not_read() {
+        let dir = temp_dir("complete-no-now");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let marked = "Harbor Lights 2026-12-17 09-00.sbd";
+        let plain = "Harbor Lights 2026-12-18 09-00.sbd";
+        write_backup(&backups, marked, Some(marked));
+        write_backup(&backups, plain, None);
+        let reads = watch_reads(&files, handle, None);
+        // A cold cache: names, sizes and times only, nothing opened, no form and nothing marked.
+        let cold = files.list_backups(handle, None).unwrap();
+        assert_eq!(reads.get(), 0);
+        assert_eq!(cold.len(), 2);
+        assert!(cold
+            .iter()
+            .all(|backup| backup.form.is_empty() && !backup.marked && !backup.complete));
+        let wire = serde_json::to_value(&cold[0]).unwrap();
+        assert!(wire.get("form").is_none(), "a form not read goes absent");
+        assert!(wire.get("name").is_some() && wire.get("bytes").is_some());
+        // With the page's clock each is read once; after that, a listing without now answers from the cache.
+        files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert_eq!(reads.get(), 2);
+        let warm = files.list_backups(handle, None).unwrap();
+        assert_eq!(reads.get(), 2);
+        let row = |name: &str| warm.iter().find(|backup| backup.name == name).unwrap();
+        assert_eq!(
+            (row(marked).form, row(marked).marked, row(marked).complete),
+            ("complete", true, true)
+        );
+        assert_eq!((row(plain).form, row(plain).marked), ("complete", false));
+        unwatch();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_projects_in_one_backups_folder_keep_each_others_cached_forms() {
+        let dir = temp_dir("complete-two-projects");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, harbor) = open_project(&dir, &files);
+        let robin = files.add_for_test(new_file(&dir, "Robin Vale.sbd"));
+        write_backup(&backups, "Harbor Lights 2026-12-18 09-00.sbd", None);
+        write_backup(&backups, "Robin Vale 2026-12-18 09-00.sbd", None);
+        let reads = watch_reads(&files, harbor, None);
+        let now = Some("2026-12-18 12-00");
+        files.list_backups(harbor, now).unwrap();
+        files.list_backups(robin, now).unwrap();
+        assert_eq!(reads.get(), 2);
+        // Each listing forgets only its own project's names: neither empties the other's.
+        files.list_backups(harbor, now).unwrap();
+        files.list_backups(robin, now).unwrap();
+        files.list_backups(harbor, now).unwrap();
+        assert_eq!(reads.get(), 2);
+        // A backup of this project that went is forgotten.
+        let gone = backups.join("Harbor Lights 2026-12-18 09-00.sbd");
+        fs::remove_file(&gone).unwrap();
+        files.list_backups(harbor, now).unwrap();
+        assert!(!files.0.lock().unwrap().forms.contains_key(&gone));
+        unwatch();
+        files.close(harbor).unwrap();
+        files.close(robin).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_backup_that_is_no_longer_there_says_not_found() {
+        let dir = temp_dir("complete-gone");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let gone = "Harbor Lights 2026-12-18 09-00.sbd";
+        let expected = fs::remove_file(backups.join(gone)).map_err(text);
+        assert!(expected.is_err());
+        let reads = watch_reads(&files, handle, None);
+        assert_eq!(files.delete_backup(handle, gone), expected);
+        assert_eq!(reads.get(), 0);
+        unwatch();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_guard_keeps_the_listed_complete_copy_beside_a_mark_dated_next_year() {
+        let dir = temp_dir("complete-next-year");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let complete = "Harbor Lights 2026-12-18 09-00.sbd";
+        let ahead = "Harbor Lights 2027-12-18 09-00.sbd";
+        write_backup(&backups, complete, Some(complete));
+        write_backup(&backups, ahead, Some(ahead));
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert!(
+            listed
+                .iter()
+                .find(|backup| backup.name == complete)
+                .unwrap()
+                .complete
+        );
+        for name in [complete, ahead] {
+            assert_eq!(
+                files.delete_backup(handle, name),
+                Err(COMPLETE_KEPT.to_string())
+            );
+        }
+        assert!(backups.join(complete).exists() && backups.join(ahead).exists());
+        // The pure guard: the listed copy is refused while marked or unknown, never once it reads as something else.
+        let known = [(ahead.to_owned(), Form::Marked)];
+        let stem = "Harbor Lights";
+        for form in [Form::Marked, Form::Unknown] {
+            assert!(guard_delete(stem, complete, form, &known, None, Some(complete)).is_err());
+        }
+        assert_eq!(
+            guard_delete(stem, complete, Form::Complete, &known, None, Some(complete)),
+            Ok(())
+        );
+        assert_eq!(
+            guard_delete(stem, complete, Form::Marked, &known, None, None),
+            Ok(())
+        );
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stamp_names_a_real_minute_for_the_order_and_the_page_clock() {
+        for real in [
+            "2026-12-18 09-05",
+            "2028-02-29 23-59",
+            "2000-02-29 00-00",
+            "1000-01-01 00-00",
+        ] {
+            assert!(is_calendar_stamp(real), "{real}");
+        }
+        for impossible in [
+            "2026-02-30 09-00",
+            "2026-13-40 25-61",
+            "2026-02-29 09-00",
+            "1900-02-29 09-00",
+            "2026-04-31 09-00",
+            "2026-00-10 09-00",
+            "2026-12-00 09-00",
+            "2026-12-18 24-00",
+            "2026-12-18 09-60",
+            "0999-12-18 09-00",
+            "2026-12-18T09-00",
+        ] {
+            assert!(!is_calendar_stamp(impossible), "{impossible}");
+        }
+        // The name checks before a write or a delete keep the shape alone, as the page's isBackupName does.
+        assert!(is_backup_name(
+            "Harbor Lights",
+            "Harbor Lights 2026-02-30 09-00.sbd"
+        ));
+        assert_eq!(
+            backup_key("Harbor Lights", "Harbor Lights 2026-02-30 09-00.sbd"),
+            None
+        );
     }
 }

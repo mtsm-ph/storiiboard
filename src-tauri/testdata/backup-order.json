@@ -1,0 +1,170 @@
+{
+  "about": "The one order of a project's backups and which is its complete copy (docs/SBD_FORMAT.md, Backups: the one complete copy). Read by sbd.rs (backup_order, complete_copy) and backups.ts (byNewest, newestComplete). `now` is the page's local time as a stamp; `forWhole` false is the clock-back case: no marked name at or before now, so the newest marked one is the complete copy for the label and protection only.",
+  "order": [
+    {
+      "case": "the time in the name, then a minute's copies, (10) after (9), another project's names left out",
+      "stem": "Harbor Lights",
+      "names": [
+        "Harbor Lights 2026-12-18 09-05 (9).sbd",
+        "Harbor Lights 2026-12-17 23-59.sbd",
+        "Harbor Lights 2026-12-18 09-05 (10).sbd",
+        "Harbor 2026-12-19 10-00.sbd",
+        "Harbor Lights 2026-12-18 09-05.sbd",
+        "Harbor Lights 2026-12-18 09-05 (2).sbd",
+        "Harbor Lights Two 2026-12-20 08-00.sbd",
+        "Harbor Lights 2027-01-02 00-00.sbd",
+        "Harbor Lights 2026-12-18 10-00.sbd"
+      ],
+      "newestFirst": [
+        "Harbor Lights 2027-01-02 00-00.sbd",
+        "Harbor Lights 2026-12-18 10-00.sbd",
+        "Harbor Lights 2026-12-18 09-05 (10).sbd",
+        "Harbor Lights 2026-12-18 09-05 (9).sbd",
+        "Harbor Lights 2026-12-18 09-05 (2).sbd",
+        "Harbor Lights 2026-12-18 09-05.sbd",
+        "Harbor Lights 2026-12-17 23-59.sbd"
+      ]
+    },
+    {
+      "case": "a project whose name ends like a date",
+      "stem": "Pilot 2026-12-18 09-05",
+      "names": ["Pilot 2026-12-18 09-05 2026-12-01 08-00.sbd", "Pilot 2026-12-18 09-05.sbd", "Pilot 2026-12-18 09-05 2026-11-30 18-00 (3).sbd"],
+      "newestFirst": ["Pilot 2026-12-18 09-05 2026-12-01 08-00.sbd", "Pilot 2026-12-18 09-05 2026-11-30 18-00 (3).sbd"]
+    },
+    {
+      "case": "a name of the right shape naming no real minute (a day the month hasn't, month 13, hour 25, minute 61, 29 February outside a leap year) sorts after every backup, in the order given",
+      "stem": "Harbor Lights",
+      "names": [
+        "Harbor Lights 2026-02-30 09-00.sbd",
+        "Harbor Lights 2026-12-18 09-05.sbd",
+        "Harbor Lights 2026-13-40 25-61.sbd",
+        "Harbor Lights 2026-02-29 09-00 (2).sbd",
+        "Harbor Lights 2024-02-29 09-00.sbd",
+        "Harbor Lights 2026-12-18 24-00.sbd"
+      ],
+      "newestFirst": [
+        "Harbor Lights 2026-12-18 09-05.sbd",
+        "Harbor Lights 2024-02-29 09-00.sbd",
+        "Harbor Lights 2026-02-30 09-00.sbd",
+        "Harbor Lights 2026-13-40 25-61.sbd",
+        "Harbor Lights 2026-02-29 09-00 (2).sbd",
+        "Harbor Lights 2026-12-18 24-00.sbd"
+      ]
+    }
+  ],
+  "complete": [
+    {
+      "case": "none marked",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [{ "name": "Harbor Lights 2026-12-18 09-00.sbd", "marked": false }],
+      "complete": null,
+      "forWhole": false
+    },
+    {
+      "case": "the newest marked one, not the newest backup",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-16 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-17 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-17 09-05.sbd", "marked": false },
+        { "name": "Harbor Lights 2026-12-18 09-00.sbd", "marked": false }
+      ],
+      "complete": "Harbor Lights 2026-12-17 09-00.sbd",
+      "forWhole": true
+    },
+    {
+      "case": "(10) after (9) in one minute",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-18 09-00 (10).sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-18 09-00 (9).sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-18 09-00 (2).sbd", "marked": true }
+      ],
+      "complete": "Harbor Lights 2026-12-18 09-00 (10).sbd",
+      "forWhole": true
+    },
+    {
+      "case": "a name dated at now is not after it",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-17 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-18 09-05 (2).sbd", "marked": true }
+      ],
+      "complete": "Harbor Lights 2026-12-18 09-05 (2).sbd",
+      "forWhole": true
+    },
+    {
+      "case": "a name dated after now takes nothing from the marked one before it",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-17 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-18 09-06.sbd", "marked": true },
+        { "name": "Harbor Lights 2027-03-01 12-00.sbd", "marked": true }
+      ],
+      "complete": "Harbor Lights 2026-12-17 09-00.sbd",
+      "forWhole": true
+    },
+    {
+      "case": "the clock moved back: no marked name at or before now, so the newest marked one, for the label and protection only",
+      "stem": "Harbor Lights",
+      "now": "2026-12-10 08-00",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-17 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-18 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-12-09 09-00.sbd", "marked": false }
+      ],
+      "complete": "Harbor Lights 2026-12-18 09-00.sbd",
+      "forWhole": false
+    },
+    {
+      "case": "another project's marked names are never this one's",
+      "stem": "Harbor",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-18 09-00.sbd", "marked": true },
+        { "name": "Harbor 2026-12-01 09-00.sbd", "marked": true }
+      ],
+      "complete": "Harbor 2026-12-01 09-00.sbd",
+      "forWhole": true
+    },
+    {
+      "case": "only another project's marked names",
+      "stem": "Harbor",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-12-18 09-00.sbd", "marked": true },
+        { "name": "Harbor 2026-12-01 09-00.sbd", "marked": false }
+      ],
+      "complete": null,
+      "forWhole": false
+    },
+    {
+      "case": "a marked name naming no real minute is never the complete copy",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-02-30 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-13-40 25-61.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-01-10 09-00.sbd", "marked": true }
+      ],
+      "complete": "Harbor Lights 2026-01-10 09-00.sbd",
+      "forWhole": true
+    },
+    {
+      "case": "only marked names naming no real minute",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-02-30 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-13-40 25-61.sbd", "marked": true }
+      ],
+      "complete": null,
+      "forWhole": false
+    }
+  ]
+}

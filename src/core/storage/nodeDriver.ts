@@ -609,7 +609,14 @@ function nodeFile(
               .filter((name) => isBackupName(stem, name))
               .sort()
               // Node has no clones: every backup here is a full copy.
-              .map((name) => ({ name, bytes: statSync(join(backupsDir, name)).size }))
+              // Each reads as complete and none is marked, so none is protected (the one complete copy is Rust's).
+              .map((name) => ({
+                name,
+                bytes: statSync(join(backupsDir, name)).size,
+                form: 'complete' as const,
+                marked: false,
+                complete: false,
+              }))
           : [],
       ),
     deleteBackup: (name) =>

@@ -17,6 +17,8 @@ export interface BackupEntry {
   at: Date | null;
   /** Which backup of that minute: 1, or 2 for `… (2).sbd` (1.28). */
   copy?: number;
+  /** The project's complete copy (backups.ts, newestComplete): labelled Complete, whether or not `files/` is there. */
+  complete?: boolean;
 }
 
 /** "2026-11-04 18:30", or "2026-11-04 18:30 (2)" for that minute's second backup, so no two rows read alike. */
@@ -172,6 +174,11 @@ export function BackupsView({
               {project.backups.map((backup) => (
                 <li key={backup.name} className="flex items-center gap-3 border-b border-border py-1.5">
                   <span className="font-mono text-[12px]">{backupLabel(backup)}</span>
+                  {backup.complete === true && (
+                    <span data-backup-complete="" className="sb-label">
+                      {t('backups.complete')}
+                    </span>
+                  )}
                   <Button
                     className="ml-auto"
                     aria-label={t('backups.openLabel', { name: backupLabel(backup) })}
@@ -184,6 +191,12 @@ export function BackupsView({
                 </li>
               ))}
             </ul>
+          )}
+          {/* Only where this project has a complete copy: never on a Mac list of clones. */}
+          {project.backups.some((backup) => backup.complete === true) && (
+            <p data-backups-complete-note="" className="text-[12px]">
+              {t('backups.completeNote')}
+            </p>
           )}
         </>
       )}

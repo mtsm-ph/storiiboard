@@ -115,8 +115,50 @@ export function byNewest(projectStem: string, names: readonly string[]): string[
     .map((entry) => entry.name);
 }
 
-/** Which of this project's backups pruning deletes. Names that aren't its backups are never in the result. */
-export function backupsToDelete(names: readonly string[], projectStem: string, now: Date, keep: BackupKeep): string[] {
+/**
+ * Whether a backup's name is dated after `now`, a stamp (`YYYY-MM-DD HH-mm`): a clock set back, or another computer's
+ * ahead. To the minute, as names are (sbd.rs, `dated_after`).
+ */
+export function datedAfter(projectStem: string, name: string, now: string): boolean {
+  const parsed = parseBackup(projectStem, name);
+  return parsed !== null && stamp(parsed.at) > now;
+}
+
+/**
+ * The project's complete copy (docs/SBD_FORMAT.md, "Backups: the one complete copy"; sbd.rs's `complete_copy`, both
+ * tested by one table, src-tauri/testdata/backup-order.json): the newest backup that reads as complete and is marked,
+ * by the one order (`byNewest`), names dated after `now` left out, with `forWhole` true. When no marked name is dated at
+ * or before now (the clock moved back), the newest marked one still is, for the label and protection only. Null with
+ * none marked, as on every Mac list of clones and in the node and memory drivers.
+ */
+export function newestComplete(
+  projectStem: string,
+  backups: readonly BackupFile[],
+  now?: Date,
+): { name: string; forWhole: boolean } | null {
+  const marked = backups.filter((backup) => backup.marked === true && (backup.form ?? 'complete') === 'complete');
+  const ordered = byNewest(
+    projectStem,
+    marked.map((backup) => backup.name),
+  ).filter((name) => parseBackup(projectStem, name) !== null);
+  const due = now === undefined ? undefined : stamp(now);
+  const atOrBefore = ordered.find((name) => due === undefined || !datedAfter(projectStem, name, due));
+  if (atOrBefore !== undefined) return { name: atOrBefore, forWhole: true };
+  const newest = ordered[0];
+  return newest === undefined ? null : { name: newest, forWhole: false };
+}
+
+/**
+ * Which of this project's backups pruning deletes. Names that aren't its backups are never in the result, nor is
+ * `protect`, the complete copy (newestComplete), whatever its age.
+ */
+export function backupsToDelete(
+  names: readonly string[],
+  projectStem: string,
+  now: Date,
+  keep: BackupKeep,
+  protect: string | null = null,
+): string[] {
   const dated = names
     .map((name) => ({ name, parsed: parseBackup(projectStem, name) }))
     .flatMap(({ name, parsed }) => (parsed ? [{ name, ...parsed }] : []))
@@ -135,7 +177,7 @@ export function backupsToDelete(names: readonly string[], projectStem: string, n
     daysSeen.add(day);
     kept.add(backup.name);
   }
-  return dated.filter((backup) => !kept.has(backup.name)).map((backup) => backup.name);
+  return dated.filter((backup) => !kept.has(backup.name) && backup.name !== protect).map((backup) => backup.name);
 }
 
 /**
@@ -147,12 +189,22 @@ export function backupsToDelete(names: readonly string[], projectStem: string, n
  * goes only when deleting it frees something: its own size, or a stored file no other kept backup of this project
  * names. One that frees nothing is kept and the next is weighed. A file another project's backup names too counts here
  * all the same: the store keeps it while either names it.
+ *
+ * `protect`, the complete copy (newestComplete), is never deleted, and what it names stays, as what the newest three
+ * name. It counts at its own size as any backup does: one over the cap by itself is kept, as the newest three are
+ * however large, and every other backup that frees something goes.
+ *
+ * A backup whose form couldn't be read (`unknown`) is counted and weighed as any backup is, stored files included, but
+ * never chosen: when the pass reaches it, what deleting it would free (its own size and the stored files only it still
+ * names) comes off the total and its files are no longer counted as named by it, as for a delete. So the pass makes
+ * the same choice for every other backup as it would with that one readable, and deletes the same, less the unknown.
  */
 export function backupsOverCap(
   backups: readonly BackupFile[],
   projectStem: string,
   cap = BACKUP_CAP_BYTES,
   store?: BackupStoreUse,
+  protect: string | null = null,
 ): string[] {
   const oldestFirst = backups
     .flatMap((backup) => {
@@ -163,11 +215,14 @@ export function backupsOverCap(
   const named = (name: string): readonly number[] => store?.named[name] ?? [];
   const size = (file: number) => store?.files[file]?.bytes ?? 0;
   const weighed = oldestFirst.slice(0, Math.max(0, oldestFirst.length - ALWAYS_KEPT));
-  // What the newest three name stays whatever goes, so it's never counted or freed.
-  const newest = new Set(oldestFirst.slice(weighed.length).flatMap((backup) => named(backup.name)));
-  // How many kept backups name each other stored file.
+  const stays = (backup: BackupFile) => backup.name === protect;
+  // What the newest three (and the complete copy) name stays whatever goes, so it's never counted or freed.
+  const newest = new Set(
+    [...oldestFirst.slice(weighed.length), ...weighed.filter(stays)].flatMap((backup) => named(backup.name)),
+  );
+  // How many kept backups name each other stored file. An unknown backup counts here as any weighed backup does.
   const namedBy = new Map<number, number>();
-  for (const backup of weighed) {
+  for (const backup of weighed.filter((backup) => !stays(backup))) {
     for (const file of new Set(named(backup.name))) if (!newest.has(file)) namedBy.set(file, (namedBy.get(file) ?? 0) + 1);
   }
   let total = oldestFirst.reduce((sum, backup) => sum + backup.bytes, 0);
@@ -175,10 +230,13 @@ export function backupsOverCap(
   const deleted: string[] = [];
   for (const backup of weighed) {
     if (total <= cap) break;
+    if (stays(backup)) continue;
     const own = [...new Set(named(backup.name))].filter((file) => namedBy.get(file) === 1);
     const frees = backup.bytes + own.reduce((sum, file) => sum + size(file), 0);
     if (frees <= 0) continue;
-    deleted.push(backup.name);
+    // Left for the next pass to read again: a backup unreadable for a moment never makes newer ones go in its place.
+    // It's weighed as if it went, so every other backup meets the same choice it would have met.
+    if (backup.form !== 'unknown') deleted.push(backup.name);
     total -= frees;
     for (const file of new Set(named(backup.name))) {
       const left = (namedBy.get(file) ?? 0) - 1;
@@ -342,19 +400,26 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
 
   /** Pruning after a copy, by the keep rule then the cap. */
   const prune = async (name: string, at: Date): Promise<string[]> => {
-    // Listed again for the new backup's size.
-    const backups = await file.listBackups();
-    const byAge = backupsToDelete(
+    // Listed again for the new backup's size, and each backup's form by this run's clock.
+    const backups = await file.listBackups(at);
+    // The complete copy is never pruned; a backup that couldn't be read just now is never deleted in this pass.
+    const complete = newestComplete(stem, backups, at)?.name ?? null;
+    const unread = new Set(backups.filter((backup) => backup.form === 'unknown').map((backup) => backup.name));
+    const chosenByAge = backupsToDelete(
       backups.map((backup) => backup.name),
       stem,
       at,
       typeof keep === 'function' ? keep() : keep,
+      complete,
     );
-    const left = backups.filter((backup) => !byAge.includes(backup.name));
+    // An unknown backup the keep rules chose stays on disk, but the cap weighs what's left as if it had gone, so keeping
+    // it never makes the cap delete a backup it would otherwise keep.
+    const left = backups.filter((backup) => !chosenByAge.includes(backup.name));
+    const byAge = chosenByAge.filter((old) => !unread.has(old));
     // The store's files, each counted once (D.7 part 4); the desktop app's alone.
     const store = await file.backupStore?.();
     // Never the copy just made: after the clock goes back (a time zone, a fix), it can sort as the oldest.
-    const chosen = [...byAge, ...backupsOverCap(left, stem, capBytes, store)].filter((old) => old !== name);
+    const chosen = [...byAge, ...backupsOverCap(left, stem, capBytes, store, complete)].filter((old) => old !== name);
     const deleted: string[] = [];
     for (const old of chosen) {
       try {
@@ -404,6 +469,12 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
     }
   };
 
+  /** Whether the hand rule keeps `old` rather than replace it: it is the complete copy, or its form is unknown. */
+  const keptFromReplace = async (old: string, at: Date): Promise<boolean> => {
+    const backups = await file.listBackups(at);
+    return backups.some((b) => b.name === old && b.form === 'unknown') || newestComplete(stem, backups, at)?.name === old;
+  };
+
   /** The hand rule; `wait` false makes the copy now, for the queued one a close can't leave waiting. */
   const byHand = async (wait = true): Promise<HandBackup> => {
     if (wait && queued) return { kind: 'queued', at: queued.at, deleted: [] };
@@ -428,7 +499,7 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
     }
     // Only a hand copy this schedule wrote since the last tick, under 5 minutes old and still on disk (someone short of
     // space may have deleted it by hand).
-    const old =
+    let old =
       latest !== null && latestReplaceable && age !== null && age >= 0 && age < HAND_REPLACE_MS
         ? (await file.listBackups()).some((b) => b.name === latest)
           ? latest
@@ -442,6 +513,9 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
     latestAt = at;
     latestReplaceable = true;
     try {
+      // The complete copy is never replaced (it goes only once a newer one is named), nor a copy that couldn't be read
+      // just now: it is kept, and this press made a new copy.
+      if (old !== null && (await keptFromReplace(old, at))) old = null;
       if (old !== null) await deleteReplaced(old);
       const deleted = (await prune(name, at)).filter((gone) => gone !== old);
       return old !== null

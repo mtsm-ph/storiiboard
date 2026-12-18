@@ -440,6 +440,8 @@ export const en = {
   'backups.storeKeepWhole': 'Keep the Backups folder whole: a backup’s files are in its files folder.',
   'backups.storeFileAt': '{name} ({place})',
   'backups.storePictureOn': 'a picture on {place}',
+  'backups.complete': 'Complete',
+  'backups.completeNote': 'The backup marked Complete holds every file itself, so it opens even if the backups’ files folder is lost. A new one is made the first time the project is backed up each day.',
   // src/app/projects/dialogs.ts
   'dialogs.projectFilter': 'Storiiboard Project',
   'dialogs.newProjectName': 'New project name',
@@ -1875,6 +1877,8 @@ export const en = {
   'error.backupStoreNameTaken': 'Something other than a stored file has a file\'s name in the Backups folder, so the backup was deleted. The next one keeps that file inside itself.',
   'error.backupFilesUnreadable': 'This backup\'s stored files can\'t be read.',
   'error.backupStoreFileGone': 'A file this backup keeps in the Backups folder is no longer in the project, so the backup was deleted. The next one is made as usual.',
+  'error.backupCompleteKept': 'That backup is the one marked Complete, so it was kept.',
+  'error.backupUnreadKept': 'That backup couldn’t be read just now, so it was kept.',
   'error.heic': 'This is an HEIC photo, which Storiiboard can’t read on this computer yet. Convert it to JPEG first.',
   'error.notAnImage': 'This file isn’t an image Storiiboard can read. JPEG, PNG and WebP work.',
   'error.cantDrawImages': 'This computer can’t draw images for the board.',

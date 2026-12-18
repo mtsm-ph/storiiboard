@@ -287,7 +287,14 @@ export async function createMemoryDriver({ wasm, storage }: MemoryDriverOptions)
         settle(() =>
           [...files.entries()]
             .filter(([key]) => key.startsWith(`${backupsDir}/`))
-            .map(([key, saved]) => ({ name: key.slice(backupsDir.length + 1), bytes: saved.length }))
+            // Every backup here reads as complete and none is marked, so none is protected (the one complete copy is Rust's).
+            .map(([key, saved]) => ({
+              name: key.slice(backupsDir.length + 1),
+              bytes: saved.length,
+              form: 'complete' as const,
+              marked: false,
+              complete: false,
+            }))
             .filter((backup) => isBackupName(stem, backup.name))
             .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
         ),

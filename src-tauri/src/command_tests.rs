@@ -779,6 +779,85 @@ mod backups_and_app_data {
         h.call("sbd_close", json!({ "handle": handle })).unwrap();
     }
 
+    /// The one complete copy (docs/SBD_FORMAT.md): the list takes the page's `now` and says each backup's form, and the
+    /// delete guard keeps the newest marked backup, in the words the page translates. The mark is written by hand here.
+    #[test]
+    fn lists_the_complete_copy_by_the_pages_now_and_refuses_to_delete_it() {
+        let h = Harness::new("complete-copy");
+        let handle = h.project("Harbor Lights.sbd", "CREATE TABLE shots (id TEXT)");
+        let backups = h.dir().join("Backups");
+        fs::create_dir_all(&backups).unwrap();
+        let older = "Harbor Lights 2026-12-17 09-00.sbd";
+        let newer = "Harbor Lights 2026-12-18 09-00.sbd";
+        for name in [older, newer] {
+            let conn = rusqlite::Connection::open(backups.join(name)).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);
+                 INSERT INTO meta VALUES ('1', 'schema_version', '17', '', ''), ('2', 'file_id', 'id-harbor', '', ''),
+                   ('3', 'app_version', '0.9.0', '', '');",
+            )
+            .unwrap();
+            let mark = json!({ "name": name, "file_id": "id-harbor", "app_version": "0.9.0", "at": "2026-12-18T14:05:31Z" });
+            conn.execute(
+                "INSERT INTO meta VALUES ('4', 'backup_checked', ?1, '', '')",
+                [mark.to_string()],
+            )
+            .unwrap();
+        }
+        // Before the newer one's minute: it is dated after now, so the older one is the complete copy.
+        let listed = h
+            .call(
+                "sbd_backups",
+                json!({ "handle": handle, "now": "2026-12-17 12-00" }),
+            )
+            .unwrap();
+        assert_eq!(listed[0]["name"], json!(older));
+        assert_eq!(
+            (
+                &listed[0]["form"],
+                &listed[0]["marked"],
+                &listed[0]["complete"]
+            ),
+            (&json!("complete"), &json!(true), &json!(true))
+        );
+        assert_eq!(listed[1]["complete"], json!(false));
+        let listed = h
+            .call(
+                "sbd_backups",
+                json!({ "handle": handle, "now": "2026-12-18 12-00" }),
+            )
+            .unwrap();
+        assert_eq!(
+            (&listed[0]["complete"], &listed[1]["complete"]),
+            (&json!(false), &json!(true))
+        );
+        // A now it can't read is taken as none: the list still comes.
+        assert_eq!(
+            h.call(
+                "sbd_backups",
+                json!({ "handle": handle, "now": "2026-12-18T12:00" })
+            ),
+            h.call("sbd_backups", json!({ "handle": handle }))
+        );
+        // Rust's guard: the newest marked backup by name order stays, whatever now is; an older marked one goes.
+        assert_eq!(
+            refused(h.call(
+                "sbd_delete_backup",
+                json!({ "handle": handle, "fileName": newer })
+            )),
+            crate::sbd::COMPLETE_KEPT
+        );
+        assert_eq!(
+            h.call(
+                "sbd_delete_backup",
+                json!({ "handle": handle, "fileName": older })
+            ),
+            Ok(Json::Null)
+        );
+        assert!(backups.join(newer).exists() && !backups.join(older).exists());
+        h.call("sbd_close", json!({ "handle": handle })).unwrap();
+    }
+
     #[test]
     fn keeps_a_replaced_version_in_the_backups_folder_and_never_lists_it_as_a_backup() {
         let h = Harness::new("keep-replaced");
