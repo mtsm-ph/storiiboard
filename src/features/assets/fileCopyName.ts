@@ -4,7 +4,7 @@ import { isPdfName } from './attachmentEdits';
 // names that end in a kind it knows (src-tauri/src/export.rs: an export's, a kept script's copy's, and for these files
 // FILE_COPY_EXTENSIONS, which this list matches; fileCopyName.test.ts reads both), so a copy is offered only under such
 // a name: never a program, a script, a project or its lock. An `.xml` is kept and given back only when its bytes aren't a
-// web page or a drawing (xmlKind.ts), checked where the bytes are in hand.
+// web page, a drawing (SVG or MathML) or an Office document (xmlKind.ts), checked where the bytes are in hand.
 
 /** export.rs's FILE_COPY_EXTENSIONS, and the export and copy kinds a file may also be (pdf, png, csv, txt…). */
 export const FILE_COPY_EXTENSIONS = [

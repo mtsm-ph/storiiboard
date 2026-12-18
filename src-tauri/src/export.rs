@@ -31,8 +31,8 @@ const SEND_EXTENSIONS: &[&str] = &["sbdchanges"];
 /// video, edit lists, LUTs, contacts and calendars), never `.sbd` or `.lock`. rtf, eps and xml can carry things that run
 /// when opened (an embedded object, PostScript, a document an Office program opens); they are on (Kevin, Dec 13 and 18)
 /// because every copy Save a copy writes is marked as a download (mark.rs), which is the protection for rtf and eps:
-/// their bytes are never checked. An `.xml` is written only when its bytes aren't a web page or an SVG (xml_kind.rs),
-/// since a browser runs the script of an XHTML or SVG document whatever its name. Left off on purpose: zip and the
+/// their bytes are never checked. An `.xml` is written only when its bytes aren't a web page, an SVG, MathML or an Office
+/// XML document (xml_kind.rs), since a browser runs their script and Office opens its own, whatever the name. Left off on purpose: zip and the
 /// kinds that carry macros (doc, xls, ppt, docm, xlsm, pptm) until after the alpha test; kinds that run script (a
 /// program, a web page, `.svg`) for good. Assets refuses to add a file it couldn't give back. The page holds the same
 /// list (src/features/assets/fileCopyName.ts, whose test reads this one) and offers no copy of a file whose name ends
@@ -603,7 +603,7 @@ fn write_marked(target: &Target, bytes: &[u8]) -> Result<Mark, String> {
     }
 }
 
-/// An `.xml` whose bytes are a web page or a drawing (xml_kind.rs) is never written, before anything is made: checked
+/// An `.xml` whose bytes are a web page, a drawing or an Office document (xml_kind.rs) is never written, before anything is made: checked
 /// for every write, the page's word that a write is one of its own exports included, since nothing proves it.
 fn refuse_page_xml(target: &Target, bytes: &[u8]) -> Result<(), String> {
     let path = match target {

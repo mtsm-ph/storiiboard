@@ -48,6 +48,21 @@ describe('whether an .xml may be kept and given back', () => {
     expect(xmlIsPlain(namespace('&#4294967342;'))).toBe(true);
   });
 
+  it('takes only XML’s five named references, wherever they are', () => {
+    const namespace = (spelled: string): Uint8Array =>
+      new TextEncoder().encode(`<shots><script xmlns="http://www${spelled}w3.org/1999/xhtml">alert(1)</script></shots>`);
+    expect(xmlIsPlain(namespace('&period;'))).toBe(false);
+    expect(xmlIsPlain(namespace('&PERIOD;'))).toBe(false);
+    // A reference resolves once: `&#38;period;` is the text `&period;`, and without its `;` it is no reference.
+    expect(xmlIsPlain(namespace('&#38;period;'))).toBe(true);
+    expect(xmlIsPlain(namespace('&period'))).toBe(true);
+    const text = (body: string): Uint8Array => new TextEncoder().encode(`<shots><note>${body}</note></shots>`);
+    for (const name of ['amp', 'lt', 'gt', 'quot', 'apos', 'AMP', 'Quot']) expect(xmlIsPlain(text(`Harbor &${name}; Lights`)), name).toBe(true);
+    for (const name of ['ampx', 'am', 'nbsp', 'a:b', 'é', '_x', 'r.d-1']) expect(xmlIsPlain(text(`Harbor &${name}; Lights`)), name).toBe(false);
+    // Not a name after the `&`: left as it is.
+    for (const body of ['fish & chips', '&1x;', '&-x;', '&;', '&&amp;']) expect(xmlIsPlain(text(body)), body).toBe(true);
+  });
+
   it('is for names ending .xml, in any case', () => {
     expect(namesXml('Harbor Lights reel 1.xml')).toBe(true);
     expect(namesXml('Reel.XML')).toBe(true);

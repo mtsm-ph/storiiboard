@@ -233,7 +233,17 @@ describe('adding files in Assets (D.7 part 3a)', () => {
     // The same bytes under another kept name are only text: the check is for `.xml` names.
     expect((await prepare('Page.md', page)).kind).toBe('inside');
     setLocale('es');
-    await expect(prepare('Page.xml', page)).rejects.toThrow('Este archivo XML podría abrirse como una página web, un dibujo o un documento de Office que ejecuta código, así que Recursos no lo guarda.');
+    await expect(prepare('Page.xml', page)).rejects.toThrow('Este archivo XML podría abrirse como una página web, un dibujo o un documento de Office que ejecute código, así que Recursos no lo guarda.');
+  });
+
+  it('checks an .xml by the name its copy would be saved under: a Mac name with a trailing space is checked too', async () => {
+    const page = new Uint8Array(ascii('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>'));
+    const probed = await probeAssetFile(asFile('Reel.xml ', page));
+    // canAddKind trims the name, so it is taken by its probe; the bytes are checked as the `.xml` it would be saved as.
+    expect(probed.refused).toBeNull();
+    await expect(prepareAssetFile(probed)).rejects.toThrow('This XML file could open as a web page, a drawing or an Office document that runs code, so Assets doesn’t keep it.');
+    const plain = new Uint8Array(ascii('<?xml version="1.0"?><shots project="Harbor Lights"/>'));
+    expect((await prepareAssetFile(await probeAssetFile(asFile('Reel.xml ', plain)))).kind).toBe('inside');
   });
 
   it('holds a picture to its own limits, not 50 MB: a 70 MB PNG is stored redrawn, at the stored picture’s size (M3)', async () => {

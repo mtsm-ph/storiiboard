@@ -11,7 +11,7 @@ import type { Change } from '../../core/ops/ops';
 import { keyAfterKeys } from '../../core/ops/order';
 import type { Statement } from '../../core/storage/driver';
 import { canHold, sha256 } from './attachmentEdits';
-import { canAddKind } from './fileCopyName';
+import { canAddKind, fileCopyName } from './fileCopyName';
 import { namesXml, xmlIsPlain } from './xmlKind';
 
 // Files added in Assets (D.7 part 3a, docs/SBD_FORMAT.md, Files): any file the person chooses or drops becomes a `media`
@@ -158,9 +158,11 @@ export async function prepareAssetFile(probed: ProbedAssetFile, prepare: Prepare
     return { kind: 'picture', name: probed.name, ...(probed.path ? { path: probed.path } : {}), image, sha256: image.original.sha256 };
   }
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  // An `.xml` that is a web page or a drawing could never be given back (src-tauri/src/xml_kind.rs refuses its copy), so
-  // it isn't kept: the bytes are in hand only now, so it is refused here rather than by its probe.
-  if (namesXml(probed.name) && !xmlIsPlain(bytes)) throw new Error(t('assets.files.xmlRefused'));
+  // An `.xml` that is a web page, a drawing or an Office document could never be given back (src-tauri/src/xml_kind.rs
+  // refuses its copy), so it isn't kept: the bytes are in hand only now, so it is refused here rather than by its probe.
+  // The name checked is the one the copy would be saved under, trimmed as canAddKind's was (a Mac name `Reel.xml `).
+  const savedAs = fileCopyName(probed.name, probed.mime) ?? probed.name;
+  if (namesXml(savedAs) && !xmlIsPlain(bytes)) throw new Error(t('assets.files.xmlRefused'));
   return { kind: 'inside', name: probed.name, mime: probed.mime, storedMime: probed.storedMime, bytes, sha256: await sha256(bytes) };
 }
 

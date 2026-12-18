@@ -1,7 +1,8 @@
 //! Whether an `.xml` file Assets keeps may be given back (Kevin, Dec 13 and 18): Save a copy writes one, and a
 //! department's copy carries one beside it, only when its bytes aren't a web page, a drawing or an Office document. A
 //! browser treats XHTML, SVG and MathML elements in a local `.xml` as live and runs their script, and Office opens its
-//! own XML forms (`<?mso-application`) as documents, so the name alone can't keep "web pages and svg" off. The rule is
+//! own XML forms (`<?mso-application`, InfoPath's `<?mso-infoPathSolution`) as documents, so the name alone can't keep
+//! "web pages and svg" off. The rule is
 //! the page's too (src/features/assets/xmlKind.ts); both are tested against one list of cases
 //! (testdata/xml-kind-cases.json), so the two can't drift.
 //!
@@ -10,11 +11,18 @@
 //!    byte by byte. A UTF-32, EBCDIC or UTF-7 start can't be read, so it isn't plain.
 //! b. A control character other than tab, line feed and carriage return isn't plain: XML allows none, and ESC drives
 //!    ISO-2022-JP, whose escapes print nothing and so could break a word the scan looks for but not the browser's.
-//! c. An XML declaration must close within its first 1024 characters, and name no encoding or one of the five listed.
+//! c. An XML declaration must close within its first 1024 characters, and name no encoding or one of the six listed.
 //! d. `<!` must start a comment, a CDATA section or the one DOCTYPE: no ENTITY, ATTLIST, ELEMENT or NOTATION anywhere,
 //!    so an internal subset can't give an element a namespace or spell one through an entity.
 //! e. Numeric character references are decoded, once, as a parser does (`&#38;#46;` is the text `&#46;`), so a
-//!    namespace can't hide behind one; then the text, without case, may not hold any of NEEDLES.
+//!    namespace can't hide behind one.
+//! f. A named reference (`&`, an XML name, `;`) isn't plain unless it is one of XML's five (amp, lt, gt, quot, apos;
+//!    without case), wherever it is. With no ENTITY allowed, no other one is well formed but through a browser's own
+//!    table: Chromium and WebKit resolve any HTML entity (`&period;` is a dot, `&sol;` a slash) when the DOCTYPE
+//!    carries a public identifier they know (XHTML 1.0, 1.1 and Basic, XHTML plus MathML and SVG, MathML 2.0, WAP's
+//!    XHTML Mobile), and Firefox maps those to its own entity file, so a namespace could be spelled with one. An `&`
+//!    without a name and `;` after it is left as it is.
+//! g. The decoded text, without case, may not hold any of NEEDLES.
 //!
 //! Anything else is plain, text that isn't XML at all included. The check streams: every step keeps a few bytes of
 //! state at most, so a file is judged as it is copied, cut anywhere. rtf and eps get no check: the download mark
@@ -38,15 +46,17 @@ const NEEDLES: [&[u8]; 5] = [
     b"www.w3.org/2000/svg",
     b"www.w3.org/1998/math/mathml",
     b"<?xml-stylesheet",
-    b"<?mso-application",
+    b"<?mso-",
 ];
 
 /// What may follow `<!`, lower case: a comment, a CDATA section, the DOCTYPE.
 const DECLARATIONS: [&[u8]; 3] = [b"--", b"[cdata[", b"doctype"];
 
-/// The encodings an XML declaration may name: those the ASCII reading above reads truly.
-const ENCODINGS: [&[u8]; 5] = [
+/// The encodings an XML declaration may name: those the ASCII reading above reads truly (`utf8` is a label browsers
+/// take for UTF-8).
+const ENCODINGS: [&[u8]; 6] = [
     b"utf-8",
+    b"utf8",
     b"utf-16",
     b"us-ascii",
     b"iso-8859-1",
@@ -87,6 +97,28 @@ enum Reference {
     Decimal { value: u32 },
 }
 
+/// The named references XML has without a DTD (rule f).
+const XML_ENTITIES: [&[u8]; 5] = [b"amp", b"lt", b"gt", b"quot", b"apos"];
+
+/// Where a named reference is (rule f): only its first five name characters are kept, since no allowed name is longer,
+/// and whether there were more; so no window.
+#[derive(Clone, Copy)]
+enum Named {
+    Idle,
+    Ampersand,
+    Name { kept: [u8; 5], length: usize },
+}
+
+/// An XML name's first character, lower case: a letter, `_`, `:`, or any past ASCII (the UTF-16 reading's `?` is none).
+const fn name_start(c: u8) -> bool {
+    c.is_ascii_lowercase() || c == b'_' || c == b':' || c >= 0x80
+}
+
+/// An XML name's other characters.
+const fn name_char(c: u8) -> bool {
+    name_start(c) || c.is_ascii_digit() || c == b'-' || c == b'.'
+}
+
 /// The decoded text's checks, one character at a time, so a file is checked as it streams.
 struct Text {
     plain: bool,
@@ -98,6 +130,7 @@ struct Text {
     declaration: Option<Vec<u8>>,
     doctypes: u32,
     reference: Reference,
+    named: Named,
     /// The decoded text's last characters, lower case, where NEEDLES are looked for.
     window: Vec<u8>,
 }
@@ -124,7 +157,36 @@ impl Text {
         }
         self.declare(c);
         self.previous = c;
+        self.name(c);
         self.decode(c);
+    }
+
+    /// Rule f: a named reference other than XML's five isn't plain. Read on the text as it is, not as decoded, since a
+    /// parser resolves references once (`&#38;period;` is the text `&period;`).
+    fn name(&mut self, c: u8) {
+        self.named = match self.named {
+            Named::Ampersand if name_start(c) => {
+                let mut kept = [0u8; 5];
+                kept[0] = c;
+                Named::Name { kept, length: 1 }
+            }
+            Named::Name { mut kept, length } if name_char(c) => {
+                if length < kept.len() {
+                    kept[length] = c;
+                }
+                // Past six the count stops: a name that long is none of the five whatever follows.
+                Named::Name {
+                    kept,
+                    length: (length + 1).min(kept.len() + 1),
+                }
+            }
+            Named::Name { kept, length } if c == b';' => {
+                self.plain &= length <= kept.len() && XML_ENTITIES.contains(&&kept[..length]);
+                Named::Idle
+            }
+            _ if c == b'&' => Named::Ampersand,
+            _ => Named::Idle,
+        };
     }
 
     /// Rule d: what follows each `<!`.
@@ -146,8 +208,8 @@ impl Text {
     }
 
     /// Rule e: numeric character references decoded once; what they give, and everything else, goes on to `look`.
-    /// A malformed reference goes on as a lone `&`: no needle holds `&`, `#`, `x` or a digit after them, so a needle
-    /// can't run through one, and the verdict is the page's, which leaves the text as it is.
+    /// A malformed reference goes on as a lone `&`: no needle holds `&` and none starts with `#`, `x` or a digit, so a
+    /// needle can't begin in the characters dropped, and the verdict is the page's, which leaves the text as it is.
     fn decode(&mut self, c: u8) {
         loop {
             self.reference = match self.reference {
@@ -289,6 +351,7 @@ impl XmlScan {
                 declaration: None,
                 doctypes: 0,
                 reference: Reference::Idle,
+                named: Named::Idle,
                 window: Vec::with_capacity(72),
             },
         }
@@ -683,6 +746,70 @@ mod tests {
         assert!(xml_is_plain(namespace("&#46").as_bytes()));
         assert!(xml_is_plain(namespace("&#x;").as_bytes()));
         assert!(xml_is_plain(namespace("&#4294967342;").as_bytes()));
+    }
+
+    #[test]
+    fn takes_only_the_five_xml_named_references_wherever_they_are() {
+        let namespace = |spelled: &str| {
+            format!("<shots><script xmlns=\"http://www{spelled}w3.org/1999/xhtml\">alert(1)</script></shots>")
+        };
+        assert!(!xml_is_plain(namespace("&period;").as_bytes()));
+        assert!(!xml_is_plain(namespace("&PERIOD;").as_bytes()));
+        // A reference resolves once: `&#38;period;` is the text `&period;`, and without its `;` it is no reference.
+        assert!(xml_is_plain(namespace("&#38;period;").as_bytes()));
+        assert!(xml_is_plain(namespace("&period").as_bytes()));
+        let text = |body: &str| format!("<shots><note>{body}</note></shots>");
+        for name in ["amp", "lt", "gt", "quot", "apos", "AMP", "Quot"] {
+            assert!(
+                xml_is_plain(text(&format!("Harbor &{name}; Lights")).as_bytes()),
+                "{name}"
+            );
+        }
+        for name in ["ampx", "am", "nbsp", "a:b", "é", "_x", "r.d-1"] {
+            assert!(
+                !xml_is_plain(text(&format!("Harbor &{name}; Lights")).as_bytes()),
+                "{name}"
+            );
+        }
+        // Not a name after the `&`: left as it is.
+        for body in ["fish & chips", "&1x;", "&-x;", "&;", "&&amp;"] {
+            assert!(xml_is_plain(text(body).as_bytes()), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_guarded_read_fails_for_a_named_reference_split_across_a_read() {
+        // `&period;` cut after `&per` at a 8 KiB read's edge, under the XHTML 1.0 public identifier: judged as it streams.
+        let mut page =
+            b"<!DOCTYPE shots PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"harbor.dtd\"><shots>"
+                .to_vec();
+        let start = b"<script xmlns=\"http://www&per";
+        page.resize(8192 - start.len(), b' ');
+        page.extend_from_slice(
+            b"<script xmlns=\"http://www&period;w3.org/1999/xhtml\">alert(1)</script></shots>",
+        );
+        let mut guard = XmlGuard::new(&page[..], true);
+        let mut buffer = [0u8; 8192];
+        assert_eq!(guard.read(&mut buffer).unwrap(), 8192);
+        assert_eq!(&buffer[8192 - 4..], b"&per");
+        let error = loop {
+            match guard.read(&mut buffer) {
+                Ok(0) => panic!("a named reference split across a read passed"),
+                Ok(_) => {}
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.to_string(), XML_NOT_PLAIN);
+        // XML's own `&amp;` cut after its `&a` passes whole.
+        let mut plain = b"<shots><note>".to_vec();
+        plain.resize(8192 - 2, b' ');
+        plain.extend_from_slice(b"&amp; Robin Vale</note></shots>");
+        let mut guard = XmlGuard::new(&plain[..], true);
+        assert_eq!(guard.read(&mut buffer).unwrap(), 8192);
+        assert_eq!(&buffer[8192 - 2..], b"&a");
+        let mut out = buffer.to_vec();
+        guard.read_to_end(&mut out).unwrap();
+        assert_eq!(out, plain);
     }
 
     #[test]

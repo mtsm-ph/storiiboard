@@ -263,5 +263,65 @@
     "name": "a DOCTYPE with a system identifier holding > in quotes and no subset",
     "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor>lights.dtd\"><shots project=\"Harbor Lights\"/>",
     "plain": true
+  },
+  {
+    "name": "a named reference spelling the XHTML namespace under the XHTML 1.0 Strict public identifier",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"harbor.dtd\"><shots><script xmlns=\"http://www&period;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "&sol; spelling the XHTML namespace under the XHTML 1.1 public identifier",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"harbor.dtd\"><shots><script xmlns=\"http://www.w3.org&sol;1999&sol;xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the MathML namespace under the MathML 2.0 public identifier",
+    "text": "<!DOCTYPE math PUBLIC \"-//W3C//DTD MathML 2.0//EN\" \"harbor.dtd\"><math xmlns=\"http://www&period;w3.org/1998/Math/MathML\" style=\"font-size:200px\"><mi onclick=\"alert(1)\">x</mi></math>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the SVG namespace under the XHTML plus MathML plus SVG public identifier",
+    "text": "<!DOCTYPE svg PUBLIC \"-//W3C//DTD XHTML 1.1 plus MathML 2.0 plus SVG 1.1//EN\" \"harbor.dtd\"><svg xmlns=\"http://www&period;w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the XHTML namespace with no DOCTYPE",
+    "text": "<?xml version=\"1.0\"?><shots><script xmlns=\"http://www&period;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "Final Cut Pro 7 xmeml with each of XML's five named references and &#13;",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\"><sequence><name>Harbor Lights &amp; Robin Vale &lt;reel 1&gt; &quot;final&quot; Robin&apos;s cut&#13;</name></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "prose with an ampersand, a name and a semicolon (R&D;)",
+    "text": "<shots><note>Harbor Lights R&D; Robin Vale</note></shots>",
+    "plain": false
+  },
+  {
+    "name": "prose with a lone ampersand (fish & chips)",
+    "text": "<shots><note>Harbor Lights fish & chips at wrap</note></shots>",
+    "plain": true
+  },
+  {
+    "name": "a decimal reference past 32 bits that a wrap would make a dot, in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#4294967342;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": true
+  },
+  {
+    "name": "a hex reference past 32 bits that a wrap would make a dot, in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#x10000002E;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": true
+  },
+  {
+    "name": "an InfoPath form by its mso-infoPathSolution instruction",
+    "text": "<?xml version=\"1.0\"?><?mso-infoPathSolution solutionVersion=\"1.0.0.1\" href=\"file:///C:/Users/robin/Harbor.xsn\"?><my:shots xmlns:my=\"urn:harbor-lights\"/>",
+    "plain": false
+  },
+  {
+    "name": "plain XML naming the encoding label UTF8",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF8\"?><shots project=\"Harbor Lights\"/>",
+    "plain": true
   }
 ]

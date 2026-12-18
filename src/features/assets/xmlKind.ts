@@ -1,21 +1,28 @@
 // Whether an `.xml` file may be kept in Assets and given back (Kevin, Dec 13 and 18): only when its bytes aren't a web
 // page, a drawing or an Office document. A browser treats XHTML, SVG and MathML elements in a local `.xml` as live and
-// runs their script, and Office opens its own XML forms (`<?mso-application`) as documents, so the name alone can't keep
-// "web pages and svg" off. Rust holds the same rule and is the wall (src-tauri/src/xml_kind.rs: Save a copy and a
-// department's copy refuse such a file); both are tested against one list of cases
-// (src-tauri/testdata/xml-kind-cases.json), so the two can't drift. The page refuses to add one, since Assets takes
-// nothing it couldn't give back.
+// runs their script, and Office opens its own XML forms (`<?mso-application`, InfoPath's `<?mso-infoPathSolution`) as
+// documents, so the name alone can't keep "web pages and svg" off. Rust holds the same rule and is the wall
+// (src-tauri/src/xml_kind.rs: Save a copy and a department's copy refuse such a file); both are tested against one list
+// of cases (src-tauri/testdata/xml-kind-cases.json), so the two can't drift. The page refuses to add one, since Assets
+// takes nothing it couldn't give back.
 //
 // The rule, in this order (Dec 18, after a break-it review; Rust's streaming form reaches the same verdicts):
 // a. The bytes are read as ASCII: UTF-16 by its mark or its first `<` (each code unit over 0x7F as `?`), anything else
 //    byte by byte. A UTF-32, EBCDIC or UTF-7 start can't be read, so it isn't plain.
 // b. A control character other than tab, line feed and carriage return isn't plain: XML allows none, and ESC drives
 //    ISO-2022-JP, whose escapes print nothing and so could break a word the scan looks for but not the browser's.
-// c. An XML declaration must close within its first 1024 characters, and name no encoding or one of the five listed.
+// c. An XML declaration must close within its first 1024 characters, and name no encoding or one of the six listed.
 // d. `<!` must start a comment, a CDATA section or the one DOCTYPE: no ENTITY, ATTLIST, ELEMENT or NOTATION anywhere,
 //    so an internal subset can't give an element a namespace or spell one through an entity.
 // e. Numeric character references are decoded, once, as a parser does (`&#38;#46;` is the text `&#46;`), so a namespace
-//    can't hide behind one; then the text, without case, may not hold any of NEEDLES.
+//    can't hide behind one.
+// f. A named reference (`&`, an XML name, `;`) isn't plain unless it is one of XML's five (amp, lt, gt, quot, apos;
+//    without case), wherever it is. With no ENTITY allowed, no other one is well formed but through a browser's own
+//    table: Chromium and WebKit resolve any HTML entity (`&period;` is a dot, `&sol;` a slash) when the DOCTYPE carries
+//    a public identifier they know (XHTML 1.0, 1.1 and Basic, XHTML plus MathML and SVG, MathML 2.0, WAP's XHTML
+//    Mobile), and Firefox maps those to its own entity file, so a namespace could be spelled with one. An `&` without
+//    a name and `;` after it is left as it is.
+// g. The decoded text, without case, may not hold any of NEEDLES.
 // Anything else is plain, text that isn't XML at all included.
 
 const NEEDLES = [
@@ -23,9 +30,16 @@ const NEEDLES = [
   'www.w3.org/2000/svg',
   'www.w3.org/1998/math/mathml',
   '<?xml-stylesheet',
-  '<?mso-application',
+  '<?mso-',
 ];
-const ENCODINGS = new Set(['utf-8', 'utf-16', 'us-ascii', 'iso-8859-1', 'windows-1252']);
+const ENCODINGS = new Set(['utf-8', 'utf8', 'utf-16', 'us-ascii', 'iso-8859-1', 'windows-1252']);
+/** The named references XML has without a DTD (rule f). */
+const XML_ENTITIES = new Set(['amp', 'lt', 'gt', 'quot', 'apos']);
+/**
+ * A named reference in the lower-case text: an XML name's start (a letter, `_`, `:`, any character past ASCII), its
+ * other characters (digits, `-` and `.` too), then `;`. A character the reading made `?` is never a name's.
+ */
+const NAMED_REFERENCE = /&([a-z_:\u0080-\uffff][a-z0-9_:.\-\u0080-\uffff]*);/g;
 /** How far into the text an XML declaration must close. */
 const DECLARATION_MOST = 1024;
 /** Starts the check can't read: UTF-32 by its mark or its first `<`, EBCDIC's `<?xm`, UTF-7's `<`. */
@@ -95,6 +109,7 @@ export function xmlIsPlain(bytes: Uint8Array): boolean {
   if (!declarationPlain(text)) return false;
   if (/<!(?!--|\[cdata\[|doctype)/.test(text)) return false;
   if ((text.match(/<!doctype/g) ?? []).length > 1) return false;
+  for (const [, name] of text.matchAll(NAMED_REFERENCE)) if (!XML_ENTITIES.has(name ?? '')) return false;
   const decoded = lower(decodeReferences(text));
   return !NEEDLES.some((needle) => decoded.includes(needle));
 }
