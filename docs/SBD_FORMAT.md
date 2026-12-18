@@ -3916,17 +3916,22 @@ deletes it by hand.
   before the rename (Windows won't rename a file that's open).
 - **A check that couldn't read is not a failed check.** Failed means damage found: `quick_check` not `ok`, a length or
   a hash that doesn't match, another `schema_version`, a missing table, a mark that isn't this file's. A check that
-  couldn't read just now (the open or a read refused, busy or locked) removes the mark and names the copy as an
-  ordinary backup, as a failed check does (below), but it isn't remembered as a failed attempt: the next backup that
-  day tries a whole copy again, and the line in Settings about a failed check never shows for it.
-- **A failed check never leaves fewer backups than today's code makes:** the mark is deleted again on a new connection
-  to the partial, and the copy goes on as an ordinary scheduled backup: through the store step, or named as it is
-  where it can't take the store's form (nothing to store, the store's lock held). So a named backup carries the mark
-  only if it passed. A mark that can't be deleted (the drive fails) fails the backup, as a failed write does today, and
-  the copy is deleted. The earlier complete copy stays the complete copy, protected and never converted. A failed check
-  is remembered in the run's memory as soon as the check finds the damage, before the store step runs, so a backup
-  that then fails in that step still counts as the day's failed attempt. No second whole attempt is made that day in
-  this run; after a restart the app has forgotten, so the next backup that day makes one more attempt. Settings →
+  couldn't read just now (the open or a read refused, busy or locked) removes the mark, and the copy goes on as an
+  ordinary scheduled backup, as every full copy did before whole copies: through the store step, or named as it is
+  where it can't take the store's form (nothing to store, the store's lock held). It isn't remembered as a failed
+  attempt: the next backup that day tries a whole copy again, and the line in Settings about a failed check never
+  shows for it.
+- **A failed check keeps the copy as it is (Kevin, Dec 18):** the mark is deleted again on a new connection to the
+  partial, and the copy is named as it is: an ordinary backup in a complete backup's form, every stored file's bytes
+  still in it. It never goes through the store step, so a store step that fails on the same damage can't lose the
+  copy, and there are never fewer backups than without whole copies. It names nothing in `files/`, counts against the
+  cap at its full size as any full copy does, is never the complete copy and is never converted; it ages out by the
+  keep rules and the cap. No version reads it differently: it is the file a complete backup has always been. So a
+  named backup carries the mark only if it passed. A mark that can't be deleted (the drive fails) fails the backup, as
+  a failed write does today, and the copy is deleted. The earlier complete copy stays the complete copy, protected and
+  never converted. A failed check is remembered in the run's memory as soon as the check finds the damage, before
+  anything after it, so a backup that then fails (its sync, its rename) still counts as the day's failed attempt. No
+  second whole attempt is made that day in this run; after a restart the app has forgotten, so the next backup that day makes one more attempt. Settings →
   Backups' store status (`sbd_backup_store_status`) carries the day (`YYYY-MM-DD`, from the backup's name, local time)
   this run's last whole attempt for the project failed, and the page shows the line only while that day is today on
   this computer, since it says "Today's"; the date it names is the complete copy's, written as that copy's row in the
