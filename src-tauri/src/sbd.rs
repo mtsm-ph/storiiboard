@@ -1794,7 +1794,8 @@ pub fn complete_copy<'a>(
 /// is the project's complete copy as `complete_copy` found it with the new name's own stamp as now (unknown forms read
 /// as not marked), and `failed_today` whether a whole attempt of this project failed its check that day in this run.
 /// Whole when no attempt failed that day and there is no complete copy for deciding (none, or only one dated after
-/// now), or its name's date is earlier than the new one's. Pure: it reads no file and no clock.
+/// now), or its name's date is earlier than the new one's. Pure: it reads no file and no clock. The app always passes
+/// `failed_today` as false (`decide_claimed`): `decide_whole` checks the failed day itself before it claims the day.
 pub fn needs_whole(
     stem: &str,
     complete: Option<(&str, bool)>,
@@ -4410,6 +4411,26 @@ pub async fn sbd_query<R: tauri::Runtime>(
     .map_err(text)?
 }
 
+/// A whole attempt's claim on its day (`WholeRun::attempting`), ended when dropped while still armed: a panic between
+/// `decide_whole` and `remember_whole` (inside `save_as`, say) would otherwise leave the day claimed for the rest of the
+/// run, so no whole copy that day. Its `Drop` never panics: a poisoned lock just ends nothing.
+struct WholeClaim<'a> {
+    files: &'a OpenFiles,
+    dir: PathBuf,
+    stem: String,
+    name: String,
+    /// Cleared once `remember_whole` has ended the claim.
+    armed: bool,
+}
+
+impl Drop for WholeClaim<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.files.end_attempt(&self.dir, &self.stem, &self.name);
+        }
+    }
+}
+
 /// Makes a backup of an open project. A clone is done at once. A full copy takes this file's lock (never the other open
 /// files') for one step at a time and lets go between steps, so an edit waits for a step, never the whole copy (over a
 /// second at 1000 frames), and another project's edits never wait for it at all. Returns whether it cloned.
@@ -4446,6 +4467,18 @@ fn back_up(
                 .as_ref()
                 .and_then(|(basis, (dir, name))| files.decide_whole(dir, basis, name));
             let attempted = whole.is_some();
+            // Ends the day's claim if anything below panics before `remember_whole` ends it, so a panic can't leave the
+            // day claimed for the rest of the run.
+            let mut claim = whole
+                .as_ref()
+                .and(decided.as_ref())
+                .map(|(basis, (dir, name))| WholeClaim {
+                    files,
+                    dir: dir.clone(),
+                    stem: basis.stem.clone(),
+                    name: name.clone(),
+                    armed: true,
+                });
             // A failed check is remembered as the check ends, whatever the store step after it then does.
             let mut failed = || {
                 if let Some((basis, (dir, name))) = &decided {
@@ -4459,6 +4492,10 @@ fn back_up(
             // Every whole attempt is remembered, a failed backup included, so its claim on the day always ends.
             if let (true, Some((basis, (dir, name)))) = (attempted, &decided) {
                 files.remember_whole(dir, &basis.stem, name, saved.as_ref().ok());
+            }
+            // Ended above: the guard lets go of nothing more, so a later claim on the same day is never ended by it.
+            if let Some(claim) = claim.as_mut() {
+                claim.armed = false;
             }
             saved?;
             return Ok(false);
@@ -11123,9 +11160,9 @@ mod whole_copy_tests {
         let today = name("2026-12-18 09-00");
         back_up_now(&files, handle, &today);
         assert_eq!(*seen.borrow(), vec![(1, false)], "marked before its check");
-        // Named all the same, as an ordinary backup: the store's form (its damaged row kept inline), no mark.
+        // Named all the same, as an ordinary backup: as it is, a complete backup's form (no store step), no mark.
         let backups = dir.join("Backups");
-        assert_eq!(form(&dir, &today), Form::Store);
+        assert_eq!(form(&dir, &today), Form::Complete);
         assert_eq!(marks(&backups.join(&today)), 0);
         assert!(journals(&dir).is_empty());
         assert!(whole_failed(&files, handle));
@@ -11154,7 +11191,7 @@ mod whole_copy_tests {
         let after = name("2026-12-18 09-10");
         back_up_now(&restarted, handle, &after);
         assert_eq!(checks.get(), 1);
-        assert_eq!(form(&dir, &after), Form::Store);
+        assert_eq!(form(&dir, &after), Form::Complete);
         assert!(whole_failed(&restarted, handle));
         back_up_now(&restarted, handle, &name("2026-12-18 09-15"));
         assert_eq!(checks.get(), 1);
@@ -11222,10 +11259,12 @@ mod whole_copy_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// The same damage with files to store: the store step after the failed check may fail on it too, but the failed
-    /// check is remembered before that step runs, so no later backup that day is whole and Settings says so.
+    /// The same damage with files to store (Kevin, Dec 18): a copy whose check found damage never takes the store step,
+    /// which could fail on the same damage, so it is named as it is, complete and unmarked, every stored file's bytes
+    /// still in it and nothing written to `files/`. The failed check is remembered, so no later backup that day is whole
+    /// and Settings says so.
     #[test]
-    fn a_failed_check_is_remembered_before_the_store_step_runs() {
+    fn a_failed_check_with_files_to_store_is_named_as_it_is() {
         use std::io::{Seek, SeekFrom, Write};
         let dir = temp_dir("index-stored");
         let files = OpenFiles::default();
@@ -11252,9 +11291,28 @@ mod whole_copy_tests {
             }))
         });
         let today = name("2026-12-18 09-00");
-        // Made or failed, as without whole copies: either way the day is remembered.
-        let _ = back_up(&files, handle, BackupKind::Scheduled, &today, false);
+        let made = back_up(&files, handle, BackupKind::Scheduled, &today, false);
         unhook();
+        assert_eq!(made, Ok(false));
+        let backups = dir.join("Backups");
+        assert_eq!(form(&dir, &today), Form::Complete);
+        assert_eq!(marks(&backups.join(&today)), 0);
+        let (rows, inline): (i64, i64) = Connection::open_with_flags(
+            backups.join(&today),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+        .query_row(
+            "SELECT count(*), count(CASE WHEN length(bytes) = byte_size THEN 1 END) FROM media_files",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+        assert_eq!((rows, inline), (2, 2), "no stored file's bytes emptied");
+        assert!(
+            !backups.join(store::FOLDER).exists(),
+            "nothing written to files/"
+        );
         assert!(whole_failed(&files, handle));
         assert_eq!(
             files
@@ -11272,6 +11330,131 @@ mod whole_copy_tests {
         unhook();
         assert!(journals(&dir).is_empty());
         files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Damages the partial's `shots_name` index page just before the whole check, which `quick_check` then finds.
+    fn damage_index_before_check() {
+        use std::io::{Seek, SeekFrom, Write};
+        backup::BEFORE_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|partial: &Path| {
+                let conn =
+                    Connection::open_with_flags(partial, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                let root: i64 = conn
+                    .query_row(
+                        "SELECT rootpage FROM sqlite_master WHERE name = 'shots_name'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let page: i64 = conn
+                    .query_row("PRAGMA page_size", [], |row| row.get(0))
+                    .unwrap();
+                drop(conn);
+                let mut file = fs::OpenOptions::new().write(true).open(partial).unwrap();
+                file.seek(SeekFrom::Start(((root - 1) * page) as u64))
+                    .unwrap();
+                file.write_all(&[0]).unwrap();
+            }))
+        });
+    }
+
+    /// A backup that fails after its check found damage (here its rename, refused by a file already at its name) still
+    /// counts as the day's failed attempt: the check was remembered as it ended. Nothing of the copy is named or left.
+    #[test]
+    fn a_failed_check_is_remembered_when_the_backup_then_fails() {
+        let dir = temp_dir("index-rename");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let backups = dir.join("Backups");
+        let today = name("2026-12-18 09-00");
+        let in_the_way = b"Harbor Lights: not a backup".to_vec();
+        damage_index_before_check();
+        let (target, placed) = (backups.join(&today), in_the_way.clone());
+        backup::BEFORE_RENAME.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                fs::write(&target, &placed).unwrap();
+            }))
+        });
+        let made = back_up(&files, handle, BackupKind::Scheduled, &today, false);
+        unhook();
+        assert!(made.is_err(), "{made:?}");
+        assert!(whole_failed(&files, handle));
+        assert_eq!(
+            files
+                .store_status(handle)
+                .unwrap()
+                .whole_failed_day
+                .as_deref(),
+            Some("2026-12-18")
+        );
+        // Only the file that was in the way has the name: never the damaged copy's bytes.
+        assert_eq!(fs::read(backups.join(&today)).unwrap(), in_the_way);
+        assert!(!backup::partial_path(&backups.join(&today)).exists());
+        assert!(journals(&dir).is_empty());
+        let left: Vec<String> = fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|entry| entry.contains(".partial"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A panic in a whole attempt (here as its check is about to run) never leaves the day claimed: the claim's guard
+    /// ends it, so the next backup that day is a whole attempt again.
+    #[test]
+    fn a_panic_in_a_whole_attempt_ends_its_claim_on_the_day() {
+        let dir = temp_dir("panic");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        backup::BEFORE_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|_: &Path| panic!("Harbor Lights test panic")))
+        });
+        let today = name("2026-12-18 09-00");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            back_up(&files, handle, BackupKind::Scheduled, &today, false)
+        }));
+        unhook();
+        assert!(caught.is_err());
+        assert!(!whole_failed(&files, handle));
+        let checks = count_checks(None);
+        let next = name("2026-12-18 09-05");
+        back_up_now(&files, handle, &next);
+        assert_eq!(checks.get(), 1, "a whole attempt again");
+        assert_eq!(form(&dir, &next), Form::Marked);
+        unhook();
+        assert!(!backup::partial_path(&dir.join("Backups").join(&today)).exists());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// After a restart the copy kept as it is still reads complete and unmarked, and is never the complete copy: the
+    /// earlier marked one still is.
+    #[test]
+    fn a_copy_kept_after_a_failed_check_is_never_the_complete_copy_after_a_restart() {
+        let dir = temp_dir("kept-restart");
+        let path = write_project(&dir);
+        let files = OpenFiles::default();
+        let handle = open(&files, &path);
+        let earlier = name("2026-12-17 09-00");
+        back_up_now(&files, handle, &earlier);
+        damage_index_before_check();
+        let today = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &today);
+        unhook();
+        files.close(handle).unwrap();
+
+        let restarted = OpenFiles::default();
+        let handle = open(&restarted, &path);
+        assert_eq!(form(&dir, &today), Form::Complete);
+        assert_eq!(marks(&dir.join("Backups").join(&today)), 0);
+        assert_eq!(
+            complete_listed(&restarted, handle, "2026-12-18 12-00"),
+            Some(earlier)
+        );
+        restarted.close(handle).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -173,14 +173,17 @@ fn open_partial(path: &Path) -> Result<Connection, String> {
 
 /// What the read-back of a whole copy found (docs/SBD_FORMAT.md, "Backups: the one complete copy", The check). The text
 /// is a short code (`schema_version`, `media_files: hash`) or SQLite's own words, for tests and diagnosis: never shown,
-/// since Settings → Backups says only that the check didn't pass.
+/// since Settings → Backups says only, of a failed check, that it didn't pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked {
     /// Every test passed: the copy may be named with its mark.
     Passed,
-    /// Damage found (quick_check, a length, a hash, the schema version, a table, the mark): remembered for the day.
+    /// Damage found (quick_check, a length, a hash, the schema version, a table, the mark, or any other error while
+    /// reading): remembered for the day as soon as it is found; the copy, its mark removed, is named as it is.
     Failed(String),
-    /// It couldn't be read just now (the open or a read refused, busy or locked): never a failed check.
+    /// It couldn't be read just now (the open refused, or a read busy, locked, refused, read-only, an I/O failure, out
+    /// of memory or interrupted: `read_error`): never a failed check and never remembered; the copy, its mark removed,
+    /// goes on as an ordinary backup.
     Unread(String),
 }
 
@@ -220,7 +223,8 @@ const CHECK_BUSY_WAIT: Duration = Duration::from_secs(1);
 /// first: it reads as complete; its `schema_version` is `schema_version`; it has every table of `tables` (both read
 /// from the project under its lock as the backup started); it is marked for `own_name`, the name it will be given. Then
 /// `PRAGMA quick_check` is `ok`. Then every `media_files` row's bytes are its `byte_size` long and hash to its
-/// `sha256`, and every `luts` row's `cube` the same way (its UTF-8 bytes). An open or a read refused, busy or locked is
+/// `sha256`, and every `luts` row's `cube` the same way (its UTF-8 bytes). An open refused, or a read that couldn't be
+/// made just now (`read_error`: busy, locked, refused, read-only, an I/O failure, out of memory, interrupted), is
 /// `Unread`; anything else that doesn't hold is `Failed`.
 pub fn check_whole(
     path: &Path,
@@ -424,9 +428,11 @@ pub enum Saved {
     Plain(PathBuf),
     /// The whole copy passed its check and is named with its mark.
     Marked(PathBuf),
-    /// The whole copy failed its check: the mark removed, named as an ordinary backup.
+    /// The whole copy's check found damage: the mark removed, named as it is (a complete backup's form, never the
+    /// store's), an ordinary backup.
     WholeFailed(PathBuf, String),
-    /// The check couldn't read the copy just now: the mark removed, named as an ordinary backup.
+    /// The check couldn't read the copy just now: the mark removed, then an ordinary backup (the store step, or as it
+    /// is).
     WholeUnread(PathBuf, String),
 }
 
@@ -442,9 +448,13 @@ impl Saved {
     }
 }
 
-/// Opens a backup copy at `path` (not yet under its name) and gives it its own file id, then closes it.
+/// Opens a backup copy at `path` (not yet under its name) and gives it its own file id, then closes it. Never creates
+/// one, as `open_partial`: a clone gone meanwhile fails the open, so no empty file is ever named as a backup.
 pub fn give_file_own_id(path: &Path) -> Result<(), String> {
-    let conn = Connection::open(path).map_err(text)?;
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(text)?;
     // Nothing reads the copy until it's named, so it needs no journal (as Copying::start's copy).
     conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
         .map_err(text)?;
@@ -1050,11 +1060,13 @@ impl Partial {
     /// the copy's own connection (no journal, so not atomic: safe only because a partial is never named unchecked), the
     /// connection closed, the partial synced and touched (the leftover cleanup deletes one untouched for 10 minutes, and
     /// a large copy's check takes a while), then the check on a new read-only connection, closed before the rename. Only
-    /// a copy that passed is named with its mark. One that failed, or couldn't be read just now, has the mark deleted on
-    /// a new connection to the partial and goes on as an ordinary backup (the store step, or as it is), so there are
-    /// never fewer backups than without it. A failure to write, sync or delete the mark fails the backup, and the copy
-    /// is deleted, as a cut-off copy is; a touch refused never does. `failed` runs as soon as the check finds damage,
-    /// before anything after it, so the caller remembers a failed check even when the backup then fails.
+    /// a copy that passed is named with its mark. Either other way the mark is deleted on a new connection to the
+    /// partial. One whose check found damage is then named as it is, in a complete backup's form, with no store step,
+    /// so a store step that fails on the same damage can't lose it (Kevin, Dec 18); one that couldn't be read just now
+    /// goes on as an ordinary backup (the store step, or as it is). So there are never fewer backups than without it. A
+    /// failure to write, sync or delete the mark fails the backup, and the copy is deleted, as a cut-off copy is; a
+    /// touch refused never does. `failed` runs as soon as the check finds damage, before anything after it, so the
+    /// caller remembers a failed check even when the backup then fails.
     pub fn save_as(
         mut self,
         whole: Option<Whole>,
@@ -1112,6 +1124,11 @@ impl Partial {
             }
             Checked::Unread(why) => (false, why),
         };
+        // A copy with damage found is kept as it is (Kevin, Dec 18): no store step, so a store step that fails on the
+        // same damage can't lose it. One that couldn't be read goes on as any ordinary backup.
+        if failed {
+            self.store = None;
+        }
         let conn = open_partial(&self.path)?;
         remove_mark(&conn)?;
         self.dest = Some(conn);
@@ -1337,6 +1354,16 @@ mod tests {
         }
         let corrupt = rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), None);
         assert!(matches!(read_error(corrupt), Checked::Failed(_)));
+    }
+
+    /// A clone gone before it is given its own file id fails the call, and no empty file is made in its place.
+    #[test]
+    fn giving_a_file_id_to_a_clone_gone_meanwhile_makes_no_file() {
+        let dir = form_dir("gone-clone");
+        let clone = dir.join("Harbor Lights 2026-12-18 09-00.sbd.partial");
+        assert!(give_file_own_id(&clone).is_err());
+        assert!(!clone.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A backup written by hand, its `meta` as a project's (file id `id-harbor`, app version 0.9.0), with `mark` as the
