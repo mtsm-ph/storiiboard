@@ -30,6 +30,22 @@ const BOUND_WORDS: Readonly<Record<SendBound, () => string>> = {
   too_large: () => t('sendChanges.tooLarge'),
 };
 
+/** How many names the new files' sentence shows before "and 3 more", so it never grows without end. */
+const NAMES_SHOWN = 3;
+
+/**
+ * The stored files made in the copy, which a change file can't carry: one sentence with their count and the first
+ * names, in the list's order. A file with no name is counted, and named as one when there are names beside it; with
+ * no name at all the sentence keeps only its count (a key of its own, never words cut out of a translated sentence).
+ */
+function newFilesWords(names: readonly string[]): string {
+  if (names.every((name) => name === '')) return tn('sendChanges.newFiles', names.length);
+  const shown = names.slice(0, NAMES_SHOWN).map((name) => (name === '' ? t('sendChanges.unnamedFile') : name));
+  const rest = names.length - shown.length;
+  const named = rest > 0 ? `${shown.join(t('list.separator'))} ${tn('sendChanges.moreFiles', rest)}` : list(shown);
+  return tn('sendChanges.newFilesNamed', names.length, { names: named });
+}
+
 /**
  * What stays in the copy, each said when there is any, never left out in silence: "2 edits outside what Wardrobe can
  * change stay in this copy. 1 change too large to send stays in this copy. 1 edit emptied from the Trash can't be sent."
@@ -40,8 +56,8 @@ const keptWords = (counts: SendCounts, entry: Pick<CopyEntry, 'departments'>): s
     ...(counts.untrashed > 0 ? [tn('sendChanges.untrashed', counts.untrashed)] : []),
     ...(counts.tooLarge > 0 ? [tn('sendChanges.tooLargeKept', counts.tooLarge)] : []),
     ...(counts.emptied > 0 ? [tn('sendChanges.emptied', counts.emptied)] : []),
-    // D.7 part 2b: a stored file made here stays in the copy, each by its name.
-    ...(counts.storedFiles ?? []).map((name) => (name === '' ? t('sendChanges.storedFileUnnamed') : t('sendChanges.storedFile', { name }))),
+    // D.7 part 2b: stored files made here stay in the copy, said once, counted (Kevin, Dec 13).
+    ...(counts.storedFiles && counts.storedFiles.length > 0 ? [newFilesWords(counts.storedFiles)] : []),
   ]
     .map((words) => ` ${words}`)
     .join('');
