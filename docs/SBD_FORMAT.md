@@ -3389,9 +3389,11 @@ after it, so nothing moves into or out of the department by the change itself:
   - Built: a change to a file, or its trash, applies only while the department's copy still carries it; else it is
     outside the scope. A create that names a folder or a file in the Trash is outside the scope: the row offers its
     trash, not its restore.
-  - Built: Send my changes… never sends a stored file made in the copy and names each once, by its name ("Fittings.pdf
-    stays in this copy: its file can't come back in a change file yet."; one with no name: "A file stays in this
-    copy…"), not also among the edits outside the row, and not once it is moved out of the department's folders.
+  - Built: Send my changes… never sends a stored file made in the copy and says so in one counted sentence, naming the
+    first three (named ones first, one with no name as "a file with no name"), then "and N more" ("4 new files added
+    in this copy don't travel with your changes: Fittings.docx, Swatches.png, Lookbook.pdf and 1 more."; with no name
+    at all, only the count), not also among the edits outside the row, and not once it is moved out of the
+    department's folders.
 - **Never wider:** a change that would grow who gets a file, or anything below a folder (Sharing, above), is outside
   the scope: "Only the project can share this more widely." Who gets it is worked out before and after, over the file
   or the folder and everything below it: a sharing change, a move (into a folder that shares more widely, or out of a
