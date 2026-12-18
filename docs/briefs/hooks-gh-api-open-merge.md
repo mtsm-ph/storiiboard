@@ -36,16 +36,19 @@ Title and body may be anything, a file too.
   `null`, a whole number) and read `@file`; `--input <file>` sends a file as the whole body, and then the hook can read
   no field of it.
 
-## Readings for the brief to settle (the PC session's, Dec 18; each is Kevin's to overrule)
+## The readings, settled (Kevin, Dec 18, his third note: "the strict readings, all three")
 
+- A file for a title or a body is taken only from test-results/, by a relative path with no `..`, never from standard
+  input, so a private file can't become a PR's text (Kevin, Dec 18). So `-F body=@test-results/pr.md` passes, and
+  `-F body=@-`, an absolute path, a path that starts anywhere else and one that holds `..` are refused.
 - The list stops being "each a POST": an entry gains its method and the fields it requires. The merge is the only PUT,
   and only on `repos/OWNER/REPO/pulls/ID/merge`.
 - "A field the hook can read": exactly one field of that name, given as `name=value` in the command's own words, its
   value plain text with nothing the shell fills in when it runs (no variable, no substitution, no `@file`), as the
   hook's `opaque` already judges. `base` is exactly `v2`; `merge_method` exactly `merge`; `sha` exactly 40 hex digits.
   They go with `-f`, so gh types nothing. The same name twice, or one the hook can't read: refused.
-- `--input` is refused on both: the body would be a file the hook hasn't read. So "a file too" means `-F body=@file`
-  (and `title`), whose content the hook needn't read.
+- `--input` is refused on both: the body would be a file the hook hasn't read. So "a file too" means `-F body=@<file>`
+  (and `title`), under the rule above; the hook needn't read the file's content.
 - Other fields: on opening, `title`, `body`, `head` and `draft`, nothing else; on merging, `commit_title` and
   `commit_message`, nothing else. Any other name is refused (`maintainer_can_modify`, `head_repo`, `issue`).
 - Everything the five already refuse stays refused for these two: another host, GH_HOST, a header that asks for another
@@ -56,7 +59,12 @@ Title and body may be anything, a file too.
 ## Tests to add
 
 - Allowed: the two calls as Kevin wrote them, with `{owner}/{repo}`, `:owner/:repo` and written-out names, a leading
-  `/`, `--method PUT`, `-f` and `--raw-field`, `-F title=@file`, `-F body=@file`, `draft=true`.
+  `/`, `--method PUT`, `-f` and `--raw-field`, `-F title=@test-results/title.txt`, `-F body=@test-results/pr.md`,
+  `draft=true`.
+- Refused, a file for a title or a body: `@-` (standard input); an absolute path, a drive path and a home path
+  (`@/tmp/x`, `@C:/x`, `@~/x`); a path outside test-results/ (`@private/x.md`, `@.env`, `@docs/x.md`); `..` anywhere
+  (`@test-results/../private/x.md`, with `\` too); a path from a variable or a substitution; the same after a `cd`
+  that leaves the repo's root, where a relative path names another folder.
 - Refused, opening: no `base`; `base=main`; `base=v2` twice; `base=v2` then `base=main`; `-F base=@file`; a `base` from
   a variable; `--input pr.json`; `pulls` with PATCH or PUT; `pulls/7` (an edit); a query string that names a `base`; a
   field name outside the list.
@@ -73,9 +81,9 @@ Title and body may be anything, a file too.
 - Can a merge go through without a full commit id, with another merge method, or as another method than PUT?
 - Can the two new entries let through a write that was refused before, on any other endpoint?
 - Can a subagent reach either?
-- Can `-F body=@<file>` or `-F title=@<file>` send a file that must never leave the computer (a `.env` file,
-  `.claude/settings.local.json`, anything under `private/`)? staging.ts keeps those out of git; say what keeps them out
-  of a PR's words.
+- Can `-F body=@<file>` or `-F title=@<file>` send a file from anywhere but test-results/ (a `.env` file,
+  `.claude/settings.local.json`, anything under `private/`): by a link inside test-results/ that points out of it, a
+  `cd` first, another spelling of the path, a second `body` field, or gh reading standard input?
 - Does a call the hook can't read fail closed?
 
 ## Checks, and what not to touch
@@ -90,7 +98,8 @@ Title and body may be anything, a file too.
 
 ## Using the two, once merged
 
-- Open: `gh api -X POST repos/{owner}/{repo}/pulls -f base=v2 -f head=<branch> -f title=<title> -F body=@<file>`.
+- Open: `gh api -X POST repos/{owner}/{repo}/pulls -f base=v2 -f head=<branch> -f title=<title> -F
+  body=@test-results/<file>`, run from the repo's root.
 - Before a merge, as always: every one of the PR's own checks green on a commit that holds `v2`'s head, read by REST for
   that commit (`gh api repos/{owner}/{repo}/commits/<full id>/check-runs`); a missing check is a red check.
 - Merge: `gh api -X PUT repos/{owner}/{repo}/pulls/<number>/merge -f merge_method=merge -f sha=<that full id>`. GitHub
