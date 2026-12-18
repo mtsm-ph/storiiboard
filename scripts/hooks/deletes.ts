@@ -595,24 +595,64 @@ function ghApiSendsBody(args: readonly string[]): boolean {
 const GH_GRAPHQL = /deleteRef|updateRefs?|mergeBranch|deleteRepository/i;
 
 /**
- * The only `gh api` writes this hook lets through (Kevin, Dec 13: every other write is refused), each a POST, matched
- * against the endpoint with a leading `/` or `https://api.github.com/`, a trailing `/` and a query string taken off.
- * `OWNER` and `REPO` are one path segment each, gh's `{owner}`/`{repo}` and `:owner`/`:repo` included; `ID` is digits.
+ * The fields an entry reads (Kevin, Dec 18). The hook must see what the write does, so: each `required` field exactly
+ * once, by `-f`/`--raw-field` (gh types nothing), its value matching; every other field one of `others`, once. `-F`
+ * only for a `typed` value listed (`draft=true`) or, for a name in `files`, `@<path>` under test-results/.
  */
-export const GH_API_WRITES: readonly string[] = [
-  'repos/OWNER/REPO/actions/runs/ID/rerun', // rerun a checkpoint run
-  'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs', // rerun a checkpoint run's failed jobs
-  'repos/OWNER/REPO/actions/jobs/ID/rerun', // rerun one job
-  'repos/OWNER/REPO/actions/runs/ID/cancel', // cancel an outdated run
-  'repos/OWNER/REPO/issues/ID/comments', // a PR comment (a baseline change says what changed)
+export interface GhApiFields {
+  required: Readonly<Record<string, RegExp>>;
+  others: readonly string[];
+  files: readonly string[];
+  typed: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * One write the allow list lets through: its endpoint, matched with a leading `/` or `https://api.github.com/`, a
+ * trailing `/` and a query string taken off (`OWNER` and `REPO` one path segment each, gh's `{owner}`/`{repo}` and
+ * `:owner`/`:repo` included; `ID` is digits); the one method it may use; and, for the two that change what lands on
+ * GitHub's branches (Dec 18), the fields it must carry and the main session alone.
+ */
+export interface GhApiWrite {
+  path: string;
+  method: 'POST' | 'PUT';
+  fields?: GhApiFields;
+  mainOnly?: boolean;
+}
+
+/**
+ * The only `gh api` writes this hook lets through (Kevin, Dec 13: every other write is refused). Dec 18: a cloud
+ * session's `gh pr` fails (its proxy refuses GraphQL), so opening a PR against v2 and merging one, as a merge commit at
+ * the head whose checks were read, come through REST too. Never a squash, a rebase or a branch deletion.
+ */
+export const GH_API_WRITES: readonly GhApiWrite[] = [
+  { path: 'repos/OWNER/REPO/actions/runs/ID/rerun', method: 'POST' }, // rerun a checkpoint run
+  { path: 'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs', method: 'POST' }, // rerun a checkpoint run's failed jobs
+  { path: 'repos/OWNER/REPO/actions/jobs/ID/rerun', method: 'POST' }, // rerun one job
+  { path: 'repos/OWNER/REPO/actions/runs/ID/cancel', method: 'POST' }, // cancel an outdated run
+  { path: 'repos/OWNER/REPO/issues/ID/comments', method: 'POST' }, // a PR comment (a baseline change says what changed)
+  {
+    // open a PR, only against v2
+    path: 'repos/OWNER/REPO/pulls',
+    method: 'POST',
+    fields: { required: { base: /^v2$/ }, others: ['title', 'body', 'head', 'draft'], files: ['title', 'body'], typed: { draft: ['true', 'false'] } },
+    mainOnly: true,
+  },
+  {
+    // merge a PR as a merge commit, only at the full commit id whose checks were read (GitHub refuses a moved head)
+    path: 'repos/OWNER/REPO/pulls/ID/merge',
+    method: 'PUT',
+    fields: { required: { merge_method: /^merge$/, sha: /^[0-9a-fA-F]{40}$/ }, others: ['commit_title', 'commit_message'], files: ['commit_title', 'commit_message'], typed: {} },
+    mainOnly: true,
+  },
 ];
 
 /** One owner or repo segment: a name GitHub allows (never `.` or `..`), or gh's placeholder for it. */
 const GH_SEGMENT = (placeholder: string): string => `(?:(?!\\.\\.?/)[A-Za-z0-9_.-]+|\\{${placeholder}\\}|:${placeholder})`;
 
-const GH_API_WRITE_PATTERNS: readonly RegExp[] = GH_API_WRITES.map(
-  (entry) => new RegExp(`^${entry.replace('OWNER', GH_SEGMENT('owner')).replace('REPO', GH_SEGMENT('repo')).replace('ID', '[0-9]+')}$`),
-);
+const GH_API_WRITE_PATTERNS: readonly { pattern: RegExp; entry: GhApiWrite }[] = GH_API_WRITES.map((entry) => ({
+  pattern: new RegExp(`^${entry.path.replace('OWNER', GH_SEGMENT('owner')).replace('REPO', GH_SEGMENT('repo')).replace('ID', '[0-9]+')}$`),
+  entry,
+}));
 
 /** gh api's long options that take the next word as their value (`--repo` is gh's own, read as ghWords reads it). */
 const GH_API_LONG_VALUES = new Set(['--method', '--field', '--raw-field', '--header', '--input', '--jq', '--template', '--preview', '--hostname', '--cache', '--repo']);
@@ -731,6 +771,83 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
   return null;
 }
 
+/** Where a `gh api` call runs, for the two entries that read it (Dec 18). */
+interface GhApiWhere {
+  subagent: boolean;
+  /** The repo's root, or undefined when no repo folder is known. */
+  root: string | undefined;
+  /** The folder the call runs in after its cds, or null when that can't be read. */
+  folder: string | null | undefined;
+}
+
+/**
+ * Why `-F name=@<path>` can't be a PR's text, or null. Only a file under test-results/, by a relative path from the
+ * repo's root, so a private file (`.env`, private/, .claude/settings.local.json) can't become a PR's title or body
+ * (Kevin, Dec 18). The hook reads words, never the disk: a link inside test-results/ that points out of it is its known
+ * gap (test-results/ holds only what the sessions write there).
+ */
+function ghApiFileRefusal(path: string, where: GhApiWhere): string | null {
+  if (path === '-' || path === '') return 'standard input';
+  if (UNREADABLE.test(path)) return 'a path that can\'t be read before it runs';
+  if (isAbsolute(path) || /^[a-zA-Z]:/.test(path) || path.startsWith('~')) return 'a path that isn\'t relative to the repo\'s root';
+  if (path.includes('..')) return 'a path with ".."';
+  if (!path.startsWith('test-results/')) return 'a path outside test-results/';
+  // A relative path names another folder's file after a cd: only from the repo's root does it mean test-results/.
+  if (where.root === undefined || where.folder === null || where.folder === undefined || !sameFolder(where.folder, where.root)) {
+    return 'a relative path read from a folder other than the repo\'s root';
+  }
+  return null;
+}
+
+/**
+ * Why a write on an entry with fields (opening or merging a PR, Dec 18) is refused, or null. Its method is the entry's
+ * by every reading (gh's own and the wider one), no query string or `--input` (a body or a field the hook can't read),
+ * and every field as `GhApiFields` says.
+ */
+function ghApiFieldsRefusal(cmd: Cmd, args: readonly string[], endpoint: string, entry: GhApiWrite, fields: readonly GhField[], wider: readonly string[], where: GhApiWhere): string | null {
+  const spec = entry.fields;
+  if (spec === undefined) return null;
+  const said = `it runs "gh api ${endpoint}" with ${entry.method}`;
+  if (entry.mainOnly === true && where.subagent) return `${said} from a subagent: only the main session opens or merges a PR`;
+  if (!wider.every((method) => method.toUpperCase() === entry.method)) return `${said} and another method by a second reading (${wider.join(' then ')})`;
+  if (endpoint.includes('?')) return `${said} and a query string, which may carry fields the hook doesn't read`;
+  if (args.some((arg) => arg === '--input' || arg.startsWith('--input='))) return `${said} and --input, a body the hook can't read`;
+  const seen = new Set<string>();
+  for (const field of fields) {
+    const eq = field.value.indexOf('=');
+    const name = eq < 0 ? field.value : field.value.slice(0, eq);
+    const value = eq < 0 ? '' : field.value.slice(eq + 1);
+    const flag = field.typed ? '-F' : '-f';
+    if (eq < 0 || opaque(name, cmd.mode, false)) return `${said} and the field "${field.value}", whose name the hook can't read`;
+    if (!(name in spec.required) && !spec.others.includes(name)) return `${said} and the field "${name}", which isn't one this write may carry`;
+    if (seen.has(name)) return `${said} and the field "${name}" twice`;
+    seen.add(name);
+    const required = spec.required[name];
+    if (field.typed) {
+      if (spec.typed[name]?.includes(value) === true) continue;
+      if (spec.files.includes(name) && value.startsWith('@')) {
+        const file = ghApiFileRefusal(value.slice(1), where);
+        if (file !== null) return `${said} and -F ${name}=${value}, ${file}: a PR's text comes only from a file under test-results/`;
+        continue;
+      }
+      // -F types a value or reads a file: what GitHub gets isn't the text the hook sees.
+      return `${said} and -F ${name}=${value}, which gh types or reads from a file: give it as -f ${name}=<value>`;
+    }
+    if (required !== undefined) {
+      const wanted = name === 'sha' ? 'a full commit id (40 hex digits)' : required.source.replace(/^\^|\$$/g, '');
+      if (opaque(value, cmd.mode, false) || !required.test(value)) return `${said} and ${flag} ${name}=${value}, where ${name} must be ${wanted}`;
+      continue;
+    }
+    // Free text, but never one the shell fills in as it runs: a substitution could put a private file in a PR's text.
+    if (/[`%]/.test(value) || (value.includes('$') && dollarExpands(cmd.raw, cmd.mode))) {
+      return `${said} and ${flag} ${name}=${value}, text that can't be read before it runs: put it in a file under test-results/`;
+    }
+  }
+  const missing = Object.keys(spec.required).find((name) => !seen.has(name));
+  if (missing !== undefined) return `${said} and no ${missing} field the hook can read (-f ${missing}=...), which this write requires`;
+  return null;
+}
+
 /**
  * A `gh api` write that isn't on `GH_API_WRITES`, named, or null (Kevin, Dec 13). A read is every given method GET or
  * HEAD, or no method and no body (`-X GET -f x=1` stays a read: the fields become a query). GraphQL is a read unless it
@@ -738,7 +855,7 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
  * wider one the DELETE checks use: a method that is another option's value doesn't make a read. `envHost` is GH_HOST's
  * value when the command set it to another host.
  */
-function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined, wider: readonly string[]): string | null {
+function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined, wider: readonly string[], where: GhApiWhere): string | null {
   const { positional, methods, fields, headers, hosts } = ghApiParts(args);
   // On every call, read or write: an override header turns a GET or an allowed POST into another method, and one that
   // can't be read may be one.
@@ -770,12 +887,14 @@ function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | 
   if (host !== undefined) return `it runs "gh api ${endpoint}" with ${said} on --hostname ${host}, a write the allow list (GH_API_WRITES) is not for`;
   if (envHost !== undefined) return `it runs "gh api ${endpoint}" with ${said} after GH_HOST=${envHost}, a write the allow list (GH_API_WRITES) is not for`;
   if (endpoint.includes('#')) return `it runs "gh api ${endpoint}" with ${said} and a fragment (#), a write that isn't on this hook's short allow list (GH_API_WRITES)`;
-  const post = methods.every((method) => method.toUpperCase() === 'POST');
-  if (post && !hidden && GH_API_WRITE_PATTERNS.some((pattern) => pattern.test(ghApiPath(endpoint)))) return null;
+  const entry = hidden ? undefined : GH_API_WRITE_PATTERNS.find(({ pattern }) => pattern.test(ghApiPath(endpoint)))?.entry;
+  // No method given is a POST (it sends a body): only a POST entry takes it. The merge is the one PUT.
+  const asked = entry !== undefined && methods.every((method) => method.toUpperCase() === entry.method) && (methods.length > 0 || entry.method === 'POST');
+  if (entry !== undefined && asked) return ghApiFieldsRefusal(cmd, args, endpoint, entry, fields, wider, where);
   return `it runs "gh api ${endpoint}" with ${said}, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
 }
 
-function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean, envHost: string | undefined): string | null {
+function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean, envHost: string | undefined, where: GhApiWhere): string | null {
   const methods = ghMethods(args);
   for (const method of methods) {
     if (opaque(method, 'bash', false)) return `it runs "gh api" with a method that can't be read before it runs (${method})`;
@@ -791,7 +910,7 @@ function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[],
     if (mutation !== null) return `it runs "gh api graphql" with ${mutation[0]}`;
   }
   // The write rule (Dec 13) reads only a call whose subcommand is api: `gh pr comment --body api` is no api call.
-  return isApi ? ghApiWriteRefusal(cmd, args, envHost, methods) : null;
+  return isApi ? ghApiWriteRefusal(cmd, args, envHost, methods, where) : null;
 }
 
 /**
@@ -809,7 +928,7 @@ function ghRootSubcommand(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-function ghRefusal(cmd: Cmd, words: readonly string[], envHost?: string): string | null {
+function ghRefusal(cmd: Cmd, words: readonly string[], envHost: string | undefined, where: GhApiWhere): string | null {
   if (baseName(words[0]) !== 'gh') return null;
   const args = words.slice(1);
   const quoted = argsQuoted(cmd, args);
@@ -822,7 +941,7 @@ function ghRefusal(cmd: Cmd, words: readonly string[], envHost?: string): string
   if (has('api')) {
     // Either reading may be gh's: ghWords skips the values of gh's known options, the root's own skips one word per option.
     const isApi = heads[0] === 'api' || ghRootSubcommand(args) === 'api';
-    const api = ghApiRefusal(cmd, args, all, isApi, envHost);
+    const api = ghApiRefusal(cmd, args, all, isApi, envHost, where);
     if (api !== null) return api;
   }
   if (has('pr') && (has('merge') || has('close'))) {
@@ -866,7 +985,9 @@ function ghHostValues(cmd: Cmd): string[] {
 
 /** A push or a gh call that changes GitHub's branches, history or settings, named, or null. */
 function githubRefusal(cmd: Cmd, words: readonly string[], input: HookInput, ctx: PushContext): string | null {
-  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words, ctx.ghHost);
+  const root = input.projectDir ?? input.cwd;
+  const where: GhApiWhere = { subagent: input.subagent, root, folder: ctx.cd === null ? null : (ctx.cd ?? input.cwd ?? root) };
+  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words, ctx.ghHost, where);
 }
 
 /** True when a path, read from `base` (or as written when no folder is known), runs through a `.git` folder. */

@@ -677,13 +677,25 @@ describe('deletes.ts', () => {
         expect(said).toContain('give Kevin the exact command');
       });
 
-      it('keeps the allow list to the five writes, each a POST', () => {
+      it('keeps the allow list to the five POSTs, plus opening and merging a PR (Dec 18)', () => {
         expect(GH_API_WRITES).toEqual([
-          'repos/OWNER/REPO/actions/runs/ID/rerun',
-          'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs',
-          'repos/OWNER/REPO/actions/jobs/ID/rerun',
-          'repos/OWNER/REPO/actions/runs/ID/cancel',
-          'repos/OWNER/REPO/issues/ID/comments',
+          { path: 'repos/OWNER/REPO/actions/runs/ID/rerun', method: 'POST' },
+          { path: 'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs', method: 'POST' },
+          { path: 'repos/OWNER/REPO/actions/jobs/ID/rerun', method: 'POST' },
+          { path: 'repos/OWNER/REPO/actions/runs/ID/cancel', method: 'POST' },
+          { path: 'repos/OWNER/REPO/issues/ID/comments', method: 'POST' },
+          {
+            path: 'repos/OWNER/REPO/pulls',
+            method: 'POST',
+            fields: { required: { base: /^v2$/ }, others: ['title', 'body', 'head', 'draft'], files: ['title', 'body'], typed: { draft: ['true', 'false'] } },
+            mainOnly: true,
+          },
+          {
+            path: 'repos/OWNER/REPO/pulls/ID/merge',
+            method: 'PUT',
+            fields: { required: { merge_method: /^merge$/, sha: /^[0-9a-fA-F]{40}$/ }, others: ['commit_title', 'commit_message'], files: ['commit_title', 'commit_message'], typed: {} },
+            mainOnly: true,
+          },
         ]);
       });
 
@@ -846,6 +858,248 @@ describe('deletes.ts', () => {
 
       it('lets a gh call whose subcommand is not api through when a value says api', () => {
         passes('gh pr comment 5 --body api');
+      });
+    });
+
+    describe('gh api writes (Kevin, Dec 18): opening a PR against v2 and merging one at a full sha, main session only', () => {
+      const SHA = '0123456789abcdef0123456789abcdef01234567';
+      const OPEN = 'repos/harbor/lights/pulls';
+      const MERGE = 'repos/harbor/lights/pulls/7/merge';
+      const OPENS = `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -f title=x`;
+      const MERGES = `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA}`;
+
+      it.each([
+        `gh api ${OPEN} -f base=v2 -f head=feat/x -f title=x`,
+        OPENS,
+        `gh api --method POST ${OPEN} -f base=v2 -f head=feat/x`,
+        `gh api --method=post ${OPEN} -f base=v2`,
+        `gh api -X POST ${OPEN.replace('harbor/lights', ':owner/:repo')} -f base=v2 -f head=feat/x -f title=x`,
+        `gh api -X POST /${OPEN} -f base=v2 -f head=feat/x`,
+        `gh api -X POST https://api.github.com/${OPEN} -f base=v2`,
+        `gh api -X POST ${OPEN}/ -f base=v2`,
+        `gh api -X POST ${OPEN} --raw-field base=v2 --raw-field head=feat/x`,
+        `gh api -X POST ${OPEN} --raw-field=base=v2 -fhead=feat/x`,
+        `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -F title=@test-results/title.txt -F body=@test-results/pr.md`,
+        `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -f 'title=Harbor Lights' -f 'body=Two lines, plain'`,
+        `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -F draft=true`,
+        `gh api -X POST ${OPEN} -f base=v2 -F draft=false --field body=@test-results/pr.md`,
+        `gh api -X POST ${OPEN} -f base=v2 -H 'Accept: application/vnd.github+json'`,
+        MERGES,
+        `gh api --method PUT ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api --method=PUT ${MERGE} --raw-field merge_method=merge --raw-field sha=${SHA.toUpperCase()}`,
+        `gh api -X PUT ${MERGE.replace('harbor/lights', ':owner/:repo')} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT /${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -f commit_title='Merge 7' -F commit_message=@test-results/m.txt`,
+        `gh api -X PUT ${MERGE} -f sha=${SHA} -f merge_method=merge -F commit_title=@test-results/t.txt`,
+        `cd C:/Users/robin/harbor-lights; gh api -X POST ${OPEN} -f base=v2 -F body=@test-results/pr.md`,
+      ])('lets it through from the main session: %s', (command) => { passes(command); });
+
+      // PowerShell reads an unquoted `{` as a script block, so gh's `{owner}/{repo}` unquoted is Bash's form.
+      it.each([
+        'gh api repos/{owner}/{repo}/pulls -f base=v2 -f head=feat/x -f title=x -F body=@test-results/pr.md',
+        'gh api -X POST repos/{owner}/{repo}/pulls -f base=v2 -f head=feat/x',
+        `gh api -X PUT repos/{owner}/{repo}/pulls/7/merge -f merge_method=merge -f sha=${SHA}`,
+      ])('lets Kevin\'s own spelling through in Bash: %s', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toBeNull();
+      });
+
+      it.each(["gh api -X POST 'repos/{owner}/{repo}/pulls' -f base=v2", `gh api -X PUT 'repos/{owner}/{repo}/pulls/7/merge' -f merge_method=merge -f sha=${SHA}`])(
+        'lets the quoted placeholders through: %s',
+        (command) => { passes(command); },
+      );
+
+      it.each([
+        `${OPENS} -F body=@-`,
+        `${OPENS} -F body=@/tmp/x`,
+        `${OPENS} -F body=@C:/x`,
+        `${OPENS} -F body=@C:x`,
+        `${OPENS} -F body=@~/x`,
+        `${OPENS} -F body=@private/x.md`,
+        `${OPENS} -F body=@.env`,
+        `${OPENS} -F body=@docs/x.md`,
+        `${OPENS} -F body=@.claude/settings.local.json`,
+        `${OPENS} -F body=@./test-results/pr.md`,
+        `${OPENS} -F body=@test-results/../private/x.md`,
+        `${OPENS} -F 'body=@test-results\\..\\private\\x.md'`,
+        `${OPENS} -F body=@test-results/a/../../.env`,
+        `${OPENS} -F body=@`,
+        `gh api -X POST ${OPEN} -f base=v2 -F title=@private/x.md`,
+        `gh api -X POST ${OPEN} -f base=v2 -F body=@test-results/pr.md -F body=@private/x.md`,
+        `gh api -X POST ${OPEN} -f base=v2 -F head=@test-results/h.txt`,
+        `${MERGES} -F commit_message=@private/x.md`,
+        `${MERGES} -F commit_title=@-`,
+        `${MERGES} -F commit_message=@test-results/../.env`,
+        `cd docs; ${OPENS} -F body=@test-results/pr.md`,
+        `cd test-results; ${OPENS} -F body=@test-results/pr.md`,
+        `cd ..; ${OPENS} -F body=@test-results/pr.md`,
+        `cd C:/Users/robin/elsewhere; ${OPENS} -F body=@test-results/pr.md`,
+        `cd docs; ${MERGES} -F commit_message=@test-results/m.txt`,
+      ])('refuses a title or body file from anywhere but test-results/ at the repo\'s root: %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        `${OPENS} -F body=@$F`,
+        `${OPENS} -F body=@test-results/$F`,
+        `${OPENS} -F "body=@$(echo test-results/pr.md)"`,
+        `${OPENS} -F body=@\`echo test-results/pr.md\``,
+        `pushd -1; ${OPENS} -F body=@test-results/pr.md`,
+        `cd "$D"; ${OPENS} -F body=@test-results/pr.md`,
+        `env -C docs ${OPENS} -F body=@test-results/pr.md`,
+      ])('refuses a title or body file whose path or folder the shell fills in, in Bash: %s', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each([`${OPENS} -F body=@$env:F`, `${OPENS} -F "body=@$($env:F)"`, `cd $env:D; ${OPENS} -F body=@test-results/pr.md`])(
+        'refuses a title or body file whose path or folder the shell fills in, in PowerShell: %s',
+        (command) => { expect(on(command, 'feat/x', 'PowerShell')).toMatch(github); },
+      );
+
+      it('refuses a title or body file when the call starts outside the repo\'s root', () => {
+        const from = (cwd: string): string | null =>
+          check({ tool: 'Bash', command: `${OPENS} -F body=@test-results/pr.md`, subagent: false, cwd, projectDir: REPO, exists: () => false });
+        expect(from(`${REPO}/docs`)).toMatch(github);
+        expect(from(REPO)).toBeNull();
+      });
+
+      it.each([
+        `gh api -X POST ${OPEN} -f head=feat/x -f title=x`,
+        `gh api ${OPEN} -f head=feat/x`,
+        `gh api -X POST ${OPEN} -f base=main -f head=feat/x`,
+        `gh api -X POST ${OPEN} -f base=V2`,
+        `gh api -X POST ${OPEN} -f base=v2x`,
+        `gh api -X POST ${OPEN} -f 'base=v2 '`,
+        `gh api -X POST ${OPEN} -f base=refs/heads/v2`,
+        `gh api -X POST ${OPEN} -f base=v2 -f base=v2`,
+        `gh api -X POST ${OPEN} -f base=v2 -f base=main`,
+        `gh api -X POST ${OPEN} -f base=v2 --raw-field base=main`,
+        `gh api -X POST ${OPEN} -F base=@test-results/base.txt`,
+        `gh api -X POST ${OPEN} -F base=v2`,
+        `gh api -X POST ${OPEN} --field base=v2`,
+        `gh api -X POST ${OPEN} -f base`,
+        `gh api -X POST ${OPEN} -f base=v2 --input test-results/pr.json`,
+        `gh api -X POST ${OPEN} -f base=v2 --input=test-results/pr.json`,
+        `gh api -X POST ${OPEN} --input test-results/pr.json`,
+        `gh api -X PATCH ${OPEN} -f base=v2`,
+        `gh api -X PUT ${OPEN} -f base=v2`,
+        `gh api -X POST -X GET ${OPEN} -f base=v2`,
+        `gh api -X POST repos/harbor/lights/pulls/7 -f base=v2`,
+        `gh api -X PATCH repos/harbor/lights/pulls/7 -f base=main`,
+        `gh api -X POST '${OPEN}?base=main' -f base=v2`,
+        `gh api -X POST '${OPEN}?base=v2' -f head=feat/x`,
+        `gh api -X POST ${OPEN} -f base=v2 -f maintainer_can_modify=true`,
+        `gh api -X POST ${OPEN} -f base=v2 -f head_repo=harbor/lights`,
+        `gh api -X POST ${OPEN} -f base=v2 -F issue=3`,
+        `gh api -X POST ${OPEN} -f base=v2 -f 'base[ref]=main'`,
+        `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -f head=feat/y`,
+        `gh api -X POST ${OPEN} -f base=v2 -F title=hello`,
+        `gh api -X POST ${OPEN} -f base=v2 -F draft=1`,
+        `gh api -X POST ${OPEN} -f base=v2 -F draft=@test-results/d.txt`,
+        `gh api -X POST ${OPEN} -f base=v2 -f title='50% done'`,
+        `gh api -X POST ${OPEN} -f base=v2 --jq -XPUT`,
+        `gh api -X POST ${OPEN} -f base=v2 -H 'X-HTTP-Method-Override: PATCH'`,
+        `gh api --hostname example.invalid -X POST ${OPEN} -f base=v2`,
+        `gh api -X POST '${OPEN}#x' -f base=v2`,
+        `gh api -X POST ${OPEN} repos/harbor/lights/issues -f base=v2`,
+        `gh api -X POST repos/harbor/lights/pulls/7/comments -f base=v2`,
+      ])('refuses opening a PR the hook can\'t read as one against v2: %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        `gh api -X POST ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PATCH ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT -X POST ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA.slice(0, 7)}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA}0`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA.slice(0, 39)}g`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=HEAD`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -F sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=squash -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=rebase -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f merge_method=squash -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -F merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} --input test-results/m.json`,
+        `gh api -X PUT ${MERGE} --input test-results/m.json`,
+        `gh api -X PUT '${MERGE}?merge_method=squash' -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -f delete_branch=true`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -F commit_title=x`,
+        `gh api -X PUT repos/harbor/lights/pulls/7/update-branch -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT repos/harbor/lights/pulls/7/update-branch -f expected_head_sha=${SHA}`,
+        `gh api -X POST repos/harbor/lights/pulls/7/requested_reviewers -f reviewers=x`,
+        `gh api -X PUT repos/harbor/lights/pulls/7/requested_reviewers -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT repos/harbor/lights/pulls/abc/merge -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT repos/harbor/lights/pulls/7/merge/x -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -H 'X-HTTP-Method-Override: POST'`,
+        `gh api --hostname example.invalid -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT '${MERGE}#x' -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} --template -XPOST`,
+        `gh api -X PUT repos/harbor/lights/rulesets/7 -f merge_method=merge -f sha=${SHA}`,
+      ])('refuses merging a PR the hook can\'t read as a merge commit at a full sha: %s', (command) => { refusedEverywhere(command); });
+
+      it.each([
+        `gh api -X POST ${OPEN} -f base=$B`,
+        `gh api -X POST ${OPEN} -f "base=$B"`,
+        `gh api -X POST ${OPEN} -f base=v$X`,
+        `gh api -X POST ${OPEN} -f base=$(echo v2)`,
+        `gh api -X POST ${OPEN} -f base=v2 -f "title=$(cat private/x.md)"`,
+        `gh api -X POST ${OPEN} -f base=v2 -f body="$BODY"`,
+        `gh api -X POST ${OPEN} -f base=v2 -f "$F=main"`,
+        `gh api -X $M ${OPEN} -f base=v2`,
+        `GH_HOST=example.invalid gh api -X POST ${OPEN} -f base=v2`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=$SHA`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=$(git rev-parse HEAD)`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f "sha=\`git rev-parse HEAD\`"`,
+        `gh api -X PUT ${MERGE} -f merge_method=$M -f sha=${SHA}`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -f commit_message="$(cat .env)"`,
+        `gh api -X $M ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+        `GH_HOST=example.invalid gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+      ])('refuses a field, method or host the shell fills in, in Bash: %s', (command) => {
+        expect(on(command, 'feat/x', 'Bash')).toMatch(github);
+      });
+
+      it.each([
+        `gh api -X POST ${OPEN} -f base=$env:B`,
+        `gh api -X POST ${OPEN} -f "base=$env:B"`,
+        `gh api -X POST ${OPEN} -f base=v2 -f "body=$(Get-Content private/x.md)"`,
+        `gh api -X POST ${OPEN} -f base=v2,main`,
+        `gh api -X POST ${OPEN} -f base=(echo v2)`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=$env:SHA`,
+        `gh api -X PUT ${MERGE} -f merge_method=merge,squash -f sha=${SHA}`,
+        `$env:GH_HOST='example.invalid'; gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA}`,
+      ])('refuses a field, a split or a host PowerShell fills in: %s', (command) => {
+        expect(on(command, 'feat/x', 'PowerShell')).toMatch(github);
+      });
+
+      it.each([OPENS, MERGES, `${OPENS} -F body=@test-results/pr.md`])('refuses both from a subagent, by this hook too: %s', (command) => {
+        for (const tool of ['Bash', 'PowerShell'] as const) {
+          expect(on(command, 'feat/x', tool, true), tool).toMatch(/from a subagent: only the main session opens or merges a PR/);
+        }
+      });
+
+      it('names the rule that refused it', () => {
+        expect(on(`gh api -X POST ${OPEN} -f base=main`, 'feat/x')).toContain('base must be v2');
+        expect(on(`gh api -X PUT ${MERGE} -f merge_method=merge`, 'feat/x')).toContain('no sha field the hook can read');
+        expect(on(`gh api -X PUT ${MERGE} -f merge_method=merge -f sha=abc`, 'feat/x')).toContain('a full commit id (40 hex digits)');
+        expect(on(`gh api -X PUT ${MERGE} -f merge_method=squash -f sha=${SHA}`, 'feat/x')).toContain('merge_method must be merge');
+        expect(on(`${OPENS} -F body=@private/x.md`, 'feat/x')).toContain('a path outside test-results/');
+        expect(on(`${OPENS} -F body=@-`, 'feat/x')).toContain('standard input');
+        expect(on(`${OPENS} -f issue=3`, 'feat/x')).toContain('"issue", which isn\'t one this write may carry');
+        expect(on(`${OPENS} -f base=v2`, 'feat/x')).toContain('"base" twice');
+        expect(on(`${OPENS} --input test-results/pr.json`, 'feat/x')).toContain('--input');
+        expect(on(`gh api -X POST '${OPEN}?base=main' -f base=v2`, 'feat/x')).toContain('query string');
+        expect(on(`cd docs; ${OPENS} -F body=@test-results/pr.md`, 'feat/x')).toContain('other than the repo\'s root');
+        expect(on(`gh api -X POST ${MERGE} -f merge_method=merge -f sha=${SHA}`, 'feat/x')).toContain("isn't on this hook's short allow list");
+        expect(on(MERGES, 'feat/x')).toBeNull();
+      });
+
+      it('leaves gh pr merge to its own rules', () => {
+        passes('gh pr merge 7 --merge');
+        refusedEverywhere('gh pr merge 7 --admin');
+        refusedEverywhere('gh pr merge 7 --merge -d');
       });
     });
   });

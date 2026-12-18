@@ -103,6 +103,18 @@ describe('subagent.ts', () => {
     },
   );
 
+  // Dec 18: deletes.ts lets the main session open and merge a PR through gh api; a subagent's gh stays refused.
+  it.each([
+    'gh api -X POST repos/harbor/lights/pulls -f base=v2 -f head=feat/x -f title=x -F body=@test-results/pr.md',
+    "gh api -X POST 'repos/{owner}/{repo}/pulls' -f base=v2 -f head=feat/x",
+    'gh api -X PUT repos/harbor/lights/pulls/7/merge -f merge_method=merge -f sha=0123456789abcdef0123456789abcdef01234567',
+    "gh api --method PUT 'repos/{owner}/{repo}/pulls/7/merge' -f merge_method=merge -f sha=0123456789abcdef0123456789abcdef01234567",
+  ])('refuses opening or merging a PR through gh api from a subagent, in Bash and in PowerShell: %s', (command) => {
+    for (const tool of ['Bash', 'PowerShell'] as const) {
+      expect(call(command, tool), tool).toMatch(/^Refused by scripts\/hooks\/subagent\.ts: a subagent runs no gh command/);
+    }
+  });
+
   it('lets the main session through, whatever it runs', () => {
     for (const command of ['git commit -m x', 'gh pr merge 12', 'git push', 'npx playwright test -u']) {
       for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool, false)).toBeNull();
