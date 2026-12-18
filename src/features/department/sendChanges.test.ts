@@ -54,19 +54,66 @@ describe('Send my changes…', () => {
     expect(sendWords({ kind: 'nothing', ...NONE }, WARDROBE)).toBe('No hay cambios para enviar desde que se hizo esta copia.');
   });
 
-  it('names each stored file made in the copy, which stays there (D.7 part 2b)', () => {
+  it('says in one counted sentence that new files added in the copy don’t travel (D.7 part 2b; Kevin, Dec 13)', () => {
     const file = 'Harbor Lights Wardrobe changes 2026-12-08 14-05.sbdchanges';
-    expect(sentWords({ kind: 'ready', text: '', changes: 1, undone: 0, ...NONE, kept: 2, storedFiles: ['Fittings.pdf'] }, WARDROBE, file)).toBe(
-      `1 change saved to send, in “${file}”. 2 edits outside what Wardrobe can change stay in this copy. Fittings.pdf stays in this copy: its file can’t come back in a change file yet.`,
+    const ready = { kind: 'ready' as const, text: '', changes: 1, undone: 0, ...NONE };
+    const sent = (storedFiles: string[]): string => sentWords({ ...ready, storedFiles }, WARDROBE, file);
+    const nothing = (storedFiles: string[]): string | null => sendWords({ kind: 'nothing', ...NONE, storedFiles }, WARDROBE);
+    expect(sentWords({ ...ready, kept: 2, storedFiles: ['Fittings.pdf'] }, WARDROBE, file)).toBe(
+      `1 change saved to send, in “${file}”. 2 edits outside what Wardrobe can change stay in this copy. 1 new file added in this copy doesn’t travel with your changes: Fittings.pdf.`,
     );
-    // One with no name reads "a file" (L2).
-    expect(sendWords({ kind: 'nothing', ...NONE, storedFiles: [''] }, WARDROBE)).toBe(
-      'No changes to send since this copy was made. A file stays in this copy: its file can’t come back in a change file yet.',
+    expect(nothing(['Fittings.pdf'])).toBe(
+      'No changes to send since this copy was made. 1 new file added in this copy doesn’t travel with your changes: Fittings.pdf.',
     );
+    expect(sent(['Fittings.docx', 'Harbor Lights notes.pdf'])).toBe(
+      `1 change saved to send, in “${file}”. 2 new files added in this copy don’t travel with your changes: Fittings.docx and Harbor Lights notes.pdf.`,
+    );
+    expect(nothing(['Fittings.docx', 'Harbor Lights notes.pdf'])).toBe(
+      'No changes to send since this copy was made. 2 new files added in this copy don’t travel with your changes: Fittings.docx and Harbor Lights notes.pdf.',
+    );
+    // Past three names the rest is a count, so the sentence never grows without end.
+    const four = ['Fittings.docx', 'Robin Vale sizes.pdf', 'Swatches.png', 'Harbor Lights notes.pdf'];
+    expect(sent(four)).toBe(
+      `1 change saved to send, in “${file}”. 4 new files added in this copy don’t travel with your changes: Fittings.docx, Robin Vale sizes.pdf, Swatches.png and 1 more.`,
+    );
+    expect(nothing([...four, 'Lookbook.pdf'])).toBe(
+      'No changes to send since this copy was made. 5 new files added in this copy don’t travel with your changes: Fittings.docx, Robin Vale sizes.pdf, Swatches.png and 2 more.',
+    );
+    // A file with no name is counted, and named as such beside the others (L2), after the named ones.
+    expect(sent(['Fittings.docx', ''])).toBe(
+      `1 change saved to send, in “${file}”. 2 new files added in this copy don’t travel with your changes: Fittings.docx and a file with no name.`,
+    );
+    expect(nothing(['', 'Fittings.docx'])).toBe(
+      'No changes to send since this copy was made. 2 new files added in this copy don’t travel with your changes: Fittings.docx and a file with no name.',
+    );
+    // A real name is never hidden behind unnamed ones past the first three.
+    expect(nothing(['', '', '', 'Fittings.docx'])).toBe(
+      'No changes to send since this copy was made. 4 new files added in this copy don’t travel with your changes: Fittings.docx, a file with no name, a file with no name and 1 more.',
+    );
+    // With no name to show, only the count: no colon, no names.
+    expect(nothing([''])).toBe('No changes to send since this copy was made. 1 new file added in this copy doesn’t travel with your changes.');
+    expect(sent(['', ''])).toBe(`1 change saved to send, in “${file}”. 2 new files added in this copy don’t travel with your changes.`);
     setLocale('es');
-    expect(sendWords({ kind: 'nothing', ...NONE, storedFiles: ['Notas.pdf'] }, WARDROBE)).toBe(
-      'No hay cambios para enviar desde que se hizo esta copia. Notas.pdf se queda en esta copia: su archivo aún no puede volver en un archivo de cambios.',
+    expect(nothing(['Notas.pdf'])).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. 1 archivo nuevo añadido en esta copia no viaja con tus cambios: Notas.pdf.',
     );
+    expect(sent(['Notas.pdf', 'Fittings.docx'])).toBe(
+      `1 cambio guardado para enviar, en “${file}”. 2 archivos nuevos añadidos en esta copia no viajan con tus cambios: Notas.pdf y Fittings.docx.`,
+    );
+    expect(nothing(four)).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. 4 archivos nuevos añadidos en esta copia no viajan con tus cambios: Fittings.docx, Robin Vale sizes.pdf, Swatches.png y 1 más.',
+    );
+    expect(sent(['Notas.pdf', ''])).toBe(
+      `1 cambio guardado para enviar, en “${file}”. 2 archivos nuevos añadidos en esta copia no viajan con tus cambios: Notas.pdf y un archivo sin nombre.`,
+    );
+    expect(nothing(['', 'Fittings.docx'])).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. 2 archivos nuevos añadidos en esta copia no viajan con tus cambios: Fittings.docx y un archivo sin nombre.',
+    );
+    expect(nothing(['', '', '', 'Fittings.docx'])).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. 4 archivos nuevos añadidos en esta copia no viajan con tus cambios: Fittings.docx, un archivo sin nombre, un archivo sin nombre y 1 más.',
+    );
+    expect(nothing([''])).toBe('No hay cambios para enviar desde que se hizo esta copia. 1 archivo nuevo añadido en esta copia no viaja con tus cambios.');
+    expect(sent(['', '', ''])).toBe(`1 cambio guardado para enviar, en “${file}”. 3 archivos nuevos añadidos en esta copia no viajan con tus cambios.`);
   });
 
   it('has Empty Trash’s confirm say to send first, in a copy only', () => {
