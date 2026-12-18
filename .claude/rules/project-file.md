@@ -41,6 +41,12 @@ paths:
     Backups share a 5 GB cap per project, each counted by the space it alone takes (all of a full copy, next to
     nothing for a fresh clone): over it, delete the oldest first, but always keep the 3 newest.
     Pruning touches only this project's own backups.
+  - The complete copy (Kevin, Dec 13; #373 to #376; docs/SBD_FORMAT.md, "Backups: the one complete copy"): where
+    scheduled backups use the `files/` store, the first full-copy backup of each day is written whole, checked as read
+    back and marked with the `backup_checked` row in its own `meta`; the newest marked backup is never pruned, capped or
+    deleted, and Settings → Backups labels it Complete. Nothing opens a backup while the project's lock is held; a
+    listing without the page's clock opens no backup; a backup that can't be read is left alone. Not built yet: the
+    conversion of the earlier whole copy into the store's form.
   - "Open backup" opens a copy as a separate project; it never overwrites the original without asking.
   - Per-edit saving stays as it is; backups are an extra safety net.
 - Synced folders (Phase 1): the .sbd works in iCloud Drive, Dropbox, Google Drive or OneDrive, but must be open on one

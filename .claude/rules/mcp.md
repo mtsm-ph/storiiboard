@@ -39,5 +39,7 @@ paths:
   the switch read again on every request; the app never starts the server. No
   answer, refusal, count, listing or timing may depend on comparing what the assistant sent with a value it can't see.
   docs/MCP.md has the tools and what each returns or writes; Settings → AI assistant lists them from one list.
+- `read_script` refuses a script the assistant may not read with "The script isn't shared with this assistant."
+  (mcp/src/script.ts, `SCRIPT_NOT_OPEN`; #371).
 - Optional in-app chat uses the user's own key (Anthropic, OpenAI, Gemini, OpenRouter) from the OS keychain.
 

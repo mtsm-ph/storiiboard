@@ -3,6 +3,39 @@
 Moved here word for word from docs/HANDOFF.md (Kevin, Dec 14): earlier "start here" sections, gate checklists, reviews
 and decisions. Nothing here is current; docs/HANDOFF.md is.
 
+### Earlier: start here (Dec 17: tokens measured, files slimmed, hooks and four of Kevin's answers built)
+
+- **First checks passed** on Claude Code 2.1.348 (the VS Code extension's; the `claude` on PATH is still 2.1.302, so
+  `claude doctor` was skipped): each of the five hooks refused a harmless command, and the builder and the reviewer ran
+  on claude-opus-5-5.
+- **Tokens (Kevin, Dec 14):** measured for Dec 11 to 13 with a script kept on Kevin's PC (git-ignored): builders used
+  72% of all tokens, mostly re-reading their own long contexts; CLAUDE.md, loaded into every context, was 6.4% of all
+  cache reads. #359 moved all but the live parts of this file to docs/handoff-archive.md; #360 split CLAUDE.md into a
+  core and one rule file per area in `.claude/rules/`, loaded when a file its paths cover is read (shown with a marker
+  for a builder and a reviewer). A chat reads CLAUDE.md as it starts, so the shorter one counts from the next chat: the
+  second measurement is due after two working days from then, with the same script, side by side.
+- **Merged:** #361, the hooks refuse a `gh api` write unless it is one of five (and an assignment written `NAME+=value`
+  before a command no longer hides it from any hook), on its own checks; #362, D.5b's redo words, on dec17-a (its Mac
+  end-to-end job rerun once: GitHub's machine lost contact); #363, Clean up old pictures deletes pictures only, and #364,
+  Show in Finder or Explorer for a file kept beside the project, on dec17-b. Every PR's own checks green on `v2`'s head;
+  no failed or flaky test in any run; both launch checks passing every step.
+- **Merged too:** #365, Save a copy marks its files as downloaded (Mark-of-the-Web, the Mac's quarantine flag), on dec17-c.
+- **Next, in Kevin's Dec 13 order:** the kinds Save a copy gives back gain rtf, eps and xml (#365 is in, so this is free to go); question 1,
+  one complete backup copy (docs/SBD_FORMAT.md first); questions 2 and 3 as one format change (a reorder from a copy;
+  the History label for a root made for a copy); question 10, the ffmpeg build on UCRT64 in its own PR with a full
+  checkpoint; the tile accent's numbers on WebKit; then the second Dec 12 note's four, in its order. Still open from that
+  note: the Send window saying new files don't travel, with their count (6); the script switch's reason (8);
+  `read_script`'s words (9); a fix for any test that has failed twice under full-suite load.
+- **How to work, from the numbers:** a builder's brief names line ranges, not whole files, and a round of fixes after a
+  review goes to a fresh builder with a short brief once the first one's context is long. Before any push: the whole
+  unit suite, then the names check, the push chained behind it.
+- **Kevin's Dec 18 answers:** kept as built: a file anywhere but the project's own folder has no Show in Finder or
+  Explorer button; an opened backup's redo says nothing of trust; the stored files in `Backups/files` carry no downloaded
+  mark; CLAUDE.md keeps its length (the aim was tokens). To build: Revoke takes History's clock, in a small PR of its
+  own. How to work: a checkpoint is cited only for the PR whose tree it was (`v2` plus that PR), and a report says what
+  else one held; while waiting on a builder, a PR's checks or a checkpoint, never a loop of short looks and never more
+  than about 50 minutes without a request; merged branches are no longer listed in reports.
+
 ### Earlier: start here (Dec 13, late: paused by Kevin; settings in, the gh api work unfinished)
 
 - **First checks passed** on Claude Code 2.1.346 (the VS Code extension's; the `claude` on PATH is 2.1.302, so
