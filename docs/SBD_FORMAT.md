@@ -3328,8 +3328,9 @@ For a copy whose departments are D:
   Sensitive only changes the switch below.
 - **A Sensitive script** (the project's kept script, Sensitive by its own value or inherited, or held back by a
   Sensitive folder above it not for the copy's departments): "Leave out dialogue and
-  action" starts on for every new copy none of whose departments is in its list (answer 12). The person can turn it
-  off; the window then says "The script is marked Sensitive. With this off, the frames' dialogue and action go in this
+  action" starts on for every new copy none of whose departments is in its list (answer 12). While it is on, the
+  window says why, naming the copy's departments ("On because the script is marked Sensitive and isn't for
+  Wardrobe."). The person can turn it off; the window then says "The script is marked Sensitive. With this off, the frames' dialogue and action go in this
   copy." As before, the switch as chosen is recorded in the copy's entry, and its updates keep it.
 - **Props of a file or a folder that goes:** every prop above, with D.7's stricter rules:
   - `source_path` never goes from the project, relative or not, on any file (a picture's original included);

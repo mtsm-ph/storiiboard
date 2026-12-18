@@ -4818,6 +4818,7 @@ export const en = {
   'departmentCopy.besideChecking': 'Checking…',
   'departmentCopy.filesLeft': '{reason} Files that couldn’t be removed were left in {folder}.',
   'departmentCopy.scriptSensitive': 'The script is marked Sensitive. With this off, the frames’ dialogue and action go in this copy.',
+  'departmentCopy.scriptSensitiveOn': 'On because the script is marked Sensitive and isn’t for {departments}.',
   'departmentCopy.rootsMade.one': 'Made the Assets folder of {departments} for this copy.',
   'departmentCopy.rootsMade.other': 'Made {count} Assets folders, for {departments}, for this copy.',
   'departmentCopy.rootsRestored.one': 'Restored the Assets folder of {departments} from the Trash for this copy.',
