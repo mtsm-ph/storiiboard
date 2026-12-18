@@ -216,6 +216,36 @@ describe('adding files in Assets (D.7 part 3a)', () => {
     expect(fileLineText({ kind: 'refused', why: 'kind' })).toBe('Todavía no se pueden agregar archivos de este tipo');
   });
 
+  it('takes an .rtf, an .eps and a plain .xml, and refuses an .xml that is a web page, with the words (Kevin, Dec 18)', async () => {
+    const p = await harbor();
+    const rtf = new Uint8Array(ascii('{\\rtf1 Harbor Lights call sheet}'));
+    const eps = new Uint8Array(ascii('%!PS-Adobe-3.0 EPSF-3.0 Harbor Lights logo'));
+    const xml = new Uint8Array(ascii('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="5"><name>Harbor Lights reel 1</name></xmeml>'));
+    const kept = [await prepare('Call sheet.rtf', rtf), await prepare('Logo.eps', eps), await prepare('Reel 1.xml', xml)];
+    expect(kept.map((file) => (file.kind === 'inside' ? file.mime : file.kind))).toEqual(['application/rtf', 'application/postscript', 'application/xml']);
+    await add(p, kept);
+    expect(projectAttachments(await recordsOf(p.file), p.projectId).map((item) => item.record.props.source_name)).toEqual(['Call sheet.rtf', 'Logo.eps', 'Reel 1.xml']);
+
+    const page = new Uint8Array(ascii('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>'));
+    const words = 'This XML file could open as a web page, a drawing or an Office document that runs code, so Assets doesn’t keep it.';
+    await expect(prepare('Page.xml', page)).rejects.toThrow(words);
+    await expect(prepare('Drawing.XML', new Uint8Array(ascii('<svg xmlns="http://www.w3.org/2000/svg"/>')))).rejects.toThrow(words);
+    // The same bytes under another kept name are only text: the check is for `.xml` names.
+    expect((await prepare('Page.md', page)).kind).toBe('inside');
+    setLocale('es');
+    await expect(prepare('Page.xml', page)).rejects.toThrow('Este archivo XML podría abrirse como una página web, un dibujo o un documento de Office que ejecute código, así que Recursos no lo guarda.');
+  });
+
+  it('checks an .xml by the name its copy would be saved under: a Mac name with a trailing space is checked too', async () => {
+    const page = new Uint8Array(ascii('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>'));
+    const probed = await probeAssetFile(asFile('Reel.xml ', page));
+    // canAddKind trims the name, so it is taken by its probe; the bytes are checked as the `.xml` it would be saved as.
+    expect(probed.refused).toBeNull();
+    await expect(prepareAssetFile(probed)).rejects.toThrow('This XML file could open as a web page, a drawing or an Office document that runs code, so Assets doesn’t keep it.');
+    const plain = new Uint8Array(ascii('<?xml version="1.0"?><shots project="Harbor Lights"/>'));
+    expect((await prepareAssetFile(await probeAssetFile(asFile('Reel.xml ', plain)))).kind).toBe('inside');
+  });
+
   it('holds a picture to its own limits, not 50 MB: a 70 MB PNG is stored redrawn, at the stored picture’s size (M3)', async () => {
     const p = await harbor();
     const png = new Uint8Array(70 * 1024 * 1024);
