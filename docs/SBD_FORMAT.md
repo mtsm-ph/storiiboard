@@ -3489,9 +3489,12 @@ trashed media.
   prepared.
 - **Kinds:** only a file Save a copy can give back is added, so nothing goes in that can't come out: the desktop Save
   dialog's allow-list (`FILE_COPY_EXTENSIONS` in src-tauri/src/export.rs, matched word for word by
-  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that run script, carry macros (doc,
-  xls, ppt, docm, xlsm, pptm) or embed objects that run when opened (rtf, eps, xml), and archives (zip), are off it:
-  "Files of this kind can't be added yet". A picture redrawn is always added (its copy is its stored JPEG or PNG).
+  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that run script and carry macros (doc,
+  xls, ppt, docm, xlsm, pptm), and archives (zip), are off it: "Files of this kind can't be added yet". rtf, eps and
+  xml are on it, since every copy is marked as a download; an `.xml` that is a web page, an SVG, MathML or an Office
+  XML document by its bytes is refused ("This XML file could open as a web page, a drawing or an Office document that
+  runs code, so Assets doesn't keep it.") and never written out (src-tauri/src/xml_kind.rs). A picture redrawn is
+  always added (its copy is its stored JPEG or PNG).
 - **Inside** (`byte_size` at most 52,428,800 bytes, "50 MB" as the app counts it, `MAX_PDF_BYTES`, the PDF limit):
   `file`, the SHA-256 of its bytes in `media_files` (`width` and `height` 0, `color_space` ''), as a PDF's. Kept byte
   for byte as it came: a Word file keeps its author's name, a video or a PDF where and when it was made. The window
@@ -3515,7 +3518,7 @@ trashed media.
 - **Open and Save a copy:** Save a copy writes the stored bytes out through src/core/storage, as a PDF's copy does,
   under the file's own name (a redrawn picture's with its stored kind, `.jpg` or `.png`). The desktop app's Save dialog
   writes only names ending in a kind it lists (src-tauri/src/export.rs, `FILE_COPY_EXTENSIONS`: documents, pictures,
-  sound, video, zip; never a program or a script), and the page holds the same list (src/features/assets/
+  sound, video; never a program, a script or an archive), and the page holds the same list (src/features/assets/
   fileCopyName.ts); a file whose name ends otherwise says it can't be saved as a copy. Open is offered only for a file
   whose stored bytes' signature said PDF (its `media_files` row), in the PDF reader as a PDF attachment opens (3.12);
   nothing else is ever opened outside the app. Every Save a copy (a stored PDF, an issued sheet, a file kept byte for
