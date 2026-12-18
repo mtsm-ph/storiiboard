@@ -11,7 +11,14 @@ Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent
 line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 
 - **The `claude` on PATH:** still 2.1.302 (winget wouldn't upgrade it); `claude doctor` waits until it is 2.1.314 or
-  later. The chat itself runs on the VS Code extension's version (2.1.346 on Dec 13).
+  later. The chat itself runs on the VS Code extension's version (2.1.348 on Dec 17).
+- **Three old lines here hold a name the names check refuses** (in the two sections below): may a made-up name go in
+  their place? Then both sections move to the archive and this file is about 95 lines.
+- **Dec 17's readings he can overrule:** "the project's own folder" for showing a beside file is the folder the .sbd is
+  in; a revoke keeps the computer's time, not History's, so with two clocks that disagree a step's "(this copy was
+  revoked)" can be wrong or missing; an opened backup doesn't say a copy is "no longer trusted"; an undone PDF's or
+  issued sheet's bytes stay for the life of the project; the stored files in `Backups/files` carry no downloaded mark;
+  whether a knowledge-graph skill gets a trial (after the second measurement).
 - **Phase 8, the service switch:** read from this repo's raw address, which stops the day the repo goes private; it
   needs an address that doesn't depend on that (Kevin, Dec 13: build nothing now).
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
@@ -70,23 +77,32 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 A new "start here" replaces the one before it, and the old one goes to the top of docs/handoff-archive.md in the same PR
 (Kevin, Dec 14). Gate checklists, reviews and older decisions are there too.
 
-### Next session: start here (Dec 13, late: paused by Kevin; settings in, the gh api work unfinished)
+### Next session: start here (Dec 17: tokens measured, files slimmed, hooks and four of Kevin's answers built)
 
-- **First checks passed** on Claude Code 2.1.346 (the VS Code extension's; the `claude` on PATH is 2.1.302, so
-  `claude doctor` was skipped by Kevin's word): each of the five hooks refused a harmless command (merge.ts fed a
-  subagent's call directly, as subagent.ts refuses every real one first), a subagent's call still carries `agent_id` or
-  `agent_type`, the PowerShell tool isn't offered, the write block refused a new file outside the repo, and the builder
-  ran on claude-opus-5-5.
-- **Merged:** #357, `.claude/settings.json` as Kevin copied it (PowerShell off and denied, `"onFailure": "block"` on
-  the five hooks), on its own checks green on `v2`'s head (settings only: no checkpoint job runs it).
-- **Unfinished, unreviewed:** the `gh api` write refusal, on branch `wip/gh-api-writes` (one WIP commit on top of
-  #357's). Done: a builder's partial deletes.ts and deletes.test.ts, as they stood when Kevin paused the session. Not
-  done: the builder's own checks to the end, the review, the reversed tests listed before and after, CLAUDE.md's line,
-  the PR. Kevin's word (Dec 13): the five allowed writes are right (POST only: rerun a run, rerun its failed jobs,
-  rerun a job, cancel a run, a PR comment), and so is the GraphQL rule (a read unless it holds a mutation or its query
-  can't be read); the reversed tests are covered by his yes and are listed, each before and after, when it resumes.
-- **First, next chat:** the first checks; then finish `wip/gh-api-writes` (a builder from a full brief, run its checks,
-  review, PR); then the rest of Kevin's Dec 13 second note in its order (D.5b's redo words next).
+- **First checks passed** on Claude Code 2.1.348 (the VS Code extension's; the `claude` on PATH is still 2.1.302, so
+  `claude doctor` was skipped): each of the five hooks refused a harmless command, and the builder and the reviewer ran
+  on claude-opus-5-5.
+- **Tokens (Kevin, Dec 14):** measured for Dec 11 to 13 with a script kept on Kevin's PC (git-ignored): builders used
+  72% of all tokens, mostly re-reading their own long contexts; CLAUDE.md, loaded into every context, was 6.4% of all
+  cache reads. #359 moved all but the live parts of this file to docs/handoff-archive.md; #360 split CLAUDE.md into a
+  core and one rule file per area in `.claude/rules/`, loaded when a file its paths cover is read (shown with a marker
+  for a builder and a reviewer). A chat reads CLAUDE.md as it starts, so the shorter one counts from the next chat: the
+  second measurement is due after two working days from then, with the same script, side by side.
+- **Merged:** #361, the hooks refuse a `gh api` write unless it is one of five (and an assignment written `NAME+=value`
+  before a command no longer hides it from any hook), on its own checks; #362, D.5b's redo words, on dec17-a (its Mac
+  end-to-end job rerun once: GitHub's machine lost contact); #363, Clean up old pictures deletes pictures only, and #364,
+  Show in Finder or Explorer for a file kept beside the project, on dec17-b. Every PR's own checks green on `v2`'s head;
+  no failed or flaky test in any run; both launch checks passing every step.
+- **Merged too:** #365, Save a copy marks its files as downloaded (Mark-of-the-Web, the Mac's quarantine flag), on dec17-c.
+- **Next, in Kevin's Dec 13 order:** the kinds Save a copy gives back gain rtf, eps and xml (#365 is in, so this is free to go); question 1,
+  one complete backup copy (docs/SBD_FORMAT.md first); questions 2 and 3 as one format change (a reorder from a copy;
+  the History label for a root made for a copy); question 10, the ffmpeg build on UCRT64 in its own PR with a full
+  checkpoint; the tile accent's numbers on WebKit; then the second Dec 12 note's four, in its order. Still open from that
+  note: the Send window saying new files don't travel, with their count (6); the script switch's reason (8);
+  `read_script`'s words (9); a fix for any test that has failed twice under full-suite load.
+- **How to work, from the numbers:** a builder's brief names line ranges, not whole files, and a round of fixes after a
+  review goes to a fresh builder with a short brief once the first one's context is long. Before any push: the whole
+  unit suite, then the names check, the push chained behind it.
 
 ## Two old sections that stay here for now
 
