@@ -180,7 +180,7 @@ export function DepartmentCopyWindow({
   if (!project || !format) return null;
   const counts = contents ? countsByType(contents) : new Map<RecordType, { all: number; own: number }>();
   const keptLine = contents ? keptAsCameLine(contents, leaveOutContacts) : null;
-  const scriptLine = scriptSwitchLine(scriptSensitive, leaveOutText);
+  const scriptLine = scriptSwitchLine(scriptSensitive, leaveOutText, choice);
   // Assets' files apart (D.7): what's left is pictures and videos.
   const files = contents ? contents.records.filter((r) => r.type === 'media' && isFolderFile(records, r)).length : 0;
   const media = contents ? contents.records.filter((r) => r.type === 'media').length - contents.issuedSheets - files : 0;

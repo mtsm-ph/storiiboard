@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocale } from '../../core/i18n';
 import type { SbdRecord } from '../../core/model/record';
 import { apply, loadRecords } from '../../core/ops/ops';
 import { readCopyMeta } from '../../core/storage/departmentCopy';
@@ -125,10 +126,24 @@ describe('the Department copy… window’s D.7 lines (part 2a)', () => {
   });
 
   it('says why a Sensitive script’s switch is on, what turning it off sends, and nothing otherwise', () => {
-    expect(scriptSwitchLine(true, false)).toBe('The script is marked Sensitive. With this off, the frames’ dialogue and action go in this copy.');
+    expect(scriptSwitchLine(true, false, { departments: ['wardrobe'] })).toBe('The script is marked Sensitive. With this off, the frames’ dialogue and action go in this copy.');
     // Changed by Kevin's answer 8 (Dec 13): the window says why the switch starts on.
-    expect(scriptSwitchLine(true, true)).toBe('On because the script is marked Sensitive and isn’t for these departments.');
-    expect(scriptSwitchLine(false, true)).toBeNull();
-    expect(scriptSwitchLine(false, false)).toBeNull();
+    expect(scriptSwitchLine(true, true, { departments: ['wardrobe'] })).toBe('On because the script is marked Sensitive and isn’t for Wardrobe.');
+    expect(scriptSwitchLine(true, true, { departments: ['wardrobe', 'art'] })).toBe(
+      'On because the script is marked Sensitive and isn’t for Wardrobe and Art.',
+    );
+    expect(scriptSwitchLine(false, true, { departments: ['wardrobe'] })).toBeNull();
+    expect(scriptSwitchLine(false, false, { departments: ['wardrobe'] })).toBeNull();
+  });
+
+  it('names the departments in Spanish too', () => {
+    setLocale('es');
+    try {
+      expect(scriptSwitchLine(true, true, { departments: ['wardrobe', 'art'] })).toBe(
+        'Encendido porque el guion está marcado como confidencial y no es para Vestuario y Arte.',
+      );
+    } finally {
+      setLocale('en');
+    }
   });
 });

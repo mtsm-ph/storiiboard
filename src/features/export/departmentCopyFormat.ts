@@ -62,11 +62,12 @@ export function keptAsCameLine(contents: Pick<CopyContents, 'keptAsCame'>, leave
 
 /**
  * The window's sentence beside a Sensitive script's switch (D.7, answer 12): why it is on, as it starts (Kevin, Dec 13,
- * answer 8), or what turning it off sends; null when the script isn't Sensitive for the copy's departments.
+ * answer 8), naming the departments picked, or what turning it off sends; null when the script isn't Sensitive for the
+ * copy's departments.
  */
-export function scriptSwitchLine(scriptSensitive: boolean, leaveOutText: boolean): string | null {
+export function scriptSwitchLine(scriptSensitive: boolean, leaveOutText: boolean, choice: Pick<CopyChoice, 'departments'>): string | null {
   if (!scriptSensitive) return null;
-  return leaveOutText ? t('departmentCopy.scriptSensitiveOn') : t('departmentCopy.scriptSensitive');
+  return leaveOutText ? t('departmentCopy.scriptSensitiveOn', { departments: departmentsLabel(choice) }) : t('departmentCopy.scriptSensitive');
 }
 
 /** What the done message adds about the roots the run made or brought back for the copy (D.7). */

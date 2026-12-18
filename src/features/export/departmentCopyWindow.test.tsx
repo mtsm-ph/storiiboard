@@ -40,7 +40,7 @@ const render = (departments: ('wardrobe' | 'direction')[], leaveOutContacts: boo
   );
 };
 
-const WHY_ON = 'On because the script is marked Sensitive and isn’t for these departments.';
+const WHY_ON = 'On because the script is marked Sensitive and isn’t for Wardrobe.';
 const OFF_SENDS = 'The script is marked Sensitive. With this off, the frames’ dialogue and action go in this copy.';
 /** Whether the switch is read with the Sensitive script's sentence. */
 const scriptLineTied = (html: string) => /aria-describedby="department-copy-text department-copy-script"/.test(html) && html.includes('id="department-copy-script"');

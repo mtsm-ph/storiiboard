@@ -4800,7 +4800,7 @@ export const es: Messages = {
   'departmentCopy.besideChecking': 'Comprobando…',
   'departmentCopy.filesLeft': '{reason} Los archivos que no se pudieron borrar quedaron en {folder}.',
   'departmentCopy.scriptSensitive': 'El guion está marcado como confidencial. Con esto desactivado, el diálogo y la acción de los cuadros van en esta copia.',
-  'departmentCopy.scriptSensitiveOn': 'Activado porque el guion está marcado como confidencial y no es para estos departamentos.',
+  'departmentCopy.scriptSensitiveOn': 'Encendido porque el guion está marcado como confidencial y no es para {departments}.',
   'departmentCopy.rootsMade.one': 'Se creó la carpeta de Recursos de {departments} para esta copia.',
   'departmentCopy.rootsMade.other': 'Se crearon {count} carpetas de Recursos, de {departments}, para esta copia.',
   'departmentCopy.rootsRestored.one': 'Se restauró de la Papelera la carpeta de Recursos de {departments} para esta copia.',
