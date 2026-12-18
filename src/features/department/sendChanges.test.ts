@@ -79,12 +79,16 @@ describe('Send my changes…', () => {
     expect(nothing([...four, 'Lookbook.pdf'])).toBe(
       'No changes to send since this copy was made. 5 new files added in this copy don’t travel with your changes: Fittings.docx, Robin Vale sizes.pdf, Swatches.png and 2 more.',
     );
-    // A file with no name is counted, and named as such beside the others (L2).
+    // A file with no name is counted, and named as such beside the others (L2), after the named ones.
     expect(sent(['Fittings.docx', ''])).toBe(
       `1 change saved to send, in “${file}”. 2 new files added in this copy don’t travel with your changes: Fittings.docx and a file with no name.`,
     );
     expect(nothing(['', 'Fittings.docx'])).toBe(
-      'No changes to send since this copy was made. 2 new files added in this copy don’t travel with your changes: a file with no name and Fittings.docx.',
+      'No changes to send since this copy was made. 2 new files added in this copy don’t travel with your changes: Fittings.docx and a file with no name.',
+    );
+    // A real name is never hidden behind unnamed ones past the first three.
+    expect(nothing(['', '', '', 'Fittings.docx'])).toBe(
+      'No changes to send since this copy was made. 4 new files added in this copy don’t travel with your changes: Fittings.docx, a file with no name, a file with no name and 1 more.',
     );
     // With no name to show, only the count: no colon, no names.
     expect(nothing([''])).toBe('No changes to send since this copy was made. 1 new file added in this copy doesn’t travel with your changes.');
@@ -101,6 +105,12 @@ describe('Send my changes…', () => {
     );
     expect(sent(['Notas.pdf', ''])).toBe(
       `1 cambio guardado para enviar, en “${file}”. 2 archivos nuevos añadidos en esta copia no viajan con tus cambios: Notas.pdf y un archivo sin nombre.`,
+    );
+    expect(nothing(['', 'Fittings.docx'])).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. 2 archivos nuevos añadidos en esta copia no viajan con tus cambios: Fittings.docx y un archivo sin nombre.',
+    );
+    expect(nothing(['', '', '', 'Fittings.docx'])).toBe(
+      'No hay cambios para enviar desde que se hizo esta copia. 4 archivos nuevos añadidos en esta copia no viajan con tus cambios: Fittings.docx, un archivo sin nombre, un archivo sin nombre y 1 más.',
     );
     expect(nothing([''])).toBe('No hay cambios para enviar desde que se hizo esta copia. 1 archivo nuevo añadido en esta copia no viaja con tus cambios.');
     expect(sent(['', '', ''])).toBe(`1 cambio guardado para enviar, en “${file}”. 3 archivos nuevos añadidos en esta copia no viajan con tus cambios.`);

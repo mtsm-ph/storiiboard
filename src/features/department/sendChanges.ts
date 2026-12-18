@@ -35,14 +35,17 @@ const NAMES_SHOWN = 3;
 
 /**
  * The stored files made in the copy, which a change file can't carry: one sentence with their count and the first
- * names, in the list's order. A file with no name is counted, and named as one when there are names beside it; with
- * no name at all the sentence keeps only its count (a key of its own, never words cut out of a translated sentence).
+ * names, the named ones first in the list's order, so a real name is never hidden behind "a file with no name". A file
+ * with no name is counted, and named as one when there are names beside it; with no name at all the sentence keeps
+ * only its count (a key of its own, never words cut out of a translated sentence). "and 2 more" is the translation's
+ * own sentence around the names, since word order differs by language.
  */
 function newFilesWords(names: readonly string[]): string {
   if (names.every((name) => name === '')) return tn('sendChanges.newFiles', names.length);
-  const shown = names.slice(0, NAMES_SHOWN).map((name) => (name === '' ? t('sendChanges.unnamedFile') : name));
+  const ordered = [...names.filter((name) => name !== ''), ...names.filter((name) => name === '')];
+  const shown = ordered.slice(0, NAMES_SHOWN).map((name) => (name === '' ? t('sendChanges.unnamedFile') : name));
   const rest = names.length - shown.length;
-  const named = rest > 0 ? `${shown.join(t('list.separator'))} ${tn('sendChanges.moreFiles', rest)}` : list(shown);
+  const named = rest > 0 ? tn('sendChanges.moreFiles', rest, { names: shown.join(t('list.separator')) }) : list(shown);
   return tn('sendChanges.newFilesNamed', names.length, { names: named });
 }
 
