@@ -76,6 +76,18 @@ A new "start here" replaces the one before it, and the old one goes to the top o
 
 ### Next session: start here (Dec 18, second note: Kevin's twelve answers; what only his PC held, for a session there or in the cloud)
 
+- **Stopped mid-work (Kevin, Dec 18, 21:47 UTC): the conversion is unfinished on the pushed branch
+  `feat/whole-backup-3`** (no PR; head 1b7de528, on `v2` e2da1040). It holds, in order: the format text for answer 9
+  (docs/SBD_FORMAT.md, two bullets); D.3a built and not reviewed (a failed-check copy kept as it is, and the five small
+  items; its builder's run: lint clean, 716 Rust tests, 7,308 unit tests); one commit marked UNFINISHED with the
+  conversion's first two edits, never compiled or tested. On that head one unit test is red,
+  `src/core/i18n/i18n.test.ts › errors raised below the UI › cover every message the Rust commands send` (a new
+  refusal's words have no entry yet), and clippy will refuse the dead code. Go on from
+  docs/briefs/whole-backup-3b-conversion.md, whose first section says where its builder stopped and what the next
+  brief must settle; then the break-it review over the whole branch (docs/briefs/whole-backup-3-review.md, with
+  docs/briefs/whole-backup-3a-failed-kept.md), the fixes, a checkpoint that is `v2` plus this PR alone
+  (`checkpoint/dec18-f` was never used), and the docs (the section's "To build" lines, the rule file,
+  docs/ALPHA_TEST.md). Merged on Dec 18 after the morning's eleven: #378 and #380 (docs) and #379 (a test).
 - **Who goes on:** a session on Kevin's PC or a cloud session on this repository (see "What a cloud session can and
   can't do"). What a builder needs that was only in Kevin's private notes is now below or in the two files of
   docs/briefs this section names. They hold decisions and limits; the main session still writes each complete brief.
@@ -83,8 +95,9 @@ A new "start here" replaces the one before it, and the old one goes to the top o
   on PATH is still 2.1.302); the chat ran on Fable 5.2. Each of the five hooks refused one harmless command: `git add
   -A --dry-run` (staging.ts), `git reset --hard HEAD` on a clean tree (deletes.ts), `npx vitest --version`
   (installs.ts) and, read by the hook on stdin as a subagent's call (the JSON carries an `agent_id`), `gh pr list`
-  (subagent.ts) and `git merge --no-commit --no-ff HEAD` (merge.ts). No builder and no reviewer ran in that chat
-  (Kevin's note), so the next chat's first builder run is the model check, as always.
+  (subagent.ts) and `git merge --no-commit --no-ff HEAD` (merge.ts). Its first builder run, later that day, recorded
+  claude-opus-5-5, so the model check passed; no reviewer ran. A new chat's first builder run is the model check, as
+  always.
 - **First for a cloud session, before anything else: the two `gh api` writes.** It can't open or merge a PR: `gh pr`
   fails there, and `deletes.ts` refuses the `gh api` writes that replace it. Kevin, Dec 18: add two to the five of
   `GH_API_WRITES`, for the main session only. His words, the files and the tests are in
@@ -95,7 +108,7 @@ A new "start here" replaces the one before it, and the old one goes to the top o
 - **Then, in Kevin's order:**
   1. The conversion of the earlier whole copy into the store's form, the last step of the one complete backup copy:
      docs/briefs/whole-backup-conversion.md. It carries Kevin's answer 9 and the five small items from #376's last
-     review.
+     review. Begun and unfinished on `feat/whole-backup-3`: the first bullet above.
   2. A reorder from a copy with the History label, as one format change.
   3. The ffmpeg build on UCRT64, in its own PR with a full checkpoint.
   4. The tile accent's numbers on WebKit.
