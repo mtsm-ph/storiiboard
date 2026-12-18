@@ -147,6 +147,14 @@ A new "start here" replaces the one before it, and the old one goes to the top o
   inside five minutes (a finished agent sent more work late pays for its whole context again). A wait on a builder, a
   PR's checks or a checkpoint is one background wait that ends when the thing ends or after 45 minutes, never a loop
   of short looks.
+- **Reports (Kevin, Dec 13):** one report when the session stops or the day ends, and its last message is the whole
+  summary: every open question written out in full with a recommendation, never a pointer to a file or an earlier
+  message. It lists every PR merged, with the checkpoint that proved it and whether its own checks were green on
+  `v2`'s head; one line for each milestone built, with its format additions and what covers each; every failed or
+  flaky test by name and every refused command; what is left for the alpha, in the order to build it, and what Kevin
+  must do by hand; then "Only Kevin". Stop starting new work while there is still budget to finish what is open and
+  write the report. The alpha is everything through Phase 7, departments by file, the list above and the second Dec 12
+  note's four; Phase 8 comes after Kevin's alpha test. When all of it is merged, Kevin is told the alpha is ready.
 - **How to work** (the habits from "Before every push" down were kept only in the PC session's own memory):
   - A checkpoint may be started ahead of the merge beneath it (Kevin, Dec 18). If the PR beneath changes after the
     push, the checkpoint above it is void and runs again.
