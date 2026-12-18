@@ -2,15 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { noticeStore } from '../../app/notice';
 import { broughtBackNotice, loadSteps, undoRedoLines } from '../../features/history/steps';
-import { appliedByCopy, trustEnded, trustEndedNotice } from '../../features/history/trustEnded';
+import { appliedByCopy, copyStates, trustEnded, trustEndedNotice } from '../../features/history/trustEnded';
 import { lineText } from '../../features/history/summary';
 import { setLocale } from '../i18n';
 import { COPIES_META_KEY } from '../model/copyKeys';
 import type { Props, SbdRecord } from '../model/record';
 import type { ProjectFile, SqlValue } from '../storage/driver';
 import { nodeDriver } from '../storage/nodeDriver';
-import { createProject, type Project } from '../storage/project';
-import { revokeCopy } from '../storage/departmentCopy';
+import { createProject, openProject, type Project } from '../storage/project';
+import { listedCopies, revokeCopy } from '../storage/departmentCopy';
 import { writeSignedChangeFile, type SignedBody } from '../storage/signedChangeFile';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { bringInAnyChangeFile } from './copyBringIn';
@@ -492,5 +492,118 @@ describe('what a redo applied, read from its ops (D.5b round 3)', () => {
     ]);
     expect(await appliedByCopy(project.file, [redid])).toEqual(new Map());
     expect(await trustEndedNotice(project.file, touched)).toBeNull();
+  });
+});
+
+describe('a revoke’s time comes from History’s clock (C4)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const revokedAt = async (copyId = CAMERA_COPY) => {
+    const rows = await listedCopies(project.file);
+    return (rows === 'unreadable' ? [] : rows).find((r) => r.copyId === copyId)?.revokedAt;
+  };
+  const newestTime = async () => Date.parse((await log(project.file)).at(-1)?.timestamp ?? '');
+  const stepOf = async (id: string) => (await log(project.file)).find((g) => g.id === id) ?? null;
+  const lineOf = async (id: string) =>
+    lineText((await loadSteps(project.file, 50)).steps.find((s) => s.group.id === id)?.line ?? []);
+  // Closed and opened again, as the app does (or another computer, or an opened backup): History's clock is read afresh.
+  const reopen = async () => {
+    await project.close();
+    project = await openProject(folder.path('Harbor Lights.sbd'), { driver: nodeDriver, backups: false });
+  };
+
+  it('the file’s last step a day ahead of this computer’s clock: a millisecond after it, and the next step later still', async () => {
+    await broughtInAndUndone();
+    // A redo stamped a day ahead, as a computer whose clock ran ahead would have; then an undo on this computer's clock.
+    await redo(project.file, { now: () => later(DAY) });
+    const before = (await log(project.file)).at(-1)?.id ?? '';
+    await undo(project.file, { now: () => new Date() });
+    const last = await newestTime();
+    expect(last).toBeGreaterThan(Date.now() + DAY / 2);
+
+    expect(await revokeCopy(project.file, CAMERA_COPY, new Date())).toBe(true);
+    const at = await revokedAt();
+    expect(at).toBe(new Date(last + 1).toISOString());
+
+    await redo(project.file, { now: () => new Date() });
+    const after = (await log(project.file)).at(-1)?.id ?? '';
+    expect(await newestTime()).toBeGreaterThan(Date.parse(at ?? ''));
+
+    // History's words: the redo before the revoke says nothing of it, the one after it says the copy was revoked.
+    expect(await lineOf(before)).toBe(`Redid: ${BROUGHT}`);
+    expect(await lineOf(after)).toBe(`Redid: ${BROUGHT} (this copy was revoked)`);
+    const state = (await copyStates(project.file, [CAMERA_COPY], await listedCopies(project.file))).get(CAMERA_COPY);
+    expect(trustEnded(state, await stepOf(before))).toBeNull();
+    expect(trustEnded(state, await stepOf(after))).toBe('revoked');
+  });
+
+  it('the file’s last step behind this computer’s clock: the computer’s time, as before', async () => {
+    const asked = later(60_000);
+    expect(await newestTime()).toBeLessThan(asked.getTime());
+    expect(await revokeCopy(project.file, CAMERA_COPY, asked)).toBe(true);
+    expect(await revokedAt()).toBe(asked.toISOString());
+  });
+
+  it('two copies revoked one after the other, the clock ahead: two times, in order', async () => {
+    const ART_COPY = '7a2d1e3f-9b5c-4d4e-8f3a-2b1c0d9e8f7a';
+    await setCopies(JSON.stringify({ format: 1, copies: [entry(), entry({ copy_id: ART_COPY, departments: ['art'] })] }));
+    await apply(project.file, [{ kind: 'update', id: 'cam', set: { name: 'Alexa 35' } }], { now: () => later(DAY) });
+    const last = await newestTime();
+    const now = new Date();
+    expect(await revokeCopy(project.file, CAMERA_COPY, now)).toBe(true);
+    expect(await revokeCopy(project.file, ART_COPY, now)).toBe(true);
+    expect(await revokedAt(CAMERA_COPY)).toBe(new Date(last + 1).toISOString());
+    expect(await revokedAt(ART_COPY)).toBe(new Date(last + 2).toISOString());
+  });
+
+  it('after a reopen, a redo on a clock behind the revoke still comes after it, and says the copy was revoked', async () => {
+    await broughtInAndUndone();
+    expect(await revokeCopy(project.file, CAMERA_COPY, later(60_000))).toBe(true);
+    const at = Date.parse((await revokedAt()) ?? '');
+    expect(at).toBeGreaterThan(Date.now());
+    await reopen();
+    await redo(project.file, { now: () => new Date() });
+    expect(await newestLine()).toBe(`Redid: ${BROUGHT} (this copy was revoked)`);
+    expect(await newestTime()).toBeGreaterThan(at);
+  });
+
+  it('after a reopen, the next step never shares the time of a revoke made a millisecond after the last step', async () => {
+    await apply(project.file, [{ kind: 'update', id: 'cam', set: { name: 'Alexa 35' } }], { now: () => later(DAY) });
+    const last = await newestTime();
+    expect(await revokeCopy(project.file, CAMERA_COPY, new Date())).toBe(true);
+    const at = Date.parse((await revokedAt()) ?? '');
+    expect(at).toBe(last + 1);
+    await reopen();
+    await apply(project.file, [{ kind: 'update', id: 'lens', set: { name: 'Prime 35' } }], { now: () => new Date() });
+    expect(await newestTime()).toBeGreaterThan(at);
+  });
+
+  it('reads a revoked_at at open as it reads a made_at: a time up to a year ahead is taken, anything else adds nothing', async () => {
+    const YEAR = 366 * DAY;
+    const asked = later(60_000);
+    const stepAfterReopenWith = async (revoked: string | number) => {
+      await setCopies(JSON.stringify({ format: 1, copies: [entry({ revoked_at: revoked })] }));
+      await reopen();
+      await apply(project.file, [{ kind: 'update', id: 'cam', set: { name: `Alexa ${String(revoked)}` } }], { now: () => asked });
+      return (await log(project.file)).at(-1)?.timestamp;
+    };
+    // Each case reopens, so each reads the clock afresh; `asked` rises a millisecond a step only past the steps before.
+    for (const revoked of ['later', 42, '+275760-09-13T00:00:00.000Z', new Date(Date.now() + 2 * YEAR).toISOString()]) {
+      const before = await newestTime();
+      expect(await stepAfterReopenWith(revoked)).toBe(new Date(Math.max(asked.getTime(), before + 1)).toISOString());
+    }
+    const ahead = new Date(Date.now() + DAY).toISOString();
+    expect(await stepAfterReopenWith(ahead)).toBe(new Date(Date.parse(ahead) + 1).toISOString());
+  });
+
+  it('after a reopen on a clock more than a year behind the file, the next step still comes after every revoke', async () => {
+    const ART_COPY = '7a2d1e3f-9b5c-4d4e-8f3a-2b1c0d9e8f7a';
+    await setCopies(JSON.stringify({ format: 1, copies: [entry(), entry({ copy_id: ART_COPY, departments: ['art'] })] }));
+    // A step stamped two years ahead, as a computer whose clock ran far ahead would have; this computer is behind it.
+    await apply(project.file, [{ kind: 'update', id: 'cam', set: { name: 'Alexa 35' } }], { now: () => later(2 * 366 * DAY) });
+    expect(await revokeCopy(project.file, CAMERA_COPY, new Date())).toBe(true);
+    expect(await revokeCopy(project.file, ART_COPY, new Date())).toBe(true);
+    await reopen();
+    await apply(project.file, [{ kind: 'update', id: 'lens', set: { name: 'Prime 35' } }], { now: () => new Date() });
+    expect(await newestTime()).toBeGreaterThan(Date.parse((await revokedAt(ART_COPY)) ?? ''));
   });
 });
