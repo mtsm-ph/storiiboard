@@ -24,6 +24,8 @@ const BY_NAME: Readonly<Record<string, string>> = {
   numbers: 'application/vnd.apple.numbers',
   key: 'application/vnd.apple.keynote',
   rtf: 'application/rtf',
+  eps: 'application/postscript',
+  xml: 'application/xml',
   txt: 'text/plain',
   md: 'text/markdown',
   csv: 'text/csv',
@@ -106,6 +108,8 @@ function bySignature(head: Uint8Array, extension: string): string | null {
   if (spells(head, 0, 'fLaC')) return 'audio/flac';
   if (spells(head, 0, 'ID3') || starts(head, [0xff, 0xfb])) return 'audio/mpeg';
   if (spells(head, 0, '{\\rtf')) return 'application/rtf';
+  // An EPS as PostScript text, or with the binary header that wraps it and a preview.
+  if (spells(head, 0, '%!PS-Adobe') || starts(head, [0xc5, 0xd0, 0xd3, 0xc6])) return 'application/postscript';
   if (spells(head, 0, '8BPS')) return 'image/vnd.adobe.photoshop';
   if (starts(head, [0x06, 0x0e, 0x2b, 0x34])) return 'application/mxf';
   if (starts(head, [0x1a, 0x45, 0xdf, 0xa3])) return extension === 'webm' ? 'video/webm' : 'video/x-matroska';
