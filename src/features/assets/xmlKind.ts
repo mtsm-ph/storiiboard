@@ -95,7 +95,8 @@ function asText(bytes: Uint8Array): string | null {
       new TextDecoder(big ? 'utf-16be' : 'utf-16le', { ignoreBOM: true })
         .decode(bytes.subarray(skip, skip + ((bytes.length - skip) & ~1)))
         .replace(/[\u0080-\uffff]/g, '\u0080')
-    : // Byte by byte as it is: a byte over 0x7F becomes some other character, never one the rule looks for.
+    : // Byte by byte as it is: a byte over 0x7F becomes a character past ASCII: never one a needle holds, and a name's
+      // character (rules d and f), as Rust's byte over 0x7F is.
       new TextDecoder('latin1').decode(bytes.subarray(skip));
 }
 

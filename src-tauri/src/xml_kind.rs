@@ -28,9 +28,9 @@
 //!    resolve or drop one anyway. An `&` without a name and `;` after it is left as it is.
 //! g. The decoded text, without case, may not hold any of NEEDLES.
 //!
-//! Anything else is plain, text that isn't XML at all included. The check streams: every step keeps a few bytes of
-//! state at most, so a file is judged as it is copied, cut anywhere. rtf and eps get no check: the download mark
-//! (mark.rs) is their protection.
+//! Anything else is plain, text that isn't XML at all included. The check streams: every step keeps a bounded
+//! few bytes of state (the declaration's 1024 at most), so a file is judged as it is copied, cut anywhere. rtf and
+//! eps get no check: the download mark (mark.rs) is their protection.
 
 use std::io::Read;
 use std::path::Path;

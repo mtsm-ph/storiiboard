@@ -96,8 +96,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
   and open each: Word shows Protected View for the rtf on Windows. (Save a copy kinds)
 - [ ] Add real `.xml` files to Assets (a camera card's sidecar, a sound recorder's, an edit's XML from Premiere or
   Resolve) and say if any is refused. An `.xml` whose DOCTYPE names a DTD (`SYSTEM` or `PUBLIC`, as an Apple property
-  list's does), or holding `&nbsp;`-style references, even inside CDATA, is refused on purpose: say if a real file of
-  yours is. (Save a copy kinds)
+  list's or a MusicXML score's does), or holding `&nbsp;`-style references, even inside CDATA, is refused on purpose:
+  say if a real file of yours is. (Save a copy kinds)
 - [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
   Empty Trash asks first. (3.11)
 
