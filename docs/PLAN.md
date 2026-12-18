@@ -2048,6 +2048,8 @@ Not built now. Storiiboard never generates images itself.
 
 - [ ] Run the Phase 0 gate's force-quit, undo-after-restart and backup steps on Windows (Phase 0 ran them on the Mac
   only).
+- [ ] Before any secret exists on the repo, the guard hooks also refuse `gh secret set`, `gh variable set`,
+  `gh repo deploy-key add` and `gh gist create` (Kevin, Dec 18; nothing is built for it yet).
 - [ ] Choose the license, Patreon tiers and signing (also in Next steps).
 - [ ] An option to save a copy of a project without contact details (Kevin, Nov 5): call sheets hold phone numbers
   and addresses, so a copy to share widely can leave them out.
