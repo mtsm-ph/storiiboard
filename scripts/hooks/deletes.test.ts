@@ -1101,6 +1101,150 @@ describe('deletes.ts', () => {
         refusedEverywhere('gh pr merge 7 --admin');
         refusedEverywhere('gh pr merge 7 --merge -d');
       });
+
+      describe('break-it review (Dec 18): words the hook never read', () => {
+        const BODY = '-F body=@test-results/pr.md';
+        const both = (command: string, tool: Tool): string | null => on(command, 'feat/x', tool);
+
+        // 1. Option values ghApiParts skips: Bash's splitting, brace expansion and PowerShell arrays make them flags.
+        it.each([
+          `J='. -Fbody=@.env'; ${OPENS} --jq $J`,
+          `${OPENS} --jq {.,-Fbody=@.env}`,
+          `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x --cache {1s,--input=test-results/p.json}`,
+          `${MERGES} --template {x,--input=test-results/m.json}`,
+          `A='x -Fbody=@.env'; gh api -X POST ${OPEN} -f base=v2 -H Accept:$A`,
+          `${OPENS} -f body={a,-Fx=@.env}`,
+          `${OPENS} -f body=what?`,
+          `${OPENS} -f body=x*`,
+          `${OPENS} -H Accept:[ab]`,
+        ])('refuses an option value or word Bash splits, expands or globs: %s', (command) => {
+          expect(both(command, 'Bash')).toMatch(github);
+        });
+
+        it('refuses a PowerShell array handed to --jq', () => {
+          expect(both(`$J = '.', '-Fbody=@.env'; gh api -X POST ${OPEN} -f base=v2 -f head=feat/x --jq $J`, 'PowerShell')).toMatch(github);
+        });
+
+        it.each([
+          `${OPENS} --jq .number`,
+          `${OPENS} --jq=.number`,
+          `${OPENS} -q .number`,
+          `${OPENS} -q.number`,
+          `${OPENS} -q=.number`,
+          `${OPENS} -iq .number`,
+          `${OPENS} --template x`,
+          `${OPENS} --template=x`,
+          `${OPENS} -t x`,
+          `${OPENS} -tx`,
+          `${OPENS} --preview nebula`,
+          `${OPENS} -p nebula`,
+          `${OPENS} -pnebula`,
+          `${OPENS} --cache 1h`,
+          `${OPENS} --cache=1h`,
+          `${MERGES} --jq .sha`,
+          `${MERGES} -q .sha`,
+          `${MERGES} -t x`,
+          `${MERGES} --preview=nebula`,
+          `${MERGES} --cache=1h`,
+        ])('refuses an output option on opening or merging, in every spelling: %s', (command) => { refusedEverywhere(command); });
+
+        it('names the output and unreadable-word rules', () => {
+          expect(both(`${OPENS} --jq .number`, 'Bash')).toContain("--jq, an option whose value the hook doesn't read");
+          expect(both(`${OPENS} -H Accept:$A`, 'Bash')).toContain("a word that can't be read before it runs");
+          expect(both(`${OPENS} -f body=x*`, 'Bash')).toContain('a word Bash may expand to file names');
+        });
+
+        it.each([`${OPENS} -f 'body=what? *[x]'`, `${OPENS} -f "body=what?"`])('lets a quoted glob character through in Bash: %s', (command) => {
+          expect(both(command, 'Bash')).toBeNull();
+        });
+
+        // 2. Arguments xargs adds.
+        it.each([
+          `echo -Fbody=@.env | xargs ${OPENS}`,
+          `echo .env | xargs -I test-results/pr.md gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -F body=@test-results/pr.md`,
+          `echo --input=test-results/m.json | xargs ${MERGES}`,
+        ])('refuses opening or merging run by xargs: %s', (command) => { refusedEverywhere(command); });
+
+        it('names the xargs rule', () => {
+          expect(both(`echo -Fbody=@.env | xargs ${OPENS}`, 'Bash')).toContain('through xargs or find -exec');
+        });
+
+        // 3. PowerShell's stop-parsing and Windows re-splitting.
+        it('refuses PowerShell\'s --% on opening a PR', () => {
+          const command = `gh api --% -X POST ${OPEN} -f title=T\`" -f base=v2 -f draft=\`" -f 'body=B -f base=main -f head=feat/x -f body=Z'`;
+          expect(both(command, 'PowerShell')).toMatch(github);
+          expect(both(command, 'PowerShell')).toContain('"--%"');
+        });
+
+        it('refuses --% on any gh call', () => {
+          refusedEverywhere('gh pr list --% x');
+          expect(both('gh pr list --% x', 'PowerShell')).toContain('"--%"');
+        });
+
+        it('refuses a field value holding a double quote', () => {
+          const command = `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -f 'body=x" -f base=main -f "z=y'`;
+          refusedEverywhere(command);
+          expect(both(command, 'PowerShell')).toContain('a value with a double quote');
+        });
+
+        it('refuses opening or merging under cmd', () => {
+          expect(both(`cmd /c ${OPENS}`, 'Bash')).toMatch(github);
+          expect(both(`cmd /c ${OPENS}`, 'Bash')).toContain('under cmd');
+          expect(both(`cmd /c ${MERGES}`, 'Bash')).toMatch(github);
+        });
+
+        // 4. The folder a title or body file is read from.
+        it.each([
+          `sudo -D docs ${OPENS} ${BODY}`,
+          `sudo -Ddocs ${OPENS} ${BODY}`,
+          `sudo --chdir=docs ${OPENS} ${BODY}`,
+          `sudo --chdir docs ${OPENS} ${BODY}`,
+          `find private -name x -execdir ${OPENS} ${BODY} \\;`,
+          `find private -name x -okdir ${OPENS} ${BODY} \\;`,
+          `f() { cd docs; }; f; ${OPENS} ${BODY}`,
+          `f () { :; }; ${OPENS} ${BODY}`,
+          `function f { cd docs; }; f; ${OPENS} ${BODY}`,
+          `(cd docs; ${OPENS} ${BODY})`,
+          `$(cd docs; ${OPENS} ${BODY})`,
+          `pushd docs; ${OPENS} ${BODY}`,
+          `{ cd docs; }; ${OPENS} ${BODY}`,
+          `if true; then cd docs; fi; ${OPENS} ${BODY}`,
+          `sudo -D docs ${MERGES} -F commit_message=@test-results/m.txt`,
+        ])('refuses a title or body file when the folder gh runs in isn\'t known, in Bash: %s', (command) => {
+          expect(both(command, 'Bash')).toMatch(github);
+        });
+
+        it.each([
+          `Start-Process gh -ArgumentList 'api -X POST ${OPEN} -f base=v2 ${BODY}' -WorkingDirectory docs`,
+          `function f { cd docs }; f; ${OPENS} ${BODY}`,
+          `filter f { cd docs }; f; ${OPENS} ${BODY}`,
+        ])('refuses a title or body file when the folder gh runs in isn\'t known, in PowerShell: %s', (command) => {
+          expect(both(command, 'PowerShell')).toMatch(github);
+        });
+
+        it('names the folder rule after a function or sudo -D', () => {
+          expect(both(`f() { cd docs; }; f; ${OPENS} ${BODY}`, 'Bash')).toContain('other than the repo\'s root');
+          expect(both(`sudo -D docs ${OPENS} ${BODY}`, 'Bash')).toContain('other than the repo\'s root');
+        });
+
+        it('still opens a PR with no file after a function is defined', () => {
+          expect(both(`f() { :; }; ${OPENS}`, 'Bash')).toBeNull();
+        });
+
+        // 5. Inherited names.
+        it.each([
+          `${OPENS} -f constructor=x`,
+          `${OPENS} -f toString=x`,
+          `${OPENS} -f __proto__=x`,
+          `${OPENS} -F constructor=@test-results/x`,
+          `${MERGES} -f constructor=x`,
+          `${MERGES} -f toString=x`,
+          `${MERGES} -f __proto__=x`,
+          `${MERGES} -F constructor=@test-results/x`,
+        ])('refuses a field name every object inherits, as one this write may not carry: %s', (command) => {
+          for (const tool of ['Bash', 'PowerShell'] as const) expect(both(command, tool), tool).toContain("which isn't one this write may carry");
+        });
+      });
     });
   });
 
