@@ -139,8 +139,9 @@ pub fn mark(conn: &Connection, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes the mark from a copy, where it has a `meta` table: after a check that didn't pass.
-fn remove_mark(conn: &Connection) -> Result<(), String> {
+/// Deletes the mark from a copy, where it has a `meta` table: after a check that didn't pass, and on a conversion's
+/// partial before its store step (store.rs, `convert`).
+pub(crate) fn remove_mark(conn: &Connection) -> Result<(), String> {
     if store::has_table(conn, "meta").map_err(text)? {
         conn.execute("DELETE FROM meta WHERE key = ?1", [MARK_KEY])
             .map_err(text)?;
@@ -1311,6 +1312,40 @@ fn link_then_remove(from: &Path, to: &Path) -> Result<(), String> {
         Err(_) if to.exists() => Err("A backup with that name already exists.".into()),
         Err(_) => fs::rename(from, to).map_err(text),
     }
+}
+
+/// Said when `replace_with` refuses: the backup it would replace is gone, isn't a plain file, or changed since the
+/// conversion started. Never shown: a conversion that ends this way leaves the backup as it was.
+pub const NOT_REPLACED: &str = "The backup changed while it was being converted, so it was left as it was.";
+
+/// The one rename that replaces a backup (docs/SBD_FORMAT.md, "Backups: the one complete copy", the conversion): the
+/// converted `partial` takes the name `named`, only while `named` is still the file the conversion started from. Just
+/// before the rename `named` is looked at without following a link: missing, not a plain file (a link, a folder), or of
+/// another `size` or `modified` time than were read as the conversion started, it is refused, and the partial is left
+/// for its caller to delete. It never makes `named`: a target gone is refused, never recreated. Between the look and the
+/// rename the target can still change (no system offers a rename that replaces only a file it names by identity); the
+/// window is the length of one system call. Only `store::convert` calls it.
+pub fn replace_with(
+    partial: &Path,
+    named: &Path,
+    size: u64,
+    modified: std::time::SystemTime,
+) -> Result<(), String> {
+    let meta = fs::symlink_metadata(named).map_err(|_| NOT_REPLACED.to_string())?;
+    if !meta.file_type().is_file()
+        || meta.len() != size
+        || meta.modified().ok() != Some(modified)
+    {
+        return Err(NOT_REPLACED.into());
+    }
+    // A partial gone meanwhile fails here, and nothing is made at `named`: a rename moves a file, it never creates one.
+    if !fs::symlink_metadata(partial).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Err(NOT_REPLACED.into());
+    }
+    // Replaces on every system (Windows' MoveFileEx with replace, rename(2) elsewhere): atomic where the drive's renames
+    // are (APFS, NTFS, ext4), not on exFAT or FAT, where a power cut here can lose the earlier copy (no longer the
+    // complete one).
+    fs::rename(partial, named).map_err(text)
 }
 
 fn error_text(code: i32) -> String {
