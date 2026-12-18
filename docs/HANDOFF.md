@@ -12,13 +12,10 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 
 - **The `claude` on PATH:** still 2.1.302 (winget wouldn't upgrade it); `claude doctor` waits until it is 2.1.314 or
   later. The chat itself runs on the VS Code extension's version (2.1.348 on Dec 17).
-- **Three old lines here hold a name the names check refuses** (in the two sections below): may a made-up name go in
-  their place? Then both sections move to the archive and this file is about 95 lines.
-- **Dec 17's readings he can overrule:** "the project's own folder" for showing a beside file is the folder the .sbd is
-  in; a revoke keeps the computer's time, not History's, so with two clocks that disagree a step's "(this copy was
-  revoked)" can be wrong or missing; an opened backup doesn't say a copy is "no longer trusted"; an undone PDF's or
-  issued sheet's bytes stay for the life of the project; the stored files in `Backups/files` carry no downloaded mark;
-  whether a knowledge-graph skill gets a trial (after the second measurement).
+- **After his alpha test (Kevin, Dec 18):** whether an undone PDF's or issued call sheet's bytes get a way to be freed;
+  they stay for the life of the project now.
+- **After the second measurement (Kevin, Dec 18):** whether a code graph or Claude Code's own code intelligence plugins
+  get a trial. Install neither and fetch neither until he says.
 - **Phase 8, the service switch:** read from this repo's raw address, which stops the day the repo goes private; it
   needs an address that doesn't depend on that (Kevin, Dec 13: build nothing now).
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
@@ -103,80 +100,12 @@ A new "start here" replaces the one before it, and the old one goes to the top o
 - **How to work, from the numbers:** a builder's brief names line ranges, not whole files, and a round of fixes after a
   review goes to a fresh builder with a short brief once the first one's context is long. Before any push: the whole
   unit suite, then the names check, the push chained behind it.
-
-## Two old sections that stay here for now
-
-They belong in docs/handoff-archive.md; a check on added lines stops three of theirs, so Kevin decides (Only Kevin).
-
-### Phase 6 gate: Kevin's checklist (riskiest first; from the installers of the checkpoint named in "start here")
-
-The gate (Kevin, Nov 13): plan a real Bey County setup and show the PDF to a gaffer.
-
-1. **The real setup, end to end.** In Bey County: a scene's room (trace a floor plan or a photo as the underlay,
-   Set scale with a distance you know), walls with typed lengths (try 12' 6"), doors and windows, set pieces;
-   two setups; cameras linked to their frames; lights with their gear items and watts, flags and diffusion at
-   crew sizes; cast marks with positions; north and the sun path for the shoot day.
-2. **The PDF on paper.** Plan tile → Export… → Setup plan (PDF), then the scene's packet and, from Shoot days, the
-   day's. Print at 100% and lay a scale rule on a wall you typed: at 1:50 a 4.00 m wall is 80 mm (in feet, 1/4" =
-   1'-0"). Read it as the gaffer would: beams, watts and heights, the legend's total, each frame's lens and field of
-   view. Then show it to the gaffer.
-3. **A lens you know.** FX3 body in Gear (the entry is your own figures: check 35.6 × 20.0 against Sony's page),
-   a lens you own on a frame: does the cone match what the camera sees in that room? An anamorphic on its side, if
-   you ever shoot it: the squeeze turns with the camera (my reading; say if it's wrong).
-4. **The sun.** For a location and day you know, compare the sun's direction and height at a time with a sun app
-   or the real sky; with no zone on the location and none found, it must say "No time zone", never guess.
-5. **The Mac (WebKit runs only there).** Draw, drag from the Library, turn with the handles and with comma and
-   period, copy from the right-click menu then paste, paste a screenshot as an underlay, drop a picture from
-   Finder, pinch to zoom, and export a PDF. Text inside icons (Parking's P, marks' letters) in the bundled face.
-6. **Windows.** Drag from the Library and reorder setups by drag (pointer events, not HTML5); drop a picture from
-   Explorer onto the plan and onto the storyboard with both open; the deck's Pages panel drag (DESKTOP_GAPS B1).
-7. **Speed on your computers.** A big plan on the Mac and on a mid Windows laptop: pan, zoom, drag. Here: p95
-   16.7 ms with 300 items in Chromium.
-8. **An older project.** Open a real project from before Phase 6: a backup is taken, the file reads schema 14,
-   nothing shows "Changed since approval" or "Changed since issued", day numbers are as they were.
-9. **Layers.** Set This is me to a gaffer and open a plan with no saved layers: lighting and grip shown, the rest
-   dimmed. Solo, hide and lock; nothing of it reaches History or the file.
-10. **The Setup layout.** Your saved Setup layout, if it was a default, becomes the new one (Setups and Layers
-    left, Selection and Library right); a layout you changed is kept, with new tiles in the Layout menu.
-11. **Left from before:** attach a company with a logo (5.12); the Inspector's Shoot day row (5.11); the Phase 5
-    items above (Bodoni title, Show in Finder/Explorer, deck weights).
-12. **Words.** Spanish: "Emplazamiento" for a setup (tile title "Emplaz."), the icons' names, "Espacio" for a
-    room. English: "Setup", "This setup only", "Start from another setup".
-
-### 3.2: review
-
-Round 1: one high and five mediums, fixed. History read an attach or detach with a logo as "Set the picture of an
-item": it now says "Attached (Updated, Detached) the production company Zima Blue Pictures". Picking in the menu
-attached at once, so the arrow keys attached a profile per press (and lost focus): the menu only picks; Attach (or
-Replace company) copies, and controls are never disabled under focus. Logos could fill the browser store the app's
-settings share, silently stopping the backups' numbers and the rest from saving: logos are smaller (320 px, at most
-150k characters, stepped down to fit), and all logos together are capped (600k), refused in words past it. A replaced
-logo in the Trash could be restored as a picture nothing shows: it's marked as the company's (`role: company_logo`),
-left out of the Trash's list (undo brings it back with the company; Empty Trash clears it), and Update from profile
-keeps the same logo rather than make another. A `logo_id` naming a frame, a scene or the project itself was trashed
-on Detach: only a picture under the project is ever taken as the logo. The project's own logo now shows. Lows fixed:
-Remove profile asks first (it can't be undone); text cut by characters, so a long name with an emoji reads back the
-same; a too-heavy logo is made smaller rather than refused; a double click can't attach twice; no English word
-stored as the logo's file name; the Settings store has a module of its own (no import circle); Open App settings
-puts focus on the App tab; a copy whose profile id is empty can't read as None. Tests: the budget, the round trip of a
-long name, logo kept when unchanged, a bad `logo_id`, History's three lines, the Trash's list; end to end, the arrow
-keys attach nothing, the project's logo shown.
-
-Round 2: no high; one medium fixed. Leaving old company logos out of the Trash's list left Empty Trash off while they
-were all there was, so they could pile up with no way to clear them: Empty Trash now counts them (to be offered, in
-the Trash tile and Settings → Storage) and its confirm names them ("1 item and 2 old company logos"). Lows fixed: only a
-picture marked as the company's is ever taken as its logo (never the theme's image a `logo_id` names); focus goes back
-to the menu once its button's work is done; an undo or redo of what's attached resets the menu; a copy with no logo in
-the project keeps no logo mark, so it reads as differing from its profile and Update puts the logo back; History's
-company lines keep the "picture removed" tag; the format doc names the `role` mark; tidier imports. Low left: a logo
-saved before the new 150k cap (dev builds only, before 3.2 shipped) is dropped on load.
-
-Round 3: no high, no medium; review done. Lows fixed: focus goes back to the menu after an action only if the person
-hasn't moved on; with only old logos waiting, the Trash tile and Settings → Storage say so beside the Empty Trash they
-turn on; a copy whose logo isn't in the project any more offers Update. Low left: after an Empty Trash of only old
-logos, the notice counts "0 items" (the space freed is still said). The screenshot baselines for Settings (its App
-tab now shows Company profiles) were regenerated on Linux and the Mac (`checkpoint/baselines-3.2-r1`) and committed;
-the Windows ones are Kevin's to regenerate (checklist item 7).
+- **Kevin's Dec 18 answers:** kept as built: a file anywhere but the project's own folder has no Show in Finder or
+  Explorer button; an opened backup's redo says nothing of trust; the stored files in `Backups/files` carry no downloaded
+  mark; CLAUDE.md keeps its length (the aim was tokens). To build: Revoke takes History's clock, in a small PR of its
+  own. How to work: a checkpoint is cited only for the PR whose tree it was (`v2` plus that PR), and a report says what
+  else one held; while waiting on a builder, a PR's checks or a checkpoint, never a loop of short looks and never more
+  than about 50 minutes without a request; merged branches are no longer listed in reports.
 
 ## Not in the repo
 
