@@ -65,6 +65,14 @@ describe('the complete copy in Settings → Backups', () => {
     }
   });
 
+  it('labels a whole copy named today with the store in use and with its files folder gone', () => {
+    for (const store of [{ inUse: true, kept: null }, { inUse: false, kept: null }]) {
+      const [today, earlier] = rows(view([entry(18, true), entry(17)], store));
+      expect(today).toContain('>Complete<');
+      expect(earlier).not.toContain('data-backup-complete');
+    }
+  });
+
   it('says both in Spanish', () => {
     setLocale('es');
     const html = view([entry(18), entry(17, true)]);
@@ -72,5 +80,38 @@ describe('the complete copy in Settings → Backups', () => {
     expect(html).toContain(
       'El respaldo marcado como Completo guarda dentro todos sus archivos, así que se abre aunque se pierda la carpeta files de los respaldos. Se hace uno nuevo la primera vez que se respalda el proyecto cada día.',
     );
+  });
+});
+
+describe('the line after a whole copy failed its check', () => {
+  const failed = { inUse: true, kept: null, wholeFailed: true };
+  const FAILED =
+    'Today’s complete backup didn’t pass its check and was kept as an ordinary backup. The project file or the backups drive may be damaged.';
+
+  it('names the complete copy that still stands, as its row reads', () => {
+    const html = view([entry(18), entry(17, true)], failed);
+    expect(html).toContain('data-backups-whole-failed');
+    expect(html).toContain(`${FAILED} The backup marked Complete, from 2026-12-17 09:00, is still whole.`);
+  });
+
+  it('says none is marked Complete where none is', () => {
+    const html = view([entry(18), entry(17)], failed);
+    expect(html).toContain(`${FAILED} No backup here is marked Complete.`);
+  });
+
+  it('shows nothing while the last whole attempt didn’t fail', () => {
+    for (const store of [{ inUse: true, kept: null }, { inUse: true, kept: null, wholeFailed: false }, null]) {
+      expect(view([entry(18), entry(17, true)], store)).not.toContain('data-backups-whole-failed');
+    }
+  });
+
+  it('says it in Spanish', () => {
+    setLocale('es');
+    const es =
+      'El respaldo completo de hoy no pasó su revisión y se guardó como un respaldo normal. Puede que el archivo del proyecto o el disco de los respaldos estén dañados.';
+    expect(view([entry(18), entry(17, true)], failed)).toContain(
+      `${es} El respaldo marcado como Completo, del 2026-12-17 09:00, sigue entero.`,
+    );
+    expect(view([entry(18)], failed)).toContain(`${es} Ningún respaldo de aquí está marcado como Completo.`);
   });
 });

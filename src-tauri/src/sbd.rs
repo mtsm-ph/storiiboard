@@ -591,6 +591,9 @@ pub struct SbdFile {
     /// can hold a step there as a stalled network share would.
     #[cfg(test)]
     mid_step: Option<MidWrite>,
+    /// Tests only: why the last full copy `start_backup` began was one (`backup::FullBy`).
+    #[cfg(test)]
+    last_full_by: Option<backup::FullBy>,
     /// Held while the project is open; dropping the file drops the lock, which removes it.
     lock: Option<Lock>,
     /// Where scheduled backups go when it isn't `Backups/` beside the file: a folder on this computer, for a project
@@ -946,6 +949,8 @@ impl SbdFile {
             failing_version_reads: 0,
             #[cfg(test)]
             mid_step: None,
+            #[cfg(test)]
+            last_full_by: None,
             conn,
             path: path.to_path_buf(),
             lock: None,
@@ -1428,25 +1433,30 @@ impl SbdFile {
         // The clone is made at `<backup>.partial`, given its own file id there, then named, as a full copy is (D.6b's
         // additions): a crash never leaves a backup carrying the project's id.
         let partial = backup::partial_path(&dest);
-        if clone
-            && !journal.exists()
-            && !backup::recently_written(&partial)
-            && {
-                let _ = fs::remove_file(&partial);
-                true
+        let mut tried = backup::CloneTry::Skipped;
+        if clone && !journal.exists() && !backup::recently_written(&partial) {
+            let _ = fs::remove_file(&partial);
+            match backup::clone_file(&self.path, &partial) {
+                Ok(()) => {
+                    // A sync that replaced the file just then would have been cloned in its place.
+                    let named = self
+                        .check_unchanged()
+                        .and_then(|()| backup::give_file_own_id(&partial))
+                        .and_then(|()| backup::rename_new(&partial, &dest));
+                    if let Err(error) = named {
+                        let _ = fs::remove_file(&partial);
+                        return Err(error);
+                    }
+                    return Ok(Some(dest));
+                }
+                Err(error) if backup::cant_clone(&error) => tried = backup::CloneTry::CantClone,
+                Err(_) => tried = backup::CloneTry::Failed,
             }
-            && backup::clone_file(&self.path, &partial).is_ok()
+        }
+        let full_by = backup::full_by(cfg!(target_os = "macos"), clone, tried);
+        #[cfg(test)]
         {
-            // A sync that replaced the file just then would have been cloned in its place.
-            let named = self
-                .check_unchanged()
-                .and_then(|()| backup::give_file_own_id(&partial))
-                .and_then(|()| backup::rename_new(&partial, &dest));
-            if let Err(error) = named {
-                let _ = fs::remove_file(&partial);
-                return Err(error);
-            }
-            return Ok(Some(dest));
+            self.last_full_by = Some(full_by);
         }
         // SAFETY: the copy is kept in self.copying, declared before self.conn so it drops first, and both are only
         // reached through this file's own mutex in OpenFiles.
@@ -1458,9 +1468,52 @@ impl SbdFile {
             if let Some(backups) = dest.parent() {
                 copying.use_store(backups.to_path_buf());
             }
+            // The day's whole copy (docs/SBD_FORMAT.md, "Backups: the one complete copy"): only a full copy by rule. What
+            // it is checked against is read here, under the lock; whether it is whole is decided once the copy ends.
+            if full_by == backup::FullBy::Rule {
+                if let Some(basis) = self.whole_basis()? {
+                    copying.may_be_whole(basis);
+                }
+            }
         }
         self.copying = Some(copying);
         Ok(None)
+    }
+
+    /// The project's stem, `schema_version` and tables' names, which a whole copy is checked against; None for a file
+    /// with no `schema_version` (only tests make one), which is never written whole.
+    fn whole_basis(&self) -> Result<Option<backup::WholeBasis>, String> {
+        use rusqlite::OptionalExtension;
+        if !store::has_table(&self.conn, "meta").map_err(text)? {
+            return Ok(None);
+        }
+        let Some(schema_version) = self
+            .conn
+            .query_row(
+                "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(text)?
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        let tables = self
+            .conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(text)?;
+        Ok(Some(backup::WholeBasis {
+            stem: self.stem()?.to_owned(),
+            schema_version,
+            tables,
+        }))
     }
 
     /// A stored file's bytes in this project, by SHA-256 (the store's check after naming); None when it holds none.
@@ -1736,6 +1789,42 @@ pub fn complete_copy<'a>(
     }
 }
 
+/// Whether the new backup `new_name` is written whole (docs/SBD_FORMAT.md, "Which backup is written whole"): `complete`
+/// is the project's complete copy as `complete_copy` found it with the new name's own stamp as now (unknown forms read
+/// as not marked), and `failed_today` whether a whole attempt of this project failed its check that day in this run.
+/// Whole when no attempt failed that day and there is no complete copy for deciding (none, or only one dated after
+/// now), or its name's date is earlier than the new one's. Pure: it reads no file and no clock.
+pub fn needs_whole(
+    stem: &str,
+    complete: Option<(&str, bool)>,
+    new_name: &str,
+    failed_today: bool,
+) -> bool {
+    let Some((stamp, _)) = backup_key(stem, new_name) else {
+        return false;
+    };
+    if failed_today {
+        return false;
+    }
+    match complete {
+        Some((name, true)) => {
+            backup_key(stem, name).is_none_or(|(complete, _)| complete[..10] < stamp[..10])
+        }
+        _ => true,
+    }
+}
+
+/// This run's memory of a project's whole copies, by backups folder and project stem (docs/SBD_FORMAT.md, "Backups:
+/// the one complete copy"): never in a file, gone at a restart.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct WholeRun {
+    /// The marked copy this run last named, which the delete guard refuses while it reads as marked.
+    last_named: Option<String>,
+    /// The day (`YYYY-MM-DD` of the backup's name) this run's last whole attempt failed its check, while it was the
+    /// last: no second attempt that day, and Settings → Backups says so. A check that couldn't read is no failure.
+    failed_day: Option<String>,
+}
+
 /// Rust's delete guard's refusal (`error.backupCompleteKept`, in the page's words).
 pub const COMPLETE_KEPT: &str = "That backup is the one marked Complete, so it was kept.";
 
@@ -1745,7 +1834,7 @@ pub const UNREAD_KEPT: &str = "That backup couldn’t be read just now, so it wa
 /// Rust's delete guard (docs/SBD_FORMAT.md, "Backups: the one complete copy"), with no clock: `target` with its form,
 /// `known` this project's other backups whose forms are cached (never read for this). Refuses the newest marked backup
 /// by name order (names dated after now included: with no now, that can only protect more); `last_named`, the marked
-/// copy this run last named, while it reads as marked (brief 2 remembers it; nothing does yet, so None); and `listed`,
+/// copy this run last named, while it reads as marked (`WholeRun::last_named`); and `listed`,
 /// the complete copy the last listing with the page's clock picked for this project, while it reads as marked or
 /// unknown, so a mark dated in the future never leaves the real complete copy unguarded. A backup whose form is unknown
 /// is refused when its name is dated after the newest marked backup whose form is known, or always when none is known:
@@ -2740,8 +2829,11 @@ pub(crate) const BESIDE_KIND: &str =
 ///
 /// No command waits on either kind of lock on one of the async runtime's workers: each runs its body on a blocking
 /// thread (`on_files`), so calls parked on one stalled file can't starve another project's.
+///
+/// The second lock holds this run's memory of whole copies (`WholeRun`), beside the forms cache but apart from it: held
+/// only to look up or record, never across a file read, and never while taking a project's lock.
 #[derive(Default)]
-pub struct OpenFiles(Mutex<Files>);
+pub struct OpenFiles(Mutex<Files>, Mutex<HashMap<(PathBuf, String), WholeRun>>);
 
 /// One open project: its file behind its own lock, None once `close` has taken it, so a call that looked the handle up
 /// just before the close finds it closed rather than a file half dropped.
@@ -3713,12 +3805,91 @@ impl OpenFiles {
                 .get(&(dir.clone(), stem.clone()))
                 .cloned()
         });
-        guard_delete(&stem, file_name, target, &known, None, listed.as_deref())?;
+        let last_named = self.whole_run(&dir, &stem).last_named;
+        guard_delete(
+            &stem,
+            file_name,
+            target,
+            &known,
+            last_named.as_deref(),
+            listed.as_deref(),
+        )?;
         fs::remove_file(&path).map_err(text)?;
         if let Ok(mut files) = self.0.lock() {
             files.forms.remove(&path);
         }
         Ok(())
+    }
+
+    /// This run's memory of a project's whole copies (empty when there is none, or its lock was poisoned).
+    fn whole_run(&self, dir: &Path, stem: &str) -> WholeRun {
+        self.1
+            .lock()
+            .ok()
+            .and_then(|runs| runs.get(&(dir.to_path_buf(), stem.to_owned())).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Whether the new backup `name` in `dir` is the day's whole copy, decided once its copy ended, off the project's
+    /// lock (docs/SBD_FORMAT.md, "Which backup is written whole"). Reads the forms (cached, else off every lock) only of
+    /// this project's backups dated that day at or before the new one: the complete copy, by the new name's own stamp as
+    /// now, can only stop today's copy being whole when it is one of those. An unknown form reads as not marked.
+    fn decide_whole(
+        &self,
+        dir: &Path,
+        basis: &backup::WholeBasis,
+        name: &str,
+    ) -> Option<backup::Whole> {
+        let stem = basis.stem.as_str();
+        let (stamp, _) = backup_key(stem, name)?;
+        let failed_today = self.whole_run(dir, stem).failed_day.as_deref() == Some(&stamp[..10]);
+        if failed_today {
+            return None;
+        }
+        let forms: Vec<(String, backup::Form)> = list_backups(dir, stem)
+            .ok()?
+            .into_iter()
+            .filter(|backup| backup.name != name && !dated_after(stem, &backup.name, stamp))
+            .filter(|backup| {
+                backup_key(stem, &backup.name).is_some_and(|(at, _)| at[..10] == stamp[..10])
+            })
+            .map(|backup| {
+                let form = self.backup_form(&dir.join(&backup.name), &backup.name);
+                (backup.name, form)
+            })
+            .collect();
+        let complete = complete_copy(
+            stem,
+            forms.iter().map(|(name, form)| (name.as_str(), *form)),
+            Some(stamp),
+        );
+        needs_whole(stem, complete, name, failed_today).then(|| backup::Whole {
+            name: name.to_owned(),
+            schema_version: basis.schema_version.clone(),
+            tables: basis.tables.clone(),
+        })
+    }
+
+    /// Records what a whole attempt came to in this run's memory: a marked copy named (the delete guard's `last_named`),
+    /// a failed check (that day, and the line in Settings), or a check that couldn't read (no failure, and the line goes).
+    fn remember_whole(&self, dir: &Path, stem: &str, name: &str, saved: &backup::Saved) {
+        let Ok(mut runs) = self.1.lock() else {
+            return;
+        };
+        let run = runs
+            .entry((dir.to_path_buf(), stem.to_owned()))
+            .or_default();
+        match saved {
+            backup::Saved::Plain(_) => {}
+            backup::Saved::Marked(_) => {
+                run.last_named = Some(name.to_owned());
+                run.failed_day = None;
+            }
+            backup::Saved::WholeFailed(..) => {
+                run.failed_day = backup_key(stem, name).map(|(stamp, _)| stamp[..10].to_owned());
+            }
+            backup::Saved::WholeUnread(..) => run.failed_day = None,
+        }
     }
 }
 
@@ -4205,8 +4376,24 @@ fn back_up(
         if let Some(partial) = files.with(handle, |file| file.step_backup())? {
             // Closed first: Windows won't rename a file that's open.
             drop(written);
+            // Whether it is the day's whole copy, decided now the copy has ended, off the project's lock: only a copy
+            // that may be one (`start_backup`) reads anything.
+            let decided = partial.basis().cloned().zip(
+                partial
+                    .folder()
+                    .map(Path::to_path_buf)
+                    .zip(partial.name().map(str::to_owned)),
+            );
+            let whole = decided
+                .as_ref()
+                .and_then(|(basis, (dir, name))| files.decide_whole(dir, basis, name));
             // The store's check after naming reads a gone file's bytes from the project, under its lock for that read.
-            partial.save_with(&mut |sha| files.with(handle, |file| file.stored_bytes(sha)))?;
+            let saved = partial.save_as(whole, &mut |sha| {
+                files.with(handle, |file| file.stored_bytes(sha))
+            })?;
+            if let Some((basis, (dir, name))) = &decided {
+                files.remember_whole(dir, &basis.stem, name, &saved);
+            }
             return Ok(false);
         }
         if let Some(written) = &written {
@@ -4316,6 +4503,32 @@ pub struct StoreStatus {
     /// Something that isn't a file has the lock's name: the store is off for that folder.
     pub blocked: bool,
     pub kept: Option<store::Kept>,
+    /// This run's last whole attempt for the project failed its check (docs/SBD_FORMAT.md, "Backups: the one complete
+    /// copy"): Settings → Backups says so, naming the complete copy that still stands, if any, from its own list.
+    pub whole_failed: bool,
+}
+
+impl OpenFiles {
+    /// Settings → Backups' word on the store and on this run's last whole attempt.
+    pub(crate) fn store_status(&self, handle: u32) -> Result<StoreStatus, String> {
+        let (status, dir, stem) = self.with(handle, |file| {
+            let backups = file.backups_dir()?;
+            Ok((
+                StoreStatus {
+                    in_use: store::in_use(&backups),
+                    blocked: store::lock_blocked(&backups),
+                    kept: file.store_kept.clone().filter(|kept| kept.count > 0),
+                    whole_failed: false,
+                },
+                backups,
+                file.stem()?.to_owned(),
+            ))
+        })?;
+        Ok(StoreStatus {
+            whole_failed: self.whole_run(&dir, &stem).failed_day.is_some(),
+            ..status
+        })
+    }
 }
 
 #[tauri::command]
@@ -4323,18 +4536,9 @@ pub async fn sbd_backup_store_status<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     handle: u32,
 ) -> Result<StoreStatus, String> {
-    on_files(app, move |files| {
-        files.with(handle, |file| {
-            let backups = file.backups_dir()?;
-            Ok(StoreStatus {
-                in_use: store::in_use(&backups),
-                blocked: store::lock_blocked(&backups),
-                kept: file.store_kept.clone().filter(|kept| kept.count > 0),
-            })
-        })
-    })
-    .await
-    .map_err(text)?
+    on_files(app, move |files| files.store_status(handle))
+        .await
+        .map_err(text)?
 }
 
 #[tauri::command]
@@ -10510,5 +10714,710 @@ mod complete_copy_tests {
             backup_key("Harbor Lights", "Harbor Lights 2026-02-30 09-00.sbd"),
             None
         );
+    }
+}
+
+/// The day's whole copy (docs/SBD_FORMAT.md, "Backups: the one complete copy"): when a copy is whole, its mark and
+/// check, a failed check and one that couldn't read, and this run's memory of them.
+#[cfg(test)]
+mod whole_copy_tests {
+    use super::*;
+    use crate::backup::{Checked, Form, Saved};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::time::UNIX_EPOCH;
+
+    const CONTRACT: &[u8] = b"%PDF-1.7 Harbor Lights location contract";
+    const NOTES: &[u8] = b"%PDF-1.7 Harbor Lights recce notes";
+    const LUT: &str = "TITLE \"Harbor Lights day\"\nLUT_3D_SIZE 2\n";
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("sbd-whole-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A project shaped as the page makes one, as far as a whole copy reads it: `meta` with its `file_id`, schema 17 and
+    /// app version, two stored files (one with a thumbnail), a LUT, and a table with an index.
+    fn write_project(dir: &Path) -> PathBuf {
+        let path = dir.join("Harbor Lights.sbd");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
+             INSERT INTO meta VALUES ('m1', 'file_id', '0b6e2d0a-1111-4222-8333-444455557777', '', ''),
+               ('m2', 'schema_version', '17', '', ''), ('m3', 'app_version', '0.9.0', '', '');
+             CREATE TABLE media_files (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, byte_size INTEGER NOT NULL, color_space TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, bytes BLOB NOT NULL) STRICT;
+             CREATE TABLE thumbnails (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL REFERENCES media_files (sha256), long_edge INTEGER NOT NULL, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, bytes BLOB NOT NULL, UNIQUE (sha256, long_edge)) STRICT;
+             CREATE TABLE luts (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, name TEXT NOT NULL, file_name TEXT NOT NULL, byte_size INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, cube TEXT NOT NULL) STRICT;
+             CREATE TABLE shots (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE INDEX shots_name ON shots (name);",
+        )
+        .unwrap();
+        for (id, bytes) in [("f1", CONTRACT), ("f2", NOTES)] {
+            conn.execute(
+                "INSERT INTO media_files VALUES (?1, ?2, 'application/pdf', 0, 0, ?3, '', '', '', ?4)",
+                rusqlite::params![id, sha256_hex(bytes).unwrap(), bytes.len() as i64, bytes],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO thumbnails VALUES ('t1', ?1, 320, 'image/jpeg', 32, 18, '', '', x'0102')",
+            [sha256_hex(CONTRACT).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO luts VALUES ('l1', ?1, 'Day', 'day.cube', ?2, '', '', ?3)",
+            rusqlite::params![sha256_hex(LUT.as_bytes()).unwrap(), LUT.len() as i64, LUT],
+        )
+        .unwrap();
+        for i in 0..200 {
+            conn.execute(
+                "INSERT INTO shots VALUES (?1, ?2)",
+                [
+                    format!("s{i}"),
+                    format!("Harbor Lights shot {i:03} at the pier"),
+                ],
+            )
+            .unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+        path
+    }
+
+    /// The project open in `files`, its backups placed beside it with the store allowed, as `sbd_place_backups` does for
+    /// a project outside a synced folder.
+    fn open(files: &OpenFiles, path: &Path) -> u32 {
+        let handle = files.add_for_test(SbdFile::open(path).unwrap());
+        files
+            .with(handle, |file| {
+                file.set_store(true);
+                Ok(())
+            })
+            .unwrap();
+        handle
+    }
+
+    /// A scheduled full copy through the app's own path (`back_up`), no clone asked.
+    fn back_up_now(files: &OpenFiles, handle: u32, name: &str) {
+        assert!(!back_up(files, handle, BackupKind::Scheduled, name, false).unwrap());
+    }
+
+    fn name(at: &str) -> String {
+        format!("Harbor Lights {at}.sbd")
+    }
+
+    fn form(dir: &Path, name: &str) -> Form {
+        backup::read_form(&dir.join("Backups").join(name), name)
+    }
+
+    /// How many rows hold the mark, in `meta` or `backup_meta`.
+    fn marks(path: &Path) -> i64 {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let table = if store::has_table(&conn, "meta").unwrap() {
+            "meta"
+        } else {
+            "backup_meta"
+        };
+        conn.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE key = ?1"),
+            [backup::MARK_KEY],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Every `-journal` file in the backups folder: none may ever be beside a partial.
+    fn journals(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir.join("Backups"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .filter(|name| name.ends_with("-journal"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Counts the whole checks on this thread; `answer` stands for each one's when given.
+    fn count_checks(answer: Option<Checked>) -> Rc<Cell<usize>> {
+        let count = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&count);
+        backup::CHECK_WHOLE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                counted.set(counted.get() + 1);
+                answer.clone()
+            }))
+        });
+        count
+    }
+
+    fn unhook() {
+        backup::CHECK_WHOLE.with(|hook| *hook.borrow_mut() = None);
+        backup::BEFORE_CHECK.with(|hook| *hook.borrow_mut() = None);
+        backup::BEFORE_RENAME.with(|hook| *hook.borrow_mut() = None);
+    }
+
+    fn complete_listed(files: &OpenFiles, handle: u32, now: &str) -> Option<String> {
+        files
+            .list_backups(handle, Some(now))
+            .unwrap()
+            .into_iter()
+            .find(|backup| backup.complete)
+            .map(|backup| backup.name)
+    }
+
+    fn whole_failed(files: &OpenFiles, handle: u32) -> bool {
+        files.store_status(handle).unwrap().whole_failed
+    }
+
+    #[test]
+    fn needs_whole_by_the_complete_copys_date_and_this_runs_failures() {
+        let stem = "Harbor Lights";
+        let today = "Harbor Lights 2026-12-18 09-00.sbd";
+        // None at all: whole.
+        assert!(needs_whole(stem, None, today, false));
+        // One from today: not whole; from an earlier day: whole.
+        let same = "Harbor Lights 2026-12-18 08-00.sbd";
+        let earlier = "Harbor Lights 2026-12-17 23-55.sbd";
+        assert!(!needs_whole(stem, Some((same, true)), today, false));
+        assert!(needs_whole(stem, Some((earlier, true)), today, false));
+        // A whole attempt that failed its check earlier today in this run: never another that day.
+        assert!(!needs_whole(stem, None, today, true));
+        assert!(!needs_whole(stem, Some((earlier, true)), today, true));
+        // An unknown form dated today reads as not marked: no complete copy from it, so whole.
+        let unknown = [(same, Form::Unknown), (earlier, Form::Marked)];
+        let complete = complete_copy(stem, unknown, Some("2026-12-18 09-00"));
+        assert_eq!(complete, Some((earlier, true)));
+        assert!(needs_whole(stem, complete, today, false));
+        // Clock moved back: the only marked name is dated after now, which is no complete copy for deciding.
+        let ahead = [("Harbor Lights 2026-12-20 09-00.sbd", Form::Marked)];
+        let complete = complete_copy(stem, ahead, Some("2026-12-18 09-00"));
+        assert_eq!(complete.map(|(_, for_whole)| for_whole), Some(false));
+        assert!(needs_whole(stem, complete, today, false));
+        // A name that isn't a backup of this project is never whole.
+        assert!(!needs_whole(
+            stem,
+            None,
+            "Robin Vale 2026-12-18 09-00.sbd",
+            false
+        ));
+    }
+
+    #[test]
+    fn the_first_backup_of_each_day_is_whole_and_marked_the_rest_in_the_stores_form() {
+        let dir = temp_dir("daily");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let checks = count_checks(None);
+        let (first, second, third, next_day) = (
+            name("2026-12-17 09-00"),
+            name("2026-12-17 09-05"),
+            name("2026-12-17 09-10"),
+            name("2026-12-18 09-00"),
+        );
+        back_up_now(&files, handle, &first);
+        assert_eq!(form(&dir, &first), Form::Marked);
+        // Whole: every byte inline, `meta` kept, no store step, so no files folder made for it.
+        let backups = dir.join("Backups");
+        assert!(!backups.join(store::FOLDER).exists());
+        let inline: i64 = Connection::open(backups.join(&first))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM media_files WHERE length(bytes) = byte_size",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(inline, 2);
+        assert_eq!(checks.get(), 1);
+        back_up_now(&files, handle, &second);
+        back_up_now(&files, handle, &third);
+        for later in [&second, &third] {
+            assert_eq!(form(&dir, later), Form::Store, "{later}");
+            assert_eq!(marks(&backups.join(later)), 0);
+        }
+        assert!(backups.join(store::FOLDER).is_dir());
+        assert_eq!(checks.get(), 1, "no second check that day");
+        back_up_now(&files, handle, &next_day);
+        assert_eq!(form(&dir, &next_day), Form::Marked);
+        assert_eq!(checks.get(), 2);
+        unhook();
+        assert!(journals(&dir).is_empty());
+        // The page sees it as the complete copy, and Rust's guard keeps it; the earlier whole one may go.
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(next_day.clone())
+        );
+        assert_eq!(
+            files.delete_backup(handle, &next_day),
+            Err(COMPLETE_KEPT.to_string())
+        );
+        files.delete_backup(handle, &first).unwrap();
+        assert!(!whole_failed(&files, handle));
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Kevin's (Dec 13): a whole backup is made, the store's `files/` folder is deleted, and Open backup of the whole
+    /// copy opens with every stored file present and matching its hash.
+    #[test]
+    fn the_whole_copy_opens_with_every_file_after_the_files_folder_is_deleted() {
+        let dir = temp_dir("files-gone");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (whole, stored) = (name("2026-12-18 09-00"), name("2026-12-18 09-05"));
+        back_up_now(&files, handle, &whole);
+        back_up_now(&files, handle, &stored);
+        files.close(handle).unwrap();
+        let backups = dir.join("Backups");
+        assert_eq!(form(&dir, &whole), Form::Marked);
+        assert_eq!(form(&dir, &stored), Form::Store);
+        fs::remove_dir_all(backups.join(store::FOLDER)).unwrap();
+
+        let draft = dir.join(format!(
+            ".~sbd-draft-0a1b2c3d {} (from backup).sbd",
+            whole.trim_end_matches(".sbd")
+        ));
+        // A complete file: copied as it is, nothing read from `files/`, nothing to say.
+        assert_eq!(SbdFile::copy(&backups.join(&whole), &draft).unwrap(), None);
+        let opened = SbdFile::open(&draft).unwrap();
+        let rows = opened
+            .query("SELECT sha256, byte_size FROM media_files", &[])
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let sha = row["sha256"].as_str().unwrap();
+            let bytes = opened
+                .stored_bytes(sha)
+                .unwrap()
+                .expect("the file is there");
+            assert_eq!(bytes.len() as u64, row["byte_size"].as_u64().unwrap());
+            assert_eq!(sha256_hex(&bytes).as_deref(), Some(sha));
+        }
+        assert_eq!(
+            opened.query("PRAGMA integrity_check", &[]).unwrap()[0]["integrity_check"],
+            "ok"
+        );
+        drop(opened);
+        // The store-form backup beside it opens without its files, and says which.
+        let partly = dir.join(format!(
+            ".~sbd-draft-0a1b2c3e {} (from backup).sbd",
+            stored.trim_end_matches(".sbd")
+        ));
+        let rebuilt = SbdFile::copy(&backups.join(&stored), &partly)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuilt.not_found.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_mark_is_in_the_partial_before_the_check_and_gone_after_a_failed_one() {
+        let dir = temp_dir("failed");
+        let path = write_project(&dir);
+        let files = OpenFiles::default();
+        let handle = open(&files, &path);
+        let earlier = name("2026-12-17 09-00");
+        back_up_now(&files, handle, &earlier);
+        assert_eq!(form(&dir, &earlier), Form::Marked);
+        // The project's own stored file is damaged (its bytes no longer its name), while it was closed: its copy is too.
+        files.close(handle).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE media_files SET bytes = zeroblob(byte_size) WHERE id = 'f2'",
+                [],
+            )
+            .unwrap();
+        let handle = open(&files, &path);
+        let seen: Rc<RefCell<Vec<(i64, bool)>>> = Rc::default();
+        let saw = Rc::clone(&seen);
+        backup::BEFORE_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |partial: &Path| {
+                let journal = PathBuf::from(format!("{}-journal", partial.display()));
+                saw.borrow_mut().push((marks(partial), journal.exists()));
+            }))
+        });
+        let today = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &today);
+        assert_eq!(*seen.borrow(), vec![(1, false)], "marked before its check");
+        // Named all the same, as an ordinary backup: the store's form (its damaged row kept inline), no mark.
+        let backups = dir.join("Backups");
+        assert_eq!(form(&dir, &today), Form::Store);
+        assert_eq!(marks(&backups.join(&today)), 0);
+        assert!(journals(&dir).is_empty());
+        assert!(whole_failed(&files, handle));
+        // The earlier complete copy is still the complete copy, and kept.
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(earlier.clone())
+        );
+        assert_eq!(
+            files.delete_backup(handle, &earlier),
+            Err(COMPLETE_KEPT.to_string())
+        );
+        // No second whole attempt that day in this run.
+        let again = name("2026-12-18 09-05");
+        back_up_now(&files, handle, &again);
+        assert_eq!(seen.borrow().len(), 1);
+        assert_eq!(form(&dir, &again), Form::Store);
+        unhook();
+        files.close(handle).unwrap();
+
+        // After a restart the run's memory is gone: one more attempt that day, which fails the same way.
+        let restarted = OpenFiles::default();
+        let handle = open(&restarted, &path);
+        assert!(!whole_failed(&restarted, handle));
+        let checks = count_checks(None);
+        let after = name("2026-12-18 09-10");
+        back_up_now(&restarted, handle, &after);
+        assert_eq!(checks.get(), 1);
+        assert_eq!(form(&dir, &after), Form::Store);
+        assert!(whole_failed(&restarted, handle));
+        back_up_now(&restarted, handle, &name("2026-12-18 09-15"));
+        assert_eq!(checks.get(), 1);
+        unhook();
+        assert!(journals(&dir).is_empty());
+        // As many backups as without whole copies: none lost to a failed check.
+        assert_eq!(restarted.list_backups(handle, None).unwrap().len(), 5);
+        restarted.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Damage `quick_check` finds (an index's page): the copy fails its check and is still made, as an ordinary backup.
+    /// The project holds nothing to store by then, so it is named as it is: the store step's VACUUM copies indexes
+    /// whole and would meet the damage too, as it would without whole copies.
+    #[test]
+    fn a_damaged_index_fails_the_check_and_the_backup_is_still_made() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = temp_dir("index");
+        let path = write_project(&dir);
+        let files = OpenFiles::default();
+        let handle = open(&files, &path);
+        let earlier = name("2026-12-17 09-00");
+        back_up_now(&files, handle, &earlier);
+        files.close(handle).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("DELETE FROM thumbnails; DELETE FROM media_files;")
+            .unwrap();
+        let handle = open(&files, &path);
+        backup::BEFORE_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|partial: &Path| {
+                let conn =
+                    Connection::open_with_flags(partial, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                let root: i64 = conn
+                    .query_row(
+                        "SELECT rootpage FROM sqlite_master WHERE name = 'shots_name'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let page: i64 = conn
+                    .query_row("PRAGMA page_size", [], |row| row.get(0))
+                    .unwrap();
+                drop(conn);
+                let mut file = fs::OpenOptions::new().write(true).open(partial).unwrap();
+                file.seek(SeekFrom::Start(((root - 1) * page) as u64))
+                    .unwrap();
+                file.write_all(&[0]).unwrap();
+            }))
+        });
+        let today = name("2026-12-18 09-00");
+        let made = back_up(&files, handle, BackupKind::Scheduled, &today, false);
+        unhook();
+        assert_eq!(made, Ok(false));
+        assert_eq!(form(&dir, &today), Form::Complete);
+        assert_eq!(marks(&dir.join("Backups").join(&today)), 0);
+        assert!(whole_failed(&files, handle));
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(earlier)
+        );
+        assert!(journals(&dir).is_empty());
+        assert_eq!(files.list_backups(handle, None).unwrap().len(), 2);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_that_couldnt_read_is_no_failure_and_the_next_backup_tries_again() {
+        let dir = temp_dir("unread");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let checks = count_checks(Some(Checked::Unread("refused".into())));
+        let first = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &first);
+        assert_eq!(checks.get(), 1);
+        assert_eq!(form(&dir, &first), Form::Store);
+        assert_eq!(marks(&dir.join("Backups").join(&first)), 0);
+        assert!(!whole_failed(&files, handle), "never the failed line");
+        // The next backup that day tries a whole copy again, which passes.
+        let checks = count_checks(None);
+        let second = name("2026-12-18 09-05");
+        back_up_now(&files, handle, &second);
+        assert_eq!(checks.get(), 1);
+        assert_eq!(form(&dir, &second), Form::Marked);
+        unhook();
+        assert!(journals(&dir).is_empty());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A kill just before the whole copy's rename leaves its partial, marked and checked but never named: nothing reads
+    /// it, the earlier complete copy is untouched, and it is deleted once untouched for 10 minutes.
+    #[test]
+    fn a_kill_before_the_rename_leaves_a_partial_that_is_never_named() {
+        let dir = temp_dir("kill");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let backups = dir.join("Backups");
+        let earlier = name("2026-12-17 09-00");
+        back_up_now(&files, handle, &earlier);
+        let earlier_bytes = fs::read(backups.join(&earlier)).unwrap();
+        // What the partial held at the moment of the kill, taken just before its rename.
+        let left: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
+        let keep = Rc::clone(&left);
+        backup::BEFORE_RENAME.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |partial: &Path| {
+                *keep.borrow_mut() = Some(fs::read(partial).unwrap());
+            }))
+        });
+        let today = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &today);
+        unhook();
+        // As the kill left it: no backup of that name, its partial there, freshly written.
+        fs::remove_file(backups.join(&today)).unwrap();
+        let partial = backup::partial_path(&backups.join(&today));
+        fs::write(&partial, left.borrow().as_ref().unwrap()).unwrap();
+        assert_eq!(marks(&partial), 1);
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(earlier.clone())
+        );
+        assert_eq!(fs::read(backups.join(&earlier)).unwrap(), earlier_bytes);
+        // The next backup leaves a partial written in the last 10 minutes, and is itself the day's whole copy.
+        let next = name("2026-12-18 09-05");
+        back_up_now(&files, handle, &next);
+        assert!(partial.exists());
+        assert_eq!(form(&dir, &next), Form::Marked);
+        // Untouched for 10 minutes: the next backup deletes it.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&partial)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(11 * 60))
+            .unwrap();
+        back_up_now(&files, handle, &name("2026-12-18 09-10"));
+        assert!(!partial.exists());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Rust's delete guard keeps the marked copy this run last named while it reads as marked, even with a newer marked
+    /// one beside it; after a restart that memory is gone.
+    #[test]
+    fn the_delete_guard_keeps_the_marked_copy_this_run_last_named() {
+        let dir = temp_dir("last-named");
+        let path = write_project(&dir);
+        let files = OpenFiles::default();
+        let handle = open(&files, &path);
+        let today = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &today);
+        // A newer marked backup put there by hand (another computer's, say), which the listing picks.
+        let newer = name("2026-12-18 10-00");
+        let backups = dir.join("Backups");
+        fs::copy(backups.join(&today), backups.join(&newer)).unwrap();
+        let conn = Connection::open(backups.join(&newer)).unwrap();
+        conn.execute("DELETE FROM meta WHERE key = ?1", [backup::MARK_KEY])
+            .unwrap();
+        backup::mark(&conn, &newer).unwrap();
+        drop(conn);
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(newer.clone())
+        );
+        assert_eq!(
+            files.delete_backup(handle, &today),
+            Err(COMPLETE_KEPT.to_string())
+        );
+        files.close(handle).unwrap();
+        let restarted = OpenFiles::default();
+        let handle = open(&restarted, &path);
+        complete_listed(&restarted, handle, "2026-12-18 12-00");
+        restarted.delete_backup(handle, &today).unwrap();
+        restarted.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A marked name dated in the future, or an older version's complete backup dated after the marked one, takes nothing
+    /// from today's copy: it is still whole.
+    #[test]
+    fn a_future_mark_or_an_older_complete_backup_never_stops_todays_whole_copy() {
+        let dir = temp_dir("future");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let backups = dir.join("Backups");
+        fs::create_dir_all(&backups).unwrap();
+        let ahead = name("2026-12-20 09-00");
+        let older_version = name("2026-12-18 08-00");
+        for (backup, schema, marked) in [(&ahead, "17", true), (&older_version, "16", false)] {
+            let conn = Connection::open(backups.join(backup)).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);
+                 INSERT INTO meta VALUES ('2', 'file_id', 'id-harbor', '', ''), ('3', 'app_version', '0.9.0', '', '');",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO meta VALUES ('1', 'schema_version', ?1, '', '')",
+                [schema],
+            )
+            .unwrap();
+            if marked {
+                backup::mark(&conn, backup).unwrap();
+            }
+        }
+        let today = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &today);
+        assert_eq!(form(&dir, &today), Form::Marked);
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(today)
+        );
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A whole copy that fails its check where the store's lock is held is named as it is: complete, unmarked, and
+    /// still unmarked read again later.
+    #[test]
+    fn a_failed_whole_copy_with_the_store_held_is_named_as_it_is() {
+        let dir = temp_dir("held");
+        let mut file = SbdFile::open(&write_project(&dir)).unwrap();
+        file.set_store(true);
+        let backups = dir.join("Backups");
+        fs::create_dir_all(&backups).unwrap();
+        let held =
+            store::StoreLock::take(&store::prepare_folder(&backups).unwrap(), Duration::ZERO)
+                .unwrap();
+        let today = name("2026-12-18 09-00");
+        assert!(file
+            .start_backup(BackupKind::Scheduled, &today, false)
+            .unwrap()
+            .is_none());
+        assert_eq!(file.last_full_by, Some(backup::FullBy::Rule));
+        file.copying
+            .as_mut()
+            .unwrap()
+            .set_store_lock_wait(Duration::from_millis(100));
+        let partial = loop {
+            if let Some(partial) = file.step_backup().unwrap() {
+                break partial;
+            }
+        };
+        let basis = partial
+            .basis()
+            .cloned()
+            .expect("a scheduled full copy by rule may be whole");
+        let checks = count_checks(Some(Checked::Failed("damaged".into())));
+        let saved = partial
+            .save_as(
+                Some(backup::Whole {
+                    name: today.clone(),
+                    schema_version: basis.schema_version,
+                    tables: basis.tables,
+                }),
+                &mut |sha| file.stored_bytes(sha),
+            )
+            .unwrap();
+        unhook();
+        assert_eq!(checks.get(), 1);
+        assert_eq!(
+            saved,
+            Saved::WholeFailed(backups.join(&today), "damaged".into())
+        );
+        for _ in 0..2 {
+            assert_eq!(form(&dir, &today), Form::Complete);
+        }
+        assert_eq!(marks(&backups.join(&today)), 0);
+        assert!(journals(&dir).is_empty());
+        drop(held);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A migration backup, and a backup where the store isn't allowed (a synced folder's), are never whole: nothing is
+    /// decided or read for them.
+    #[test]
+    fn only_a_scheduled_backup_where_the_store_may_be_used_may_be_whole() {
+        let dir = temp_dir("not-whole");
+        let files = OpenFiles::default();
+        let path = write_project(&dir);
+        let handle = files.add_for_test(SbdFile::open(&path).unwrap());
+        let checks = count_checks(None);
+        back_up_now(&files, handle, &name("2026-12-18 09-00"));
+        assert!(!back_up(
+            &files,
+            handle,
+            BackupKind::Migration,
+            "Harbor Lights.sbd.bak-v16-2026-12-18 09-01",
+            false
+        )
+        .unwrap());
+        assert_eq!(checks.get(), 0);
+        unhook();
+        assert_eq!(form(&dir, &name("2026-12-18 09-00")), Form::Complete);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On a Mac a clone decides nothing and reads nothing, and a full copy made only because the clone couldn't be used
+    /// this once (a journal beside the project) is never whole.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_clone_or_fallback_is_never_whole() {
+        let dir = temp_dir("mac");
+        let path = write_project(&dir);
+        let files = OpenFiles::default();
+        let handle = open(&files, &path);
+        let checks = count_checks(None);
+        let reads = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&reads);
+        backup::READ_FORM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                counted.set(counted.get() + 1);
+                None
+            }))
+        });
+        let cloned = name("2026-12-18 09-00");
+        assert!(back_up(&files, handle, BackupKind::Scheduled, &cloned, true).unwrap());
+        assert_eq!((checks.get(), reads.get()), (0, 0));
+        // A journal beside the project: the clone is skipped and a full copy made, by fallback.
+        let journal = dir.join("Harbor Lights.sbd-journal");
+        fs::write(&journal, b"").unwrap();
+        let fallback = name("2026-12-18 09-05");
+        assert!(!back_up(&files, handle, BackupKind::Scheduled, &fallback, true).unwrap());
+        let _ = fs::remove_file(&journal);
+        assert_eq!(
+            files.with(handle, |file| Ok(file.last_full_by)).unwrap(),
+            Some(backup::FullBy::Fallback)
+        );
+        assert_eq!((checks.get(), reads.get()), (0, 0));
+        backup::READ_FORM.with(|hook| *hook.borrow_mut() = None);
+        unhook();
+        assert_ne!(form(&dir, &fallback), Form::Marked);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

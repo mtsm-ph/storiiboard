@@ -565,6 +565,11 @@ export interface BackupStoreStatus {
   /** Something that isn't a file has the store's lock's name: the store is off for that folder (D.7 part 4). */
   blocked?: boolean;
   kept: { count: number; bytes: number } | null;
+  /**
+   * This run's last whole attempt for the project failed its check (docs/SBD_FORMAT.md, "Backups: the one complete
+   * copy"): Settings → Backups says so, with the complete copy that still stands from its own list, if any.
+   */
+  wholeFailed?: boolean;
 }
 
 /**

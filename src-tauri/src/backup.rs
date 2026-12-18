@@ -104,6 +104,315 @@ pub fn give_own_file_id(conn: &Connection) -> Result<(), String> {
 /// (src/core/storage/copiesSql.ts, BACKUP_FILE_IDS_SQL), checked equal by copiesSqlFixture.test.ts.
 pub const BACKUP_FILE_IDS_SQL: &str = include_str!("../sql/backup_file_ids.sql");
 
+/// Writes the mark (`MARK_KEY`) into a whole copy, on the copy's own connection, before its check: one `meta` row whose
+/// value is `{"name", "file_id", "app_version", "at"}`, `name` the file name the copy will be given, `file_id` and
+/// `app_version` the copy's own `meta` values (read here, after its own id was given), `at` the UTC time now; a fresh id,
+/// and `created_at` = `updated_at` = `at`. A value the copy lacks is written empty: the check then finds the mark isn't
+/// this file's, and the copy goes on as an ordinary backup.
+pub fn mark(conn: &Connection, name: &str) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let own = |key: &str| -> Result<String, String> {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .optional()
+        .map(|value| value.flatten().unwrap_or_default())
+        .map_err(text)
+    };
+    let at: String = conn
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |row| {
+            row.get(0)
+        })
+        .map_err(text)?;
+    let value = serde_json::json!({
+        "name": name,
+        "file_id": own("file_id")?,
+        "app_version": own("app_version")?,
+        "at": at,
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO meta (id, key, value, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        rusqlite::params![fresh_file_id()?, MARK_KEY, value, at],
+    )
+    .map_err(text)?;
+    Ok(())
+}
+
+/// Deletes the mark from a copy, where it has a `meta` table: after a check that didn't pass.
+fn remove_mark(conn: &Connection) -> Result<(), String> {
+    if store::has_table(conn, "meta").map_err(text)? {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [MARK_KEY])
+            .map_err(text)?;
+    }
+    Ok(())
+}
+
+/// Opens a partial for writing as every writer of one does: no journal (a `-journal` beside it would be a file the
+/// leftover cleanup doesn't know) and no syncs while it is written; the caller syncs it whole.
+fn open_partial(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(text)?;
+    conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
+        .map_err(text)?;
+    conn.pragma_update(None, "synchronous", "OFF")
+        .map_err(text)?;
+    Ok(conn)
+}
+
+/// What the read-back of a whole copy found (docs/SBD_FORMAT.md, "Backups: the one complete copy", The check). The text
+/// is a short code (`schema_version`, `media_files: hash`) or SQLite's own words, for tests and diagnosis: never shown,
+/// since Settings → Backups says only that the check didn't pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    /// Every test passed: the copy may be named with its mark.
+    Passed,
+    /// Damage found (quick_check, a length, a hash, the schema version, a table, the mark): remembered for the day.
+    Failed(String),
+    /// It couldn't be read just now (the open or a read refused, busy or locked): never a failed check.
+    Unread(String),
+}
+
+/// Tests only: what `CHECK_WHOLE` runs.
+#[cfg(test)]
+pub(crate) type CheckHook = Box<dyn FnMut(&Path) -> Option<Checked>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: runs as `check_whole` begins, with the partial's path; an answer stands for the check's (a refused
+    /// open is `Some(Checked::Unread(..))`), None checks the file.
+    pub(crate) static CHECK_WHOLE: std::cell::RefCell<Option<CheckHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Tests only: runs in a whole copy's save after the mark is written, synced and touched, just before the check.
+    pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<TestHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// How long the check waits for a copy another connection holds before it couldn't read it just now.
+const CHECK_BUSY_WAIT: Duration = Duration::from_secs(1);
+
+/// The read-back of a whole copy at `path`, on a new read-only connection closed before returning, strict, cheap tests
+/// first: it reads as complete; its `schema_version` is `schema_version`; it has every table of `tables` (both read
+/// from the project under its lock as the backup started); it is marked for `own_name`, the name it will be given. Then
+/// `PRAGMA quick_check` is `ok`. Then every `media_files` row's bytes are its `byte_size` long and hash to its
+/// `sha256`, and every `luts` row's `cube` the same way (its UTF-8 bytes). An open or a read refused, busy or locked is
+/// `Unread`; anything else that doesn't hold is `Failed`.
+pub fn check_whole(
+    path: &Path,
+    own_name: &str,
+    schema_version: &str,
+    tables: &[String],
+) -> Checked {
+    #[cfg(test)]
+    if let Some(answer) =
+        CHECK_WHOLE.with(|hook| hook.borrow_mut().as_mut().and_then(|hook| hook(path)))
+    {
+        return answer;
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(path, flags) {
+        Ok(conn) => conn,
+        Err(error) => return Checked::Unread(text(error)),
+    };
+    if let Err(error) = conn
+        .busy_timeout(CHECK_BUSY_WAIT)
+        .and_then(|()| conn.execute_batch("BEGIN"))
+    {
+        return Checked::Unread(text(error));
+    }
+    let checked = match check_in(&conn, own_name, schema_version, tables) {
+        Ok(None) => Checked::Passed,
+        Ok(Some(why)) => Checked::Failed(why),
+        Err(error) => read_error(error),
+    };
+    // Read only: nothing to keep. Closed here, before the caller renames the file (Windows won't rename an open file).
+    let _ = conn.execute_batch("ROLLBACK");
+    drop(conn);
+    checked
+}
+
+/// An error met while checking: a read refused, busy or locked couldn't read just now; anything else is damage.
+fn read_error(error: rusqlite::Error) -> Checked {
+    use rusqlite::ErrorCode;
+    match error.sqlite_error_code() {
+        Some(
+            ErrorCode::DatabaseBusy
+            | ErrorCode::DatabaseLocked
+            | ErrorCode::CannotOpen
+            | ErrorCode::PermissionDenied
+            | ErrorCode::SystemIoFailure
+            | ErrorCode::FileLockingProtocolFailed
+            | ErrorCode::OutOfMemory
+            | ErrorCode::OperationInterrupted,
+        ) => Checked::Unread(text(error)),
+        _ => Checked::Failed(text(error)),
+    }
+}
+
+/// The check's tests in order; Some(why) at the first that doesn't hold.
+fn check_in(
+    conn: &Connection,
+    own_name: &str,
+    schema_version: &str,
+    tables: &[String],
+) -> rusqlite::Result<Option<String>> {
+    if reads_as_complete(conn)?.is_some() {
+        return Ok(Some("not complete".into()));
+    }
+    let version: Option<String> = conn.query_row(
+        "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'schema_version'",
+        [],
+        |row| row.get(0),
+    )?;
+    if version.as_deref() != Some(schema_version) {
+        return Ok(Some("schema_version".into()));
+    }
+    let present: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some(missing) = tables.iter().find(|table| !present.contains(table)) {
+        return Ok(Some(format!("missing table {missing}")));
+    }
+    if !marked(conn, own_name)? {
+        return Ok(Some("mark".into()));
+    }
+    let quick: Vec<String> = conn
+        .prepare("PRAGMA quick_check")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if quick != ["ok"] {
+        return Ok(Some(format!("quick_check: {}", quick.join("; "))));
+    }
+    let hashed = [
+        (
+            "media_files",
+            "SELECT sha256, byte_size, bytes FROM media_files",
+        ),
+        (
+            "luts",
+            "SELECT sha256, byte_size, CAST(cube AS BLOB) FROM luts",
+        ),
+    ];
+    for (table, sql) in hashed {
+        if !present.iter().any(|name| name == table) {
+            continue;
+        }
+        let mut statement = conn.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let sha = match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Text(sha) => sha,
+                _ => return Ok(Some(format!("{table}: sha256"))),
+            };
+            let size = row.get_ref(1)?.as_i64().ok();
+            let bytes = match row.get_ref(2)? {
+                rusqlite::types::ValueRef::Blob(bytes) | rusqlite::types::ValueRef::Text(bytes) => {
+                    bytes
+                }
+                _ => return Ok(Some(format!("{table}: bytes"))),
+            };
+            if size != i64::try_from(bytes.len()).ok() {
+                return Ok(Some(format!("{table}: byte_size")));
+            }
+            let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+            let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            if hex.as_bytes() != sha {
+                return Ok(Some(format!("{table}: hash")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Why a scheduled backup was a full copy (docs/SBD_FORMAT.md, "Which backup is written whole"): by rule (no clone asked,
+/// a system that never clones, or on macOS a volume that can't clone at all), or as a fallback a Mac that normally clones
+/// took this once (a journal beside the project, a recent partial in the way, any other clone failure). Only a full copy
+/// by rule may be the day's whole copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullBy {
+    Rule,
+    Fallback,
+}
+
+/// What became of a clone a full copy was made instead of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneTry {
+    /// Not tried: a journal beside the project, or a recent partial in the way.
+    Skipped,
+    /// `clonefile` answered that cloning isn't supported, or that the backups folder is on another volume.
+    CantClone,
+    /// Any other failure.
+    Failed,
+}
+
+/// Why a full copy was made (`FullBy`), from whether this is macOS, whether a clone was asked for, and what became of it.
+/// Pure, so each case is tested on every system.
+pub fn full_by(macos: bool, clone_asked: bool, tried: CloneTry) -> FullBy {
+    if !macos || !clone_asked || tried == CloneTry::CantClone {
+        FullBy::Rule
+    } else {
+        FullBy::Fallback
+    }
+}
+
+/// Whether a clone's failure says the volume can't clone at all: ENOTSUP, or EXDEV (another volume).
+pub fn cant_clone(error: &std::io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EXDEV))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = error;
+        true
+    }
+}
+
+/// What the project held as a whole copy's backup started (read under its lock, `start_backup`): its file stem, its
+/// `schema_version` and its tables' names. Only for a scheduled full copy by rule where the store may be used; whether
+/// the copy is whole is decided after it ends, off the lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeBasis {
+    pub stem: String,
+    pub schema_version: String,
+    pub tables: Vec<String>,
+}
+
+/// A copy to be written whole: the file name it will be given, and the project's schema version and tables to check it
+/// against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whole {
+    pub name: String,
+    pub schema_version: String,
+    pub tables: Vec<String>,
+}
+
+/// What `Partial::save_as` made: the backup's path, and what became of a whole copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// An ordinary backup (no whole copy asked).
+    Plain(PathBuf),
+    /// The whole copy passed its check and is named with its mark.
+    Marked(PathBuf),
+    /// The whole copy failed its check: the mark removed, named as an ordinary backup.
+    WholeFailed(PathBuf, String),
+    /// The check couldn't read the copy just now: the mark removed, named as an ordinary backup.
+    WholeUnread(PathBuf, String),
+}
+
+impl Saved {
+    #[cfg(test)]
+    pub fn path(&self) -> &Path {
+        match self {
+            Saved::Plain(path)
+            | Saved::Marked(path)
+            | Saved::WholeFailed(path, _)
+            | Saved::WholeUnread(path, _) => path,
+        }
+    }
+}
+
 /// Opens a backup copy at `path` (not yet under its name) and gives it its own file id, then closes it.
 pub fn give_file_own_id(path: &Path) -> Result<(), String> {
     let conn = Connection::open(path).map_err(text)?;
@@ -517,6 +826,7 @@ impl Copying {
             backup_path: dest_path.to_path_buf(),
             store: None,
             lock_wait: store::LOCK_WAIT,
+            basis: None,
         };
         let dest = partial.dest.as_ref().ok_or("The copy isn't open.")?;
         // Nothing reads the copy until it's renamed, so it needs no journal and no syncs on the way; save() syncs it
@@ -564,6 +874,14 @@ impl Copying {
     pub fn use_store(&mut self, backups: PathBuf) {
         if let Some(partial) = self.partial.as_mut() {
             partial.store = Some(backups);
+        }
+    }
+
+    /// Keeps what a whole copy is checked against: only a scheduled full copy by rule where the store may be used (the
+    /// caller decides). Whether it is whole is decided once the copy ends (`Partial::basis`).
+    pub fn may_be_whole(&mut self, basis: WholeBasis) {
+        if let Some(partial) = self.partial.as_mut() {
+            partial.basis = Some(basis);
         }
     }
 
@@ -651,6 +969,8 @@ pub struct Partial {
     store: Option<PathBuf>,
     /// How long it waits for the store's lock before it is made complete instead, this time.
     lock_wait: Duration,
+    /// Set when this copy may be the day's whole copy (`Copying::may_be_whole`).
+    basis: Option<WholeBasis>,
 }
 
 impl Partial {
@@ -673,8 +993,99 @@ impl Partial {
     /// the second step until every file the named backup names is checked, and made fresh before each file, the VACUUM,
     /// the sync, the rename and the check; one held by another for ten seconds makes this backup complete instead, and one
     /// lost to another meanwhile fails it. A backup with nothing to store stays complete, and makes no `files/`. A failure
-    /// deletes the copy; store files already written stay for the next backup.
-    pub fn save_with(mut self, refill: &mut store::Refill<'_>) -> Result<PathBuf, String> {
+    /// deletes the copy; store files already written stay for the next backup. Tests only: the app saves through
+    /// `save_as`, which this is with no whole copy.
+    #[cfg(test)]
+    pub fn save_with(self, refill: &mut store::Refill<'_>) -> Result<PathBuf, String> {
+        self.save_as(None, refill)
+            .map(|saved| saved.path().to_path_buf())
+    }
+
+    /// What a whole copy is checked against, when this copy may be one; the caller decides, off the project's lock.
+    pub fn basis(&self) -> Option<&WholeBasis> {
+        self.basis.as_ref()
+    }
+
+    /// The backups folder it will be named in.
+    pub fn folder(&self) -> Option<&Path> {
+        self.backup_path.parent()
+    }
+
+    /// The backup's file name.
+    pub fn name(&self) -> Option<&str> {
+        self.backup_path.file_name().and_then(|name| name.to_str())
+    }
+
+    /// `save_with`, as the day's whole copy when `whole` is given (docs/SBD_FORMAT.md, "Backups: the one complete copy",
+    /// The order of work on its partial): no store step; its own `file_id` and the mark written in one transaction on
+    /// the copy's own connection (no journal, so not atomic: safe only because a partial is never named unchecked), the
+    /// connection closed, the partial synced and touched (the leftover cleanup deletes one untouched for 10 minutes, and
+    /// a large copy's check takes a while), then the check on a new read-only connection, closed before the rename. Only
+    /// a copy that passed is named with its mark. One that failed, or couldn't be read just now, has the mark deleted on
+    /// a new connection to the partial and goes on as an ordinary backup (the store step, or as it is), so there are
+    /// never fewer backups than without it. A failure to write, sync or delete the mark fails the backup, and the copy
+    /// is deleted, as a cut-off copy is.
+    pub fn save_as(
+        mut self,
+        whole: Option<Whole>,
+        refill: &mut store::Refill<'_>,
+    ) -> Result<Saved, String> {
+        let Some(whole) = whole else {
+            return self.save_ordinary(refill).map(Saved::Plain);
+        };
+        if let Some(dest) = self.dest.take() {
+            dest.execute_batch("BEGIN").map_err(text)?;
+            give_own_file_id(&dest)?;
+            mark(&dest, &whole.name)?;
+            dest.execute_batch("COMMIT").map_err(text)?;
+            dest.close().map_err(|(_, error)| text(error))?;
+        }
+        // Opened for writing, as Windows needs to flush a file; touched on the same handle.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .and_then(|file| {
+                file.sync_all()?;
+                file.set_modified(std::time::SystemTime::now())
+            })
+            .map_err(text)?;
+        #[cfg(test)]
+        BEFORE_CHECK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(&self.path);
+            }
+        });
+        let (failed, why) = match check_whole(
+            &self.path,
+            &whole.name,
+            &whole.schema_version,
+            &whole.tables,
+        ) {
+            Checked::Passed => {
+                #[cfg(test)]
+                BEFORE_RENAME.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().as_mut() {
+                        hook(&self.path);
+                    }
+                });
+                rename_new(&self.path, &self.backup_path)?;
+                return Ok(Saved::Marked(self.backup_path.clone()));
+            }
+            Checked::Failed(why) => (true, why),
+            Checked::Unread(why) => (false, why),
+        };
+        let conn = open_partial(&self.path)?;
+        remove_mark(&conn)?;
+        self.dest = Some(conn);
+        let path = self.save_ordinary(refill)?;
+        Ok(if failed {
+            Saved::WholeFailed(path, why)
+        } else {
+            Saved::WholeUnread(path, why)
+        })
+    }
+
+    fn save_ordinary(mut self, refill: &mut store::Refill<'_>) -> Result<PathBuf, String> {
         let mut stored: Option<(store::StoreLock, Vec<store::Named>, PathBuf)> = None;
         if let Some(dest) = self.dest.take() {
             // Its own file id (D.6b's additions), through the copy's own connection, before it is synced and named.
@@ -1145,6 +1556,219 @@ mod tests {
         }
         assert_eq!(read_form(&path, name), Form::Marked);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    const CONTRACT: &[u8] = b"%PDF-1.7 Harbor Lights location contract";
+    const LUT: &str = "TITLE \"Harbor Lights day\"\nLUT_3D_SIZE 2\n";
+
+    fn sha(bytes: &[u8]) -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+        digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A whole copy as the writer leaves it, before its check: a project's `meta` (schema 17, its own id, app version
+    /// 0.9.0), one stored file, one LUT, a table with an index, and the mark for `name` written by `mark`.
+    fn write_whole(path: &Path, name: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
+             INSERT INTO meta VALUES ('1', 'schema_version', '17', '', ''), ('2', 'file_id', 'id-harbor', '', ''),
+               ('3', 'app_version', '0.9.0', '', '');
+             CREATE TABLE media_files (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, byte_size INTEGER NOT NULL, bytes BLOB NOT NULL) STRICT;
+             CREATE TABLE luts (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, byte_size INTEGER NOT NULL, cube TEXT NOT NULL) STRICT;
+             CREATE TABLE shots (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE INDEX shots_name ON shots (name);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media_files VALUES ('f1', ?1, ?2, ?3)",
+            rusqlite::params![sha(CONTRACT), CONTRACT.len() as i64, CONTRACT],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO luts VALUES ('l1', ?1, ?2, ?3)",
+            rusqlite::params![sha(LUT.as_bytes()), LUT.len() as i64, LUT],
+        )
+        .unwrap();
+        for i in 0..200 {
+            conn.execute(
+                "INSERT INTO shots VALUES (?1, ?2)",
+                [
+                    format!("s{i}"),
+                    format!("Harbor Lights shot {i:03} at the pier"),
+                ],
+            )
+            .unwrap();
+        }
+        super::mark(&conn, name).unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+    }
+
+    fn tables() -> Vec<String> {
+        ["meta", "media_files", "luts", "shots"]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    fn check(path: &Path, name: &str) -> Checked {
+        check_whole(path, name, "17", &tables())
+    }
+
+    fn failed(checked: &Checked) -> bool {
+        matches!(checked, Checked::Failed(_))
+    }
+
+    /// A named way to damage a copy.
+    type Damage<'a> = (&'a str, &'a dyn Fn(&Path));
+
+    fn change(path: &Path, sql: &str) {
+        Connection::open(path).unwrap().execute_batch(sql).unwrap();
+    }
+
+    /// Writes over the first byte of the index's root page (its page type), so the b-tree is damaged where quick_check
+    /// looks and nothing that reads the tables alone does.
+    fn damage_index(path: &Path) {
+        use std::io::{Seek, SeekFrom, Write};
+        let conn = Connection::open(path).unwrap();
+        let root: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'shots_name'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let page: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap();
+        drop(conn);
+        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(((root - 1) * page) as u64))
+            .unwrap();
+        file.write_all(&[0]).unwrap();
+    }
+
+    #[test]
+    fn the_mark_holds_its_four_fields_and_reads_as_this_files() {
+        let dir = form_dir("mark-writer");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let path = dir.join(name);
+        write_whole(&path, name);
+        let conn = Connection::open(&path).unwrap();
+        let (id, value, created, updated): (String, String, String, String) = conn
+            .query_row(
+                "SELECT id, value, created_at, updated_at FROM meta WHERE key = ?1",
+                [MARK_KEY],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        let mark: serde_json::Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(mark["name"], name);
+        assert_eq!(mark["file_id"], "id-harbor");
+        assert_eq!(mark["app_version"], "0.9.0");
+        let at = mark["at"].as_str().unwrap();
+        assert!(at.ends_with('Z') && at.len() == 20, "{at}");
+        assert_eq!((created.as_str(), updated.as_str()), (at, at));
+        assert_eq!(id.len(), 36);
+        assert_eq!(mark.as_object().unwrap().len(), 4);
+        drop(conn);
+        assert_eq!(read_form(&path, name), Form::Marked);
+        assert_eq!(check(&path, name), Checked::Passed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_check_fails_a_copy_with_damage_of_every_kind() {
+        let dir = form_dir("check-failed");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let cases: [Damage; 8] = [
+            ("bytes cut short", &|path| {
+                change(path, "UPDATE media_files SET bytes = substr(bytes, 1, 8)")
+            }),
+            ("a wrong hash", &|path| {
+                change(path, "UPDATE media_files SET bytes = zeroblob(byte_size)")
+            }),
+            ("a damaged LUT", &|path| {
+                change(path, "UPDATE luts SET cube = replace(cube, 'day', 'dusk')")
+            }),
+            ("quick_check damage", &damage_index),
+            ("another schema version", &|path| {
+                change(
+                    path,
+                    "UPDATE meta SET value = '16' WHERE key = 'schema_version'",
+                )
+            }),
+            ("a missing table", &|path| change(path, "DROP TABLE luts")),
+            ("a mark naming another file", &|path| {
+                let conn = Connection::open(path).unwrap();
+                conn.execute("DELETE FROM meta WHERE key = ?1", [MARK_KEY])
+                    .unwrap();
+                super::mark(&conn, "Harbor Lights 2026-12-18 09-10.sbd").unwrap();
+            }),
+            ("no meta", &|path| change(path, "DROP TABLE meta")),
+        ];
+        for (index, (case, damage)) in cases.into_iter().enumerate() {
+            let path = dir.join(format!("{index}.sbd.partial"));
+            write_whole(&path, name);
+            assert_eq!(check(&path, name), Checked::Passed, "{case}: whole before");
+            damage(&path);
+            let checked = check(&path, name);
+            assert!(failed(&checked), "{case}: {checked:?}");
+        }
+        // 0 bytes: no project at all.
+        let empty = dir.join("empty.sbd.partial");
+        fs::write(&empty, b"").unwrap();
+        assert!(failed(&check(&empty, name)), "0 bytes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_that_couldnt_read_is_unread_never_failed() {
+        let dir = form_dir("check-unread");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        // The open refused: no file there.
+        assert!(matches!(
+            check(&dir.join("gone.sbd.partial"), name),
+            Checked::Unread(_)
+        ));
+        // Another connection holds it in a write: busy.
+        let path = dir.join("held.sbd.partial");
+        write_whole(&path, name);
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(matches!(check(&path, name), Checked::Unread(_)));
+        holder.execute_batch("COMMIT").unwrap();
+        drop(holder);
+        assert_eq!(check(&path, name), Checked::Passed);
+        // Closed before returning: the file can be renamed at once (Windows refuses an open one).
+        fs::rename(&path, dir.join(name)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_copy_is_whole_only_by_rule() {
+        use CloneTry::{CantClone, Failed, Skipped};
+        // Other systems never clone: every full copy may be whole.
+        for tried in [Skipped, CantClone, Failed] {
+            assert_eq!(full_by(false, true, tried), FullBy::Rule);
+        }
+        // On macOS: no clone asked, or a volume that can't clone at all (ENOTSUP, EXDEV).
+        assert_eq!(full_by(true, false, Skipped), FullBy::Rule);
+        assert_eq!(full_by(true, true, CantClone), FullBy::Rule);
+        // A fallback a Mac that normally clones took this once: a journal beside the project or a recent partial
+        // (skipped), or any other clone failure.
+        assert_eq!(full_by(true, true, Skipped), FullBy::Fallback);
+        assert_eq!(full_by(true, true, Failed), FullBy::Fallback);
+        #[cfg(target_os = "macos")]
+        {
+            assert!(cant_clone(&std::io::Error::from_raw_os_error(
+                libc::ENOTSUP
+            )));
+            assert!(cant_clone(&std::io::Error::from_raw_os_error(libc::EXDEV)));
+            assert!(!cant_clone(&std::io::Error::from_raw_os_error(
+                libc::EACCES
+            )));
+        }
     }
 
     #[test]

@@ -442,6 +442,8 @@ export const en = {
   'backups.storePictureOn': 'a picture on {place}',
   'backups.complete': 'Complete',
   'backups.completeNote': 'The backup marked Complete holds every file itself, so it opens even if the backups’ files folder is lost. A new one is made the first time the project is backed up each day.',
+  'backups.wholeFailed': 'Today’s complete backup didn’t pass its check and was kept as an ordinary backup. The project file or the backups drive may be damaged. The backup marked Complete, from {date}, is still whole.',
+  'backups.wholeFailedNone': 'Today’s complete backup didn’t pass its check and was kept as an ordinary backup. The project file or the backups drive may be damaged. No backup here is marked Complete.',
   // src/app/projects/dialogs.ts
   'dialogs.projectFilter': 'Storiiboard Project',
   'dialogs.newProjectName': 'New project name',

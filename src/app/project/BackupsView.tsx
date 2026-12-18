@@ -100,6 +100,19 @@ function KeepField({ label, field, keep, onKeepChange, helpId }: KeepFieldProps)
   );
 }
 
+/**
+ * The standing line while this run's last whole attempt failed its check: it names the complete copy that still stands
+ * as its row reads, or says none here is marked Complete.
+ */
+function WholeFailed({ backups }: { backups: readonly BackupEntry[] }) {
+  const complete = backups.find((backup) => backup.complete === true);
+  return (
+    <p data-backups-whole-failed="" className="text-[12px]">
+      {complete ? t('backups.wholeFailed', { date: backupLabel(complete) }) : t('backups.wholeFailedNone')}
+    </p>
+  );
+}
+
 export function BackupsView({
   keep,
   onKeepChange,
@@ -198,6 +211,7 @@ export function BackupsView({
               {t('backups.completeNote')}
             </p>
           )}
+          {project.store?.wholeFailed === true && <WholeFailed backups={project.backups} />}
         </>
       )}
     </div>
