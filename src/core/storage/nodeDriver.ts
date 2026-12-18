@@ -4,6 +4,7 @@ import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { COPIES_META_KEY } from '../model/copyKeys';
+import { MARK_KEY } from './backupMark';
 import { isBackupName, isMigrationBackupName, isReplacedName } from './backups';
 import { BACKUP_FILE_IDS_SQL } from './copiesSql';
 import { blobOf, CHANGED_ON_DISK, fillWhole, NOT_REPLACED, refuseBytes, STAGED_NAME_TAKEN, stagedName, type BackupKind, type LockHolder, type ProjectFile, type Row, type SqlDriver, type SqlValue } from './driver';
@@ -55,6 +56,8 @@ function giveOwnFileId(path: string): void {
   try {
     const meta = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
     if (meta === undefined) return;
+    // A complete backup's mark the project held is never carried along (backupMark.ts), as give_own_file_id deletes it.
+    db.prepare('DELETE FROM meta WHERE key = ?').run(MARK_KEY);
     const id = randomUUID();
     const changed = db.prepare("UPDATE meta SET value = ? WHERE key = 'file_id'").run(id).changes;
     if (Number(changed) === 0) db.prepare("INSERT INTO meta (id, key, value, created_at, updated_at) VALUES (?, 'file_id', ?, '', '')").run(randomUUID(), id);

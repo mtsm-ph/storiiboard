@@ -3998,6 +3998,8 @@ new file (D.6b's additions). From those additions neither export writes the `met
 writes the new file a fresh `file_id`, whether the JSON holds the row (a file from an older version) or not, and a
 Full archive's import also writes null into every `copies` entry's `file_id` lacking one, `trusted` kept as it was, or
 leaves the `copies` row out when that wouldn't fit its bound.
+Neither export writes a `meta.backup_checked` row (the mark of a backup's complete copy, "Backups: the one complete
+copy"), and an import never writes one, whatever the JSON holds: the mark belongs to one backup file only.
 SQLite's own row numbers aren't kept, only their order
 (nothing reads them). Every record keeps its id, the project record's included, so the copy and the original share
 them: a later change file or review copy keyed by project id (Phases 7 and 9) must tell the two files apart by

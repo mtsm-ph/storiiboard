@@ -3,6 +3,7 @@ import { projectStateOf, type ProjectState } from '../model/project';
 import type { Props } from '../model/record';
 import { keyBetween } from '../ops/order';
 import type { AppDataStore } from './appData';
+import { dropMark } from './backupMark';
 import { startBackups, type BackupOptions, type BackupSchedule } from './backups';
 import type { ProjectFile, SqlDriver } from './driver';
 import { migrate, setMeta, type MigrationResult } from './migrate';
@@ -261,6 +262,9 @@ async function ensureProjectRecord(file: ProjectFile, name: string, now: () => D
           },
         ]),
     setMeta('app_version', appVersion, now()),
+    // A project never keeps a complete backup's mark (backupMark.ts): a marked backup opened directly is from now on a
+    // project being edited, no longer the copy that passed its check.
+    dropMark(),
     // An id for the file itself, so a synced project's local backup folder belongs to this file and no copy of it.
     ...(known === null ? [setMeta('file_id', fileId, now())] : []),
     // Its copies' entries listed before D.6b's additions name this file from now on, written once, after its id, and only

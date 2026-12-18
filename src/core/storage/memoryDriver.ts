@@ -1,5 +1,6 @@
 import type { Database, SqlJsStatic, SqlJsValue } from 'sql.js';
 import { COPIES_META_KEY } from '../model/copyKeys';
+import { MARK_KEY } from './backupMark';
 import { isBackupName, isMigrationBackupName } from './backups';
 import { BACKUP_FILE_IDS_SQL } from './copiesSql';
 import { blobOf, doorVerdict, fillWhole, refuseBytes, refuseMisnamedLuts, refuseMisnamedPictures, refuseUncleanPictures, STAGED_NAME_TAKEN, stagedName, type BackupKind, type ProjectFile, type Row, type SqlDriver, type Statement } from './driver';
@@ -34,6 +35,8 @@ function withOwnFileId(SQL: SqlJsStatic, bytes: Uint8Array): Uint8Array {
     const hasMeta = found.step();
     found.free();
     if (!hasMeta) return bytes;
+    // A complete backup's mark the project held is never carried along (backupMark.ts), as give_own_file_id deletes it.
+    db.run('DELETE FROM meta WHERE key = ?', [MARK_KEY]);
     const id = crypto.randomUUID();
     // Upserted: the row, as every project has it since 1.4, or a new one.
     db.run(

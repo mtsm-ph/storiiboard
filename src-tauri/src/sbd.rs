@@ -4992,6 +4992,71 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// How many `meta` rows of the complete copy's mark a closed file holds, read-only.
+    fn marks_in(path: &Path) -> i64 {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row(
+            "SELECT count(*) FROM meta WHERE key = ?1",
+            [backup::MARK_KEY],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn no_backup_carries_the_complete_copys_mark_along() {
+        let dir = temp_dir("backup-mark");
+        let mut file = project_with_id(
+            &dir,
+            "Harbor Lights.sbd",
+            "0b6e2d0a-1111-4222-8333-444455556669",
+        );
+        // A project should never hold the mark (the page drops it at open); one that does must not pass it on.
+        file.tx(&[statement(
+            "INSERT INTO meta VALUES ('m9', ?1, '{\"name\":\"Harbor Lights 2026-12-18 09-05.sbd\"}', '', '')",
+            vec![serde_json::json!(backup::MARK_KEY)],
+        )])
+        .unwrap();
+        // A clone where the drive can (a Mac's APFS), else a full copy.
+        let first = file
+            .backup(BackupKind::Scheduled, "Harbor Lights 2026-12-18 09-00.sbd")
+            .unwrap();
+        // The full copy's path, whatever the drive.
+        let full = {
+            assert!(file
+                .start_backup(
+                    BackupKind::Scheduled,
+                    "Harbor Lights 2026-12-18 09-01.sbd",
+                    false
+                )
+                .unwrap()
+                .is_none());
+            loop {
+                if let Some(partial) = file.step_backup().unwrap() {
+                    break partial.save().unwrap();
+                }
+            }
+        };
+        let migration = file
+            .backup(
+                BackupKind::Migration,
+                "Harbor Lights.sbd.bak-v1-2026-12-18 09-02",
+            )
+            .unwrap();
+        for path in [&first, &full, &migration] {
+            assert_eq!(marks_in(path), 0, "{}", path.display());
+            assert_eq!(ids_in_copy(path), vec!["4A".to_string()]);
+        }
+        // A kept replaced version too.
+        as_if_swapped(&mut file, &dir);
+        let kept = file
+            .keep_replaced("Harbor Lights (replaced 2026-12-18 09-05).sbd")
+            .unwrap();
+        assert_eq!(marks_in(&kept), 0);
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     // Unix only: Windows won't rename over a file SQLite has open (see fingerprint).
     #[cfg(unix)]
     #[test]
