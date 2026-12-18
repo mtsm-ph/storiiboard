@@ -3640,7 +3640,9 @@ volume, a Mac whose clone failed). Compact project's backup is a scheduled one. 
   keeps every byte inline, as the project does;
 - a migration backup (never pruned), and a replaced version kept after a sync (VACUUM INTO): complete files;
 - a backups folder inside a synced folder (the setting that keeps a synced project's backups next to it): a store
-  there would sync file by file and be pruned from two computers, so those backups stay complete.
+  there would sync file by file and be pruned from two computers, so those backups stay complete;
+- (to build) the day's whole copy: the first scheduled full copy of each day, kept complete, checked and marked
+  (Backups: the one complete copy, below).
 
 - **Where:** `files/<sha-256>` in the backups folder: `Backups/files/` beside the project, or
   `Backups/<Project> <key>/files/` on this computer for a synced project. The name is exactly 64 lowercase hex digits,
@@ -3745,8 +3747,8 @@ volume, a Mac whose clone failed). Compact project's backup is a scheduled one. 
   counts for each, and stays while either names it.
 - **Show backups** is today's reveal of the backups folder, and Settings → Backups gains one line where the store is in
   use: "Backups here share one files folder. Copy or move the Backups folder whole, never one backup alone."
-- **One complete copy** (answer 10 left whether the newest backup of each day is kept complete). Pending Kevin: not
-  built.
+- **One complete copy** (answer 10 left whether the newest backup of each day is kept complete): Kevin's answer 1
+  (Dec 13), not built; Backups: the one complete copy, below.
 - **Older backups and a mixed folder:** a backup made before D.7, a clone and a complete copy hold `meta` and their
   bytes inline: each is complete, opens as now, and names no stored file. A backups folder can hold both forms, and two
   projects' backups; each backup is read by its own form. A version before D.7 prunes only its own project's backups
@@ -3754,6 +3756,234 @@ volume, a Mac whose clone failed). Compact project's backup is a scheduled one. 
   deleted at this version's next sweep.
 - **In an older version:** a backup in the store's form has no `meta` table, whichever schema it holds: every version,
   older or later, refuses to open it as a project (above), and only this version's Open backup rebuilds it.
+
+### Backups: the one complete copy (Kevin, Dec 13)
+
+To build: none of this is built yet. Kevin's answer 1 (Dec 13): one complete copy, the newest daily backup whole, with
+its own bytes, written and checked before the earlier one changes, never pruned by the cap while it is the only one,
+shown in Settings → Backups, and a test that deletes the store folder and opens it. No schema change and no migration:
+the one addition is a row in a backup's own `meta` saying it passed its check (the mark, below). A project never holds
+it, and an older version ignores it.
+
+- **The mark:** the `meta` row whose `key` is `backup_checked`. Its `value` is text holding one JSON object with four
+  string fields: `name`, the backup's own file name; `file_id`, the copy's own fresh `meta.file_id`; `app_version`,
+  the `meta.app_version` in that copy; and `at`, the UTC time of the check from the computer's clock (`{"name":
+  "Harbor Lights 2026-12-18 09-05.sbd", "file_id": "6f1c…", "app_version": "0.9.0", "at": "2026-12-18T14:05:31Z"}`).
+  `at` is for information only: no reader uses it. The row's other columns are as every `meta` row has them: `id` a
+  fresh UUID v4, and `created_at` and `updated_at` both the same UTC time as `at`. Only the whole copy's writer writes
+  it (backup.rs), on the copy's own connection, and a copy is named with it only once it has passed its check.
+  - A backup is *marked* when it reads as complete (below) and its row's value is that object with all three of: `name`
+    equal to its own file name now, both normalised to NFC before comparing (some drives and copy tools hand back a
+    name in decomposed form, an accented letter as two code points, so the same name could read as another);
+    `file_id` equal to that file's own `meta.file_id`; and `app_version` equal to that file's own `meta.app_version`.
+    Any other value (not text, not JSON, not an object, a field missing or not a string) is *not marked*, never
+    unknown.
+  - What this closes: a copy, a clone or a renamed file of a marked backup is not marked (another name); an open of
+    the backup in place, by any version, rewrites `app_version` (every open does), so the backup unmarks itself even
+    where that version kept the row; a backup an older version makes of such a file gets its own `file_id` (from
+    D.6b's additions) and its own name. A backup in the store's form never is marked, whatever its `backup_meta`
+    holds. The Backups folder copied elsewhere whole, names kept, keeps its marks: each file is still the whole backup
+    that passed.
+- **Where the mark never is:** each place below drops it, so nothing made from a marked backup carries one.
+  - A project file: the app never writes it there. A project that holds the row (a marked backup opened directly with
+    Open…, or a project an older version opened from one) has it ignored, since only the backups' reader looks at it,
+    and removed at open in the transaction that writes `app_version` (project.ts, `ensureProjectRecord`). No path
+    removes a backup-only row at open today, so that statement is new. A backup opened directly is from then on a
+    project being edited, no longer the copy that passed, so it stops being marked.
+  - Every backup as it is made: `backup::give_own_file_id`, which every full copy, clone and migration backup runs
+    before it is named, deletes the row first; only the whole copy's writer puts one in, after it.
+  - What Open backup, Open version, Open a copy and an imported Full archive make: each becomes a twin through one set
+    of statements (fileIdentity.ts, `twinStatements`, where the project's identity is already replaced), which deletes
+    the row too. The store's rebuild (store.rs, `rebuild`, which drops `backup_store`) needs nothing: a backup in the
+    store's form never holds one.
+  - JSON export: Full archive and Project data leave the row out where they leave `file_id` out (projectJson.ts,
+    `readChunks`), and Import project data leaves it out whatever a file holds (projectJson.ts, `fillStatements`,
+    beside the copy keys). CSV export reads no `meta`.
+  - A department's copy and its updates: written from a fixed list of `meta` rows (departmentCopy.ts, `readCopy`), so
+    they never carry one; nothing changes there.
+  - A backup in the store's form: the whole copy never takes it, and a conversion (below) deletes the row on its
+    partial's connection before `meta` is renamed.
+  An older version ignores the row. One that opens a marked backup as a project carries the row along in that project;
+  this version, opening that project, ignores and removes it; a backup the older version makes of it isn't marked,
+  since the row names another file.
+- **Reads as complete, and the complete copy:** a backup *reads as complete* when it has no `backup_meta` and a readable
+  `meta` holding `schema_version` (so a 0-byte file or another SQLite file never does). *The complete copy* of a
+  project is its newest backup, by the shared ordering and leaving out names dated after now (below), that reads as
+  complete and is marked. When the clock has moved back so far that no marked name is dated at or before now, the
+  newest marked one is the complete copy for the label and for protection, though not for deciding whether today's
+  copy is whole (that decision sees no complete copy, so today's is whole). Finding it checks nothing: no check when
+  the list is read, no walk back through older backups, no memory of checks between runs. An older version's complete
+  backup, one left complete because the store's lock was held, one put there by hand: each reads as complete without a
+  mark, so each is an ordinary backup.
+- **Reading forms:** each backup's form (store, complete, marked) is read on a read-only connection, off the project's
+  lock, once, and cached by name, size and modified time; a backup run and a listing read only what changed, and the
+  list never opens a file again on each read. A file that answers that it isn't a project (0 bytes, not SQLite, no
+  `meta`) is an ordinary backup that doesn't read as complete. A backup whose form can't be read just now (the system
+  refuses to open or read it, or SQLite finds it busy or locked) is *unknown*: in that pass the page never deletes it
+  (keep rules, cap, the hand rule), prunes or converts it, Rust's delete guard refuses it by its own rule (below), and
+  it is read again at the next. A mark that can't be read as the object above is not unknown: it is not marked.
+- **Which backup is written whole:** decided after the page-by-page copy ends, off the project's lock, and only for a
+  scheduled backup that is a full copy (never a clone) in a backups folder where the store may be used (Backups: the
+  store: never a migration backup, never a synced folder's backups). It is whole when this project has no complete
+  copy there, or the complete copy's name date (the `YYYY-MM-DD` of `<Project> YYYY-MM-DD HH-mm.sbd`, local time, as
+  the keep rules read it) is earlier than the new backup's, and no whole attempt of this project failed its check
+  earlier that day in this run of the app (memory only; a check that couldn't read is not a failed one, below). A
+  backup dated today whose form is unknown does not stop today's copy from being whole: the decision reads it as not
+  marked. Whole changes only what happens after the copy ends: no store step, the mark, the check. A clone decides
+  nothing and reads nothing. So the first backup of each calendar day the project changes is the day's whole copy
+  (Back up now's and Compact project's included: they are scheduled ones). That is the main session's reading of
+  Kevin's "the newest daily backup": the keep rules keep the newest 12 plus each of the last 14 days' newest, but a
+  day's newest isn't known until the day ends, so the whole copy is the day's first, and the protection below, not the
+  per-day rule, keeps it.
+  - Whole copies are for folders where backups are full copies as a rule. On a Mac that normally clones, a full copy
+    made only because the clone couldn't be used this once is never whole: `start_backup` skips the clone when a
+    journal stands beside the project (a write that didn't finish) or a recent `.partial` is in the way, and falls back
+    to a full copy when `clonefile` fails. So on macOS a full copy is whole only when `clonefile` was tried and the
+    volume can't clone at all (it answers that cloning isn't supported, or that the backups folder is on another
+    volume); a skip or any other failure leaves it ordinary. Other systems never clone, so there every scheduled full
+    copy may be whole.
+  - At most one whole copy a day, but for these: a restart after a failed check (the run's memory of it is gone); a
+    check that couldn't read (below); the complete copy deleted by hand or opened directly as a project (then nothing
+    of that day is marked, so the next backup is whole); and a clock moved back (above).
+- **Names dated after now:** "now" is the new backup's own name during a backup, and the page's clock when the list is
+  read (the listing takes it as an optional argument, since Rust has no local clock; existing calls and their tests
+  stand unchanged, and it is used for nothing else). A name dated after now (a clock set back, another computer's
+  ahead) is never the complete copy (but for the label and protection when no marked name is dated at or before now,
+  above) and never stops today's copy being whole. One ordering, the same in Rust and the
+  page: by the name's time, then its copy number (`(2)` after none, `(10)` after `(9)`); one table of cases both test.
+- **Its form:** the file a complete backup has always been, plus the mark: `meta` with its own `file_id` (D.6b's
+  additions) and `backup_checked`, every `media_files` row's bytes inline, no `backup_meta`. It names nothing in
+  `files/` and needs nothing there.
+- **The order of work on its partial** (`<backup>.partial`, as every full copy): the copy ends; its own `file_id` and
+  the mark are written in one transaction on the copy's connection, which is then closed; the partial is synced; its
+  modified time is set to now (touched), since the leftover cleanup deletes a partial untouched for 10 minutes and the
+  check of a large copy takes a while; the check below reads it back on a new read-only connection, the mark
+  included, and closes it; only if it passes is the partial named. A failure to write or sync fails the backup as a
+  cut-off copy does today.
+  - Every connection that writes to a partial opens with `journal_mode OFF`, and `synchronous OFF` while it is
+    written, as today's do (backup.rs, `give_file_own_id` and `Copying::start`): the copy's own, the reopen after a
+    failed check, and the conversion's copy. The check's connection is read-only and writes nothing. Why: a journal
+    would be a `<backup>.partial-journal` file beside the partial, which the leftover cleanup doesn't know and wouldn't
+    delete. So "a transaction" on a partial is not atomic: a kill in the middle can leave half of it. That is safe
+    only because a partial is never named unchecked: a kill leaves a `.partial`, which nothing reads and the cleanup
+    deletes.
+- **The check, as read back:** strict, with no exception. Cheap tests first: it opens and reads as complete; its
+  `schema_version` is the project's; it has every table the project has (both read under the project's lock as the
+  backup starts); the mark is this file's (marked, as above, for the name the partial will be given). Then `PRAGMA
+  quick_check` returns `ok`. Then every `media_files` row's bytes are exactly its `byte_size` long, with its `sha256`
+  as their SHA-256; and every `luts` row the same way, since that table keeps each LUT's text under its SHA-256:
+  `cube`'s UTF-8 bytes are `byte_size` long and hash to `sha256` (src/core/media/lut.ts, `lutStatements`, its one
+  writer). So a copy of a project whose own stored file is already damaged fails: such a project gets no new complete
+  copy and keeps the older one. The check catches a copy that went wrong (a cut-off copy, a bad write, damage carried
+  over from the project), not damage on the drive itself: the read right after a sync usually comes from the system's
+  cache, not the disk. Its connection is closed
+  before the rename (Windows won't rename a file that's open).
+- **A check that couldn't read is not a failed check.** Failed means damage found: `quick_check` not `ok`, a length or
+  a hash that doesn't match, another `schema_version`, a missing table, a mark that isn't this file's. A check that
+  couldn't read just now (the open or a read refused, busy or locked) removes the mark and names the copy as an
+  ordinary backup, as a failed check does (below), but it isn't remembered as a failed attempt: the next backup that
+  day tries a whole copy again, and the line in Settings about a failed check never shows for it.
+- **A failed check never leaves fewer backups than today's code makes:** the mark is deleted again on a new connection
+  to the partial, and the copy goes on as an ordinary scheduled backup: through the store step, or named as it is
+  where it can't take the store's form (nothing to store, the store's lock held). So a named backup carries the mark
+  only if it passed. A mark that can't be deleted (the drive fails) fails the backup, as a failed write does today, and
+  the copy is deleted. The earlier complete copy stays the complete copy, protected and never converted. No second
+  whole attempt is made that day in this run; after a restart the app has forgotten, so the next backup that day makes
+  one more attempt. While this run's last whole attempt for the project failed, Settings → Backups shows one standing
+  line: "Today's complete backup didn't pass its check and was kept as an ordinary backup. The project file or the
+  backups drive may be damaged. The backup marked Complete, from 2026-12-17 09-00, is still whole." (es: "El respaldo
+  completo de hoy no pasó su revisión y se guardó como un respaldo normal. Puede que el archivo del proyecto o el disco
+  de los respaldos estén dañados. El respaldo marcado como Completo, del 2026-12-17 09-00, sigue entero."), or, with
+  none: "Today's complete backup didn't pass its check and was kept as an ordinary backup. The project file or the
+  backups drive may be damaged. No backup here is marked Complete." (es: "El respaldo completo de hoy no pasó su
+  revisión y se guardó como un respaldo normal. Puede que el archivo del proyecto o el disco de los respaldos estén
+  dañados. Ningún respaldo de aquí está marcado como Completo.").
+- **The cost:** one read-back of the whole copy a day for each project that changes (a full read of the file and a
+  SHA-256 of every stored file and LUT), on top of the copy itself; a conversion (below) is a full read and write of
+  the earlier copy, at most once a day; the list opens each backup once after it changes, reading only its tables and
+  `meta`.
+- **The order, so there is never a moment without one:** 1. the new whole copy is written, marked, synced, checked and
+  named; 2. pruning runs as now (keep, then the cap), with the new copy as the complete copy; 3. at that prune, after
+  its deletes, the earlier copy is converted into the store's form, when every gate below holds, the last one read
+  fresh from the files; 4. the sweep, as now. The conversion runs at a prune of this run after the newer copy was
+  named: normally the same backup's prune. Compact project's backup prunes nothing, so when its backup is the whole
+  copy, its predecessor waits for the next backup's prune. Killed or out of disk at any point: before 1's rename, a
+  `.partial` is left (deleted by a later backup once untouched for 10 minutes, as today) and the earlier complete copy
+  is untouched; after it, the new copy is complete and marked. During 3, before its rename, the earlier copy is still
+  complete and its partial goes the same way; files it put in `files/` stay for the next backup or the sweep. After
+  3's rename, the new complete copy stands. On the first backup there is no complete copy until 1's rename: only the
+  project. On a drive where a replacing rename isn't atomic (exFAT, FAT), a power cut during 3's rename can lose the
+  earlier, converted copy; it was no longer the complete copy.
+- **The conversion and its gates** (Rust refuses anything else, whatever the page asks):
+  - only at a prune of this run after it named a new marked copy of the project, and only the backup that was the
+    complete copy until then (remembered in memory as the new one is named);
+  - the source opened read-only, and that connection closed before `replace_with`;
+  - only where the store may be used (`store_ok`), and only a source with a row to store, looked at on a read-only
+    connection before anything is copied (`store::has_files_to_store`);
+  - on macOS, never a file that still shares blocks with the project: `backup::own_bytes(path)` smaller than its
+    length (a clone's private blocks; elsewhere the two are equal);
+  - under the store's lock for the whole of it (taken and made fresh as the store step's is), from before its first
+    file until the check after its rename, so no sweep runs while the converted copy sits under its `.partial` name;
+  - copied with SQLite's backup API into `<its name>.partial`, on a connection with `journal_mode OFF` and
+    `synchronous OFF` (as above); on that copy's connection the mark is deleted, then the store step runs as for a new
+    backup (each row's bytes checked against its name, put in `files/` or reused there only when the stored file
+    checks, the row emptied, `meta` renamed `backup_meta` with `backup_store`, a VACUUM; its own `file_id` kept);
+    `files/` is synced, then the partial;
+  - before the replacing rename, every file the converted copy names is checked present in `files/` with its size; one
+    that isn't stops the conversion, its partial deleted and the earlier copy left complete;
+  - the last gate, read fresh from the files, never from the cached forms, before anything is copied and again just
+    before the replacing rename: the newer copy this run named still reads as complete and is marked under its own
+    name, and is newer than the source by the shared ordering. Otherwise the conversion stops, its partial deleted,
+    and the source is dropped from the copies to convert: it stays complete and marked, an ordinary backup (a newer
+    copy deleted or opened in between is how the complete copy goes; the source is then read as the complete copy
+    again by the ordinary rule, and protected);
+  - renamed over the earlier copy by `backup::replace_with`, the one rename that replaces a backup: it refuses a target
+    that is missing, or whose size or modified time changed since the conversion started (checked just before), and
+    never recreates one;
+  - after the rename, checked as a store backup is after naming; a failed check never deletes the backup: it stays in
+    the store's form, and the failure is remembered for this run.
+  A lock held for 10 seconds, or a refused replace, leaves the earlier copy complete and marked; it is tried again at
+  later backups' prunes of this run, each time through every gate (the last read fresh), at most 3 times, then left.
+  It is no longer the complete copy, so it is an ordinary backup: only the complete copy is protected, never every
+  marked backup (a project whose copies have nothing to store would otherwise keep each day's whole copy forever). It
+  still holds every file, and ages out by the keep rules and the cap. No other backup (an older marked one, a complete
+  one not marked) is ever converted.
+- **The lock:** nothing opens a backup while holding the project's lock: the stem, the backups folder, the project's
+  `schema_version` and its table names are read under it, it is let go of, and only then are files opened. Writing
+  and checking the whole copy takes no store lock: it uses nothing in `files/`.
+- **Protection:** wherever this project has a complete copy, neither the keep rules nor the cap deletes it
+  (`backupsToDelete`, `backupsOverCap`), nor does the hand rule that replaces Back up now's last copy: when Back up now
+  would replace the complete copy, the replaced copy is kept and the hand backup reports a new copy made, not a
+  replacement. It goes only once a newer complete copy is named. It counts against the 5 GB cap at its full size, as
+  any full copy does, and names no stored file. Over the cap the oldest others go first, as now, never the newest 3 and
+  never it; a complete copy over 5 GB by itself is still kept, as the newest 3 are however large, and the cap then
+  deletes every other backup that frees something. Where no backup is marked (a Mac whose backups are all clones, a
+  synced folder's backups), nothing changes.
+- **Rust's delete guard** (`delete_backup`, under every delete the page asks for): it opens nothing under the project's
+  lock. It checks the name there, lets go, and answers from the cached forms; with no cached answer for that file it
+  reads that one file's form off the lock before deciding. It uses no clock, neither the page's nor the computer's. It
+  refuses to delete (a) the newest marked backup of the project by name order (names dated after now included, since
+  it has no now: that can only protect more), and (b) the marked copy this run last named for the project, kept in
+  memory, while it still reads as marked. A backup whose form is unknown is refused only when its name is dated after
+  the newest marked backup whose form is known, or always when none is known (it could be a newer complete copy; one
+  older than a known marked backup can't be). Everything else it allows. The page protects the same thing, the
+  complete copy (Protection, above). Its refusal: "That backup is the one marked Complete, so it was kept."
+- **Two projects in one folder:** each has its own complete copy, read from its own backup names; pruning and the
+  conversion touch only its own.
+- **Open backup** of the complete copy is today's Open backup of a complete file: it reads nothing from `files/`, opens
+  with `files/` gone, and the copy it makes carries no mark. A backup in the store's form with `files/` gone opens as
+  now, without its files, and says which (Backups: the store).
+- **Settings → Backups:** wherever this project has a complete copy (never keyed on whether `files/` is there: with it
+  deleted the label matters most), it carries a label after its time, "Complete" (es: "Completo"), and under the list:
+  "The backup marked Complete holds every file itself, so it opens even if the backups' files folder is lost. A new one
+  is made the first time the project is backed up each day." (es: "El respaldo marcado como Completo guarda dentro
+  todos sus archivos, así que se abre aunque se pierda la carpeta files de los respaldos. Se hace uno nuevo la primera
+  vez que se respalda el proyecto cada día."). Where there is none (a Mac whose backups are all clones), neither shows.
+- **In an older version:** the complete copy is an ordinary full backup with one `meta` row it ignores. A version before
+  D.7 and D.7's own prune it by name like any other (the keep rules, then the cap at its full size), so they can delete
+  it; D.7's sweep reads it as naming nothing. This version then finds no complete copy and writes the next backup whole.
+- **Not changed:** the store's form and its `backup_store` format 1, the schema and its migrations, a project's
+  `meta`, clones, migration backups, the sweep's rules, backup names, and the keep numbers in Settings.
 
 ## Project data as JSON (2.9)
 
