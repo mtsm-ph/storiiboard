@@ -100,6 +100,27 @@ function KeepField({ label, field, keep, onKeepChange, helpId }: KeepFieldProps)
   );
 }
 
+/**
+ * Whether the day a whole attempt failed (`YYYY-MM-DD`, from the backup's name, which is local time) is today here: the
+ * line says "Today’s", so it shows only on that day.
+ */
+function failedToday(day: string | null | undefined): boolean {
+  return typeof day === 'string' && day === localDateTime(new Date()).slice(0, 10);
+}
+
+/**
+ * The standing line while this run's last whole attempt failed its check, on that day: it names the complete copy that
+ * still stands as its row reads, or says none here is marked Complete.
+ */
+function WholeFailed({ backups }: { backups: readonly BackupEntry[] }) {
+  const complete = backups.find((backup) => backup.complete === true);
+  return (
+    <p data-backups-whole-failed="" className="text-[12px]">
+      {complete ? t('backups.wholeFailed', { date: backupLabel(complete) }) : t('backups.wholeFailedNone')}
+    </p>
+  );
+}
+
 export function BackupsView({
   keep,
   onKeepChange,
@@ -198,6 +219,7 @@ export function BackupsView({
               {t('backups.completeNote')}
             </p>
           )}
+          {failedToday(project.store?.wholeFailedDay) && <WholeFailed backups={project.backups} />}
         </>
       )}
     </div>

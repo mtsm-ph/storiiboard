@@ -565,6 +565,12 @@ export interface BackupStoreStatus {
   /** Something that isn't a file has the store's lock's name: the store is off for that folder (D.7 part 4). */
   blocked?: boolean;
   kept: { count: number; bytes: number } | null;
+  /**
+   * The day (`YYYY-MM-DD`, from the backup's name) this run's last whole attempt for the project failed its check, null
+   * when it didn't (docs/SBD_FORMAT.md, "Backups: the one complete copy"): Settings → Backups says so on that day only,
+   * with the complete copy that still stands from its own list, if any.
+   */
+  wholeFailedDay?: string | null;
 }
 
 /**

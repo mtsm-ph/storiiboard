@@ -1,5 +1,5 @@
 import { renderToString } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import type { BackupStoreStatus } from '../../core/storage/driver';
 import { BackupsView, type BackupEntry } from './BackupsView';
@@ -65,6 +65,14 @@ describe('the complete copy in Settings → Backups', () => {
     }
   });
 
+  it('labels a whole copy named today with the store in use and with its files folder gone', () => {
+    for (const store of [{ inUse: true, kept: null }, { inUse: false, kept: null }]) {
+      const [today, earlier] = rows(view([entry(18, true), entry(17)], store));
+      expect(today).toContain('>Complete<');
+      expect(earlier).not.toContain('data-backup-complete');
+    }
+  });
+
   it('says both in Spanish', () => {
     setLocale('es');
     const html = view([entry(18), entry(17, true)]);
@@ -72,5 +80,57 @@ describe('the complete copy in Settings → Backups', () => {
     expect(html).toContain(
       'El respaldo marcado como Completo guarda dentro todos sus archivos, así que se abre aunque se pierda la carpeta files de los respaldos. Se hace uno nuevo la primera vez que se respalda el proyecto cada día.',
     );
+  });
+});
+
+describe('the line after a whole copy failed its check', () => {
+  const failed = { inUse: true, kept: null, wholeFailedDay: '2026-12-18' };
+
+  // The line says "Today’s": it is about the day the attempt failed, here the 18th, in local time.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 18, 12, 0));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const FAILED =
+    'Today’s complete backup didn’t pass its check and was kept as an ordinary backup. The project file or the backups drive may be damaged.';
+
+  it('names the complete copy that still stands, as its row reads', () => {
+    const html = view([entry(18), entry(17, true)], failed);
+    expect(html).toContain('data-backups-whole-failed');
+    expect(html).toContain(`${FAILED} The backup marked Complete, from 2026-12-17 09:00, is still whole.`);
+  });
+
+  it('says none is marked Complete where none is', () => {
+    const html = view([entry(18), entry(17)], failed);
+    expect(html).toContain(`${FAILED} No backup here is marked Complete.`);
+  });
+
+  it('shows nothing while the last whole attempt didn’t fail', () => {
+    for (const store of [{ inUse: true, kept: null }, { inUse: true, kept: null, wholeFailedDay: null }, null]) {
+      expect(view([entry(18), entry(17, true)], store)).not.toContain('data-backups-whole-failed');
+    }
+  });
+
+  it('shows only on the day the attempt failed, never the day after or before', () => {
+    vi.setSystemTime(new Date(2026, 11, 19, 0, 5));
+    expect(view([entry(18), entry(17, true)], failed)).not.toContain('data-backups-whole-failed');
+    vi.setSystemTime(new Date(2026, 11, 17, 23, 55));
+    expect(view([entry(17, true)], failed)).not.toContain('data-backups-whole-failed');
+    vi.setSystemTime(new Date(2026, 11, 18, 0, 0));
+    expect(view([entry(18), entry(17, true)], failed)).toContain('data-backups-whole-failed');
+  });
+
+  it('says it in Spanish', () => {
+    setLocale('es');
+    const es =
+      'El respaldo completo de hoy no pasó su revisión y se guardó como un respaldo normal. Puede que el archivo del proyecto o el disco de los respaldos estén dañados.';
+    expect(view([entry(18), entry(17, true)], failed)).toContain(
+      `${es} El respaldo marcado como Completo, del 2026-12-17 09:00, sigue entero.`,
+    );
+    expect(view([entry(18)], failed)).toContain(`${es} Ningún respaldo de aquí está marcado como Completo.`);
   });
 });

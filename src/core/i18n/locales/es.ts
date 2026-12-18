@@ -443,6 +443,8 @@ export const es: Messages = {
   'backups.storePictureOn': 'una imagen en {place}',
   'backups.complete': 'Completo',
   'backups.completeNote': 'El respaldo marcado como Completo guarda dentro todos sus archivos, así que se abre aunque se pierda la carpeta files de los respaldos. Se hace uno nuevo la primera vez que se respalda el proyecto cada día.',
+  'backups.wholeFailed': 'El respaldo completo de hoy no pasó su revisión y se guardó como un respaldo normal. Puede que el archivo del proyecto o el disco de los respaldos estén dañados. El respaldo marcado como Completo, del {date}, sigue entero.',
+  'backups.wholeFailedNone': 'El respaldo completo de hoy no pasó su revisión y se guardó como un respaldo normal. Puede que el archivo del proyecto o el disco de los respaldos estén dañados. Ningún respaldo de aquí está marcado como Completo.',
   // src/app/projects/dialogs.ts
   'dialogs.projectFilter': 'Proyecto de Storiiboard',
   'dialogs.newProjectName': 'Nombre del proyecto nuevo',
