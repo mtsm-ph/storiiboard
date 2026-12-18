@@ -178,11 +178,14 @@ describe('the project’s copies, listed (D.6a)', () => {
   it('lists each copy with its departments, when and by whom, made or not, and revoked marked; never a key', async () => {
     const wardrobe = await wardrobeCopy();
     const art = await artCopy();
-    await revokeCopy(project.file, art, new Date('2026-12-09T13:00:00.000Z'));
+    // After the file's last step: before it, History's clock answers with that step plus a millisecond (C4, tested in
+    // src/core/ops/copyTrustRedo.test.ts).
+    const revokedAt = new Date(Date.now() + 60_000);
+    await revokeCopy(project.file, art, revokedAt);
     const listed = await rows();
     expect(listed.map((r) => ({ id: r.copyId, departments: r.departments, by: r.madeBy, made: r.made, revoked: r.revoked, revokedAt: r.revokedAt }))).toEqual([
       { id: wardrobe, departments: ['wardrobe'], by: 'robin', made: true, revoked: false, revokedAt: null },
-      { id: art, departments: ['art'], by: null, made: true, revoked: true, revokedAt: '2026-12-09T13:00:00.000Z' },
+      { id: art, departments: ['art'], by: null, made: true, revoked: true, revokedAt: revokedAt.toISOString() },
     ]);
     expect(listed[0]?.madeAt).not.toBeNull();
     expect(await keyOf(wardrobe)).toHaveLength(43);
@@ -214,15 +217,18 @@ describe('Revoke (D.6a)', () => {
 
     await apply(project.file, [{ kind: 'update', id: 'sc1', set: { name: 'DOCK' } }], { author: 'Robin Vale' });
     const groupsBefore = (await project.file.query('SELECT count(*) AS n FROM op_groups'))[0]?.n;
-    expect(await revokeCopy(project.file, copyId, new Date('2026-12-09T13:00:00.000Z'))).toBe(true);
+    // After the file's last step: before it, History's clock answers with that step plus a millisecond (C4, tested in
+    // src/core/ops/copyTrustRedo.test.ts).
+    const revokedAt = new Date(Date.now() + 60_000);
+    expect(await revokeCopy(project.file, copyId, revokedAt)).toBe(true);
     // Not an op: no step in History for it.
     expect((await project.file.query('SELECT count(*) AS n FROM op_groups'))[0]?.n).toBe(groupsBefore);
-    expect((await entryOf(copyId))?.revoked_at).toBe('2026-12-09T13:00:00.000Z');
+    expect((await entryOf(copyId))?.revoked_at).toBe(revokedAt.toISOString());
 
     // ⌘Z takes back the last edit, never the revoke.
     await undo(project.file, { author: 'Robin Vale' });
     expect((await loadRecords(project.file)).find((r) => r.id === 'sc1')?.props.name).toBeUndefined();
-    expect((await entryOf(copyId))?.revoked_at).toBe('2026-12-09T13:00:00.000Z');
+    expect((await entryOf(copyId))?.revoked_at).toBe(revokedAt.toISOString());
 
     const read = await readSignedChangeFile(file, projectId, await copiesOf(project.file));
     expect(read.ok ? null : read.refusal.kind).toBe('revoked');
@@ -230,8 +236,8 @@ describe('Revoke (D.6a)', () => {
     expect(brought.ok).toBe(false);
 
     // Revoked again: the first time stays.
-    await revokeCopy(project.file, copyId, new Date('2026-12-10T09:00:00.000Z'));
-    expect((await entryOf(copyId))?.revoked_at).toBe('2026-12-09T13:00:00.000Z');
+    await revokeCopy(project.file, copyId, new Date(revokedAt.getTime() + 60_000));
+    expect((await entryOf(copyId))?.revoked_at).toBe(revokedAt.toISOString());
   });
 
   it('a revoked copy gets no update, and nothing is written', async () => {
