@@ -11,6 +11,17 @@
 //!   (src-tauri/src/originals.rs, with its path rules), the file is looked at by its metadata and name alone (never
 //!   opened or read, so an online-only file isn't downloaded; whether macOS prompts for a protected folder is checked by
 //!   hand), only a picture's name is let through, and no error here holds a path or a file name;
+//! - `beside_shown` and `reveal_beside` (Kevin, Dec 13) do the same for a file Assets keeps beside the project (D.7 part
+//!   3b), by the opener's reveal only, never an open. The page names the project's handle and the record's id, nothing
+//!   else: Rust reads the record itself (a live `file` with no stored `file`), and shows only a file inside the project's
+//!   own folder by a relative path (no `..`, no absolute, drive or UNC form, no backslash, no 8.3 short name or device's
+//!   name in any part, no folder named for a shell class id, `.{…}`), named as Save a copy can give back, with no link
+//!   or junction on the way or as the file, checked just before the reveal (sbd.rs's `no_link_below`, `links_inside`'s
+//!   own walk), and a plain file there now by its metadata alone. A beside file anywhere else is never shown, even one
+//!   this computer reaches. The reveal checks it all again, and every refusal has one message. `beside_shown` takes a
+//!   list of record ids (at most 2,000) and reads their records once;
+//! - every reveal goes through one function, `reveal`, and tauri-plugin-opener stays at 2.7.2 until its Windows
+//!   fallback (opening the parent folder when Explorer can't find the item) is read again: a test holds both;
 //! - `show_backups` (B5, 6.15), behind sbd.rs's `sbd_show_backups`: the open project's own backups folder, shown
 //!   selected in its parent folder in Finder, Explorer or the Linux file manager: the opener's reveal, never an open, so
 //!   nothing can be launched. The page names only the open project's handle; the folder is the one sbd.rs keeps for it,
@@ -32,7 +43,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{
     originals::{self, Pointers},
-    sbd::{on_files, OpenFiles},
+    sbd::{on_files, OpenFiles, BESIDE_KIND},
 };
 
 const NOT_A_LINK: &str = "Storiiboard opens only web links (http or https).";
@@ -41,6 +52,7 @@ const PDF_GONE: &str = "That PDF isn't in this project any more.";
 const ORIGINAL_GONE: &str = "That picture's original isn't where it was.";
 const COULD_NOT_OPEN: &str = "Storiiboard couldn't open it. Save a copy and open that instead.";
 const BACKUPS_NOT_SHOWN: &str = "Storiiboard couldn't show this project's backups folder.";
+const BESIDE_NOT_SHOWN: &str = "Storiiboard can't show that file in its folder.";
 
 /// The longest link opened: longer is no address a person typed.
 const MAX_LINK: usize = 2048;
@@ -285,6 +297,39 @@ pub async fn open_pdf<R: Runtime>(
         .map_err(|_| COULD_NOT_OPEN.to_owned())
 }
 
+/// A name as Windows reads it: trailing dots and spaces dropped, any case.
+fn as_windows_reads(name: &str) -> String {
+    name.trim_end_matches(['.', ' ']).to_lowercase()
+}
+
+/// Whether `name`, as Windows reads it, ends in `.{…}`: a shell class id, which makes a folder a shell object (a
+/// Control Panel, say) rather than a plain folder. A beside file's folder named so is never shown into.
+fn names_a_class_id(name: &str) -> bool {
+    as_windows_reads(name)
+        .rsplit_once('.')
+        .is_some_and(|(_, ending)| ending.starts_with('{') && ending.ends_with('}'))
+}
+
+/// Whether `name` is one Windows reads otherwise than it is written, held to on every system: an 8.3 short name (`~`
+/// and a digit, which can stand for another, longer name) or a device's name, with or without an ending.
+fn names_otherwise(name: &str) -> bool {
+    let short = name
+        .char_indices()
+        .any(|(i, c)| c == '~' && name[i + 1..].starts_with(|next: char| next.is_ascii_digit()));
+    let device = as_windows_reads(name.split('.').next().unwrap_or_default());
+    short || DEVICE_NAMES.contains(&device.as_str())
+}
+
+/// The one place the opener's reveal is called (a test holds every other file and function to that): shows `path`
+/// selected in its folder, or answers `refusal` when the reveal fails.
+// tauri-plugin-opener 2.7.2's Windows fallback (opening the parent when Explorer can't find the item) compares the error
+// with 2 and can't run; once it can, a folder named like a program could be started: read it again before moving it.
+fn reveal<R: Runtime>(app: &AppHandle<R>, path: PathBuf, refusal: &str) -> Result<(), String> {
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|_| refusal.to_owned())
+}
+
 /// The path to show for a picture's pointer: a plain file that is there now, refused or missing alike with one message
 /// whatever the reason. Everything before the plugin call, so the tests can reach it.
 fn original_to_show(found: Option<Pointers>) -> Result<PathBuf, String> {
@@ -331,13 +376,165 @@ pub async fn reveal_original<R: Runtime>(
             })
             .map_err(|_| ORIGINAL_GONE.to_owned())?;
         let path = original_to_show(found)?;
-        revealing
-            .opener()
-            .reveal_item_in_dir(path)
-            .map_err(|_| ORIGINAL_GONE.to_owned())
+        reveal(&revealing, path, ORIGINAL_GONE)
     })
     .await
     .map_err(|_| COULD_NOT_OPEN.to_owned())?
+}
+
+/// The parts of a beside file's stored path when it stays inside the project's folder: relative, `/` between parts, no
+/// empty, `.` or `..` part, and no backslash or colon anywhere (so no drive, UNC, `\\?\`, stream or Windows-only form on
+/// any system). Path text alone: the disk is not asked.
+fn beside_parts(stored: &str) -> Option<Vec<&str>> {
+    if stored.is_empty() || stored.starts_with('/') || stored.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let parts: Vec<&str> = stored.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    Some(parts)
+}
+
+/// The most record ids `beside_shown` takes in one ask: more is refused whole (the page asks in lists this long).
+const MAX_SHOWN_ASKED: usize = 2000;
+
+/// The project's folder, and the stored path of each asked record (None for one that isn't a live beside file).
+type BesideRecords = (PathBuf, Vec<Option<String>>);
+
+/// The stored path of each of `record_ids` (same order) that is a live beside file record of the open project
+/// `handle`, None for any other, and the project's folder: one hold of the file and one query, however many are asked.
+/// None for a project with no folder to read against.
+fn beside_records(
+    files: &OpenFiles,
+    handle: u32,
+    record_ids: &[String],
+) -> Result<Option<BesideRecords>, String> {
+    files.with(handle, |file| {
+        let Some(folder) = file.folder().map(Path::to_path_buf) else {
+            return Ok(None);
+        };
+        let asked = Json::Array(record_ids.iter().cloned().map(Json::String).collect());
+        let rows = file.query(
+            &format!(
+                "SELECT id, json_extract(props, '$.source_path') AS path FROM records
+                  WHERE id IN (SELECT value FROM json_each(?)) AND type = 'media' AND trashed_at IS NULL
+                  AND {BESIDE_KIND}"
+            ),
+            &[Json::String(asked.to_string())],
+        )?;
+        let stored: std::collections::HashMap<String, String> = rows
+            .into_iter()
+            .filter_map(|row| match (row.get("id"), row.get("path")) {
+                (Some(Json::String(id)), Some(Json::String(path))) => Some((id.clone(), path.clone())),
+                _ => None,
+            })
+            .collect();
+        Ok(Some((
+            folder,
+            record_ids.iter().map(|id| stored.get(id).cloned()).collect(),
+        )))
+    })
+}
+
+/// The path to show for a beside file record's stored path inside the project's `folder`, or None. Path text first:
+/// relative (`beside_parts`), no part Windows reads otherwise (an 8.3 short name, a device's name), no folder on the
+/// way named for a shell class id (`names_a_class_id`), a kind Save a copy can give back
+/// (as a beside file is reached, video.rs's `Linked::Beside`: never a program). Then the disk, inside the folder only:
+/// no link or junction from the folder down, the file's own name included (sbd.rs's `no_link_below`, `links_inside`'s
+/// own walk), and a plain file there now by its metadata alone (nothing read, so a file online only isn't downloaded).
+fn beside_path(folder: &Path, stored: &str) -> Option<PathBuf> {
+    let parts = beside_parts(stored)?;
+    let (_, folders) = parts.split_last()?;
+    if parts.iter().any(|part| names_otherwise(part))
+        || folders.iter().any(|part| names_a_class_id(part))
+    {
+        return None;
+    }
+    let mut path = folder.to_path_buf();
+    for part in &parts {
+        path.push(part);
+    }
+    if !crate::export::is_copy_kind(&path) {
+        return None;
+    }
+    if !crate::sbd::no_link_below(folder, &path).unwrap_or(false) {
+        return None;
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Some(path),
+        _ => None,
+    }
+}
+
+/// The path to show for each of `record_ids` of the open project `handle` (same order), or the one refusal whatever
+/// the reason. The records are read once, under one hold of the file's lock, and the disk asked only after, path by
+/// path (`beside_path`). A handle that isn't open refuses every one; more than `MAX_SHOWN_ASKED` ids is refused whole.
+/// Everything before the plugin call, so the tests can reach it.
+fn beside_to_show_all(
+    files: &OpenFiles,
+    handle: u32,
+    record_ids: &[String],
+) -> Result<Vec<Result<PathBuf, String>>, String> {
+    let refused = || BESIDE_NOT_SHOWN.to_owned();
+    if record_ids.len() > MAX_SHOWN_ASKED {
+        return Err(refused());
+    }
+    let Ok(Some((folder, stored))) = beside_records(files, handle, record_ids) else {
+        return Ok(record_ids.iter().map(|_| Err(refused())).collect());
+    };
+    Ok(stored
+        .iter()
+        .map(|stored| {
+            stored
+                .as_deref()
+                .and_then(|stored| beside_path(&folder, stored))
+                .ok_or_else(refused)
+        })
+        .collect())
+}
+
+/// The path to show for the one beside file record `record_id` of the open project `handle`, or the one refusal.
+fn beside_to_show(files: &OpenFiles, handle: u32, record_id: &str) -> Result<PathBuf, String> {
+    beside_to_show_all(files, handle, &[record_id.to_owned()])?
+        .pop()
+        .unwrap_or_else(|| Err(BESIDE_NOT_SHOWN.to_owned()))
+}
+
+/// Whether each beside file record of `record_ids` can be shown in its folder now, in the same order (false for
+/// anything else, a refusal included): one read of the records for the whole list, at most `MAX_SHOWN_ASKED` ids.
+#[tauri::command]
+pub async fn beside_shown<R: Runtime>(
+    app: AppHandle<R>,
+    handle: u32,
+    record_ids: Vec<String>,
+) -> Result<Vec<bool>, String> {
+    on_files(app, move |files| {
+        beside_to_show_all(files, handle, &record_ids)
+            .map(|answers| answers.iter().map(Result::is_ok).collect())
+    })
+    .await
+    .map_err(|_| BESIDE_NOT_SHOWN.to_owned())?
+}
+
+/// Shows the beside file in its folder, selected: the opener's reveal, never an open. `beside_shown`'s answer is never
+/// trusted here: everything is checked again.
+#[tauri::command]
+pub async fn reveal_beside<R: Runtime>(
+    app: AppHandle<R>,
+    handle: u32,
+    record_id: String,
+) -> Result<(), String> {
+    let revealing = app.clone();
+    on_files(app, move |files| {
+        let path = beside_to_show(files, handle, &record_id)?;
+        reveal(&revealing, path, BESIDE_NOT_SHOWN)
+    })
+    .await
+    .map_err(|_| BESIDE_NOT_SHOWN.to_owned())?
 }
 
 /// Whether `name` is a local backups folder's name for the project `stem`: `<stem> <8 hex digits>`, as sbd.rs's
@@ -383,7 +580,7 @@ fn backups_folder_to_open(
 
 /// Show backups: the open project's backups folder (sbd.rs keeps where it is), shown selected in its parent folder by
 /// the opener's reveal (Finder on a Mac, Explorer on Windows, the file manager's ShowItems or the desktop portal on
-/// Linux), never opened: a reveal launches nothing, whatever the path turned out to be.
+/// Linux), never opened, through `reveal`: a reveal launches nothing, whatever the path turned out to be.
 pub(crate) fn show_backups<R: Runtime>(
     app: &AppHandle<R>,
     files: &OpenFiles,
@@ -399,9 +596,7 @@ pub(crate) fn show_backups<R: Runtime>(
     if !dir.is_dir() {
         return Err(BACKUPS_NOT_SHOWN.to_owned());
     }
-    app.opener()
-        .reveal_item_in_dir(dir)
-        .map_err(|_| BACKUPS_NOT_SHOWN.to_owned())
+    reveal(app, dir, BACKUPS_NOT_SHOWN)
 }
 
 #[cfg(test)]
@@ -898,5 +1093,559 @@ mod tests {
         assert!(is_sha256(&"a".repeat(64)));
         assert!(!is_sha256("../../etc"));
         assert!(!is_sha256(&"g".repeat(64)));
+    }
+
+    /// A beside file record (D.7 part 3b) pointing at `stored`.
+    fn beside(stored: &str) -> Json {
+        serde_json::json!({ "kind": "file", "source_name": "Fittings.mov", "source_path": stored })
+    }
+
+    /// The project in `dir` with these media records, open in `files`; its handle.
+    fn open_with(files: &OpenFiles, dir: &Path, records: &[(&str, Json)]) -> u32 {
+        files.add_for_test(project_with(dir, records))
+    }
+
+    /// What Rust says for each record: shown (the path), or the one refusal, which names no path.
+    fn beside_answer(files: &OpenFiles, handle: u32, id: &str) -> Result<PathBuf, String> {
+        let answer = beside_to_show(files, handle, id);
+        if let Err(message) = &answer {
+            assert_eq!(message, BESIDE_NOT_SHOWN, "{id}");
+        }
+        answer
+    }
+
+    #[test]
+    fn a_beside_file_in_the_projects_folder_or_below_it_is_shown() {
+        let dir = temp_dir("beside");
+        fs::create_dir_all(dir.join("Wardrobe").join("Day 1")).unwrap();
+        fs::write(dir.join("Fittings.mov"), b"not read").unwrap();
+        fs::write(
+            dir.join("Wardrobe").join("Day 1").join("Fittings.mov"),
+            b"not read",
+        )
+        .unwrap();
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("top", beside("Fittings.mov")),
+                ("below", beside("Wardrobe/Day 1/Fittings.mov")),
+            ],
+        );
+        assert_eq!(
+            beside_answer(&files, handle, "top").unwrap(),
+            dir.join("Fittings.mov")
+        );
+        assert_eq!(
+            beside_answer(&files, handle, "below").unwrap(),
+            dir.join("Wardrobe").join("Day 1").join("Fittings.mov")
+        );
+    }
+
+    #[test]
+    fn a_beside_path_that_leaves_the_folder_or_is_spelled_otherwise_is_refused_by_its_text() {
+        let outer = temp_dir("beside-climb");
+        let dir = outer.join("Harbor Lights");
+        fs::create_dir_all(dir.join("Wardrobe")).unwrap();
+        fs::write(outer.join("Fittings.mov"), b"x").unwrap();
+        fs::write(dir.join("Fittings.mov"), b"x").unwrap();
+        fs::write(dir.join("Wardrobe").join("Fittings.mov"), b"x").unwrap();
+        let absolute = dir.join("Fittings.mov").to_string_lossy().into_owned();
+        let stored = [
+            absolute.clone(),
+            absolute.replace('\\', "/"),
+            "../Fittings.mov".to_owned(),
+            "Wardrobe/../Fittings.mov".to_owned(),
+            "./Fittings.mov".to_owned(),
+            "Wardrobe/./Fittings.mov".to_owned(),
+            "Wardrobe//Fittings.mov".to_owned(),
+            "Wardrobe/Fittings.mov/..".to_owned(),
+            "/Fittings.mov".to_owned(),
+            "C:/Fittings.mov".to_owned(),
+            "C:Fittings.mov".to_owned(),
+            r"C:\Fittings.mov".to_owned(),
+            "//server/share/Fittings.mov".to_owned(),
+            r"\\server\share\Fittings.mov".to_owned(),
+            r"\\?\C:\Fittings.mov".to_owned(),
+            r"Wardrobe\Fittings.mov".to_owned(),
+            r"..\Fittings.mov".to_owned(),
+            "Fittings.mov:stream".to_owned(),
+            String::new(),
+        ];
+        let records: Vec<(String, Json)> = stored
+            .iter()
+            .enumerate()
+            .map(|(i, path)| (format!("r{i}"), beside(path)))
+            .collect();
+        let as_refs: Vec<(&str, Json)> = records
+            .iter()
+            .map(|(id, props)| (id.as_str(), props.clone()))
+            .collect();
+        let files = OpenFiles::default();
+        let handle = open_with(&files, &dir, &as_refs);
+        for (id, _) in &records {
+            assert!(
+                beside_answer(&files, handle, id).is_err(),
+                "{id}: {:?}",
+                stored[id[1..].parse::<usize>().unwrap()]
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_live_beside_records_plain_file_of_a_kind_save_a_copy_gives_back_is_shown() {
+        let dir = temp_dir("beside-records");
+        fs::write(dir.join("Fittings.mov"), b"x").unwrap();
+        fs::write(dir.join("still.jpg"), JPEG).unwrap();
+        fs::write(dir.join("Release.pdf"), b"%PDF-1.7").unwrap();
+        fs::write(dir.join("setup.exe"), b"MZ").unwrap();
+        fs::write(dir.join("Fittings.lnk"), b"L").unwrap();
+        fs::write(dir.join("Fittings.mov.exe"), b"MZ").unwrap();
+        fs::create_dir_all(dir.join("Folder.mov")).unwrap();
+        let files = OpenFiles::default();
+        let mut project = project_with(
+            &dir,
+            &[
+                ("live", beside("Fittings.mov")),
+                ("trashed", beside("Fittings.mov")),
+                (
+                    "stored",
+                    serde_json::json!({ "kind": "file", "file": SHA, "source_path": "Fittings.mov" }),
+                ),
+                (
+                    "pdf",
+                    serde_json::json!({ "kind": "pdf", "source_path": "Release.pdf" }),
+                ),
+                (
+                    "video",
+                    serde_json::json!({ "kind": "video", "source_path": "Fittings.mov" }),
+                ),
+                (
+                    "original",
+                    serde_json::json!({ "kind": "image", "file": SHA, "source_path": "still.jpg" }),
+                ),
+                ("other_type", beside("Fittings.mov")),
+                ("exe", beside("setup.exe")),
+                ("lnk", beside("Fittings.lnk")),
+                ("double", beside("Fittings.mov.exe")),
+                ("folder", beside("Folder.mov")),
+                ("missing", beside("Gone.mov")),
+                ("no_path", serde_json::json!({ "kind": "file" })),
+            ],
+        );
+        project
+            .tx(&[
+                Statement {
+                    sql: "UPDATE records SET trashed_at = '2026-12-13' WHERE id = 'trashed'".into(),
+                    params: vec![],
+                },
+                Statement {
+                    sql: "UPDATE records SET type = 'board_item' WHERE id = 'other_type'".into(),
+                    params: vec![],
+                },
+            ])
+            .unwrap();
+        let handle = files.add_for_test(project);
+        assert!(beside_answer(&files, handle, "live").is_ok());
+        for id in [
+            "trashed",
+            "stored",
+            "pdf",
+            "video",
+            "original",
+            "other_type",
+            "exe",
+            "lnk",
+            "double",
+            "folder",
+            "missing",
+            "no_path",
+            "nothing",
+        ] {
+            assert!(beside_answer(&files, handle, id).is_err(), "{id}");
+        }
+        // A handle that isn't open.
+        assert!(beside_answer(&files, handle + 1000, "live").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_on_the_way_or_as_the_beside_file_is_refused() {
+        let dir = temp_dir("beside-junction");
+        let target = temp_dir("beside-junction-target");
+        fs::write(target.join("Fittings.mov"), b"x").unwrap();
+        for (name, to) in [("Wardrobe", &**target), ("Fittings.mov", &**target)] {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(dir.join(name))
+                .arg(to)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "mklink /J didn't make the junction");
+        }
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("through", beside("Wardrobe/Fittings.mov")),
+                ("itself", beside("Fittings.mov")),
+            ],
+        );
+        assert!(beside_answer(&files, handle, "through").is_err());
+        assert!(beside_answer(&files, handle, "itself").is_err());
+        // Cleared first: removing the folder must not be able to follow a junction into the target.
+        let _ = fs::remove_dir(dir.join("Wardrobe"));
+        let _ = fs::remove_dir(dir.join("Fittings.mov"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_or_as_the_beside_file_is_refused() {
+        let dir = temp_dir("beside-link");
+        let target = temp_dir("beside-link-target");
+        fs::write(target.join("Fittings.mov"), b"x").unwrap();
+        std::os::unix::fs::symlink(&**target, dir.join("Wardrobe")).unwrap();
+        std::os::unix::fs::symlink(target.join("Fittings.mov"), dir.join("Fittings.mov")).unwrap();
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("through", beside("Wardrobe/Fittings.mov")),
+                ("itself", beside("Fittings.mov")),
+            ],
+        );
+        assert!(beside_answer(&files, handle, "through").is_err());
+        assert!(beside_answer(&files, handle, "itself").is_err());
+    }
+
+    #[test]
+    fn a_beside_paths_text_is_split_only_when_it_stays_inside() {
+        assert_eq!(
+            beside_parts("Wardrobe/Day 1/Fittings.mov"),
+            Some(vec!["Wardrobe", "Day 1", "Fittings.mov"])
+        );
+        assert_eq!(beside_parts("Fittings.mov"), Some(vec!["Fittings.mov"]));
+        // A backslash is a separator on Windows and a letter on a Mac: refused on both.
+        for refused in [
+            r"Wardrobe\Fittings.mov",
+            "a/../b.mov",
+            "..",
+            "/a.mov",
+            "C:a.mov",
+            "a\0.mov",
+        ] {
+            assert_eq!(beside_parts(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_name_or_a_devices_name_is_read_otherwise() {
+        for otherwise in [
+            "PROGRA~1",
+            "FITTIN~2.MOV",
+            "a~0b",
+            "con",
+            "CON",
+            "CON.mov",
+            "Con .mov",
+            "nul.tar.gz",
+            "Aux ",
+            "prn.",
+            "conin$",
+            "CONOUT$.txt",
+            "COM0",
+            "com9.mov",
+            "LPT1",
+            "lpt9.mov",
+            "com\u{b9}.mov",
+            "LPT\u{b2}",
+            "lpt\u{b3}",
+        ] {
+            assert!(names_otherwise(otherwise), "{otherwise:?}");
+        }
+        for plain in [
+            "Wardrobe",
+            "Wardrobe~",
+            "a~b.mov",
+            "~x",
+            "console.mov",
+            "com10",
+            "lpt",
+            "Contracts",
+            "nullable.mov",
+            "v1.2",
+            "Shoot 2026.11",
+            "Fittings.mov",
+        ] {
+            assert!(!names_otherwise(plain), "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_shell_class_id_ending_names_a_class_id() {
+        for named in [
+            "Panel.{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+            "Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}. ",
+            "x.{}",
+        ] {
+            assert!(names_a_class_id(named), "{named:?}");
+        }
+        // Ordinary folders keep their button, a client's `acme.com` and a program-like name included.
+        for plain in [
+            "acme.com",
+            "Tools.exe",
+            "Setup.lnk",
+            "v1.2",
+            "Shoot 2026.11",
+            "Wardrobe",
+            "Set.{not closed",
+            "{21ec2020-3aea-1069-a2dd-08002b30309d}",
+            "",
+        ] {
+            assert!(!names_a_class_id(plain), "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn every_reveal_goes_through_the_one_function() {
+        // Only `reveal` may call the opener's reveal (the singular call or the plural one, both caught here), so the
+        // plugin's version test below covers every reveal. Spelled in two halves so this test doesn't count itself.
+        let needle = concat!("reveal", "_item");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut folders = vec![root.clone()];
+        let mut read = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).expect("source folder").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                read += 1;
+                let text = fs::read_to_string(&path).expect("source");
+                let found = text.matches(needle).count();
+                if path == root.join("open.rs") {
+                    assert_eq!(found, 1, "open.rs calls the reveal {found} times");
+                    let start = text.find("\nfn reveal<").expect("fn reveal");
+                    let end = start + text[start..].find("\n}\n").expect("end of fn reveal");
+                    let at = text.find(needle).unwrap();
+                    assert!(
+                        start < at && at < end,
+                        "the reveal is called outside `reveal`"
+                    );
+                } else {
+                    assert_eq!(found, 0, "{} calls the reveal", path.display());
+                }
+            }
+        }
+        assert!(read > 10);
+    }
+
+    #[test]
+    fn the_opener_plugin_stays_at_the_version_whose_windows_fallback_was_read() {
+        let lock = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"))
+            .expect("Cargo.lock");
+        let versions: Vec<&str> = lock
+            .split("[[package]]")
+            .filter(|package| {
+                package
+                    .lines()
+                    .any(|line| line.trim() == "name = \"tauri-plugin-opener\"")
+            })
+            .filter_map(|package| {
+                package
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("version = \""))
+                    .and_then(|rest| rest.strip_suffix('"'))
+            })
+            .collect();
+        assert_eq!(
+            versions,
+            ["2.7.2"],
+            // The file's name in two halves, so the one-function test above doesn't count it.
+            "read the Windows fallback in {}.rs again before moving this version: in 2.7.2 it compares the error \
+             with 2 and can't run; once it can, a folder named like a program could be started (docs/SBD_FORMAT.md has \
+             the rule for a beside file)",
+            concat!("reveal", "_item_in_dir")
+        );
+    }
+
+    #[test]
+    fn a_beside_path_with_a_name_windows_reads_otherwise_or_a_class_id_folder_is_refused() {
+        let dir = temp_dir("beside-names");
+        let class_id = "Panel.{21ec2020-3aea-1069-a2dd-08002b30309d}";
+        for folder in [
+            "Tools.exe",
+            "acme.com",
+            "Wardrobe/v1.2",
+            "Shoot 2026.11",
+            "Wardrobe/PROGRA~1",
+            class_id,
+        ] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            fs::write(dir.join(folder).join("Fittings.mov"), b"x").unwrap();
+        }
+        fs::write(dir.join("FITTIN~1.MOV"), b"x").unwrap();
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("v12", beside("Wardrobe/v1.2/Fittings.mov")),
+                ("shoot", beside("Shoot 2026.11/Fittings.mov")),
+                ("acme", beside("acme.com/Fittings.mov")),
+                ("tools", beside("Tools.exe/Fittings.mov")),
+                ("class_id", beside(&format!("{class_id}/Fittings.mov"))),
+                (
+                    "class_id_case",
+                    beside("Wardrobe/Panel.{21EC2020-3AEA-1069-A2DD-08002B30309D}. /Fittings.mov"),
+                ),
+                ("short_folder", beside("Wardrobe/PROGRA~1/Fittings.mov")),
+                ("short_file", beside("FITTIN~1.MOV")),
+                ("device_file", beside("CON.mov")),
+                ("device_folder", beside("nul/Fittings.mov")),
+                ("device_upper", beside("Wardrobe/COM1.d/Fittings.mov")),
+                ("device_super", beside("lpt\u{b9}/Fittings.mov")),
+            ],
+        );
+        let shown = ["v12", "shoot", "acme", "tools"];
+        for id in shown {
+            assert!(beside_answer(&files, handle, id).is_ok(), "{id}");
+        }
+        let refused = [
+            "class_id",
+            "class_id_case",
+            "short_folder",
+            "short_file",
+            "device_file",
+            "device_folder",
+            "device_upper",
+            "device_super",
+        ];
+        for id in refused {
+            assert!(beside_answer(&files, handle, id).is_err(), "{id}");
+        }
+        // The yes/no answer alike, so no button shows.
+        let ids: Vec<String> = shown
+            .iter()
+            .chain(refused.iter())
+            .map(|id| id.to_string())
+            .collect();
+        let answers: Vec<bool> = beside_to_show_all(&files, handle, &ids)
+            .unwrap()
+            .iter()
+            .map(Result::is_ok)
+            .collect();
+        let mut expected = vec![true; shown.len()];
+        expected.extend(refused.iter().map(|_| false));
+        assert_eq!(answers, expected);
+    }
+
+    #[test]
+    fn many_beside_files_are_answered_in_order_by_one_read() {
+        let dir = temp_dir("beside-many");
+        fs::create_dir_all(dir.join("Wardrobe")).unwrap();
+        let mut records = Vec::new();
+        for i in 0..1000_usize {
+            let name = format!("Fittings {i}.mov");
+            // Every third one missing.
+            if !i.is_multiple_of(3) {
+                fs::write(dir.join("Wardrobe").join(&name), b"x").unwrap();
+            }
+            records.push((format!("f{i}"), beside(&format!("Wardrobe/{name}"))));
+        }
+        let as_refs: Vec<(&str, Json)> = records
+            .iter()
+            .map(|(id, props)| (id.as_str(), props.clone()))
+            .collect();
+        let files = OpenFiles::default();
+        let handle = open_with(&files, &dir, &as_refs);
+        let ids: Vec<String> = records.iter().rev().map(|(id, _)| id.clone()).collect();
+        crate::sbd::QUERIES.with(|count| count.set(0));
+        crate::sbd::HOLDS.with(|count| count.set(0));
+        let answers = beside_to_show_all(&files, handle, &ids).unwrap();
+        assert_eq!(
+            crate::sbd::QUERIES.with(|count| count.get()),
+            1,
+            "one query for 1,000 files"
+        );
+        assert_eq!(
+            crate::sbd::HOLDS.with(|count| count.get()),
+            1,
+            "one hold of the file for 1,000 files"
+        );
+        assert_eq!(answers.len(), 1000);
+        for (id, answer) in ids.iter().zip(&answers) {
+            let i: usize = id[1..].parse().unwrap();
+            assert_eq!(answer.is_ok(), !i.is_multiple_of(3), "{id}");
+            if let Ok(path) = answer {
+                assert_eq!(
+                    path,
+                    &dir.join("Wardrobe").join(format!("Fittings {i}.mov"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_keeps_its_order_answers_no_for_an_unknown_id_or_a_closed_handle_and_has_a_cap() {
+        let dir = temp_dir("beside-list");
+        fs::write(dir.join("Fittings.mov"), b"x").unwrap();
+        let files = OpenFiles::default();
+        let handle = open_with(
+            &files,
+            &dir,
+            &[
+                ("here", beside("Fittings.mov")),
+                ("gone", beside("Gone.mov")),
+            ],
+        );
+        let ask = |ids: &[&str]| -> Vec<bool> {
+            let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            beside_to_show_all(&files, handle, &ids)
+                .unwrap()
+                .iter()
+                .map(Result::is_ok)
+                .collect()
+        };
+        assert_eq!(ask(&["here", "gone", "nothing"]), [true, false, false]);
+        assert_eq!(
+            ask(&["nothing", "here", "here", "gone"]),
+            [false, true, true, false]
+        );
+        assert_eq!(ask(&[]), Vec::<bool>::new());
+        // Every refusal is the one message.
+        for answer in
+            beside_to_show_all(&files, handle, &["gone".into(), "nothing".into()]).unwrap()
+        {
+            assert_eq!(answer, Err(BESIDE_NOT_SHOWN.to_owned()));
+        }
+        // A handle that isn't open: no to every one.
+        let closed: Vec<bool> =
+            beside_to_show_all(&files, handle + 1000, &["here".into(), "gone".into()])
+                .unwrap()
+                .iter()
+                .map(Result::is_ok)
+                .collect();
+        assert_eq!(closed, [false, false]);
+        // At most 2,000 ids: one more is refused whole, before the file is held.
+        let at_cap = vec!["here".to_owned(); MAX_SHOWN_ASKED];
+        assert!(beside_to_show_all(&files, handle, &at_cap)
+            .unwrap()
+            .iter()
+            .all(Result::is_ok));
+        let over = vec!["here".to_owned(); MAX_SHOWN_ASKED + 1];
+        crate::sbd::HOLDS.with(|count| count.set(0));
+        assert_eq!(
+            beside_to_show_all(&files, handle, &over),
+            Err(BESIDE_NOT_SHOWN.to_owned())
+        );
+        assert_eq!(crate::sbd::HOLDS.with(|count| count.get()), 0);
     }
 }

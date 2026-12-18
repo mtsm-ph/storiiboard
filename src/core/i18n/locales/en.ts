@@ -1835,6 +1835,7 @@ export const en = {
   'error.pdfGone': 'That PDF isn\'t in this project any more.',
   'error.couldNotOpen': 'Storiiboard couldn\'t open it. Save a copy and open that instead.',
   'error.backupsNotShown': 'Storiiboard couldn\'t show this project\'s backups folder.',
+  'error.besideNotShown': "Storiiboard can't show that file in its folder.",
   'error.fileGone': 'That file isn\'t there any more.',
   'error.besideCopyFailedLeft': 'Copying {name} failed, so no copy was made: {reason} Files that couldn\'t be removed were left in {folder}.',
   'error.besideCopyFailed': 'Copying {name} failed, so no copy was made: {reason}',
