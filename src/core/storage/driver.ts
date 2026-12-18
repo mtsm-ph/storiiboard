@@ -520,7 +520,10 @@ export interface BackupFile {
    * on a Mac, only what no other file shares, which starts at nothing (src-tauri/src/backup.rs).
    */
   bytes: number;
-  /** How it reads (BackupForm); absent reads as `complete`, as every backup before the one complete copy did. */
+  /**
+   * How it reads (BackupForm); absent reads as `complete`, as every backup before the one complete copy did. Absent
+   * also when a listing without `now` didn't read it (nothing cached): with `marked` absent too, never the complete copy.
+   */
   form?: BackupForm;
   /** Whether it reads as complete and carries its own mark (backup.rs, `marked`); absent is not marked. */
   marked?: boolean;
@@ -611,7 +614,8 @@ export interface ProjectFile {
   compact(): Promise<void>;
   /**
    * This project's scheduled backups, in name order, with the space each takes and how each reads. `now`, the page's
-   * clock, leaves names dated after it out of the complete copy (Rust has no local clock); used for nothing else.
+   * clock, leaves names dated after it out of the complete copy (Rust has no local clock). Given, every backup's form
+   * is read and the listed complete copy is recorded for the delete guard; without it, forms come from the cache alone.
    */
   listBackups(now?: Date): Promise<BackupFile[]>;
   deleteBackup(fileName: string): Promise<void>;

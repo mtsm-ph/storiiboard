@@ -190,11 +190,14 @@ export function backupsToDelete(
  * names. One that frees nothing is kept and the next is weighed. A file another project's backup names too counts here
  * all the same: the store keeps it while either names it.
  *
- * `protect`, the complete copy (newestComplete), and a backup whose form couldn't be read (`unknown`) are never deleted,
- * and what each names stays, as what the newest three name. The complete copy counts at its own size as any backup
- * does: one over the cap by itself is kept, as the newest three are however large, and every other backup that frees
- * something goes. An unknown backup is left in place and nothing goes instead of it: when the pass reaches it, its size
- * comes off the total as if it had gone, so the pass deletes what it would have deleted, less that one backup.
+ * `protect`, the complete copy (newestComplete), is never deleted, and what it names stays, as what the newest three
+ * name. It counts at its own size as any backup does: one over the cap by itself is kept, as the newest three are
+ * however large, and every other backup that frees something goes.
+ *
+ * A backup whose form couldn't be read (`unknown`) is counted and weighed as any backup is, stored files included, but
+ * never chosen: when the pass reaches it, what deleting it would free (its own size and the stored files only it still
+ * names) comes off the total and its files are no longer counted as named by it, as for a delete. So the pass makes
+ * the same choice for every other backup as it would with that one readable, and deletes the same, less the unknown.
  */
 export function backupsOverCap(
   backups: readonly BackupFile[],
@@ -212,12 +215,12 @@ export function backupsOverCap(
   const named = (name: string): readonly number[] => store?.named[name] ?? [];
   const size = (file: number) => store?.files[file]?.bytes ?? 0;
   const weighed = oldestFirst.slice(0, Math.max(0, oldestFirst.length - ALWAYS_KEPT));
-  const stays = (backup: BackupFile) => backup.name === protect || backup.form === 'unknown';
-  // What the newest three (and the backups that stay) name stays whatever goes, so it's never counted or freed.
+  const stays = (backup: BackupFile) => backup.name === protect;
+  // What the newest three (and the complete copy) name stays whatever goes, so it's never counted or freed.
   const newest = new Set(
     [...oldestFirst.slice(weighed.length), ...weighed.filter(stays)].flatMap((backup) => named(backup.name)),
   );
-  // How many kept backups name each other stored file.
+  // How many kept backups name each other stored file. An unknown backup counts here as any weighed backup does.
   const namedBy = new Map<number, number>();
   for (const backup of weighed.filter((backup) => !stays(backup))) {
     for (const file of new Set(named(backup.name))) if (!newest.has(file)) namedBy.set(file, (namedBy.get(file) ?? 0) + 1);
@@ -227,16 +230,13 @@ export function backupsOverCap(
   const deleted: string[] = [];
   for (const backup of weighed) {
     if (total <= cap) break;
-    if (backup.name === protect) continue;
-    // Left for the next pass to read again: a backup unreadable for a moment never makes newer ones go in its place.
-    if (backup.form === 'unknown') {
-      total -= backup.bytes;
-      continue;
-    }
+    if (stays(backup)) continue;
     const own = [...new Set(named(backup.name))].filter((file) => namedBy.get(file) === 1);
     const frees = backup.bytes + own.reduce((sum, file) => sum + size(file), 0);
     if (frees <= 0) continue;
-    deleted.push(backup.name);
+    // Left for the next pass to read again: a backup unreadable for a moment never makes newer ones go in its place.
+    // It's weighed as if it went, so every other backup meets the same choice it would have met.
+    if (backup.form !== 'unknown') deleted.push(backup.name);
     total -= frees;
     for (const file of new Set(named(backup.name))) {
       const left = (namedBy.get(file) ?? 0) - 1;

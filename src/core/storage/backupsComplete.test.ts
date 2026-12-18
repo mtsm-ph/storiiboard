@@ -104,8 +104,8 @@ describe('protection of the complete copy in the keep rules and the cap', () => 
       { name: day(3), bytes: 3 * GB },
       ...[4, 5, 6].map((n) => ({ name: day(n), bytes: 0.1 * GB })),
     ];
-    // 5.4 GB, the shared file not counted (the unknown backup names it, so it stays). Reached first, the unknown backup
-    // comes off the total as if it had gone, which brings it under: nothing goes in its place.
+    // 6.4 GB with the shared file. Reached first, the unknown backup comes off the total as if it had gone (2 GB; the
+    // file stays named by day 2), which brings it under: nothing goes in its place.
     const store = { files: [{ sha256: 'a'.repeat(64), bytes: 1 * GB }], named: { [day(1)]: [0], [day(2)]: [0] } };
     expect(backupsOverCap(backups, 'Harbor Lights', BACKUP_CAP_BYTES, store)).toEqual([]);
   });
@@ -136,6 +136,35 @@ describe('protection of the complete copy in the keep rules and the cap', () => 
       day(1),
       day(2),
     ]);
+  });
+
+  it('counts a stored file only an unknown backup names, so what v2 deletes still goes', () => {
+    const backups: BackupFile[] = [
+      { name: day(1), bytes: 1 * GB },
+      { name: day(2), bytes: 1 * GB, form: 'unknown' },
+      ...[3, 4, 5].map((n) => ({ name: day(n), bytes: 0.1 * GB })),
+    ];
+    const store = { files: [{ sha256: 'a'.repeat(64), bytes: 3 * GB }], named: { [day(2)]: [0] } };
+    // 5.3 GB with the stored file: day 1 goes (4.3), as it does with every backup readable.
+    expect(backupsOverCap(backups, 'Harbor Lights', BACKUP_CAP_BYTES, store)).toEqual([day(1)]);
+    expect(
+      backupsOverCap(backups.map((backup) => ({ ...backup, form: 'complete' as const })), 'Harbor Lights', BACKUP_CAP_BYTES, store),
+    ).toEqual([day(1)]);
+  });
+
+  it('an unknown backup sharing a stored file with a later one: the later one goes as it would have', () => {
+    const backups: BackupFile[] = [
+      { name: day(2), bytes: 1 * GB, form: 'unknown' },
+      { name: day(3), bytes: 1 * GB },
+      ...[4, 5, 6].map((n) => ({ name: day(n), bytes: 0.1 * GB })),
+    ];
+    const store = { files: [{ sha256: 'a'.repeat(64), bytes: 4 * GB }], named: { [day(2)]: [0], [day(3)]: [0] } };
+    // 6.3 GB. On v2 (every backup readable) day 2 goes (5.3, the file still named by day 3), then day 3 with the file
+    // (0.3): [day 2, day 3]. With day 2 unknown it's weighed the same way, never chosen: [day 3].
+    expect(
+      backupsOverCap(backups.map((backup) => ({ ...backup, form: 'complete' as const })), 'Harbor Lights', BACKUP_CAP_BYTES, store),
+    ).toEqual([day(2), day(3)]);
+    expect(backupsOverCap(backups, 'Harbor Lights', BACKUP_CAP_BYTES, store)).toEqual([day(3)]);
   });
 });
 

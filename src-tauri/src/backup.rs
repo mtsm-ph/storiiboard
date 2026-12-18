@@ -136,11 +136,17 @@ pub enum Form {
 #[cfg(test)]
 pub(crate) type FormHook = Box<dyn FnMut(&Path) -> Option<Form>>;
 
+/// Tests only: what `MARK_READ` runs.
+#[cfg(test)]
+pub(crate) type MarkHook = Box<dyn FnMut(&Connection)>;
+
 #[cfg(test)]
 thread_local! {
     /// Tests only: runs as `read_form` begins, with the file's path; an answer stands for the file's form (a read the
     /// system refused is `Some(Form::Unknown)`), None reads it.
     pub(crate) static READ_FORM: std::cell::RefCell<Option<FormHook>> = const { std::cell::RefCell::new(None) };
+    /// Tests only: runs on the read's own connection after the file reads as complete, just before its mark is read.
+    pub(crate) static MARK_READ: std::cell::RefCell<Option<MarkHook>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How long a form's read waits for a backup another connection holds before it is unknown for this pass.
@@ -159,13 +165,16 @@ pub fn read_form(path: &Path, own_name: &str) -> Form {
     let Ok(conn) = Connection::open_with_flags(path, flags) else {
         return Form::Unknown;
     };
-    if conn.busy_timeout(FORM_BUSY_WAIT).is_err() {
+    // One read transaction for every statement: its first read takes the shared lock and holds it to the end, so no
+    // writer slips in between the form's read and the mark's.
+    if conn.busy_timeout(FORM_BUSY_WAIT).is_err() || conn.execute_batch("BEGIN").is_err() {
         return Form::Unknown;
     }
-    let form = match reads_as_complete(&conn) {
-        Ok(Some(form)) => form,
-        Ok(None) if marked(&conn, own_name) => Form::Marked,
-        Ok(None) => Form::Complete,
+    let read = form_in(&conn, own_name);
+    // Read only: nothing to keep, and a failed end changes no answer.
+    let _ = conn.execute_batch("ROLLBACK");
+    let form = match read {
+        Ok(form) => form,
         Err(error) => match error.sqlite_error_code() {
             // It opened, and says it isn't a database (or not one SQLite can read as one): not a project.
             Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => {
@@ -186,6 +195,24 @@ pub fn read_form(path: &Path, own_name: &str) -> Form {
     };
     drop(conn);
     form
+}
+
+/// The form, from the file's tables and then its mark. An error from either goes to `read_form`'s mapping.
+fn form_in(conn: &Connection, own_name: &str) -> rusqlite::Result<Form> {
+    if let Some(form) = reads_as_complete(conn)? {
+        return Ok(form);
+    }
+    #[cfg(test)]
+    MARK_READ.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(conn);
+        }
+    });
+    Ok(if marked(conn, own_name)? {
+        Form::Marked
+    } else {
+        Form::Complete
+    })
 }
 
 /// None when the file reads as complete; else its form (`Store` or `Other`).
@@ -212,37 +239,46 @@ fn reads_as_complete(conn: &Connection) -> rusqlite::Result<Option<Form>> {
 
 /// Whether a backup carries its own mark: it reads as complete, and its `MARK_KEY` row is text holding one JSON object
 /// whose string `name` is `own_name` (both compared as `same_name` does), and whose string `file_id` and `app_version`
-/// equal the file's own `meta` rows. Anything else, a mark that can't be read included, is not marked (never unknown).
-pub fn marked(conn: &Connection, own_name: &str) -> bool {
-    if !matches!(reads_as_complete(conn), Ok(None)) {
-        return false;
+/// equal the file's own `meta` rows. A row that's missing, or a value that isn't that, is not marked (never unknown).
+/// An error from SQLite while reading (busy, locked, I/O) is returned, never read as "not marked": the caller treats
+/// it as a moment's trouble, so the complete copy never loses its protection to a lock.
+pub fn marked(conn: &Connection, own_name: &str) -> rusqlite::Result<bool> {
+    use rusqlite::OptionalExtension;
+    if reads_as_complete(conn)?.is_some() {
+        return Ok(false);
     }
-    let value = |key: &str| -> Option<rusqlite::types::Value> {
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
-        .ok()
-    };
-    let text = |key: &str| match value(key) {
-        Some(rusqlite::types::Value::Text(text)) => Some(text),
-        _ => None,
+    let text = |key: &str| -> rusqlite::Result<Option<String>> {
+        // Text that isn't UTF-8 is a value that isn't the design's, not an error.
+        let value = conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                Ok(match row.get_ref(0)? {
+                    rusqlite::types::ValueRef::Text(bytes) => {
+                        std::str::from_utf8(bytes).ok().map(str::to_owned)
+                    }
+                    _ => None,
+                })
+            })
+            .optional()?;
+        Ok(value.flatten())
     };
     let (Some(mark), Some(file_id), Some(app_version)) =
-        (text(MARK_KEY), text("file_id"), text("app_version"))
+        (text(MARK_KEY)?, text("file_id")?, text("app_version")?)
     else {
-        return false;
+        return Ok(false);
     };
     let Ok(serde_json::Value::Object(mark)) = serde_json::from_str::<serde_json::Value>(&mark)
     else {
-        return false;
+        return Ok(false);
     };
     let field = |key: &str| mark.get(key).and_then(serde_json::Value::as_str);
-    match (field("name"), field("file_id"), field("app_version")) {
-        (Some(name), Some(id), Some(version)) => {
-            same_name(name, own_name) && id == file_id && version == app_version
-        }
-        _ => false,
-    }
+    Ok(
+        match (field("name"), field("file_id"), field("app_version")) {
+            (Some(name), Some(id), Some(version)) => {
+                same_name(name, own_name) && id == file_id && version == app_version
+            }
+            _ => false,
+        },
+    )
 }
 
 /// Whether two file names are one name, though one may hand an accented letter back as two code points (a decomposed
@@ -1072,6 +1108,41 @@ mod tests {
         assert_eq!(read_form(&path, name), Form::Unknown);
         holder.execute_batch("COMMIT").unwrap();
         drop(holder);
+        assert_eq!(read_form(&path, name), Form::Marked);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_error_reading_the_mark_is_unknown_never_complete() {
+        use std::{cell::RefCell, rc::Rc};
+        let dir = form_dir("mark-error");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let path = dir.join(name);
+        write_backup(&path, Some(mark(name, "id-harbor", "0.9.0")));
+        let holder: Rc<RefCell<Option<Connection>>> = Rc::new(RefCell::new(None));
+        let (held, at) = (Rc::clone(&holder), path.clone());
+        MARK_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |conn: &Connection| {
+                let other = Connection::open(&at).unwrap();
+                other.busy_timeout(Duration::ZERO).unwrap();
+                // The read's own transaction holds the file between the form's read and the mark's: no writer gets in.
+                assert!(
+                    other.execute_batch("BEGIN EXCLUSIVE").is_err(),
+                    "a writer got in between the reads"
+                );
+                // Opened by hand, as the gap was before the transaction: the mark's query then meets a writer.
+                conn.execute_batch("ROLLBACK").unwrap();
+                other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                *held.borrow_mut() = Some(other);
+            }));
+        });
+        let form = read_form(&path, name);
+        MARK_READ.with(|hook| *hook.borrow_mut() = None);
+        assert!(holder.borrow().is_some(), "the hook ran");
+        assert_eq!(form, Form::Unknown);
+        if let Some(other) = holder.borrow_mut().take() {
+            other.execute_batch("COMMIT").unwrap();
+        }
         assert_eq!(read_form(&path, name), Form::Marked);
         let _ = fs::remove_dir_all(&dir);
     }

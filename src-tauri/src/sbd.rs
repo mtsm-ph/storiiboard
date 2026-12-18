@@ -428,8 +428,8 @@ pub struct BackupFile {
     /// `complete`, `store`, `other` (not a project) or `unknown` (`backup::Form`, a marked one being `complete`), read
     /// off the project's lock by the listing command; `unknown` in a list that didn't read them (`SbdFile::backups`).
     /// Empty (`NOT_READ`), and so left off the wire, for a backup a listing without `now` didn't take from the cache:
-    /// the page reads an absent form as not read for this call, never as `unknown`, and no caller without `now` uses
-    /// forms.
+    /// the page's `newestComplete` takes an absent form as complete and an absent mark as not marked, so it never picks
+    /// one, and no caller without `now` uses forms.
     #[serde(skip_serializing_if = "str::is_empty")]
     pub form: &'static str,
     /// Whether it reads as complete and carries its own mark (`backup::marked`).
@@ -4244,7 +4244,8 @@ pub async fn sbd_compact<R: tauri::Runtime>(
 }
 
 /// This project's backups with their forms and its complete copy (OpenFiles::list_backups). `now`: the page's local time
-/// as a stamp (`YYYY-MM-DD HH-mm`), optional, used for nothing but leaving names dated after it out of the complete copy.
+/// as a stamp (`YYYY-MM-DD HH-mm`), optional. Given, it leaves names dated after it out of the complete copy, has every
+/// backup's form read (absent, forms come from the cache alone) and records the listed complete copy for the delete guard.
 #[tauri::command]
 pub async fn sbd_backups<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -9899,7 +9900,7 @@ mod complete_copy_tests {
             .collect()
     }
 
-    /// The shared table (testdata/backup-order.json; the page's side is backupOrder.test.ts).
+    /// The shared table (testdata/backup-order.json; the page's side is src/core/storage/backupsComplete.test.ts).
     #[test]
     fn orders_backups_and_finds_the_complete_copy_by_the_shared_table() {
         let table = table();
@@ -10191,6 +10192,56 @@ mod complete_copy_tests {
             ("complete", true, true)
         );
         assert_eq!(reads_before, 1);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mark_read_that_meets_a_lock_is_unknown_and_never_cached() {
+        let dir = temp_dir("complete-mark-busy");
+        let files = Arc::new(OpenFiles::default());
+        let (backups, handle) = open_project(&dir, &files);
+        let name = "Harbor Lights 2026-12-18 09-00.sbd";
+        write_backup(&backups, name, Some(name));
+        let reads = watch_reads(&files, handle, None);
+        // Between the form's read and the mark's, another connection takes the file (the read's own transaction ended
+        // by hand, as a gap would leave it): the mark's query is refused as busy.
+        let holder: Rc<std::cell::RefCell<Option<Connection>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let (held, at) = (Rc::clone(&holder), backups.join(name));
+        backup::MARK_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |conn: &Connection| {
+                conn.execute_batch("ROLLBACK").unwrap();
+                let other = Connection::open(&at).unwrap();
+                other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                *held.borrow_mut() = Some(other);
+            }));
+        });
+        let listed = files
+            .list_backups(handle, Some("2026-12-18 12-00"))
+            .unwrap();
+        backup::MARK_READ.with(|hook| *hook.borrow_mut() = None);
+        if let Some(other) = holder.borrow_mut().take() {
+            other.execute_batch("COMMIT").unwrap();
+        } else {
+            panic!("the mark's read never ran");
+        }
+        assert_eq!(
+            (listed[0].form, listed[0].marked, listed[0].complete),
+            ("unknown", false, false)
+        );
+        // Not cached: the next listing reads it again, finds it marked, and keeps that.
+        for _ in 0..2 {
+            let listed = files
+                .list_backups(handle, Some("2026-12-18 12-00"))
+                .unwrap();
+            assert_eq!(
+                (listed[0].form, listed[0].marked, listed[0].complete),
+                ("complete", true, true)
+            );
+        }
+        assert_eq!(reads.get(), 2);
+        unwatch();
         files.close(handle).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
