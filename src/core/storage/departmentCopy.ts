@@ -413,7 +413,9 @@ export async function markCopyMade(file: ProjectFile, copyId: string, now: Date)
  * already keeps its first time; a row that can't be read, or doesn't list the copy, is left as it is. A row the time would
  * take past its bound is left as it is too, and said (COPIES_FULL_NO_REVOKE). Resolves to whether the copy reads as
  * revoked afterwards. From then on its change files are refused (readSignedChangeFile) and it gets no update. The time
- * is `now` as History's clock gives it (historyTime): never before the file's newest step, and never one a step shares.
+ * is `now` as History's clock gives it (historyTime): never before the file's newest step, and never one a step shares,
+ * as the clock read when the file is opened again takes every `revoked_at` too (C4 review). That read can fail as a
+ * step's can, and then this throws before anything is written.
  */
 export async function revokeCopy(file: ProjectFile, copyId: string, now: Date): Promise<boolean> {
   // History's clock, never `now` alone (C4): History sets this time against its steps' times (trustEnded), so a file

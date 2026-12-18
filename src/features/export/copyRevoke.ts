@@ -2,7 +2,7 @@ import { list, localizeError, t } from '../../core/i18n';
 import { copyRows, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS } from '../../core/model/department';
 import type { ProjectFile } from '../../core/storage/driver';
-import { copiesOf, revokeCopy } from '../../core/storage/departmentCopy';
+import { COPIES_FULL_NO_REVOKE, copiesOf, revokeCopy } from '../../core/storage/departmentCopy';
 
 // Revoke in the Department copy… window (D.6a), once the person has said yes: the project's entry for the copy is marked
 // (revokeCopy, never an op), and what happened is said in the window's own words, never an export's.
@@ -16,9 +16,19 @@ export type RevokeSaid = { ok: true; said: string } | { ok: false; failed: strin
 /** Revokes a listed copy and says what happened; never throws. */
 export async function revokeListed(file: ProjectFile, row: Pick<CopyRow, 'copyId' | 'departments'>, now: Date): Promise<RevokeSaid> {
   const departments = rowDepartments(row);
+  let revoked: boolean;
+  try {
+    revoked = await revokeCopy(file, row.copyId, now);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // A full list keeps its own words. Anything else the revoke threw (History's clock that couldn't be read, C4 review,
+    // or a write that failed) is said in the window's words, never a database's.
+    if (message === COPIES_FULL_NO_REVOKE) return { ok: false, failed: localizeError(message) };
+    return { ok: false, failed: t('departmentCopy.revokeError') };
+  }
   try {
     // False: nothing was written, as the list can't be read (its own words, L15) or no longer holds the copy.
-    if (!(await revokeCopy(file, row.copyId, now))) {
+    if (!revoked) {
       const unreadable = (await copiesOf(file)).kind === 'unreadable';
       return { ok: false, failed: unreadable ? t('departmentCopy.revokeUnreadable', { departments }) : t('departmentCopy.revokeFailed', { departments }) };
     }

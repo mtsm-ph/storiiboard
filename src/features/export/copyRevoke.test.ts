@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import { MAX_COPIES_LENGTH } from '../../core/model/copyKeys';
 import { writeDepartmentCopy } from '../../core/storage/departmentCopy';
+import type { ProjectFile } from '../../core/storage/driver';
 import { nodeDriver } from '../../core/storage/nodeDriver';
 import { createProject, type Project } from '../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
@@ -64,6 +65,21 @@ describe('revokeListed (D.6a)', () => {
     expect(await revokeListed(project.file, { copyId, departments: ['wardrobe'] }, at())).toEqual({
       ok: false,
       failed: 'No se pudo revocar la copia de Vestuario: no se puede leer la lista de copias de este proyecto.',
+    });
+  });
+
+  it('says a revoke that threw in the window’s own words, never the database’s, in English and Spanish (C4 review)', async () => {
+    // History's clock can't be read: a file object whose reads all fail, so revokeCopy throws before it writes.
+    const failing: ProjectFile = Object.create(project.file) as ProjectFile;
+    Object.defineProperty(failing, 'query', { value: () => Promise.reject(new Error('SQLITE_IOERR: disk I/O error')) });
+    expect(await revokeListed(failing, { copyId, departments: ['wardrobe'] }, at())).toEqual({
+      ok: false,
+      failed: 'This copy couldn’t be revoked. Nothing was changed.',
+    });
+    setLocale('es');
+    expect(await revokeListed(failing, { copyId, departments: ['wardrobe'] }, at())).toEqual({
+      ok: false,
+      failed: 'No se pudo revocar esta copia. No se cambió nada.',
     });
   });
 
