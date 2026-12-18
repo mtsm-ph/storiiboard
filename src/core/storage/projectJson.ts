@@ -2,6 +2,7 @@ import { version as appVersion } from '../../../package.json';
 import { COPIES_META_KEY, COPY_KEY_META_KEY, readCopies, SECRET_META_KEYS } from '../model/copyKeys';
 import { loadRecords, purgeIds } from '../ops/ops';
 import type { ProjectFile, Row, SqlDriver, SqlValue, Statement } from './driver';
+import { MARK_KEY } from './backupMark';
 import { twinStatements } from './fileIdentity';
 import { migrate, NewerProjectError, setMeta } from './migrate';
 import { MIGRATIONS } from './migrations';
@@ -264,8 +265,9 @@ async function readChunks(
   const schema = await schemaOf(file);
   const [version] = await file.query("SELECT value FROM meta WHERE key = 'schema_version'");
   const kept = contents === 'project_data' ? await projectDataRows(file) : () => true;
-  // The project's identity is never in an export (D.6b's additions): no `file_id` row, in either export.
-  const keep = (table: string, row: Row) => !(table === 'meta' && row.key === 'file_id') && kept(table, row);
+  // The project's identity is never in an export (D.6b's additions): no `file_id` row, in either export. Nor a complete
+  // backup's mark (backupMark.ts): an export is never the backup that passed its check.
+  const keep = (table: string, row: Row) => !(table === 'meta' && (row.key === 'file_id' || row.key === MARK_KEY)) && kept(table, row);
   const header = {
     format: PROJECT_JSON_FORMAT,
     format_version: PROJECT_JSON_VERSION,
@@ -547,6 +549,8 @@ function fillStatements(data: ProjectJson, schema: Map<string, Column[]>, secret
     for (const row of table.rows) {
       const metaKey = name === 'meta' ? row[key] : null;
       if (typeof metaKey === 'string' && SECRET_META_KEYS.has(metaKey) && secret(metaKey)) continue;
+      // A complete backup's mark never comes in, whatever the file holds (backupMark.ts).
+      if (metaKey === MARK_KEY) continue;
       const params: SqlValue[] = row.map((cell, i) => {
         const column = table.columns[i] ?? '';
         if (cell !== null && typeof cell === 'object') {

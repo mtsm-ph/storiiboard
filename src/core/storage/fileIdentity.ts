@@ -1,6 +1,7 @@
 import { COPIES_META_KEY, MAX_COPIES_LENGTH, readCopies, type CopiesRead } from '../model/copyKeys';
 import { namesAnotherFile, namesThisFile } from '../model/copyFileId';
 import { fileIdsSql, MAX, readable, REVOKE_ROOM, UNREVOKED, withFileIds } from './copiesSql';
+import { dropMark } from './backupMark';
 import type { ProjectFile, Statement } from './driver';
 import { setMeta } from './migrate';
 import { isTwin } from './settings';
@@ -83,6 +84,7 @@ export function fileIdsStatement(mode: 'lacking' | 'all', id: string | null, unt
  * `file_id`, and null `file_id` in every entry lacking one, in one transaction. When the nulls wouldn't fit the row's
  * bound, the twin is written without its `copies` row (a row this version can't read is left as it is): a twin holds no copies to update, and
  * the project keeps its own list. `trusted` stays as it was: the entries name another file, so none reads as trusted.
+ * A complete backup's mark is deleted too.
  */
 export function twinStatements(now: Date): Statement[] {
   const at = now.toISOString();
@@ -91,6 +93,8 @@ export function twinStatements(now: Date): Statement[] {
     fileIdsStatement('lacking', null, false, at),
     // Only a row this version reads, and only when the nulls would take it past its bound: one it can't read stays as it is.
     { sql: `DELETE FROM meta WHERE key = ? AND ${readable(`length(${withFileIds('lacking')}) + ${String(REVOKE_ROOM)} * ${UNREVOKED} > ${MAX} AND EXISTS (SELECT 1 FROM json_each(meta.value, '$.copies') AS n WHERE json_type(n.value, '$.file_id') IS NULL)`)}`, params: [COPIES_META_KEY, null] },
+    // A twin is never the complete backup that passed its check, even when made from it (backupMark.ts).
+    dropMark(),
   ];
 }
 

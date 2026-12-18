@@ -49,9 +49,16 @@ pub fn fresh_file_id() -> Result<String, String> {
     ))
 }
 
+/// The one complete backup's mark (docs/SBD_FORMAT.md, "Backups: the one complete copy"): the `meta` key only the whole
+/// copy's writer will write, into a backup that passed its check. Must match `MARK_KEY` in
+/// src/core/storage/backupMark.ts (backupMark.test.ts reads this line).
+pub const MARK_KEY: &str = "backup_checked";
+
 /// Gives a backup a `meta.file_id` of its own, and null `file_id` in its entries lacking one (D.6b's additions), through a connection on the backup alone, never the
 /// project: a backup is then a twin of the project for its department copies, and asks before it updates one. The
-/// project's own id, and so its local backups folder, never changes.
+/// project's own id, and so its local backups folder, never changes. A mark (`MARK_KEY`) the source held is deleted
+/// first: every full copy, clone, migration backup and kept replaced version runs this before it is named, so none
+/// carries one along; only the whole copy's writer puts one in, after this.
 pub fn give_own_file_id(conn: &Connection) -> Result<(), String> {
     // A file with no meta table isn't a project (only this module's tests make one): there is no id to give.
     let has_meta: bool = conn
@@ -64,6 +71,8 @@ pub fn give_own_file_id(conn: &Connection) -> Result<(), String> {
     if !has_meta {
         return Ok(());
     }
+    conn.execute("DELETE FROM meta WHERE key = ?1", [MARK_KEY])
+        .map_err(text)?;
     let id = fresh_file_id()?;
     let changed = conn
         .execute("UPDATE meta SET value = ?1 WHERE key = 'file_id'", [&id])
