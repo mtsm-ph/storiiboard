@@ -124,7 +124,7 @@ describe('the line after a whole copy failed its check', () => {
     expect(view([entry(18), entry(17, true)], failed)).toContain('data-backups-whole-failed');
   });
 
-  it('goes at the next local midnight with no other event, and closing the tile leaves no timer', () => {
+  it('whenTheDayChanges, driven by hand, draws once at the next local midnight, sets itself again on a clock set back, and leaves no timer once cleared', () => {
     // The page's unit tests have no DOM, so the tile's timeout is the one its hook sets (`whenTheDayChanges`), and each
     // render reads the clock as the tile does when that timeout draws it again.
     vi.useRealTimers();

@@ -179,8 +179,9 @@ fn open_partial(path: &Path) -> Result<Connection, String> {
 pub enum Checked {
     /// Every test passed: the copy may be named with its mark.
     Passed,
-    /// Damage found (quick_check, a length, a hash, the schema version, a table, the mark, or any other error while
-    /// reading): remembered for the day as soon as it is found; the copy, its mark removed, is named as it is.
+    /// Damage found: `quick_check` not `ok`, a length or a hash that doesn't match, another `schema_version`, a missing
+    /// table, a mark that isn't this file's (docs/SBD_FORMAT.md, "A check that couldn't read is not a failed check"):
+    /// remembered for the day as soon as it is found; the copy, its mark removed, is named as it is.
     Failed(String),
     /// It couldn't be read just now (the open refused, or a read busy, locked, refused, read-only, an I/O failure, out
     /// of memory or interrupted: `read_error`): never a failed check and never remembered; the copy, its mark removed,
@@ -1316,7 +1317,7 @@ fn link_then_remove(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Said when `replace_with` refuses: the backup it would replace is gone, isn't a plain file, or changed since the
 /// conversion started. Never shown: a conversion that ends this way leaves the backup as it was.
-pub const NOT_REPLACED: &str =
+pub const NOT_CONVERTED: &str =
     "The backup changed while it was being converted, so it was left as it was.";
 
 /// The one rename that replaces a backup (docs/SBD_FORMAT.md, "Backups: the one complete copy", the conversion): the
@@ -1332,13 +1333,13 @@ pub fn replace_with(
     size: u64,
     modified: std::time::SystemTime,
 ) -> Result<(), String> {
-    let meta = fs::symlink_metadata(named).map_err(|_| NOT_REPLACED.to_string())?;
+    let meta = fs::symlink_metadata(named).map_err(|_| NOT_CONVERTED.to_string())?;
     if !meta.file_type().is_file() || meta.len() != size || meta.modified().ok() != Some(modified) {
-        return Err(NOT_REPLACED.into());
+        return Err(NOT_CONVERTED.into());
     }
     // A partial gone meanwhile fails here, and nothing is made at `named`: a rename moves a file, it never creates one.
     if !fs::symlink_metadata(partial).is_ok_and(|meta| meta.file_type().is_file()) {
-        return Err(NOT_REPLACED.into());
+        return Err(NOT_CONVERTED.into());
     }
     // Replaces on every system (Windows' MoveFileEx with replace, rename(2) elsewhere): atomic where the drive's renames
     // are (APFS, NTFS, ext4), not on exFAT or FAT, where a power cut here can lose the earlier copy (no longer the
@@ -1408,16 +1409,20 @@ impl KeepFresh {
     pub fn start(path: &Path, every: Duration) -> Self {
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let path = path.to_path_buf();
-        let thread = std::thread::spawn(move || {
-            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every)
-            {
-                if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
-                    let _ = touch(&file);
+        // A thread the system won't start is no reason to stop a conversion: it goes on without touches.
+        let thread = std::thread::Builder::new()
+            .name("backup-keep-fresh".into())
+            .spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(every)
+                {
+                    if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+                        let _ = touch(&file);
+                    }
                 }
-            }
-        });
+            });
         Self {
-            stop: Some((stop, thread)),
+            stop: thread.ok().map(|thread| (stop, thread)),
         }
     }
 
@@ -2020,7 +2025,7 @@ mod tests {
         fs::remove_file(&named).unwrap();
         assert_eq!(
             replace_with(&partial, &named, size, modified),
-            Err(NOT_REPLACED.to_string())
+            Err(NOT_CONVERTED.to_string())
         );
         assert!(!named.exists());
         assert!(partial.is_file());

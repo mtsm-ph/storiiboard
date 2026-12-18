@@ -492,6 +492,10 @@ fn hex8() -> io::Result<String> {
 fn write_store_file(files: &Path, sha: &str, bytes: &[u8], replace: bool) -> Result<(), String> {
     // Only a store name is ever written: every caller has checked it (is_store_name) before reading the row.
     debug_assert!(is_store_name(sha));
+    #[cfg(test)]
+    if WRITES_FAIL.with(std::cell::Cell::get) {
+        return Err("refused by a test".into());
+    }
     let partial = files.join(format!("{sha}.partial-{}", hex8().map_err(text)?));
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -555,12 +559,28 @@ pub fn can_take_form(conn: &Connection) -> bool {
 
 /// Whether a backup copy has a row the store could keep. One with none stays complete, and no `files/` is made for it.
 pub fn has_files_to_store(conn: &Connection) -> bool {
+    files_to_store(conn).unwrap_or(false)
+}
+
+fn files_to_store(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM media_files WHERE byte_size > 0 AND byte_size <= ?1 AND length(bytes) = byte_size)",
         [MAX_STORED as i64],
         |row| row.get(0),
     )
-    .unwrap_or(false)
+}
+
+/// `can_take_form` and `has_files_to_store` for a conversion, with a read that failed kept apart: Ok(false) only when
+/// the backup definitely has no row to store; an error is no answer, and the conversion is tried again.
+fn has_rows_to_store(conn: &Connection) -> rusqlite::Result<bool> {
+    #[cfg(test)]
+    if READ_FAILS.with(std::cell::Cell::get) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            None,
+        ));
+    }
+    Ok(has_table(conn, "meta")? && has_table(conn, "media_files")? && files_to_store(conn)?)
 }
 
 /// Syncs the store's folder once after the store step, so the names of the files just written are on disk before the
@@ -585,6 +605,16 @@ pub fn sync_folder(files: &Path) {
 /// its name, of another length than its `byte_size`, above MAX_STORED, or whose store name is held by a link, stays inline.
 /// Returns what the backup now names.
 pub fn put_files(conn: &Connection, files: &Path, lock: &StoreLock) -> Result<Vec<Named>, String> {
+    put_files_counted(conn, files, lock).map(|(named, _)| named)
+}
+
+/// `put_files`, also counting the rows that stayed inline only because their file couldn't be written to the store (a
+/// full disk, a refused write): a conversion that stored nothing for that reason is tried again.
+fn put_files_counted(
+    conn: &Connection,
+    files: &Path,
+    lock: &StoreLock,
+) -> Result<(Vec<Named>, usize), String> {
     // Partials a crash left: deleted here, at the start of the next store step, under the lock.
     remove_stale_partials(files);
     let rows: Vec<(String, String, i64)> = {
@@ -601,6 +631,7 @@ pub fn put_files(conn: &Connection, files: &Path, lock: &StoreLock) -> Result<Ve
         rows.collect::<Result<_, _>>().map_err(text)?
     };
     let mut named = Vec::new();
+    let mut unwritten = 0;
     for (id, sha, size) in rows {
         let size = size as u64;
         if !is_store_name(&sha) {
@@ -619,7 +650,9 @@ pub fn put_files(conn: &Connection, files: &Path, lock: &StoreLock) -> Result<Ve
         if sha256_hex(&bytes).as_deref() != Some(sha.as_str()) {
             continue;
         }
-        let stored = match held(files, &sha, size) {
+        let state = held(files, &sha, size);
+        let writes = matches!(state, Held::Absent | Held::Damaged);
+        let stored = match state {
             Held::Good => {
                 touch(&files.join(&sha));
                 true
@@ -632,6 +665,7 @@ pub fn put_files(conn: &Connection, files: &Path, lock: &StoreLock) -> Result<Ve
             Held::Untouchable => false,
         };
         if !stored {
+            unwritten += usize::from(writes);
             continue;
         }
         conn.execute("UPDATE media_files SET bytes = x'' WHERE id = ?1", [&id])
@@ -641,7 +675,7 @@ pub fn put_files(conn: &Connection, files: &Path, lock: &StoreLock) -> Result<Ve
             bytes: size,
         });
     }
-    Ok(named)
+    Ok((named, unwritten))
 }
 
 /// Steps 3 and 4 of a store backup: `meta` renamed `backup_meta`, which gains `backup_store` = `{"format":1}`, then the
@@ -797,6 +831,10 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Tests only: set, the source reads as a Mac clone that still shares blocks with the project.
     pub(crate) static SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests only: set, a conversion's read of whether the source has rows to store fails, as a busy or refused read.
+    pub(crate) static READ_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests only: set, every write of a store file fails, as on a full disk.
+    pub(crate) static WRITES_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs the test hook for `step`; Err when a test stops the conversion there. Always Ok in the app.
@@ -813,15 +851,45 @@ fn reached(step: Step, path: &Path) -> Result<(), Converted> {
     Ok(())
 }
 
+/// `reached`, then the app's stop: a quit or a close waiting for the project ends the conversion here as `Held` (a
+/// try). Only between steps before the rename, never after it.
+fn between(step: Step, path: &Path, stop: &dyn Fn() -> bool) -> Result<(), Converted> {
+    reached(step, path)?;
+    if stop() {
+        return Err(Converted::Held);
+    }
+    Ok(())
+}
+
 fn file_name(path: &Path) -> Option<&str> {
     path.file_name().and_then(|name| name.to_str())
 }
 
 /// The fresh gate (read from the files, never from cached forms): `newer` reads as complete and is marked under its own
-/// name, and is newer than the source `name` by the shared order.
-fn newer_still_complete(newer: &Path, newer_name: &str, name: &str, stem: &str) -> bool {
-    crate::sbd::backup_order(stem, newer_name, name).is_gt()
-        && backup::read_form(newer, newer_name) == backup::Form::Marked
+/// name, and is newer than the source `name` by the shared order. `Superseded` only for a definite answer (not newer,
+/// gone, not a plain file, read as anything but marked); a newer copy that couldn't be read just now is `Unread`, a try.
+fn newer_still_complete(
+    newer: &Path,
+    newer_name: &str,
+    name: &str,
+    stem: &str,
+) -> Result<(), Converted> {
+    if !crate::sbd::backup_order(stem, newer_name, name).is_gt() {
+        return Err(Converted::Superseded);
+    }
+    match fs::symlink_metadata(newer) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Err(Converted::Superseded),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Converted::Superseded),
+        Err(_) => return Err(Converted::Unread),
+    }
+    match backup::read_form(newer, newer_name) {
+        backup::Form::Marked => Ok(()),
+        backup::Form::Unknown => Err(Converted::Unread),
+        backup::Form::Store | backup::Form::Complete | backup::Form::Other => {
+            Err(Converted::Superseded)
+        }
+    }
 }
 
 /// Whether the backup is a Mac clone still sharing blocks with the project: the space it alone takes is less than its
@@ -860,15 +928,18 @@ impl Drop for Unnamed {
 /// (`Missing`); the lock made fresh; the fresh gate again; `replace_with` (`Refused`); then `check_named` with the
 /// project's `refill` (`CheckFailed`, the backup kept in the store's form). The partial is touched every `waits.touch`
 /// from a thread of its own until just before the rename, so the leftover cleanup never takes it; on every ending
-/// short of the rename it is deleted.
+/// short of the rename it is deleted. `stop` (the app quitting, or the project closing) is read between the steps
+/// before the rename, and ends it as `Held`; the converted partial is read back (`quick_check`) before it replaces the
+/// backup.
 pub fn convert(
     backup: &Path,
     newer: &Path,
     stem: &str,
     waits: Waits,
+    stop: &dyn Fn() -> bool,
     refill: &mut Refill<'_>,
 ) -> Converted {
-    if let Err(stopped) = reached(Step::Begin, backup) {
+    if let Err(stopped) = between(Step::Begin, backup, stop) {
         return stopped;
     }
     let (Some(backups), Some(name), Some(newer_name)) =
@@ -916,11 +987,13 @@ pub fn convert(
     {
         return Converted::Unread;
     }
-    if !can_take_form(&source) || !has_files_to_store(&source) {
-        return Converted::Nothing;
+    match has_rows_to_store(&source) {
+        Ok(true) => {}
+        Ok(false) => return Converted::Nothing,
+        Err(_) => return Converted::Unread,
     }
-    if !newer_still_complete(newer, newer_name, name, stem) {
-        return Converted::Superseded;
+    if let Err(ended) = newer_still_complete(newer, newer_name, name, stem) {
+        return ended;
     }
     if shares_blocks(backup, size) {
         return Converted::Shared;
@@ -931,7 +1004,7 @@ pub fn convert(
     let Some(lock) = StoreLock::take(&files, waits.lock) else {
         return Converted::Held;
     };
-    if let Err(stopped) = reached(Step::Gated, backup) {
+    if let Err(stopped) = between(Step::Gated, backup, stop) {
         return stopped;
     }
     let partial = backup::partial_path(backup);
@@ -954,14 +1027,14 @@ pub fn convert(
     };
     // Declared after `unnamed`, so it stops before the partial is deleted.
     let mut keep_fresh = backup::KeepFresh::start(&partial, waits.touch);
-    let named = match write_converted(source, &partial, &files, &lock) {
+    let named = match write_converted(source, &partial, &files, &lock, stop) {
         Ok(named) => named,
         Err(ended) => return ended,
     };
-    if !newer_still_complete(newer, newer_name, name, stem) {
-        return Converted::Superseded;
+    if let Err(ended) = newer_still_complete(newer, newer_name, name, stem) {
+        return ended;
     }
-    if let Err(stopped) = reached(Step::BeforeRename, &partial) {
+    if let Err(stopped) = between(Step::BeforeRename, &partial, stop) {
         return stopped;
     }
     keep_fresh.stop();
@@ -985,13 +1058,14 @@ pub fn convert(
     }
 }
 
-/// `convert`'s writes to its partial, under the store's lock: the copy, the mark deleted, the store step, the syncs, and
-/// every named file checked present. Returns what the converted copy names.
+/// `convert`'s writes to its partial, under the store's lock: the copy, the mark deleted, the store step, the syncs, the
+/// partial read back, and every named file checked present. Returns what the converted copy names.
 fn write_converted(
     source: Connection,
     partial: &Path,
     files: &Path,
     lock: &StoreLock,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Named>, Converted> {
     let failed = Converted::Failed;
     // Never creates: the partial was made just before, and one gone meanwhile fails here.
@@ -1010,17 +1084,21 @@ fn write_converted(
     // The source is closed as soon as it is copied, long before the rename.
     drop(source);
     copied.map_err(failed)?;
-    reached(Step::Copied, partial)?;
+    between(Step::Copied, partial, stop)?;
     backup::remove_mark(&dest).map_err(failed)?;
-    reached(Step::Unmarked, partial)?;
-    let named = put_files(&dest, files, lock).map_err(failed)?;
+    between(Step::Unmarked, partial, stop)?;
+    let (named, unwritten) = put_files_counted(&dest, files, lock).map_err(failed)?;
     if named.is_empty() {
+        // Nothing stored because writes failed (a full disk) is tried again; nothing the store could keep is final.
+        if unwritten > 0 {
+            return Err(failed("no store file could be written".into()));
+        }
         return Err(Converted::Nothing);
     }
-    reached(Step::FilesPut, partial)?;
+    between(Step::FilesPut, partial, stop)?;
     take_form(&dest, lock).map_err(failed)?;
     sync_folder(files);
-    reached(Step::FormTaken, partial)?;
+    between(Step::FormTaken, partial, stop)?;
     dest.close().map_err(|(_, error)| failed(text(error)))?;
     // Opened for writing, as Windows needs to flush a file; never created.
     fs::OpenOptions::new()
@@ -1028,7 +1106,9 @@ fn write_converted(
         .open(partial)
         .and_then(|file| file.sync_all())
         .map_err(|error| failed(text(error)))?;
-    reached(Step::Synced, partial)?;
+    between(Step::Synced, partial, stop)?;
+    // Read back, closed and synced, before it can replace the backup: damage on the way ends it here.
+    quick_check(partial).map_err(failed)?;
     // Every file it names in `files/` with its size, before the rename and with no refill.
     for file in &named {
         let there = fs::symlink_metadata(files.join(&file.sha256))
@@ -1039,6 +1119,27 @@ fn write_converted(
     }
     lock.ensure().map_err(failed)?;
     Ok(named)
+}
+
+/// SQLite's `quick_check` of the file at `path`, opened read-only: Ok only when it answers `ok` alone.
+fn quick_check(path: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(text)?;
+    let found: Vec<String> = conn
+        .prepare("PRAGMA quick_check")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(text)?;
+    if found != ["ok"] {
+        return Err(format!("quick_check: {}", found.join("; ")));
+    }
+    Ok(())
 }
 
 /// A file's form, read before its schema.
