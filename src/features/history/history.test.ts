@@ -636,21 +636,30 @@ describe('a frame’s own history', () => {
 
 describe('Show older steps', () => {
   it('reads a page at a time, newest first, and an undo still names a step older than the page', async () => {
+    // A page of 8 here, not the tile's PAGE of 100: `loadSteps` takes the page's size, and every step is its own
+    // commit to the file, so 104 of them took this test past the default timeout under full-suite load, twice (Dec 18).
+    const page = 8;
     const a = await frame();
-    for (let i = 0; i < PAGE + 4; i += 1) await store.getState().apply([{ kind: 'update', id: a, set: { lens_mm: 20 + i } }]);
+    for (let i = 0; i < page + 4; i += 1) await store.getState().apply([{ kind: 'update', id: a, set: { lens_mm: 20 + i } }]);
     await store.getState().undo();
     const all = await stepCount();
 
-    const first = await loadSteps(project.file, PAGE);
-    expect(first.steps).toHaveLength(PAGE);
+    const first = await loadSteps(project.file, page);
+    expect(first.steps).toHaveLength(page);
     expect(first.more).toBe(true);
-    expect(lineText(first.steps[0]?.line ?? [])).toBe('Undid: 4A: lens 122mm → 123mm');
-    expect(lineText(first.steps.at(-1)?.line ?? [])).toBe(`4A: lens ${String(20 + all - PAGE - 3)}mm → ${String(20 + all - PAGE - 2)}mm`);
+    expect(lineText(first.steps[0]?.line ?? [])).toBe('Undid: 4A: lens 30mm → 31mm');
+    expect(lineText(first.steps.at(-1)?.line ?? [])).toBe(`4A: lens ${String(20 + all - page - 3)}mm → ${String(20 + all - page - 2)}mm`);
 
-    const older = await loadSteps(project.file, PAGE * 2);
+    const older = await loadSteps(project.file, page * 2);
     expect(older.steps).toHaveLength(all);
     expect(older.more).toBe(false);
     expect(lineText(older.steps.at(-1)?.line ?? [])).toBe('Added scene SC 04');
+
+    // A page of one holds only the undo, and its line still names the step it undid, which is older than that page.
+    const one = await loadSteps(project.file, 1);
+    expect(one.steps).toHaveLength(1);
+    expect(one.more).toBe(true);
+    expect(lineText(one.steps[0]?.line ?? [])).toBe('Undid: 4A: lens 30mm → 31mm');
   });
 
   it('names the point of an undone restore even when both are older than the page', async () => {
