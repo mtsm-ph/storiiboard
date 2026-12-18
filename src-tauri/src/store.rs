@@ -701,6 +701,346 @@ pub fn check_named(
     Ok(())
 }
 
+/// How a conversion of the earlier whole copy into the store's form ended (`convert`; docs/SBD_FORMAT.md, "Backups: the
+/// one complete copy", To build: the conversion and its gates). Only `Done` and `CheckFailed` changed the backup; every
+/// other ending left it as it was, complete and marked, with its partial deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Converted {
+    /// In the store's form under its own name, every file it names checked after the rename.
+    Done,
+    /// The source has no row the store could keep (or none could go there): it stays complete, an ordinary backup.
+    Nothing,
+    /// The fresh gate didn't hold: the newer copy no longer reads as complete and marked under its own name, or isn't
+    /// newer by the shared order. The source stays complete and marked.
+    Superseded,
+    /// A Mac clone that still shares blocks with the project (`own_bytes` smaller than its length): never converted.
+    Shared,
+    /// The store's lock stayed held (or its folder can't be used): tried again at a later prune.
+    Held,
+    /// A file the converted copy names wasn't in `files/` with its size before the rename.
+    Missing,
+    /// `backup::replace_with` refused: the source changed, or is gone, since the conversion started.
+    Refused,
+    /// Renamed, then the check after naming failed: the backup stays in the store's form (never deleted), and is never
+    /// tried again in this run.
+    CheckFailed(String),
+    /// The source is gone, already in the store's form, or no longer marked: nothing to convert, ever.
+    Gone,
+    /// The source's form couldn't be read just now: never converted in that pass.
+    Unread,
+    /// Any other error on the way (a read, a write, a sync, the store's lock lost).
+    Failed(String),
+}
+
+impl Converted {
+    /// Whether this ending counts as one of the source's tries (at most 3 in a run): an ending that may go another way at
+    /// a later prune. Every other ending drops the source from the run's memory at once.
+    pub fn is_try(&self) -> bool {
+        matches!(
+            self,
+            Converted::Held
+                | Converted::Missing
+                | Converted::Refused
+                | Converted::Unread
+                | Converted::Failed(_)
+        )
+    }
+}
+
+/// The steps of a conversion a test can stop at (`CONVERT_STEP`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// As `convert` begins, before anything is looked at or opened.
+    Begin,
+    /// Every gate before the copy held and the store's lock is taken; nothing copied yet.
+    Gated,
+    /// The source copied into the partial, its connection closed.
+    Copied,
+    /// The mark deleted on the partial's connection.
+    Unmarked,
+    /// The stored files put in `files/` and emptied in the partial.
+    FilesPut,
+    /// `meta` renamed `backup_meta`, the partial vacuumed, `files/` synced.
+    FormTaken,
+    /// The partial's connection closed and the partial synced.
+    Synced,
+    /// The fresh gate read again; just before `replace_with`.
+    BeforeRename,
+    /// Just after the rename, before the check after naming.
+    Renamed,
+}
+
+/// How long a conversion waits for the store's lock, and how often it touches its partial.
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    pub lock: Duration,
+    pub touch: Duration,
+}
+
+impl Waits {
+    /// The app's: as a backup's store step waits (`LOCK_WAIT`), and a touch a minute (`backup::KEEP_FRESH`).
+    pub const APP: Waits = Waits {
+        lock: LOCK_WAIT,
+        touch: backup::KEEP_FRESH,
+    };
+}
+
+/// Tests only: what `CONVERT_STEP` runs.
+#[cfg(test)]
+pub(crate) type StepHook = Box<dyn FnMut(Step, &Path) -> bool>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: runs at each `Step` of a conversion with the backup's path (`Begin`, `Gated`, `Renamed`) or its
+    /// partial's (the rest); true stops the conversion there, as a kill would, though its partial is then deleted.
+    pub(crate) static CONVERT_STEP: std::cell::RefCell<Option<StepHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Tests only: set, the source reads as a Mac clone that still shares blocks with the project.
+    pub(crate) static SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs the test hook for `step`; Err when a test stops the conversion there. Always Ok in the app.
+fn reached(step: Step, path: &Path) -> Result<(), Converted> {
+    #[cfg(test)]
+    if CONVERT_STEP.with(|hook| {
+        hook.borrow_mut()
+            .as_mut()
+            .is_some_and(|hook| hook(step, path))
+    }) {
+        return Err(Converted::Failed("stopped by a test".into()));
+    }
+    let _ = (step, path);
+    Ok(())
+}
+
+fn file_name(path: &Path) -> Option<&str> {
+    path.file_name().and_then(|name| name.to_str())
+}
+
+/// The fresh gate (read from the files, never from cached forms): `newer` reads as complete and is marked under its own
+/// name, and is newer than the source `name` by the shared order.
+fn newer_still_complete(newer: &Path, newer_name: &str, name: &str, stem: &str) -> bool {
+    crate::sbd::backup_order(stem, newer_name, name).is_gt()
+        && backup::read_form(newer, newer_name) == backup::Form::Marked
+}
+
+/// Whether the backup is a Mac clone still sharing blocks with the project: the space it alone takes is less than its
+/// length. Elsewhere the two are equal.
+fn shares_blocks(path: &Path, len: u64) -> bool {
+    #[cfg(test)]
+    if SHARED.with(std::cell::Cell::get) {
+        return true;
+    }
+    backup::own_bytes(path).is_ok_and(|own| own < len)
+}
+
+/// A conversion's partial until it takes the backup's name: deleted on every other ending.
+struct Unnamed {
+    path: PathBuf,
+    named: bool,
+}
+
+impl Drop for Unnamed {
+    fn drop(&mut self) {
+        if !self.named {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The conversion of one earlier whole copy `backup` into the store's form (docs/SBD_FORMAT.md, "Backups: the one
+/// complete copy", To build: the conversion and its gates), `newer` being the marked copy this run named after it, both
+/// this project's (`stem`) in one backups folder. Off the project's lock: it opens backups. In this order: the source
+/// looked at (a plain file, its size and modified time kept for `replace_with`) and its form read (marked, else
+/// `Gone` or `Unread`); opened read-only, it must have a row to store (`Nothing`); the fresh gate (`Superseded`); a Mac
+/// clone (`Shared`); the store's lock (`Held`), held from here until the check after the rename. Then the source is
+/// copied with SQLite's backup API into its `.partial` (no journal, no syncs) and closed; on the partial's connection
+/// the mark is deleted, its own `file_id` kept, the files put in the store, `meta` renamed and the copy vacuumed;
+/// `files/` synced, the partial closed and synced; every file it names checked present with its size, with no refill
+/// (`Missing`); the lock made fresh; the fresh gate again; `replace_with` (`Refused`); then `check_named` with the
+/// project's `refill` (`CheckFailed`, the backup kept in the store's form). The partial is touched every `waits.touch`
+/// from a thread of its own until just before the rename, so the leftover cleanup never takes it; on every ending
+/// short of the rename it is deleted.
+pub fn convert(
+    backup: &Path,
+    newer: &Path,
+    stem: &str,
+    waits: Waits,
+    refill: &mut Refill<'_>,
+) -> Converted {
+    if let Err(stopped) = reached(Step::Begin, backup) {
+        return stopped;
+    }
+    let (Some(backups), Some(name), Some(newer_name)) =
+        (backup.parent(), file_name(backup), file_name(newer))
+    else {
+        return Converted::Gone;
+    };
+    if newer.parent() != Some(backups)
+        || !crate::sbd::is_backup_name(stem, name)
+        || !crate::sbd::is_backup_name(stem, newer_name)
+    {
+        return Converted::Gone;
+    }
+    // The source as the conversion starts, looked at without following a link: `replace_with` checks the same again
+    // just before the rename.
+    let meta = match fs::symlink_metadata(backup) {
+        Ok(meta) if meta.file_type().is_file() => meta,
+        Ok(_) => return Converted::Gone,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Converted::Gone,
+        Err(_) => return Converted::Unread,
+    };
+    let (size, Ok(modified)) = (meta.len(), meta.modified()) else {
+        return Converted::Unread;
+    };
+    match backup::read_form(backup, name) {
+        backup::Form::Marked => {}
+        backup::Form::Unknown => return Converted::Unread,
+        backup::Form::Store | backup::Form::Complete | backup::Form::Other => {
+            return Converted::Gone
+        }
+    }
+    let Ok(source) = Connection::open_with_flags(
+        backup,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Converted::Unread;
+    };
+    // A read that fails just now (busy, locked, refused) is no answer on whether it has rows to store.
+    if source.busy_timeout(Duration::from_secs(1)).is_err()
+        || source
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .is_err()
+    {
+        return Converted::Unread;
+    }
+    if !can_take_form(&source) || !has_files_to_store(&source) {
+        return Converted::Nothing;
+    }
+    if !newer_still_complete(newer, newer_name, name, stem) {
+        return Converted::Superseded;
+    }
+    if shares_blocks(backup, size) {
+        return Converted::Shared;
+    }
+    let Some(files) = prepare_folder(backups) else {
+        return Converted::Held;
+    };
+    let Some(lock) = StoreLock::take(&files, waits.lock) else {
+        return Converted::Held;
+    };
+    if let Err(stopped) = reached(Step::Gated, backup) {
+        return stopped;
+    }
+    let partial = backup::partial_path(backup);
+    // One written in the last ten minutes may be an earlier conversion still at work: left alone.
+    if backup::recently_written(&partial) {
+        return Converted::Failed("A backup with that name is still being written.".into());
+    }
+    let _ = fs::remove_file(&partial);
+    // Made new here, refusing a file that appeared since, before SQLite opens it as an empty database.
+    if let Err(error) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+    {
+        return Converted::Failed(text(error));
+    }
+    let mut unnamed = Unnamed {
+        path: partial.clone(),
+        named: false,
+    };
+    // Declared after `unnamed`, so it stops before the partial is deleted.
+    let mut keep_fresh = backup::KeepFresh::start(&partial, waits.touch);
+    let named = match write_converted(source, &partial, &files, &lock) {
+        Ok(named) => named,
+        Err(ended) => return ended,
+    };
+    if !newer_still_complete(newer, newer_name, name, stem) {
+        return Converted::Superseded;
+    }
+    if let Err(stopped) = reached(Step::BeforeRename, &partial) {
+        return stopped;
+    }
+    keep_fresh.stop();
+    // Made fresh once more just before the rename, as a store backup's is: lost to another, nothing is renamed.
+    if let Err(error) = lock.ensure() {
+        return Converted::Failed(error);
+    }
+    if backup::replace_with(&partial, backup, size, modified).is_err() {
+        return Converted::Refused;
+    }
+    unnamed.named = true;
+    if let Err(stopped) = reached(Step::Renamed, backup) {
+        return stopped;
+    }
+    // Checked after naming, still under the lock, as a store backup is; a failure never deletes it.
+    let checked = check_named(&files, &named, &lock, refill);
+    drop(lock);
+    match checked {
+        Ok(()) => Converted::Done,
+        Err(error) => Converted::CheckFailed(error),
+    }
+}
+
+/// `convert`'s writes to its partial, under the store's lock: the copy, the mark deleted, the store step, the syncs, and
+/// every named file checked present. Returns what the converted copy names.
+fn write_converted(
+    source: Connection,
+    partial: &Path,
+    files: &Path,
+    lock: &StoreLock,
+) -> Result<Vec<Named>, Converted> {
+    let failed = Converted::Failed;
+    // Never creates: the partial was made just before, and one gone meanwhile fails here.
+    let dest = Connection::open_with_flags(
+        partial,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| failed(text(error)))?;
+    // No journal (a `-journal` beside the partial would be a file the leftover cleanup doesn't know) and no syncs while
+    // it is written: it is synced once, whole.
+    dest.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
+        .map_err(|error| failed(text(error)))?;
+    dest.pragma_update(None, "synchronous", "OFF")
+        .map_err(|error| failed(text(error)))?;
+    let copied = backup::copy_all(&source, &dest);
+    // The source is closed as soon as it is copied, long before the rename.
+    drop(source);
+    copied.map_err(failed)?;
+    reached(Step::Copied, partial)?;
+    backup::remove_mark(&dest).map_err(failed)?;
+    reached(Step::Unmarked, partial)?;
+    let named = put_files(&dest, files, lock).map_err(failed)?;
+    if named.is_empty() {
+        return Err(Converted::Nothing);
+    }
+    reached(Step::FilesPut, partial)?;
+    take_form(&dest, lock).map_err(failed)?;
+    sync_folder(files);
+    reached(Step::FormTaken, partial)?;
+    dest.close().map_err(|(_, error)| failed(text(error)))?;
+    // Opened for writing, as Windows needs to flush a file; never created.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(partial)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| failed(text(error)))?;
+    reached(Step::Synced, partial)?;
+    // Every file it names in `files/` with its size, before the rename and with no refill.
+    for file in &named {
+        let there = fs::symlink_metadata(files.join(&file.sha256))
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == file.bytes);
+        if !there {
+            return Err(Converted::Missing);
+        }
+    }
+    lock.ensure().map_err(failed)?;
+    Ok(named)
+}
+
 /// A file's form, read before its schema.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Form {

@@ -641,6 +641,8 @@ export interface ProjectFile {
    */
   backupStore?(): Promise<BackupStoreUse>;
   sweepBackupStore?(): Promise<void>;
+  /** At a prune, converts the earlier complete copy this run remembers into the store's form; Rust holds every gate. */
+  convertBackup?(): Promise<boolean>;
   backupStoreStatus?(): Promise<BackupStoreStatus>;
   /**
    * Open version (1.23): writes a consistent copy of the open project to `dest`, a new file, through this connection,

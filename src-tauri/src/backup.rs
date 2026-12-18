@@ -1316,7 +1316,8 @@ fn link_then_remove(from: &Path, to: &Path) -> Result<(), String> {
 
 /// Said when `replace_with` refuses: the backup it would replace is gone, isn't a plain file, or changed since the
 /// conversion started. Never shown: a conversion that ends this way leaves the backup as it was.
-pub const NOT_REPLACED: &str = "The backup changed while it was being converted, so it was left as it was.";
+pub const NOT_REPLACED: &str =
+    "The backup changed while it was being converted, so it was left as it was.";
 
 /// The one rename that replaces a backup (docs/SBD_FORMAT.md, "Backups: the one complete copy", the conversion): the
 /// converted `partial` takes the name `named`, only while `named` is still the file the conversion started from. Just
@@ -1332,10 +1333,7 @@ pub fn replace_with(
     modified: std::time::SystemTime,
 ) -> Result<(), String> {
     let meta = fs::symlink_metadata(named).map_err(|_| NOT_REPLACED.to_string())?;
-    if !meta.file_type().is_file()
-        || meta.len() != size
-        || meta.modified().ok() != Some(modified)
-    {
+    if !meta.file_type().is_file() || meta.len() != size || meta.modified().ok() != Some(modified) {
         return Err(NOT_REPLACED.into());
     }
     // A partial gone meanwhile fails here, and nothing is made at `named`: a rename moves a file, it never creates one.
@@ -1346,6 +1344,96 @@ pub fn replace_with(
     // are (APFS, NTFS, ext4), not on exFAT or FAT, where a power cut here can lose the earlier copy (no longer the
     // complete one).
     fs::rename(partial, named).map_err(text)
+}
+
+/// Copies the whole of `source` into `dest` with SQLite's backup API, a few pages at a time (as `Copying` does): a
+/// conversion's copy of an earlier backup (store.rs, `convert`). Nothing writes a backup, so a busy step only waits; one
+/// busy for longer than `BUSY_LIMIT` fails. `dest` must already run with no journal.
+pub(crate) fn copy_all(source: &Connection, dest: &Connection) -> Result<(), String> {
+    // SAFETY: both connections are open and outlive the handle, which is finished below on every path; the names are
+    // NUL-terminated.
+    let handle = unsafe {
+        ffi::sqlite3_backup_init(
+            dest.handle(),
+            c"main".as_ptr(),
+            source.handle(),
+            c"main".as_ptr(),
+        )
+    };
+    let Some(handle) = NonNull::new(handle) else {
+        // SAFETY: the connection is open; SQLite owns the message, which is copied at once.
+        return Err(
+            unsafe { CStr::from_ptr(ffi::sqlite3_errmsg(dest.handle())) }
+                .to_string_lossy()
+                .into_owned(),
+        );
+    };
+    let mut busy_since: Option<Instant> = None;
+    let stepped = loop {
+        // SAFETY: the handle is live until it is finished below.
+        match unsafe { ffi::sqlite3_backup_step(handle.as_ptr(), STEP_PAGES) } {
+            ffi::SQLITE_DONE => break Ok(()),
+            ffi::SQLITE_OK => busy_since = None,
+            ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED => {
+                if busy_since.get_or_insert_with(Instant::now).elapsed() > BUSY_LIMIT {
+                    break Err(error_text(ffi::SQLITE_BUSY));
+                }
+                std::thread::sleep(STEP_PAUSE);
+            }
+            code => break Err(error_text(code)),
+        }
+    };
+    // SAFETY: finished exactly once, here; it reports any error a step met.
+    let finished = match unsafe { ffi::sqlite3_backup_finish(handle.as_ptr()) } {
+        ffi::SQLITE_OK => Ok(()),
+        code => Err(error_text(code)),
+    };
+    stepped.and(finished)
+}
+
+/// How often a conversion's partial is touched while it is written: far inside the leftover cleanup's ten minutes
+/// (`IN_USE`), so a long conversion never loses its partial to another backup's cleanup.
+pub const KEEP_FRESH: Duration = Duration::from_secs(60);
+
+/// Keeps a partial's modified time recent from a thread of its own, every `every`, until it is stopped (or dropped):
+/// the leftover cleanup deletes a partial untouched for ten minutes, and a conversion's copy, store step and VACUUM of
+/// a large backup can take longer than that with no write to the file in between. Best effort: a touch refused (a share
+/// that won't set a file's time, the partial gone) is skipped. It opens the partial for writing only to set its time,
+/// never creates one, and is stopped before the partial is renamed (Windows won't rename a file that's open).
+pub struct KeepFresh {
+    stop: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+}
+
+impl KeepFresh {
+    pub fn start(path: &Path, every: Duration) -> Self {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let path = path.to_path_buf();
+        let thread = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every)
+            {
+                if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+                    let _ = touch(&file);
+                }
+            }
+        });
+        Self {
+            stop: Some((stop, thread)),
+        }
+    }
+
+    /// Stops the thread and waits for it, so no touch holds the partial open after this returns.
+    pub fn stop(&mut self) {
+        if let Some((stop, thread)) = self.stop.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for KeepFresh {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 fn error_text(code: i32) -> String {
@@ -1910,6 +1998,83 @@ mod tests {
         rename_new(&from, &to).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
         assert!(!from.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The one rename that replaces a backup: only over the very file the conversion started from.
+    #[test]
+    fn replaces_a_backup_only_while_it_is_the_file_it_was() {
+        let dir = form_dir("replace");
+        let (partial, named) = (
+            dir.join("Harbor Lights 2026-12-17 09-00.sbd.partial"),
+            dir.join("Harbor Lights 2026-12-17 09-00.sbd"),
+        );
+        let seen = |path: &Path| {
+            let meta = fs::metadata(path).unwrap();
+            (meta.len(), meta.modified().unwrap())
+        };
+        // Gone: refused, never recreated, the partial left for its caller.
+        fs::write(&partial, "converted").unwrap();
+        fs::write(&named, "whole").unwrap();
+        let (size, modified) = seen(&named);
+        fs::remove_file(&named).unwrap();
+        assert_eq!(
+            replace_with(&partial, &named, size, modified),
+            Err(NOT_REPLACED.to_string())
+        );
+        assert!(!named.exists());
+        assert!(partial.is_file());
+        // Of another size.
+        fs::write(&named, "whole").unwrap();
+        let (size, modified) = seen(&named);
+        fs::write(&named, "whole, and more").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&named)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(replace_with(&partial, &named, size, modified).is_err());
+        assert_eq!(fs::read_to_string(&named).unwrap(), "whole, and more");
+        assert!(partial.is_file());
+        // Of another modified time, the same size.
+        fs::write(&named, "whole").unwrap();
+        let (size, modified) = seen(&named);
+        fs::File::options()
+            .write(true)
+            .open(&named)
+            .unwrap()
+            .set_modified(modified - Duration::from_secs(3600))
+            .unwrap();
+        assert!(replace_with(&partial, &named, size, modified).is_err());
+        assert_eq!(fs::read_to_string(&named).unwrap(), "whole");
+        assert!(partial.is_file());
+        // A link at the backup's name, though the file it points to is the one seen: never followed.
+        #[cfg(unix)]
+        {
+            let target = dir.join("elsewhere.sbd");
+            fs::rename(&named, &target).unwrap();
+            let (size, modified) = seen(&target);
+            std::os::unix::fs::symlink(&target, &named).unwrap();
+            assert!(replace_with(&partial, &named, size, modified).is_err());
+            assert!(fs::symlink_metadata(&named)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "whole");
+            assert!(partial.is_file());
+            fs::remove_file(&named).unwrap();
+            fs::rename(&target, &named).unwrap();
+        }
+        // The very file: replaced, the partial's name gone.
+        let (size, modified) = seen(&named);
+        replace_with(&partial, &named, size, modified).unwrap();
+        assert_eq!(fs::read_to_string(&named).unwrap(), "converted");
+        assert!(!partial.exists());
+        // A partial gone meanwhile: refused, and the backup left as it was.
+        let (size, modified) = seen(&named);
+        assert!(replace_with(&partial, &named, size, modified).is_err());
+        assert_eq!(fs::read_to_string(&named).unwrap(), "converted");
         fs::remove_dir_all(&dir).unwrap();
     }
 

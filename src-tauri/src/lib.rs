@@ -90,6 +90,7 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             sbd::sbd_delete_backup,
             sbd::sbd_backup_store,
             sbd::sbd_sweep_backup_store,
+            sbd::sbd_convert_backup,
             sbd::sbd_backup_store_status,
             app_data::app_data_read,
             app_data::app_data_write,

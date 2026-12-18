@@ -227,6 +227,10 @@ describe('errors raised below the UI', () => {
       "That picture's original isn't where it was.",
       // A service id the code doesn't list: a bug in the app, never something a person did.
       "Storiiboard doesn't know that service.",
+      // A conversion of the earlier complete backup refused (src-tauri/src/backup.rs, `replace_with`; Kevin, Dec 18):
+      // internal. The page swallows a conversion's error (backups.ts `prune` catches it), so no screen, notice or export
+      // shows it.
+      'The backup changed while it was being converted, so it was left as it was.',
     ]);
     const missing = [...new Set(messages)].filter((m) => !internal.has(m) && !errorEntries.some((pattern) => pattern.test(m)));
     expect(missing).toEqual([]);

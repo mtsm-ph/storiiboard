@@ -1829,7 +1829,17 @@ struct WholeRun {
     /// The days a whole attempt is in progress for, each from its decision until it is remembered: a second decision for
     /// such a day meanwhile is not whole, so there is one whole attempt at a time per project and day.
     attempting: std::collections::BTreeSet<String>,
+    /// The backup to convert into the store's form (docs/SBD_FORMAT.md, "Backups: the one complete copy", To build: the
+    /// conversion and its gates) with its tries so far: the project's complete copy until `last_named` was named, found
+    /// from the files as it was. A held lock, a refused replace, a missing file or an error is a try; after the third
+    /// it is left. Every other ending drops it.
+    to_convert: Option<(String, u8)>,
+    /// Backups whose conversion was renamed and then failed its check after naming: never tried again in this run.
+    convert_failed: std::collections::BTreeSet<String>,
 }
+
+/// The most tries a backup to convert gets in a run.
+const CONVERT_TRIES: u8 = 3;
 
 /// Lets go of the claim on the day of the backup `name`.
 fn end_claim(run: &mut WholeRun, stem: &str, name: &str) {
@@ -3950,6 +3960,110 @@ impl OpenFiles {
             Some(backup::Saved::WholeUnread(..)) => run.failed_day = None,
         }
     }
+
+    /// The project's complete copy until the marked copy `name` was named, found from the files, off every lock: every
+    /// other backup of this project in `dir` with its form (cached, else read), `complete_copy` with the new name's own
+    /// stamp as now, and only an answer that is one for deciding. None when there was none, or when a backup ordered
+    /// after it (and not dated after now) reads as unknown: that one could be the complete copy.
+    fn complete_before(&self, dir: &Path, stem: &str, name: &str) -> Option<String> {
+        let (stamp, _) = backup_key(stem, name)?;
+        let forms: Vec<(String, backup::Form)> = list_backups(dir, stem)
+            .ok()?
+            .into_iter()
+            .filter(|backup| backup.name != name)
+            .map(|backup| {
+                let form = self.backup_form(&dir.join(&backup.name), &backup.name);
+                (backup.name, form)
+            })
+            .collect();
+        let (found, true) = complete_copy(
+            stem,
+            forms.iter().map(|(name, form)| (name.as_str(), *form)),
+            Some(stamp),
+        )?
+        else {
+            return None;
+        };
+        let unknown_after = forms.iter().any(|(other, form)| {
+            *form == backup::Form::Unknown
+                && !dated_after(stem, other, stamp)
+                && backup_order(stem, other, found).is_gt()
+        });
+        (!unknown_after).then(|| found.to_owned())
+    }
+
+    /// Records, as the marked copy `name` is named, the backup to convert: the complete copy before it
+    /// (`complete_before`), with no tries yet; with none, any older one remembered is dropped.
+    fn remember_to_convert(&self, dir: &Path, stem: &str, name: &str) {
+        let previous = self.complete_before(dir, stem, name);
+        if let Ok(mut runs) = self.1.lock() {
+            runs.entry((dir.to_path_buf(), stem.to_owned()))
+                .or_default()
+                .to_convert = previous.map(|previous| (previous, 0));
+        }
+    }
+
+    /// The conversion of the earlier whole copy into the store's form, at a prune (`sbd_convert_backup`): under the
+    /// project's lock only the backups folder, the stem and `store_ok` are read; let go of, nothing more unless the store
+    /// may be used and this run remembers a backup to convert for this project (`WholeRun::to_convert`), with a marked
+    /// copy it named since (`last_named`). Then `store::convert` of that one file, whatever the page asks: the command
+    /// names none. Its ending is recorded (a try, dropped, or failed after the rename), and the cached form of that path
+    /// is dropped. Returns whether a backup was converted.
+    pub(crate) fn convert_backup(&self, handle: u32, waits: store::Waits) -> Result<bool, String> {
+        let (dir, stem, on) = self.with(handle, |file| {
+            Ok((file.backups_dir()?, file.stem()?.to_owned(), file.store_ok))
+        })?;
+        if !on {
+            return Ok(false);
+        }
+        let run = self.whole_run(&dir, &stem);
+        let (Some((source, tries)), Some(newer)) = (run.to_convert, run.last_named) else {
+            return Ok(false);
+        };
+        if tries >= CONVERT_TRIES || run.convert_failed.contains(&source) {
+            self.end_conversion(&dir, &stem, &source, None);
+            return Ok(false);
+        }
+        let path = dir.join(&source);
+        let converted = store::convert(&path, &dir.join(&newer), &stem, waits, &mut |sha| {
+            self.with(handle, |file| file.stored_bytes(sha))
+        });
+        self.end_conversion(&dir, &stem, &source, Some(&converted));
+        if let Ok(mut files) = self.0.lock() {
+            files.forms.remove(&path);
+        }
+        Ok(converted == store::Converted::Done)
+    }
+
+    /// Records how the conversion of `source` ended, while it is still the backup to convert (a marked copy named
+    /// meanwhile may have set another): a try counted, and the source left after the last; or dropped. None drops it.
+    fn end_conversion(
+        &self,
+        dir: &Path,
+        stem: &str,
+        source: &str,
+        converted: Option<&store::Converted>,
+    ) {
+        let Ok(mut runs) = self.1.lock() else {
+            return;
+        };
+        let Some(run) = runs.get_mut(&(dir.to_path_buf(), stem.to_owned())) else {
+            return;
+        };
+        if let Some(store::Converted::CheckFailed(_)) = converted {
+            run.convert_failed.insert(source.to_owned());
+        }
+        let Some((remembered, tries)) = run.to_convert.as_mut() else {
+            return;
+        };
+        if remembered != source {
+            return;
+        }
+        match converted {
+            Some(ending) if ending.is_try() && *tries + 1 < CONVERT_TRIES => *tries += 1,
+            _ => run.to_convert = None,
+        }
+    }
 }
 
 /// `links_inside`'s half on the disk, once the records have said the path is linked: from the project's `folder` down
@@ -4492,6 +4606,11 @@ fn back_up(
             // Every whole attempt is remembered, a failed backup included, so its claim on the day always ends.
             if let (true, Some((basis, (dir, name)))) = (attempted, &decided) {
                 files.remember_whole(dir, &basis.stem, name, saved.as_ref().ok());
+                // The complete copy until now becomes the one to convert at a prune, found from the files off every
+                // lock, as the new marked copy is named.
+                if let Ok(backup::Saved::Marked(_)) = &saved {
+                    files.remember_to_convert(dir, &basis.stem, name);
+                }
             }
             // Ended above: the guard lets go of nothing more, so a later claim on the same day is never ended by it.
             if let Some(claim) = claim.as_mut() {
@@ -4644,6 +4763,21 @@ pub async fn sbd_backup_store_status<R: tauri::Runtime>(
     on_files(app, move |files| files.store_status(handle))
         .await
         .map_err(text)?
+}
+
+/// The conversion of the earlier whole copy into the store's form, at a prune after its deletes and before the sweep
+/// (OpenFiles::convert_backup): only the one backup this run remembers, every gate in Rust; the page names nothing.
+/// Whether a backup was converted.
+#[tauri::command]
+pub async fn sbd_convert_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    handle: u32,
+) -> Result<bool, String> {
+    on_files(app, move |files| {
+        files.convert_backup(handle, store::Waits::APP)
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
@@ -11900,6 +12034,732 @@ mod whole_copy_tests {
         backup::READ_FORM.with(|hook| *hook.borrow_mut() = None);
         unhook();
         assert_ne!(form(&dir, &fallback), Form::Marked);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The conversion of the earlier whole copy into the store's form (docs/SBD_FORMAT.md, "Backups: the one complete
+    // copy", To build: the conversion and its gates).
+
+    /// Short waits, so a test needn't wait ten seconds for a held lock or a minute for a touch.
+    const FAST: store::Waits = store::Waits {
+        lock: Duration::from_millis(100),
+        touch: Duration::from_millis(50),
+    };
+
+    fn convert_now(files: &OpenFiles, handle: u32) -> bool {
+        files.convert_backup(handle, FAST).unwrap()
+    }
+
+    /// Day one's whole copy, then day two's, both through `back_up`: both marked, day one remembered to convert.
+    fn two_days(files: &OpenFiles, handle: u32, dir: &Path) -> (String, String) {
+        let (one, two) = (name("2026-12-17 09-00"), name("2026-12-18 09-00"));
+        back_up_now(files, handle, &one);
+        back_up_now(files, handle, &two);
+        assert_eq!(form(dir, &one), Form::Marked);
+        assert_eq!(form(dir, &two), Form::Marked);
+        assert_eq!(to_convert(files, handle), Some((one.clone(), 0)));
+        (one, two)
+    }
+
+    fn to_convert(files: &OpenFiles, handle: u32) -> Option<(String, u8)> {
+        let (dir, stem) = files
+            .with(handle, |file| {
+                Ok((file.backups_dir()?, file.stem()?.to_owned()))
+            })
+            .unwrap();
+        files.whole_run(&dir, &stem).to_convert
+    }
+
+    /// Runs `hook` at each step of a conversion on this thread; true stops it there.
+    fn on_steps(hook: impl FnMut(store::Step, &Path) -> bool + 'static) {
+        store::CONVERT_STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Counts the conversions begun on this thread (`store::convert` called at all).
+    fn count_conversions() -> Rc<Cell<usize>> {
+        let count = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&count);
+        on_steps(move |step, _| {
+            if step == store::Step::Begin {
+                counted.set(counted.get() + 1);
+            }
+            false
+        });
+        count
+    }
+
+    /// Counts the forms read on this thread.
+    fn count_form_reads() -> Rc<Cell<usize>> {
+        let count = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&count);
+        backup::READ_FORM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                counted.set(counted.get() + 1);
+                None
+            }))
+        });
+        count
+    }
+
+    fn unhook_conversion() {
+        store::CONVERT_STEP.with(|slot| *slot.borrow_mut() = None);
+        store::SHARED.with(|shared| shared.set(false));
+        unhook();
+    }
+
+    /// Every `.partial` in the backups folder.
+    fn partials(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir.join("Backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".partial"))
+            .collect()
+    }
+
+    /// A backup's own `file_id`, from `meta` or `backup_meta`.
+    fn file_id(path: &Path) -> String {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let table = if store::has_table(&conn, "meta").unwrap() {
+            "meta"
+        } else {
+            "backup_meta"
+        };
+        conn.query_row(
+            &format!("SELECT value FROM {table} WHERE key = 'file_id'"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Open backup of `name`: the copy it makes holds every stored file, byte for byte, and passes an integrity check.
+    /// `rebuilt` says whether it was in the store's form (the files read back from `files/`).
+    fn opens_with_every_file(dir: &Path, name: &str, rebuilt: bool) {
+        let draft = dir.join(format!(
+            ".~sbd-draft-0a1b2c3f {} (from backup).sbd",
+            name.trim_end_matches(".sbd")
+        ));
+        let _ = fs::remove_file(&draft);
+        let made = SbdFile::copy(&dir.join("Backups").join(name), &draft).unwrap();
+        match made {
+            Some(made) => {
+                assert!(rebuilt, "{name} was in the store's form");
+                assert_eq!(made.stored_files, 2);
+                assert!(made.not_found.is_empty(), "{:?}", made.not_found);
+            }
+            None => assert!(!rebuilt, "{name} was complete"),
+        }
+        let opened = SbdFile::open(&draft).unwrap();
+        for bytes in [CONTRACT, NOTES] {
+            let sha = sha256_hex(bytes).unwrap();
+            assert_eq!(opened.stored_bytes(&sha).unwrap().as_deref(), Some(bytes));
+        }
+        assert_eq!(
+            opened.query("PRAGMA integrity_check", &[]).unwrap()[0]["integrity_check"],
+            "ok"
+        );
+        drop(opened);
+        let _ = fs::remove_file(&draft);
+    }
+
+    #[test]
+    fn the_earlier_whole_copy_is_converted_once_a_newer_one_is_named() {
+        let dir = temp_dir("convert");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, two) = two_days(&files, handle, &dir);
+        let backups = dir.join("Backups");
+        let own_id = file_id(&backups.join(&one));
+        // At every step: no `-journal` beside the partial, and the partial is there from the copy on.
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        let (seen, watched) = (Rc::clone(&steps), dir.clone());
+        on_steps(move |step, path| {
+            assert!(journals(&watched).is_empty(), "a journal at {step:?}");
+            if !matches!(
+                step,
+                store::Step::Begin | store::Step::Gated | store::Step::Renamed
+            ) {
+                assert!(path.is_file(), "the partial at {step:?}");
+            }
+            seen.borrow_mut().push(step);
+            false
+        });
+        assert!(convert_now(&files, handle));
+        use store::Step::*;
+        assert_eq!(
+            *steps.borrow(),
+            [
+                Begin,
+                Gated,
+                Copied,
+                Unmarked,
+                FilesPut,
+                FormTaken,
+                Synced,
+                BeforeRename,
+                Renamed
+            ]
+        );
+        unhook_conversion();
+        // In the store's form, no mark, its own file id kept, and Open backup gives every file back byte for byte.
+        assert_eq!(form(&dir, &one), Form::Store);
+        assert_eq!(marks(&backups.join(&one)), 0);
+        assert_eq!(file_id(&backups.join(&one)), own_id);
+        let named = store::named_by(&backups.join(&one)).unwrap();
+        assert_eq!(named.len(), 2);
+        for file in &named {
+            assert!(backups.join(store::FOLDER).join(&file.sha256).is_file());
+        }
+        opens_with_every_file(&dir, &one, true);
+        // The newer copy is still marked, and is what the listing calls complete.
+        assert_eq!(form(&dir, &two), Form::Marked);
+        assert_eq!(
+            complete_listed(&files, handle, "2026-12-18 12-00"),
+            Some(two.clone())
+        );
+        assert!(journals(&dir).is_empty());
+        assert!(partials(&dir).is_empty());
+        // Nothing left to convert: a third call converts nothing and opens nothing.
+        assert_eq!(to_convert(&files, handle), None);
+        let begun = count_conversions();
+        assert!(!convert_now(&files, handle));
+        assert_eq!(begun.get(), 0);
+        unhook_conversion();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_conversion_stopped_before_its_rename_leaves_the_earlier_copy_complete_and_marked() {
+        use store::Step::*;
+        for stop in [
+            Gated,
+            Copied,
+            Unmarked,
+            FilesPut,
+            FormTaken,
+            Synced,
+            BeforeRename,
+        ] {
+            let dir = temp_dir("convert-stop");
+            let files = OpenFiles::default();
+            let handle = open(&files, &write_project(&dir));
+            let (one, _) = two_days(&files, handle, &dir);
+            let watched = dir.clone();
+            on_steps(move |step, _| {
+                assert!(journals(&watched).is_empty(), "a journal at {step:?}");
+                step == stop
+            });
+            assert!(!convert_now(&files, handle), "{stop:?}");
+            unhook_conversion();
+            assert_eq!(form(&dir, &one), Form::Marked, "{stop:?}");
+            assert!(partials(&dir).is_empty(), "{stop:?}");
+            assert!(journals(&dir).is_empty(), "{stop:?}");
+            // An error on the way is a try: it stays remembered.
+            assert_eq!(
+                to_convert(&files, handle),
+                Some((one.clone(), 1)),
+                "{stop:?}"
+            );
+            opens_with_every_file(&dir, &one, false);
+            files.close(handle).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_conversion_stopped_after_its_rename_is_in_the_stores_form_and_opens_whole() {
+        let dir = temp_dir("convert-renamed");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, two) = two_days(&files, handle, &dir);
+        on_steps(|step, _| step == store::Step::Renamed);
+        assert!(!convert_now(&files, handle));
+        unhook_conversion();
+        assert_eq!(form(&dir, &one), Form::Store);
+        assert_eq!(marks(&dir.join("Backups").join(&one)), 0);
+        assert!(partials(&dir).is_empty());
+        opens_with_every_file(&dir, &one, true);
+        assert_eq!(form(&dir, &two), Form::Marked);
+        // The next call finds it already in the store's form: dropped, never converted again.
+        assert!(!convert_now(&files, handle));
+        assert_eq!(to_convert(&files, handle), None);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_held_three_times_leaves_the_backup_complete_and_marked_for_good() {
+        let dir = temp_dir("convert-held");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, _) = two_days(&files, handle, &dir);
+        let store_folder = store::prepare_folder(&dir.join("Backups")).unwrap();
+        let held = store::StoreLock::take(&store_folder, Duration::ZERO).unwrap();
+        let begun = count_conversions();
+        for tries in 1..=3u8 {
+            assert!(!convert_now(&files, handle));
+            assert_eq!(form(&dir, &one), Form::Marked);
+            assert!(partials(&dir).is_empty());
+            let left = (tries < 3).then(|| (one.clone(), tries));
+            assert_eq!(to_convert(&files, handle), left);
+        }
+        assert_eq!(begun.get(), 3);
+        drop(held);
+        // A fourth call does nothing, the lock free or not: the backup stays complete and marked, an ordinary backup.
+        assert!(!convert_now(&files, handle));
+        assert_eq!(begun.get(), 3);
+        unhook_conversion();
+        assert_eq!(form(&dir, &one), Form::Marked);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_source_changed_or_gone_before_the_rename_is_refused_and_never_recreated() {
+        for gone in [false, true] {
+            let dir = temp_dir("convert-refused");
+            let files = OpenFiles::default();
+            let handle = open(&files, &write_project(&dir));
+            let (one, _) = two_days(&files, handle, &dir);
+            let source = dir.join("Backups").join(&one);
+            let changed = source.clone();
+            on_steps(move |step, _| {
+                if step == store::Step::BeforeRename {
+                    if gone {
+                        fs::remove_file(&changed).unwrap();
+                    } else {
+                        fs::File::options()
+                            .write(true)
+                            .open(&changed)
+                            .unwrap()
+                            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+                            .unwrap();
+                    }
+                }
+                false
+            });
+            assert!(!convert_now(&files, handle));
+            unhook_conversion();
+            assert!(partials(&dir).is_empty());
+            if gone {
+                assert!(!source.exists(), "never recreated");
+            } else {
+                assert_eq!(form(&dir, &one), Form::Marked);
+                opens_with_every_file(&dir, &one, false);
+            }
+            // A refused replace is a try.
+            assert_eq!(to_convert(&files, handle), Some((one.clone(), 1)));
+            files.close(handle).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_named_file_missing_before_the_rename_stops_the_conversion() {
+        let dir = temp_dir("convert-missing");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, _) = two_days(&files, handle, &dir);
+        let gone = dir
+            .join("Backups")
+            .join(store::FOLDER)
+            .join(sha256_hex(NOTES).unwrap());
+        let removed = gone.clone();
+        on_steps(move |step, _| {
+            if step == store::Step::Synced {
+                fs::remove_file(&removed).unwrap();
+            }
+            false
+        });
+        assert!(!convert_now(&files, handle));
+        unhook_conversion();
+        assert!(!gone.exists(), "no refill before the rename");
+        assert_eq!(form(&dir, &one), Form::Marked);
+        assert!(partials(&dir).is_empty());
+        assert_eq!(to_convert(&files, handle), Some((one.clone(), 1)));
+        opens_with_every_file(&dir, &one, false);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_copy_gone_or_unmarked_drops_the_source_which_stays_complete() {
+        // 0: the newer copy deleted before a conversion; 1: unmarked between the copy and the rename; 2: deleted there.
+        for case in 0..3 {
+            let dir = temp_dir("convert-superseded");
+            let files = OpenFiles::default();
+            let handle = open(&files, &write_project(&dir));
+            let (one, two) = two_days(&files, handle, &dir);
+            let newer = dir.join("Backups").join(&two);
+            if case == 0 {
+                fs::remove_file(&newer).unwrap();
+            }
+            let touched = newer.clone();
+            on_steps(move |step, _| {
+                if step == store::Step::Synced {
+                    match case {
+                        // Opened in place: its app version rewritten, as any open does, so it unmarks itself.
+                        1 => {
+                            Connection::open(&touched)
+                                .unwrap()
+                                .execute(
+                                    "UPDATE meta SET value = '0.9.1' WHERE key = 'app_version'",
+                                    [],
+                                )
+                                .unwrap();
+                        }
+                        2 => fs::remove_file(&touched).unwrap(),
+                        _ => {}
+                    }
+                }
+                false
+            });
+            assert!(!convert_now(&files, handle), "case {case}");
+            unhook_conversion();
+            assert_eq!(form(&dir, &one), Form::Marked, "case {case}");
+            assert!(partials(&dir).is_empty(), "case {case}");
+            assert_eq!(to_convert(&files, handle), None, "case {case}");
+            // The source is the complete copy again, by the ordinary rule, and protected.
+            assert_eq!(
+                complete_listed(&files, handle, "2026-12-18 12-00"),
+                Some(one.clone()),
+                "case {case}"
+            );
+            assert_eq!(
+                files.delete_backup(handle, &one),
+                Err(COMPLETE_KEPT.to_string())
+            );
+            files.close(handle).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn nothing_to_store_or_a_mac_clone_is_never_converted_and_dropped_at_once() {
+        for clone in [false, true] {
+            let dir = temp_dir("convert-refuse");
+            let path = write_project(&dir);
+            if !clone {
+                let conn = Connection::open(&path).unwrap();
+                conn.execute_batch("DELETE FROM thumbnails; DELETE FROM media_files;")
+                    .unwrap();
+            }
+            let files = OpenFiles::default();
+            let handle = open(&files, &path);
+            let (one, _) = two_days(&files, handle, &dir);
+            store::SHARED.with(|shared| shared.set(clone));
+            assert!(!convert_now(&files, handle));
+            unhook_conversion();
+            assert_eq!(form(&dir, &one), Form::Marked);
+            assert!(partials(&dir).is_empty());
+            assert_eq!(to_convert(&files, handle), None);
+            // Nothing to store: no `files/` was made for it.
+            if !clone {
+                assert!(!dir.join("Backups").join(store::FOLDER).exists());
+            }
+            files.close(handle).unwrap();
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_source_whose_form_cant_be_read_is_never_converted_in_that_pass() {
+        let dir = temp_dir("convert-unread");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, _) = two_days(&files, handle, &dir);
+        let unread = one.clone();
+        let begun = count_conversions();
+        backup::READ_FORM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                (path.file_name().and_then(|name| name.to_str()) == Some(unread.as_str()))
+                    .then_some(Form::Unknown)
+            }))
+        });
+        assert!(!convert_now(&files, handle));
+        assert_eq!(begun.get(), 1);
+        backup::READ_FORM.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(form(&dir, &one), Form::Marked);
+        assert!(partials(&dir).is_empty());
+        assert!(!dir.join("Backups").join(store::FOLDER).exists());
+        assert_eq!(to_convert(&files, handle), Some((one.clone(), 1)));
+        // Read at the next pass, it is converted.
+        assert!(convert_now(&files, handle));
+        unhook_conversion();
+        assert_eq!(form(&dir, &one), Form::Store);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_remembered_or_store_off_opens_and_writes_nothing() {
+        let dir = temp_dir("convert-none");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let begun = count_conversions();
+        let reads = count_form_reads();
+        // No backup at all, then a first whole copy with none before it: nothing remembered.
+        assert!(!convert_now(&files, handle));
+        let one = name("2026-12-17 09-00");
+        back_up_now(&files, handle, &one);
+        assert_eq!(to_convert(&files, handle), None);
+        let read_by_backups = reads.get();
+        assert!(!convert_now(&files, handle));
+        assert_eq!((begun.get(), reads.get()), (0, read_by_backups));
+        // Remembered, but the store may not be used here (a synced folder's backups): nothing.
+        let two = name("2026-12-18 09-00");
+        back_up_now(&files, handle, &two);
+        assert_eq!(to_convert(&files, handle), Some((one.clone(), 0)));
+        files
+            .with(handle, |file| {
+                file.set_store(false);
+                Ok(())
+            })
+            .unwrap();
+        let read_by_backups = reads.get();
+        assert!(!convert_now(&files, handle));
+        assert_eq!((begun.get(), reads.get()), (0, read_by_backups));
+        unhook_conversion();
+        assert_eq!(form(&dir, &one), Form::Marked);
+        assert!(!dir.join("Backups").join(store::FOLDER).exists());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_marked_copy_with_none_before_it_or_an_unknown_after_it_remembers_nothing() {
+        let dir = temp_dir("convert-remember");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, two) = two_days(&files, handle, &dir);
+        // The complete copy deleted by hand (it is the newest marked one, so the guard keeps it: by the file system):
+        // the next whole copy has day one's before it again.
+        fs::remove_file(dir.join("Backups").join(&two)).unwrap();
+        let three = name("2026-12-19 09-00");
+        back_up_now(&files, handle, &three);
+        assert_eq!(to_convert(&files, handle), Some((one.clone(), 0)));
+        // Every marked copy before it gone: none is remembered, and the older one is dropped.
+        fs::remove_file(dir.join("Backups").join(&one)).unwrap();
+        fs::remove_file(dir.join("Backups").join(&three)).unwrap();
+        let four = name("2026-12-20 09-00");
+        back_up_now(&files, handle, &four);
+        assert_eq!(to_convert(&files, handle), None);
+        // An ordinary backup after the complete copy that reads as unknown could be a newer complete copy: nothing set.
+        let ordinary = name("2026-12-20 09-05");
+        back_up_now(&files, handle, &ordinary);
+        assert_eq!(form(&dir, &ordinary), Form::Store);
+        let unknown = ordinary.clone();
+        backup::READ_FORM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                (path.file_name().and_then(|name| name.to_str()) == Some(unknown.as_str()))
+                    .then_some(Form::Unknown)
+            }))
+        });
+        // Its cached form dropped, as a changed file's would be.
+        files.0.lock().unwrap().forms.clear();
+        let five = name("2026-12-21 09-00");
+        back_up_now(&files, handle, &five);
+        unhook_conversion();
+        assert_eq!(form(&dir, &five), Form::Marked);
+        assert_eq!(to_convert(&files, handle), None);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_leftover_cleanup_never_deletes_a_partial_a_conversion_is_writing() {
+        let dir = temp_dir("convert-cleanup");
+        let files = Rc::new(OpenFiles::default());
+        let handle = open(&files, &write_project(&dir));
+        let (one, _) = two_days(&files, handle, &dir);
+        let survived = Rc::new(Cell::new(false));
+        let (cleaner, seen) = (Rc::clone(&files), Rc::clone(&survived));
+        on_steps(move |step, path| {
+            if step == store::Step::FilesPut {
+                // As if the store step had run for twenty minutes with no write to the partial.
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(20 * 60))
+                    .unwrap();
+                assert!(!backup::recently_written(path));
+                // The keep-fresh thread touches it again within its period.
+                std::thread::sleep(FAST.touch * 6);
+                cleaner
+                    .with(handle, |file| {
+                        file.remove_leftover_copies(BackupKind::Scheduled)
+                    })
+                    .unwrap();
+                seen.set(path.is_file());
+            }
+            false
+        });
+        assert!(convert_now(&files, handle));
+        unhook_conversion();
+        assert!(
+            survived.get(),
+            "the cleanup deleted the conversion's partial"
+        );
+        assert_eq!(form(&dir, &one), Form::Store);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sweep_meanwhile_waits_and_every_file_the_converted_copy_names_is_kept() {
+        let dir = temp_dir("convert-sweep");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, _) = two_days(&files, handle, &dir);
+        let backups = dir.join("Backups");
+        let swept = backups.clone();
+        on_steps(move |step, _| {
+            if step == store::Step::FormTaken {
+                assert_eq!(store::sweep(&swept).unwrap(), store::Swept::Held);
+            }
+            false
+        });
+        assert!(convert_now(&files, handle));
+        unhook_conversion();
+        assert!(matches!(
+            store::sweep(&backups).unwrap(),
+            store::Swept::Done { .. }
+        ));
+        for file in store::named_by(&backups.join(&one)).unwrap() {
+            assert!(backups.join(store::FOLDER).join(&file.sha256).is_file());
+        }
+        opens_with_every_file(&dir, &one, true);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_check_after_the_rename_keeps_the_converted_backup_and_never_tries_again() {
+        let dir = temp_dir("convert-check");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, _) = two_days(&files, handle, &dir);
+        let taken = dir
+            .join("Backups")
+            .join(store::FOLDER)
+            .join(sha256_hex(NOTES).unwrap());
+        let blocked = taken.clone();
+        on_steps(move |step, _| {
+            if step == store::Step::Renamed {
+                // A folder at a stored file's name: the check after naming can't count on it.
+                fs::remove_file(&blocked).unwrap();
+                fs::create_dir(&blocked).unwrap();
+            }
+            false
+        });
+        assert!(!convert_now(&files, handle));
+        unhook_conversion();
+        assert_eq!(form(&dir, &one), Form::Store, "never deleted");
+        assert_eq!(to_convert(&files, handle), None);
+        let (backups, stem) = files
+            .with(handle, |file| {
+                Ok((file.backups_dir()?, file.stem()?.to_owned()))
+            })
+            .unwrap();
+        assert!(files
+            .whole_run(&backups, &stem)
+            .convert_failed
+            .contains(&one));
+        let _ = fs::remove_dir(&taken);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_projects_in_one_folder_convert_only_their_own() {
+        let dir = temp_dir("convert-two");
+        let elsewhere = temp_dir("convert-two-pier");
+        let harbor = write_project(&dir);
+        let pier = dir.join("Harbor Pier.sbd");
+        fs::copy(write_project(&elsewhere), &pier).unwrap();
+        let files = OpenFiles::default();
+        let (harbor, pier) = (open(&files, &harbor), open(&files, &pier));
+        let (one, _) = two_days(&files, harbor, &dir);
+        let pier_one = "Harbor Pier 2026-12-17 09-00.sbd".to_string();
+        back_up_now(&files, pier, &pier_one);
+        // Harbor Pier has nothing remembered of its own, and never converts Harbor Lights' backup.
+        let begun = count_conversions();
+        assert!(!convert_now(&files, pier));
+        assert_eq!(begun.get(), 0);
+        unhook_conversion();
+        assert_eq!(form(&dir, &one), Form::Marked);
+        back_up_now(&files, pier, "Harbor Pier 2026-12-18 09-00.sbd");
+        assert!(convert_now(&files, harbor));
+        assert_eq!(form(&dir, &one), Form::Store);
+        assert_eq!(form(&dir, &pier_one), Form::Marked);
+        assert!(convert_now(&files, pier));
+        assert_eq!(form(&dir, &pier_one), Form::Store);
+        // Both share the store's files, and each opens whole.
+        opens_with_every_file(&dir, &one, true);
+        opens_with_every_file(&dir, &pier_one, true);
+        files.close(harbor).unwrap();
+        files.close(pier).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn convert_ends_gone_for_a_store_form_backup_or_another_projects_newer_copy() {
+        let dir = temp_dir("convert-gone");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, two) = two_days(&files, handle, &dir);
+        let backups = dir.join("Backups");
+        let mut refill = |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(None) };
+        // A newer copy of another project, or a source that isn't a backup name of this one.
+        assert_eq!(
+            store::convert(
+                &backups.join(&one),
+                &backups.join("Harbor Pier 2026-12-18 09-00.sbd"),
+                "Harbor Lights",
+                FAST,
+                &mut refill
+            ),
+            store::Converted::Gone
+        );
+        assert_eq!(
+            store::convert(
+                &backups.join(&one),
+                &backups.join(&two),
+                "Harbor Pier",
+                FAST,
+                &mut refill
+            ),
+            store::Converted::Gone
+        );
+        // The newer one older by name than the source: superseded, nothing written.
+        assert_eq!(
+            store::convert(
+                &backups.join(&two),
+                &backups.join(&one),
+                "Harbor Lights",
+                FAST,
+                &mut refill
+            ),
+            store::Converted::Superseded
+        );
+        assert_eq!(form(&dir, &one), Form::Marked);
+        assert!(convert_now(&files, handle));
+        // Already in the store's form: gone, never converted again.
+        assert_eq!(
+            store::convert(
+                &backups.join(&one),
+                &backups.join(&two),
+                "Harbor Lights",
+                FAST,
+                &mut refill
+            ),
+            store::Converted::Gone
+        );
+        assert!(partials(&dir).is_empty());
         files.close(handle).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
