@@ -778,7 +778,7 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
   the type and the stored length are asked of the file before any byte is read.
 - From D.7 part 2b: the script read is the project's newest kept script over every record, never only those the
   assistant's view gives, so a script filed where the assistant can't read is never answered by an older one or one in
-  the Trash in its place. It is refused, as an error answer, "The project's script isn't open to the assistant.", when
+  the Trash in its place. It is refused, as an error answer, "The script isn't shared with this assistant.", when
   it is Sensitive (its own `sharing` or the one it inherits from its folder), held back by a Sensitive folder above it,
   or in the folder of a department the project marks "may not read" (`assistant_may_read: false`, its folder's
   department read by its raw parents, Trash included). Nothing is read of its text first.
