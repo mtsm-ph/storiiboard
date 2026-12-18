@@ -1,30 +1,48 @@
 //! Whether an `.xml` file Assets keeps may be given back (Kevin, Dec 13 and 18): Save a copy writes one, and a
-//! department's copy carries one beside it, only when its bytes aren't a web page or a drawing. A browser treats an
-//! `.xml` whose elements are in the XHTML or SVG namespace as a live page and runs its script, so the name alone can't
-//! keep "web pages and svg" off. The rule is the page's too (src/features/assets/xmlKind.ts); both are tested against
-//! one list of cases (testdata/xml-kind-cases.json), so the two can't drift.
+//! department's copy carries one beside it, only when its bytes aren't a web page, a drawing or an Office document. A
+//! browser treats XHTML, SVG and MathML elements in a local `.xml` as live and runs their script, and Office opens its
+//! own XML forms (`<?mso-application`) as documents, so the name alone can't keep "web pages and svg" off. The rule is
+//! the page's too (src/features/assets/xmlKind.ts); both are tested against one list of cases
+//! (testdata/xml-kind-cases.json), so the two can't drift.
 //!
-//! The rule: the bytes are read as ASCII (UTF-16 by its mark or its first `<`, each code unit over 0x7F as `?`; a
-//! UTF-32, EBCDIC or UTF-7 start can't be read, so it isn't plain). Not plain when the text, without case, holds the
-//! XHTML or SVG namespace, an `<?xml-stylesheet` or an `<!ENTITY`; when an `xmlns` attribute's value holds `&` (a
-//! character reference can spell a namespace the scan can't see); or when the XML declaration names an encoding other
-//! than the five listed. Anything else is plain, text that isn't XML at all included. rtf and eps get no check: the
-//! download mark (mark.rs) is their protection.
+//! The rule, in this order (Dec 18, after a break-it review):
+//! a. The bytes are read as ASCII: UTF-16 by its mark or its first `<` (each code unit over 0x7F as `?`), anything else
+//!    byte by byte. A UTF-32, EBCDIC or UTF-7 start can't be read, so it isn't plain.
+//! b. A control character other than tab, line feed and carriage return isn't plain: XML allows none, and ESC drives
+//!    ISO-2022-JP, whose escapes print nothing and so could break a word the scan looks for but not the browser's.
+//! c. An XML declaration must close within its first 1024 characters, and name no encoding or one of the five listed.
+//! d. `<!` must start a comment, a CDATA section or the one DOCTYPE: no ENTITY, ATTLIST, ELEMENT or NOTATION anywhere,
+//!    so an internal subset can't give an element a namespace or spell one through an entity.
+//! e. Numeric character references are decoded, once, as a parser does (`&#38;#46;` is the text `&#46;`), so a
+//!    namespace can't hide behind one; then the text, without case, may not hold any of NEEDLES.
+//!
+//! Anything else is plain, text that isn't XML at all included. The check streams: every step keeps a few bytes of
+//! state at most, so a file is judged as it is copied, cut anywhere. rtf and eps get no check: the download mark
+//! (mark.rs) is their protection.
 
 use std::io::Read;
 use std::path::Path;
 
 /// Why such a file isn't written, word for word an `error.*` entry in en.ts (`error.xmlNotPlain`).
 pub(crate) const XML_NOT_PLAIN: &str =
-    "This XML file is a web page or a drawing that can run script, so no copy is saved.";
+    "This XML file could open as a web page, a drawing or an Office document that runs code, so no copy is saved.";
 
-/// What the text may not hold, lower case.
-const NEEDLES: [&[u8]; 4] = [
+/// The same, as the reason a department's copy failed (`error.xmlNotPlainReason`): beside.rs's own sentence already
+/// says no copy was made.
+pub(crate) const XML_NOT_PLAIN_REASON: &str =
+    "This XML file could open as a web page, a drawing or an Office document that runs code.";
+
+/// What the decoded text may not hold, lower case.
+const NEEDLES: [&[u8]; 5] = [
     b"www.w3.org/1999/xhtml",
     b"www.w3.org/2000/svg",
+    b"www.w3.org/1998/math/mathml",
     b"<?xml-stylesheet",
-    b"<!entity",
+    b"<?mso-application",
 ];
+
+/// What may follow `<!`, lower case: a comment, a CDATA section, the DOCTYPE.
+const DECLARATIONS: [&[u8]; 3] = [b"--", b"[cdata[", b"doctype"];
 
 /// The encodings an XML declaration may name: those the ASCII reading above reads truly.
 const ENCODINGS: [&[u8]; 5] = [
@@ -35,8 +53,11 @@ const ENCODINGS: [&[u8]; 5] = [
     b"windows-1252",
 ];
 
-/// How far into the text an XML declaration is looked for.
+/// How far into the text an XML declaration must close.
 const DECLARATION_MOST: usize = 1024;
+
+/// A reference's value past every character there is: more digits change nothing, so none are kept.
+const REFERENCE_MOST: u32 = 0x11_0000;
 
 /// Starts the check can't read: UTF-32 by its mark or its first `<`, EBCDIC's `<?xm`, UTF-7's `<`.
 const UNREADABLE: [&[u8]; 6] = [
@@ -55,24 +76,30 @@ enum Reading {
     Utf16 { big: bool, odd: Option<u8> },
 }
 
-/// Where the scan is in an `xmlns` attribute.
+/// Where the decoding of a numeric character reference is (rule e). Only the value so far is kept, saturated, so a run
+/// of leading zeros of any length needs no window.
 #[derive(Clone, Copy)]
-enum Attribute {
+enum Reference {
     Idle,
-    Named,
-    Prefix,
-    BeforeEquals,
-    AfterEquals,
-    Value(u8),
+    Ampersand,
+    Hash,
+    Hex { value: u32, digits: bool },
+    Decimal { value: u32 },
 }
 
 /// The decoded text's checks, one character at a time, so a file is checked as it streams.
 struct Text {
     plain: bool,
-    window: Vec<u8>,
-    attribute: Attribute,
     head: Vec<u8>,
     head_done: bool,
+    /// The character before this one, lower case: a `<` starts a `<!`.
+    previous: u8,
+    /// What has followed a `<!` so far, until it is one of DECLARATIONS or can't become one.
+    declaration: Option<Vec<u8>>,
+    doctypes: u32,
+    reference: Reference,
+    /// The decoded text's last characters, lower case, where NEEDLES are looked for.
+    window: Vec<u8>,
 }
 
 const fn space(c: u8) -> bool {
@@ -84,6 +111,10 @@ impl Text {
         if !self.plain {
             return;
         }
+        if c < 0x20 && !matches!(c, b'\t' | b'\n' | b'\r') {
+            self.plain = false;
+            return;
+        }
         let c = c.to_ascii_lowercase();
         if !self.head_done {
             self.head.push(c);
@@ -91,35 +122,89 @@ impl Text {
                 self.close_head();
             }
         }
-        self.attribute = match self.attribute {
-            Attribute::Value(quote) if c == quote => Attribute::Idle,
-            Attribute::Value(_) if c == b'&' => {
+        self.declare(c);
+        self.previous = c;
+        self.decode(c);
+    }
+
+    /// Rule d: what follows each `<!`.
+    fn declare(&mut self, c: u8) {
+        if let Some(seen) = self.declaration.as_mut() {
+            seen.push(c);
+            if let Some(whole) = DECLARATIONS.iter().find(|d| **d == seen.as_slice()) {
+                if *whole == b"doctype" {
+                    self.doctypes += 1;
+                    self.plain &= self.doctypes == 1;
+                }
+                self.declaration = None;
+            } else if !DECLARATIONS.iter().any(|d| d.starts_with(seen)) {
                 self.plain = false;
-                Attribute::Idle
             }
-            Attribute::Value(quote) => Attribute::Value(quote),
-            Attribute::Named | Attribute::Prefix if c == b'=' => Attribute::AfterEquals,
-            Attribute::Named | Attribute::Prefix | Attribute::BeforeEquals if space(c) => {
-                Attribute::BeforeEquals
-            }
-            Attribute::Named if c == b':' => Attribute::Prefix,
-            Attribute::Prefix if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.') => {
-                Attribute::Prefix
-            }
-            Attribute::BeforeEquals if c == b'=' => Attribute::AfterEquals,
-            Attribute::AfterEquals if space(c) => Attribute::AfterEquals,
-            Attribute::AfterEquals if c == b'"' || c == b'\'' => Attribute::Value(c),
-            _ => Attribute::Idle,
-        };
-        self.window.push(c);
+        } else if self.previous == b'<' && c == b'!' {
+            self.declaration = Some(Vec::with_capacity(8));
+        }
+    }
+
+    /// Rule e: numeric character references decoded once; what they give, and everything else, goes on to `look`.
+    /// A malformed reference goes on as a lone `&`: no needle holds `&`, `#`, `x` or a digit after them, so a needle
+    /// can't run through one, and the verdict is the page's, which leaves the text as it is.
+    fn decode(&mut self, c: u8) {
+        loop {
+            self.reference = match self.reference {
+                Reference::Idle if c == b'&' => Reference::Ampersand,
+                Reference::Idle => {
+                    self.look(c);
+                    Reference::Idle
+                }
+                Reference::Ampersand if c == b'#' => Reference::Hash,
+                Reference::Hash if c == b'x' => Reference::Hex {
+                    value: 0,
+                    digits: false,
+                },
+                Reference::Hash if c.is_ascii_digit() => Reference::Decimal {
+                    value: u32::from(c - b'0'),
+                },
+                Reference::Hex { value, .. } if c.is_ascii_hexdigit() => Reference::Hex {
+                    value: (value * 16 + u32::from(hex_value(c))).min(REFERENCE_MOST),
+                    digits: true,
+                },
+                Reference::Decimal { value } if c.is_ascii_digit() => Reference::Decimal {
+                    value: (value * 10 + u32::from(c - b'0')).min(REFERENCE_MOST),
+                },
+                Reference::Hex {
+                    value,
+                    digits: true,
+                }
+                | Reference::Decimal { value }
+                    if c == b';' =>
+                {
+                    self.look(
+                        u8::try_from(value)
+                            .ok()
+                            .filter(|v| *v < 0x80)
+                            .unwrap_or(b'?'),
+                    );
+                    Reference::Idle
+                }
+                _ => {
+                    // Malformed: it goes on as it was (see above), and this character is read afresh.
+                    self.look(b'&');
+                    self.reference = Reference::Idle;
+                    continue;
+                }
+            };
+            return;
+        }
+    }
+
+    /// One decoded character: the needles end where it does.
+    fn look(&mut self, c: u8) {
+        self.window.push(c.to_ascii_lowercase());
         if self.window.len() > 64 {
             self.window.drain(..32);
         }
         if NEEDLES.iter().any(|needle| self.window.ends_with(needle)) {
             self.plain = false;
-        }
-        if !matches!(self.attribute, Attribute::Value(_)) && self.window.ends_with(b"xmlns") {
-            self.attribute = Attribute::Named;
         }
     }
 
@@ -129,13 +214,29 @@ impl Text {
             self.plain &= declaration_plain(&self.head);
         }
     }
+
+    /// The end of the text: the declaration is judged if it hasn't been, and a `<!` still unfinished isn't plain.
+    fn finish(&mut self) {
+        self.close_head();
+        if self.declaration.take().is_some() {
+            self.plain = false;
+        }
+    }
+}
+
+fn hex_value(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        _ => c - b'a' + 10,
+    }
 }
 
 fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     text.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Whether the XML declaration at the start of `head` (lower case) names no encoding, or one of ENCODINGS.
+/// Whether `head` (lower case, at most DECLARATION_MOST characters, ending at the first `?>`) starts with no XML
+/// declaration, or with one that closes in it and names no encoding or one of ENCODINGS.
 fn declaration_plain(head: &[u8]) -> bool {
     let Some(rest) = head.strip_prefix(b"<?xml") else {
         return true;
@@ -143,7 +244,10 @@ fn declaration_plain(head: &[u8]) -> bool {
     if !rest.first().copied().is_some_and(space) {
         return true;
     }
-    let declaration = &rest[..find(rest, b"?>").unwrap_or(rest.len())];
+    let Some(end) = find(rest, b"?>") else {
+        return false;
+    };
+    let declaration = &rest[..end];
     let Some(at) = find(declaration, b"encoding") else {
         return true;
     };
@@ -179,10 +283,13 @@ impl XmlScan {
             reading: Reading::Start(Vec::with_capacity(4)),
             text: Text {
                 plain: true,
-                window: Vec::with_capacity(72),
-                attribute: Attribute::Idle,
                 head: Vec::new(),
                 head_done: false,
+                previous: 0,
+                declaration: None,
+                doctypes: 0,
+                reference: Reference::Idle,
+                window: Vec::with_capacity(72),
             },
         }
     }
@@ -214,7 +321,7 @@ impl XmlScan {
         if matches!(self.reading, Reading::Start(_)) {
             self.decide();
         }
-        self.text.close_head();
+        self.text.finish();
         self.text.plain
     }
 
@@ -302,19 +409,21 @@ pub(crate) fn xml_is_plain(bytes: &[u8]) -> bool {
     scan.finish()
 }
 
-/// Whether a path's name ends `.xml`, in any case: the only names this check is for.
+/// Whether a path's name ends `.xml`, in any case: the only names this check is for. Not trimmed, as the page's
+/// `namesXml`.
 pub(crate) fn names_xml(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
 }
 
-/// A reader that checks what passes through it when `checked`, and fails with XML_NOT_PLAIN, at the latest on its last
-/// read, for bytes that aren't plain: a file copied as it is read (a beside file, which may be large) is never read
-/// twice, and the writer's failure path removes what it had written.
+/// A reader that checks what passes through it when `checked`, and fails with its refusal (XML_NOT_PLAIN unless
+/// `refusing` says otherwise), at the latest on its last read, for bytes that aren't plain: a file copied as it is read
+/// (a beside file, which may be large) is never read twice, and the writer's failure path removes what it had written.
 pub(crate) struct XmlGuard<R> {
     inner: R,
     scan: Option<XmlScan>,
+    refusal: &'static str,
 }
 
 impl<R> XmlGuard<R> {
@@ -322,7 +431,13 @@ impl<R> XmlGuard<R> {
         Self {
             inner,
             scan: checked.then(XmlScan::new),
+            refusal: XML_NOT_PLAIN,
         }
+    }
+
+    /// The same guard failing with `refusal` (a department's copy gives its own reason, XML_NOT_PLAIN_REASON).
+    pub(crate) fn refusing(self, refusal: &'static str) -> Self {
+        Self { refusal, ..self }
     }
 }
 
@@ -331,13 +446,14 @@ impl<R: Read> Read for XmlGuard<R> {
         let read = self.inner.read(buf)?;
         if let Some(scan) = self.scan.as_mut() {
             scan.feed(&buf[..read]);
-            let plain = if read == 0 {
+            // Only a read with room that gets nothing is the end of the file: an empty buffer's 0 says nothing.
+            let plain = if read == 0 && !buf.is_empty() {
                 scan.finish()
             } else {
                 scan.plain()
             };
             if !plain {
-                return Err(std::io::Error::other(XML_NOT_PLAIN));
+                return Err(std::io::Error::other(self.refusal));
             }
         }
         Ok(read)
@@ -484,8 +600,12 @@ mod tests {
         .read_to_end(&mut out)
         .unwrap();
         assert_eq!(out, plain);
-        // A file shorter than the four bytes the start is read from is judged on the last read.
+        // A file shorter than the four bytes the start is read from is judged on the last read. Three NULs were plain
+        // before Dec 18's rule b (control characters); they aren't now, and a short plain file still passes.
         assert!(XmlGuard::new(&[0u8, 0, 0][..], true)
+            .read_to_end(&mut Vec::new())
+            .is_err());
+        assert!(XmlGuard::new(&b"<x/"[..], true)
             .read_to_end(&mut Vec::new())
             .is_ok());
         assert!(XmlGuard::new(&b"+ADw"[..], true)
@@ -497,10 +617,81 @@ mod tests {
     }
 
     #[test]
+    fn a_guarded_read_fails_for_a_reference_split_across_a_read() {
+        // `&#46;` cut after its `&#`, and `&#000046;` inside its zeros, at a 8 KiB read's edge, in the XHTML namespace:
+        // decoded as it streams.
+        let mut page = b"<shots>".to_vec();
+        let start = b"<script xmlns=\"http://www";
+        page.resize(8192 - 2 - start.len(), b' ');
+        page.extend_from_slice(
+            b"<script xmlns=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+        );
+        let mut cut = b"<shots>".to_vec();
+        cut.resize(8192 - 4 - start.len(), b' ');
+        cut.extend_from_slice(
+            b"<script xmlns=\"http://www&#000046;w3.org/1999/xhtml\">alert(1)</script></shots>",
+        );
+        for (bytes, edge) in [(&page, &b"&#"[..]), (&cut, &b"&#00"[..])] {
+            // Read as beside.rs copies, a full buffer at a time, so the first read ends inside the reference.
+            let mut guard = XmlGuard::new(&bytes[..], true);
+            let mut buffer = [0u8; 8192];
+            assert_eq!(guard.read(&mut buffer).unwrap(), 8192);
+            assert_eq!(&buffer[8192 - edge.len()..], edge);
+            let error = loop {
+                match guard.read(&mut buffer) {
+                    Ok(0) => panic!("a reference split across a read passed"),
+                    Ok(_) => {}
+                    Err(error) => break error,
+                }
+            };
+            assert_eq!(error.to_string(), XML_NOT_PLAIN);
+        }
+        // A department's copy gives its own reason.
+        let error = XmlGuard::new(&page[..], true)
+            .refusing(XML_NOT_PLAIN_REASON)
+            .read_to_end(&mut Vec::new())
+            .unwrap_err();
+        assert_eq!(error.to_string(), XML_NOT_PLAIN_REASON);
+    }
+
+    #[test]
+    fn an_empty_buffer_read_is_not_the_end_of_the_file() {
+        // `<!` with nothing after it yet isn't plain at the end of a file, but a zero-length read isn't that end.
+        let mut guard = XmlGuard::new(&b"<shots><!"[..], true);
+        assert_eq!(guard.read(&mut [0u8; 9]).unwrap(), 9);
+        assert_eq!(guard.read(&mut []).unwrap(), 0);
+        assert!(guard.read(&mut [0u8; 8]).is_err());
+        // An XML declaration not yet closed, the same.
+        let mut guard = XmlGuard::new(&b"<?xml version=\"1.0\""[..], true);
+        assert_eq!(guard.read(&mut [0u8; 32]).unwrap(), 19);
+        assert_eq!(guard.read(&mut []).unwrap(), 0);
+        assert!(guard.read(&mut [0u8; 8]).is_err());
+    }
+
+    #[test]
+    fn decodes_each_reference_once_however_long() {
+        let namespace = |spelled: &str| {
+            format!("<shots><script xmlns=\"http://www{spelled}w3.org/1999/xhtml\">alert(1)</script></shots>")
+        };
+        assert!(!xml_is_plain(namespace("&#46;").as_bytes()));
+        assert!(!xml_is_plain(namespace("&#x2e;").as_bytes()));
+        assert!(!xml_is_plain(namespace("&#X2E;").as_bytes()));
+        assert!(!xml_is_plain(
+            namespace(&format!("&#{}46;", "0".repeat(10_000))).as_bytes()
+        ));
+        assert!(xml_is_plain(namespace("&#38;#46;").as_bytes()));
+        assert!(xml_is_plain(namespace("&#46").as_bytes()));
+        assert!(xml_is_plain(namespace("&#x;").as_bytes()));
+        assert!(xml_is_plain(namespace("&#4294967342;").as_bytes()));
+    }
+
+    #[test]
     fn names_xml_in_any_case_only() {
         assert!(names_xml(Path::new("/Edits/Harbor Lights reel 1.xml")));
         assert!(names_xml(Path::new("Reel.XML")));
         assert!(!names_xml(Path::new("Reel.fcpxml")));
         assert!(!names_xml(Path::new("Reel.xml.txt")));
+        // Not trimmed, as the page's namesXml: a name ending in a space doesn't end .xml.
+        assert!(!names_xml(Path::new("Reel.xml ")));
     }
 }

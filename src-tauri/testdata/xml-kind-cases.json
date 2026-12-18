@@ -158,5 +158,110 @@
     "name": "UTF-7 start",
     "text": "+ADw-shots+AD4-Harbor Lights+ADw-/shots+AD4-",
     "plain": false
+  },
+  {
+    "name": "a made-up xmlns=\" in text before a namespace spelled with a reference",
+    "text": "<shots><note>xmlns=\"</note><script xmlns=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a made-up xmlns=' in another attribute's value before a namespace spelled with a reference",
+    "text": "<shots note=\"Harbor Lights xmlns='\"><script xmlns=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a prefix that is not ASCII on a namespace spelled with a reference",
+    "text": "<shots><é:script xmlns:é=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</é:script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a default namespace from the internal subset's ATTLIST spelled with a reference",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ATTLIST script xmlns CDATA #FIXED \"http://www&#46;w3.org/1999/xhtml\">]><shots><script>alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "MathML with onclick",
+    "text": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" style=\"font-size:200px\"><mi onclick=\"alert(1)\">x</mi></math>",
+    "plain": false
+  },
+  {
+    "name": "MathML with autofocus and onfocus",
+    "text": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi tabindex=\"0\" autofocus=\"\" onfocus=\"alert(1)\">x</mi></math>",
+    "plain": false
+  },
+  {
+    "name": "an XML declaration past 1024 characters hiding encoding iso-2022-jp",
+    "text": "<?xml version=\"1.0\"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            encoding=\"iso-2022-jp\"?><script xmlns=\"http://www.w3.org/1999/x\u001b(Bhtml\">alert(1)</script>",
+    "plain": false
+  },
+  {
+    "name": "ESC ( B inside the XHTML namespace with no declaration",
+    "text": "<script xmlns=\"http://www.w3.org/1999/x\u001b(Bhtml\">alert(1)</script>",
+    "plain": false
+  },
+  {
+    "name": "Word 2003 XML by its mso-application instruction",
+    "text": "<?xml version=\"1.0\"?><?mso-application progid=\"Word.Document\"?><w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\"><w:body><w:p><w:r><w:t>Harbor Lights</w:t></w:r></w:p></w:body></w:wordDocument>",
+    "plain": false
+  },
+  {
+    "name": "Excel XML by its mso-application instruction",
+    "text": "<?xml version=\"1.0\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet Name=\"Harbor Lights\"/></Workbook>",
+    "plain": false
+  },
+  {
+    "name": "an ATTLIST in the internal subset",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ATTLIST shot lens CDATA \"35\">]><shots><shot number=\"1A\"/></shots>",
+    "plain": false
+  },
+  {
+    "name": "an ELEMENT in the internal subset",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ELEMENT shots ANY>]><shots/>",
+    "plain": false
+  },
+  {
+    "name": "a reference with twelve leading zeros in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#00000000000046;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a hex reference with an upper-case X in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#X2E;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a decimal reference for a letter in the namespace",
+    "text": "<shots><script xmlns=\"http://www.w3.org/1999/xht&#109;l\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a reference over 64 characters long, all digits",
+    "text": "<shots><script xmlns=\"http://www&#000000000000000000000000000000000000000000000000000000000000000000000046;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a reference to an ampersand before #46; in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#38;#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": true
+  },
+  {
+    "name": "a comment holding an ENTITY declaration",
+    "text": "<?xml version=\"1.0\"?><!-- <!ENTITY reel \"Harbor Lights\"> --><shots/>",
+    "plain": false
+  },
+  {
+    "name": "two DOCTYPEs",
+    "text": "<!DOCTYPE shots><!DOCTYPE shots><shots/>",
+    "plain": false
+  },
+  {
+    "name": "Final Cut Pro 7 xmeml with &amp; and &#13; in its text",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\"><sequence><name>Harbor Lights &amp; Robin Vale&#13;reel 1</name></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "a DOCTYPE with a system identifier holding > in quotes and no subset",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor>lights.dtd\"><shots project=\"Harbor Lights\"/>",
+    "plain": true
   }
 ]

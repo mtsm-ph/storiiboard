@@ -35,10 +35,25 @@ describe('whether an .xml may be kept and given back', () => {
     expect(xmlIsPlain(new TextEncoder().encode(`<shots>${' '.repeat(8180)}</shots>`))).toBe(true);
   });
 
+  it('decodes each character reference once, however many leading zeros it has', () => {
+    const namespace = (spelled: string): Uint8Array =>
+      new TextEncoder().encode(`<shots><script xmlns="http://www${spelled}w3.org/1999/xhtml">alert(1)</script></shots>`);
+    expect(xmlIsPlain(namespace('&#46;'))).toBe(false);
+    expect(xmlIsPlain(namespace('&#x2e;'))).toBe(false);
+    expect(xmlIsPlain(namespace('&#X2E;'))).toBe(false);
+    expect(xmlIsPlain(namespace(`&#${'0'.repeat(10_000)}46;`))).toBe(false);
+    expect(xmlIsPlain(namespace('&#38;#46;'))).toBe(true);
+    expect(xmlIsPlain(namespace('&#46'))).toBe(true);
+    expect(xmlIsPlain(namespace('&#x;'))).toBe(true);
+    expect(xmlIsPlain(namespace('&#4294967342;'))).toBe(true);
+  });
+
   it('is for names ending .xml, in any case', () => {
     expect(namesXml('Harbor Lights reel 1.xml')).toBe(true);
     expect(namesXml('Reel.XML')).toBe(true);
     expect(namesXml('Reel.fcpxml')).toBe(false);
     expect(namesXml('Reel.xml.txt')).toBe(false);
+    // Not trimmed, as Rust's names_xml: a name ending in a space doesn't end .xml.
+    expect(namesXml('Reel.xml ')).toBe(false);
   });
 });

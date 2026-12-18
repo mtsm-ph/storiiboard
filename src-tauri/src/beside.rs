@@ -340,8 +340,9 @@ fn failed(made: &Made, name: &str, reason: impl std::fmt::Display) -> String {
 /// Copies each file whole into a folder made new beside `target` (the department's copy's staged target, not yet
 /// named): each to a partial name, synced and renamed, before the copy's own file is named. Before anything is made:
 /// the target is still free, every file is a kind Save a copy can give back, reachable, named so a drive takes it, and
-/// all of them fit in the drive's free space. A failure stops at that file, says its name, and removes what this run
-/// made. A path given twice is copied once.
+/// all of them fit in the drive's free space. An `.xml` is checked as it is copied (xml_kind.rs), so one that could
+/// open as a web page, a drawing or an Office document fails the copy there. A failure stops at that file, says its
+/// name, and removes what this run made. A path given twice is copied once.
 #[cfg(test)]
 pub(crate) fn copy_beside(
     target: &Path,
@@ -424,12 +425,15 @@ pub(crate) fn copy_beside_marked(
         if let Err(why) = (run.reach)(source) {
             return Err(failed(&made, &shown, why));
         }
-        // An `.xml` is checked as it is copied (xml_kind.rs), never read twice: one that is a web page or a drawing fails
-        // the copy at its last read at the latest, and what this run made goes, as for any file that can't be copied.
+        // An `.xml` is checked as it is copied (xml_kind.rs), never read twice: one that could open as a web page, a
+        // drawing or an Office document fails the copy at its last read at the latest, with a reason of its own (the
+        // sentence around it already says no copy was made), and what this run made goes, as for any file that can't
+        // be copied.
         let copied = crate::changes::open_regular(source).and_then(|(file, _)| {
             copy_whole(
                 Stoppable {
-                    inner: XmlGuard::new(file, crate::xml_kind::names_xml(source)),
+                    inner: XmlGuard::new(file, crate::xml_kind::names_xml(source))
+                        .refusing(crate::xml_kind::XML_NOT_PLAIN_REASON),
                     stop: run.stop,
                 },
                 &folder,
@@ -565,7 +569,8 @@ fn save_copy(source: &Path, dest: &Path) -> Result<Mark, String> {
         return Err("A copy can't be saved over the file it copies.".into());
     }
     let (file, _) = crate::changes::open_regular(source).map_err(|error| error.to_string())?;
-    // An `.xml` that is a web page or a drawing fails the fill, so the file filled beside the chosen one goes (xml_kind.rs).
+    // An `.xml` that could open as a web page, a drawing or an Office document fails the fill, so the file filled
+    // beside the chosen one goes (xml_kind.rs).
     let mut file = XmlGuard::new(
         file,
         crate::xml_kind::names_xml(source) || crate::xml_kind::names_xml(dest),
@@ -1314,7 +1319,7 @@ mod tests {
             copy_beside(&target, &[edit.clone(), sheet.clone(), page.clone()], &ANY).unwrap_err();
         assert_eq!(
             error,
-            copy_failed("Page.xml", crate::xml_kind::XML_NOT_PLAIN, None)
+            copy_failed("Page.xml", crate::xml_kind::XML_NOT_PLAIN_REASON, None)
         );
         assert!(names_in(&out).is_empty(), "{:?}", names_in(&out));
 

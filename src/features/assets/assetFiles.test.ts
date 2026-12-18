@@ -227,13 +227,13 @@ describe('adding files in Assets (D.7 part 3a)', () => {
     expect(projectAttachments(await recordsOf(p.file), p.projectId).map((item) => item.record.props.source_name)).toEqual(['Call sheet.rtf', 'Logo.eps', 'Reel 1.xml']);
 
     const page = new Uint8Array(ascii('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>'));
-    const words = 'This XML file is a web page or a drawing that can run script, so Assets doesn’t keep it.';
+    const words = 'This XML file could open as a web page, a drawing or an Office document that runs code, so Assets doesn’t keep it.';
     await expect(prepare('Page.xml', page)).rejects.toThrow(words);
     await expect(prepare('Drawing.XML', new Uint8Array(ascii('<svg xmlns="http://www.w3.org/2000/svg"/>')))).rejects.toThrow(words);
     // The same bytes under another kept name are only text: the check is for `.xml` names.
     expect((await prepare('Page.md', page)).kind).toBe('inside');
     setLocale('es');
-    await expect(prepare('Page.xml', page)).rejects.toThrow('Este archivo XML es una página web o un dibujo que puede ejecutar código, así que Recursos no lo guarda.');
+    await expect(prepare('Page.xml', page)).rejects.toThrow('Este archivo XML podría abrirse como una página web, un dibujo o un documento de Office que ejecuta código, así que Recursos no lo guarda.');
   });
 
   it('holds a picture to its own limits, not 50 MB: a 70 MB PNG is stored redrawn, at the stored picture’s size (M3)', async () => {

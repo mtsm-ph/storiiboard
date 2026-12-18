@@ -3489,9 +3489,10 @@ trashed media.
   dialog's allow-list (`FILE_COPY_EXTENSIONS` in src-tauri/src/export.rs, matched word for word by
   src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that run script and carry macros (doc,
   xls, ppt, docm, xlsm, pptm), and archives (zip), are off it: "Files of this kind can't be added yet". rtf, eps and
-  xml are on it, since every copy is marked as a download; an `.xml` whose bytes are a web page or an SVG is refused
-  ("This XML file is a web page or a drawing that can run script, so Assets doesn't keep it.") and never written out
-  (src-tauri/src/xml_kind.rs). A picture redrawn is always added (its copy is its stored JPEG or PNG).
+  xml are on it, since every copy is marked as a download; an `.xml` that is a web page, an SVG, MathML or an Office
+  XML document by its bytes is refused ("This XML file could open as a web page, a drawing or an Office document that
+  runs code, so Assets doesn't keep it.") and never written out (src-tauri/src/xml_kind.rs). A picture redrawn is
+  always added (its copy is its stored JPEG or PNG).
 - **Inside** (`byte_size` at most 52,428,800 bytes, "50 MB" as the app counts it, `MAX_PDF_BYTES`, the PDF limit):
   `file`, the SHA-256 of its bytes in `media_files` (`width` and `height` 0, `color_space` ''), as a PDF's. Kept byte
   for byte as it came: a Word file keeps its author's name, a video or a PDF where and when it was made. The window

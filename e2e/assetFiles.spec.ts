@@ -135,7 +135,7 @@ test('an .xml that is a web page is refused with its words, and a plain one is k
     { name: 'Reel 1.xml', mimeType: 'application/xml', buffer: Buffer.from('<?xml version="1.0"?><!DOCTYPE xmeml><xmeml version="5"><name>Harbor Lights reel 1</name></xmeml>') },
   ]);
   const window = addWindow(page);
-  await expect(window.locator('[data-add-file="Page.xml"] [data-file-line]')).toHaveText('This XML file is a web page or a drawing that can run script, so Assets doesn’t keep it.');
+  await expect(window.locator('[data-add-file="Page.xml"] [data-file-line]')).toHaveText('This XML file could open as a web page, a drawing or an Office document that runs code, so Assets doesn’t keep it.');
   await expect(window.locator('[data-add-file="Reel 1.xml"] [data-file-line]')).toHaveText(/^Adds /);
   await window.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(window).toHaveCount(0);
