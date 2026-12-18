@@ -56,8 +56,8 @@ Rust
 
 TypeScript
 
-- src/core/storage/driver.ts: `ProjectFile.convertBackup?()`. The Tauri driver calls the command; the node and memory
-  drivers have none.
+- src/core/storage/driver.ts: `ProjectFile.convertBackup?()`, optional, which the Tauri driver answers by calling the
+  command.
 - src/core/storage/backups.ts: a prune calls `convertBackup?.()` after its deletes and before the sweep, and swallows
   its errors.
 

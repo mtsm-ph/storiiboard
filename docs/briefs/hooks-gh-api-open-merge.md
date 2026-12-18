@@ -50,12 +50,13 @@ Title and body may be anything, a file too.
   `commit_message`, nothing else. Any other name is refused (`maintainer_can_modify`, `head_repo`, `issue`).
 - Everything the five already refuse stays refused for these two: another host, GH_HOST, a header that asks for another
   method, a fragment, more than one endpoint, a method that can't be read, PowerShell's splitting.
-- `gh pr merge` keeps its own rules on the PC; `--admin`, `-d`, a squash and a rebase stay refused both ways.
+- `gh pr merge` keeps its own rules on the PC (`--admin` and `-d` refused, as today). Through `gh api` only a merge
+  commit passes: never a squash, a rebase or a branch deletion.
 
 ## Tests to add
 
 - Allowed: the two calls as Kevin wrote them, with `{owner}/{repo}`, `:owner/:repo` and written-out names, a leading
-  `/`, `--method PUT`, `-X put`, `-f` and `--raw-field`, `-F title=@file`, `-F body=@file`, `draft=true`.
+  `/`, `--method PUT`, `-f` and `--raw-field`, `-F title=@file`, `-F body=@file`, `draft=true`.
 - Refused, opening: no `base`; `base=main`; `base=v2` twice; `base=v2` then `base=main`; `-F base=@file`; a `base` from
   a variable; `--input pr.json`; `pulls` with PATCH or PUT; `pulls/7` (an edit); a query string that names a `base`; a
   field name outside the list.
