@@ -262,7 +262,7 @@
   {
     "name": "a DOCTYPE with a system identifier holding > in quotes and no subset",
     "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor>lights.dtd\"><shots project=\"Harbor Lights\"/>",
-    "plain": true
+    "plain": false
   },
   {
     "name": "a named reference spelling the XHTML namespace under the XHTML 1.0 Strict public identifier",
@@ -323,5 +323,65 @@
     "name": "plain XML naming the encoding label UTF8",
     "text": "<?xml version=\"1.0\" encoding=\"UTF8\"?><shots project=\"Harbor Lights\"/>",
     "plain": true
+  },
+  {
+    "name": "B0: an undeclared &bogus; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots><script xmlns=\"http://www.w3.org/1999/x&bogus;html\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "B1: &LT; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots><script xmlns=\"http://www.w3.org/1999/x&LT;html\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "B2: UTF-16LE, &é; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8ACEARABPAEMAVABZAFAARQAgAHMAaABvAHQAcwAgAFMAWQBTAFQARQBNACAAIgBoAGEAcgBiAG8AcgAuAGQAdABkACIAPgA8AHMAaABvAHQAcwA+ADwAcwBjAHIAaQBwAHQAIAB4AG0AbABuAHMAPQAiAGgAdAB0AHAAOgAvAC8AdwB3AHcALgB3ADMALgBvAHIAZwAvADEAOQA5ADkALwB4ACYA6QA7AGgAdABtAGwAIgA+AGEAbABlAHIAdAAoADEAKQA8AC8AcwBjAHIAaQBwAHQAPgA8AC8AcwBoAG8AdABzAD4A",
+    "plain": false
+  },
+  {
+    "name": "B3: UTF-16LE, &bé; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8ACEARABPAEMAVABZAFAARQAgAHMAaABvAHQAcwAgAFMAWQBTAFQARQBNACAAIgBoAGEAcgBiAG8AcgAuAGQAdABkACIAPgA8AHMAaABvAHQAcwA+ADwAcwBjAHIAaQBwAHQAIAB4AG0AbABuAHMAPQAiAGgAdAB0AHAAOgAvAC8AdwB3AHcALgB3ADMALgBvAHIAZwAvADEAOQA5ADkALwB4ACYAYgDpADsAaAB0AG0AbAAiAD4AYQBsAGUAcgB0ACgAMQApADwALwBzAGMAcgBpAHAAdAA+ADwALwBzAGgAbwB0AHMAPgA=",
+    "plain": false
+  },
+  {
+    "name": "B4: UTF-16LE, &é; in the XHTML namespace under a parameter-entity reference in the subset",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8ACEARABPAEMAVABZAFAARQAgAHMAaABvAHQAcwAgAFsAIAAlAGgAYQByAGIAbwByADsAIABdAD4APABzAGgAbwB0AHMAPgA8AHMAYwByAGkAcAB0ACAAeABtAGwAbgBzAD0AIgBoAHQAdABwADoALwAvAHcAdwB3AC4AdwAzAC4AbwByAGcALwAxADkAOQA5AC8AeAAmAOkAOwBoAHQAbQBsACIAPgBhAGwAZQByAHQAKAAxACkAPAAvAHMAYwByAGkAcAB0AD4APAAvAHMAaABvAHQAcwA+AA==",
+    "plain": false
+  },
+  {
+    "name": "B5: a SYSTEM DOCTYPE on harmless content",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots project=\"Harbor Lights\"><shot number=\"1A\"/></shots>",
+    "plain": false
+  },
+  {
+    "name": "B6: an Apple property list with its PUBLIC DOCTYPE",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Project</key><string>Harbor Lights</string></dict></plist>\n",
+    "plain": false
+  },
+  {
+    "name": "B7: a bare xmeml DOCTYPE with a line break after the name and a space before >",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml\n >\n<xmeml version=\"5\"><sequence><name>Harbor Lights reel 1</name></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "B8: a bare fcpxml DOCTYPE and an fcpxml root",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.10\"><library><event name=\"Harbor Lights\"/></library></fcpxml>\n",
+    "plain": true
+  },
+  {
+    "name": "B9: a DOCTYPE never closed",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots",
+    "plain": false
+  },
+  {
+    "name": "B10: &AMP; and &Quot; in text with no DOCTYPE",
+    "text": "<shots><note>Harbor &AMP; Lights, &Quot;Robin Vale&Quot;</note></shots>",
+    "plain": false
+  },
+  {
+    "name": "B11: CDATA holding &nbsp;",
+    "text": "<shots><note><![CDATA[<p>Harbor&nbsp;Lights</p>]]></note></shots>",
+    "plain": false
   }
 ]

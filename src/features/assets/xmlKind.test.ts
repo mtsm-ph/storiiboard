@@ -57,8 +57,9 @@ describe('whether an .xml may be kept and given back', () => {
     expect(xmlIsPlain(namespace('&#38;period;'))).toBe(true);
     expect(xmlIsPlain(namespace('&period'))).toBe(true);
     const text = (body: string): Uint8Array => new TextEncoder().encode(`<shots><note>${body}</note></shots>`);
-    for (const name of ['amp', 'lt', 'gt', 'quot', 'apos', 'AMP', 'Quot']) expect(xmlIsPlain(text(`Harbor &${name}; Lights`)), name).toBe(true);
-    for (const name of ['ampx', 'am', 'nbsp', 'a:b', 'é', '_x', 'r.d-1']) expect(xmlIsPlain(text(`Harbor &${name}; Lights`)), name).toBe(false);
+    for (const name of ['amp', 'lt', 'gt', 'quot', 'apos']) expect(xmlIsPlain(text(`Harbor &${name}; Lights`)), name).toBe(true);
+    // XML's five are lower case only (Dec 18, fourth review): `&AMP;` and `&Quot;` are no more theirs than `&LT;`.
+    for (const name of ['AMP', 'Quot', 'ampx', 'am', 'nbsp', 'a:b', 'é', '_x', 'r.d-1']) expect(xmlIsPlain(text(`Harbor &${name}; Lights`)), name).toBe(false);
     // Not a name after the `&`: left as it is.
     for (const body of ['fish & chips', '&1x;', '&-x;', '&;', '&&amp;']) expect(xmlIsPlain(text(body)), body).toBe(true);
   });

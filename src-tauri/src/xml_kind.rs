@@ -2,26 +2,30 @@
 //! department's copy carries one beside it, only when its bytes aren't a web page, a drawing or an Office document. A
 //! browser treats XHTML, SVG and MathML elements in a local `.xml` as live and runs their script, and Office opens its
 //! own XML forms (`<?mso-application`, InfoPath's `<?mso-infoPathSolution`) as documents, so the name alone can't keep
-//! "web pages and svg" off. The rule is
-//! the page's too (src/features/assets/xmlKind.ts); both are tested against one list of cases
-//! (testdata/xml-kind-cases.json), so the two can't drift.
+//! "web pages and svg" off. The rule is the page's too (src/features/assets/xmlKind.ts); both are tested against one
+//! list of cases (testdata/xml-kind-cases.json), so the two can't drift.
 //!
-//! The rule, in this order (Dec 18, after a break-it review):
-//! a. The bytes are read as ASCII: UTF-16 by its mark or its first `<` (each code unit over 0x7F as `?`), anything else
-//!    byte by byte. A UTF-32, EBCDIC or UTF-7 start can't be read, so it isn't plain.
+//! The rule, in this order (Dec 18, after break-it reviews):
+//! a. The bytes are read as ASCII: UTF-16 by its mark or its first `<` (each code unit over 0x7F as the character 0x80,
+//!    which counts as a name's character, as a byte over 0x7F does), anything else byte by byte. A UTF-32, EBCDIC or
+//!    UTF-7 start can't be read, so it isn't plain.
 //! b. A control character other than tab, line feed and carriage return isn't plain: XML allows none, and ESC drives
 //!    ISO-2022-JP, whose escapes print nothing and so could break a word the scan looks for but not the browser's.
 //! c. An XML declaration must close within its first 1024 characters, and name no encoding or one of the six listed.
 //! d. `<!` must start a comment, a CDATA section or the one DOCTYPE: no ENTITY, ATTLIST, ELEMENT or NOTATION anywhere,
-//!    so an internal subset can't give an element a namespace or spell one through an entity.
+//!    so an internal subset can't give an element a namespace or spell one through an entity. The DOCTYPE must be bare:
+//!    `<!DOCTYPE`, white space, a name, white space or none, `>` (`<!DOCTYPE xmeml>`). No SYSTEM or PUBLIC identifier,
+//!    no quoted literal, no internal subset: with an external subset or a parameter-entity reference, an undeclared
+//!    entity isn't an error (XML 1.0, WFC Entity Declared) and a parser may drop it from an attribute value, so
+//!    `x&bogus;html` could read as `xhtml`; and a public identifier a browser knows switches on its HTML entity table.
+//!    A DOCTYPE not closed by the end of the file isn't plain.
 //! e. Numeric character references are decoded, once, as a parser does (`&#38;#46;` is the text `&#46;`), so a
 //!    namespace can't hide behind one.
-//! f. A named reference (`&`, an XML name, `;`) isn't plain unless it is one of XML's five (amp, lt, gt, quot, apos;
-//!    without case), wherever it is. With no ENTITY allowed, no other one is well formed but through a browser's own
-//!    table: Chromium and WebKit resolve any HTML entity (`&period;` is a dot, `&sol;` a slash) when the DOCTYPE
-//!    carries a public identifier they know (XHTML 1.0, 1.1 and Basic, XHTML plus MathML and SVG, MathML 2.0, WAP's
-//!    XHTML Mobile), and Firefox maps those to its own entity file, so a namespace could be spelled with one. An `&`
-//!    without a name and `;` after it is left as it is.
+//! f. A named reference (`&`, an XML name, `;`) isn't plain unless it is one of XML's five exactly as XML spells them,
+//!    lower case (`&amp;` `&lt;` `&gt;` `&quot;` `&apos;`), wherever it is; the name is read before the text is
+//!    lower-cased, upper-case letters as name characters. With a bare DOCTYPE or none (rule d), no external subset can
+//!    exist, so any other one is a fatal error to every parser; the rule stays as a second lock, should a parser ever
+//!    resolve or drop one anyway. An `&` without a name and `;` after it is left as it is.
 //! g. The decoded text, without case, may not hold any of NEEDLES.
 //!
 //! Anything else is plain, text that isn't XML at all included. The check streams: every step keeps a few bytes of
@@ -97,7 +101,7 @@ enum Reference {
     Decimal { value: u32 },
 }
 
-/// The named references XML has without a DTD (rule f).
+/// The named references XML has without a DTD (rule f), exactly as XML spells them.
 const XML_ENTITIES: [&[u8]; 5] = [b"amp", b"lt", b"gt", b"quot", b"apos"];
 
 /// Where a named reference is (rule f): only its first five name characters are kept, since no allowed name is longer,
@@ -109,9 +113,25 @@ enum Named {
     Name { kept: [u8; 5], length: usize },
 }
 
-/// An XML name's first character, lower case: a letter, `_`, `:`, or any past ASCII (the UTF-16 reading's `?` is none).
+/// Where the one DOCTYPE is, from its keyword to its `>` (rule d): only the step is kept, never the name, so a name of
+/// any length needs no window.
+#[derive(Clone, Copy, PartialEq)]
+enum Doctype {
+    /// Before the keyword, or after its `>`.
+    Outside,
+    /// Just after `<!DOCTYPE`: white space must follow.
+    Keyword,
+    /// White space before the name.
+    BeforeName,
+    Name,
+    /// White space after the name: only more of it or `>` may follow.
+    AfterName,
+}
+
+/// An XML name's first character: a letter in either case, `_`, `:`, or any past ASCII (the UTF-16 reading's 0x80
+/// included).
 const fn name_start(c: u8) -> bool {
-    c.is_ascii_lowercase() || c == b'_' || c == b':' || c >= 0x80
+    c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80
 }
 
 /// An XML name's other characters.
@@ -129,6 +149,7 @@ struct Text {
     /// What has followed a `<!` so far, until it is one of DECLARATIONS or can't become one.
     declaration: Option<Vec<u8>>,
     doctypes: u32,
+    doctype: Doctype,
     reference: Reference,
     named: Named,
     /// The decoded text's last characters, lower case, where NEEDLES are looked for.
@@ -148,6 +169,8 @@ impl Text {
             self.plain = false;
             return;
         }
+        // Rule f compares names as they are written (`&LT;` isn't `&lt;`), so it reads the character before lower case.
+        let raw = c;
         let c = c.to_ascii_lowercase();
         if !self.head_done {
             self.head.push(c);
@@ -157,12 +180,12 @@ impl Text {
         }
         self.declare(c);
         self.previous = c;
-        self.name(c);
+        self.name(raw);
         self.decode(c);
     }
 
-    /// Rule f: a named reference other than XML's five isn't plain. Read on the text as it is, not as decoded, since a
-    /// parser resolves references once (`&#38;period;` is the text `&period;`).
+    /// Rule f: a named reference other than XML's five, exactly, isn't plain. Read on the text as it is, not as decoded,
+    /// since a parser resolves references once (`&#38;period;` is the text `&period;`), and not lower-cased.
     fn name(&mut self, c: u8) {
         self.named = match self.named {
             Named::Ampersand if name_start(c) => {
@@ -189,14 +212,19 @@ impl Text {
         };
     }
 
-    /// Rule d: what follows each `<!`.
+    /// Rule d: what follows each `<!`, and the DOCTYPE to its `>`.
     fn declare(&mut self, c: u8) {
+        if self.doctype != Doctype::Outside {
+            self.doctype_step(c);
+            return;
+        }
         if let Some(seen) = self.declaration.as_mut() {
             seen.push(c);
             if let Some(whole) = DECLARATIONS.iter().find(|d| **d == seen.as_slice()) {
                 if *whole == b"doctype" {
                     self.doctypes += 1;
                     self.plain &= self.doctypes == 1;
+                    self.doctype = Doctype::Keyword;
                 }
                 self.declaration = None;
             } else if !DECLARATIONS.iter().any(|d| d.starts_with(seen)) {
@@ -207,9 +235,26 @@ impl Text {
         }
     }
 
+    /// Rule d: one character of the DOCTYPE after its keyword. Only the bare form is plain: white space, a name, white
+    /// space or none, `>`; anything else (an identifier, a literal, a `[`) isn't.
+    fn doctype_step(&mut self, c: u8) {
+        self.doctype = match self.doctype {
+            Doctype::Keyword | Doctype::BeforeName if space(c) => Doctype::BeforeName,
+            Doctype::BeforeName if name_start(c) => Doctype::Name,
+            Doctype::Name if name_char(c) => Doctype::Name,
+            Doctype::Name | Doctype::AfterName if space(c) => Doctype::AfterName,
+            Doctype::Name | Doctype::AfterName if c == b'>' => Doctype::Outside,
+            _ => {
+                self.plain = false;
+                Doctype::Outside
+            }
+        };
+    }
+
     /// Rule e: numeric character references decoded once; what they give, and everything else, goes on to `look`.
-    /// A malformed reference goes on as a lone `&`: no needle holds `&` and none starts with `#`, `x` or a digit, so a
-    /// needle can't begin in the characters dropped, and the verdict is the page's, which leaves the text as it is.
+    /// A malformed reference goes on as a lone `&`: no needle holds `&` and none starts with `#`, `x`, a digit or a hex
+    /// letter (each starts with `w` or `<`), so a needle can't begin in the characters dropped, and the verdict is the
+    /// page's, which leaves the text as it is.
     fn decode(&mut self, c: u8) {
         loop {
             self.reference = match self.reference {
@@ -277,10 +322,11 @@ impl Text {
         }
     }
 
-    /// The end of the text: the declaration is judged if it hasn't been, and a `<!` still unfinished isn't plain.
+    /// The end of the text: the declaration is judged if it hasn't been, and a `<!` or a DOCTYPE still unfinished isn't
+    /// plain.
     fn finish(&mut self) {
         self.close_head();
-        if self.declaration.take().is_some() {
+        if self.declaration.take().is_some() || self.doctype != Doctype::Outside {
             self.plain = false;
         }
     }
@@ -350,6 +396,7 @@ impl XmlScan {
                 previous: 0,
                 declaration: None,
                 doctypes: 0,
+                doctype: Doctype::Outside,
                 reference: Reference::Idle,
                 named: Named::Idle,
                 window: Vec::with_capacity(72),
@@ -456,7 +503,8 @@ impl XmlScan {
                             } else {
                                 u16::from_le_bytes([first, b])
                             };
-                            self.text.push(if unit < 0x80 { unit as u8 } else { b'?' });
+                            // Past ASCII, 0x80: a name's character as a byte over 0x7F is (rules d and f).
+                            self.text.push(if unit < 0x80 { unit as u8 } else { 0x80 });
                         }
                     }
                 }
@@ -732,6 +780,48 @@ mod tests {
     }
 
     #[test]
+    fn a_guarded_read_judges_a_doctype_split_across_a_read() {
+        // A DOCTYPE with a system identifier, cut inside its name (`<!DOCTYPE sho`) at a 8 KiB read's edge, so its
+        // `SYSTEM` comes in the next read: refused as it streams.
+        let head = b"<?xml version=\"1.0\"?>";
+        let cut = b"<!DOCTYPE sho";
+        let mut page = head.to_vec();
+        page.resize(8192 - cut.len(), b' ');
+        page.extend_from_slice(
+            b"<!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots project=\"Harbor Lights\"/>",
+        );
+        let mut guard = XmlGuard::new(&page[..], true);
+        let mut buffer = [0u8; 8192];
+        assert_eq!(guard.read(&mut buffer).unwrap(), 8192);
+        assert_eq!(&buffer[8192 - cut.len()..], cut);
+        let error = loop {
+            match guard.read(&mut buffer) {
+                Ok(0) => panic!("a DOCTYPE with an identifier split across a read passed"),
+                Ok(_) => {}
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.to_string(), XML_NOT_PLAIN);
+        // A bare DOCTYPE cut after `<!DOCTYPE xm` passes whole.
+        let cut = b"<!DOCTYPE xm";
+        let mut plain = head.to_vec();
+        plain.resize(8192 - cut.len(), b' ');
+        plain.extend_from_slice(
+            b"<!DOCTYPE xmeml>\n<xmeml version=\"5\"><name>Robin Vale</name></xmeml>\n",
+        );
+        let mut guard = XmlGuard::new(&plain[..], true);
+        assert_eq!(guard.read(&mut buffer).unwrap(), 8192);
+        assert_eq!(&buffer[8192 - cut.len()..], cut);
+        let mut out = buffer.to_vec();
+        guard.read_to_end(&mut out).unwrap();
+        assert_eq!(out, plain);
+        // A bare DOCTYPE never closed is refused at the end of the file.
+        assert!(XmlGuard::new(&b"<!DOCTYPE shots"[..], true)
+            .read_to_end(&mut Vec::new())
+            .is_err());
+    }
+
+    #[test]
     fn decodes_each_reference_once_however_long() {
         let namespace = |spelled: &str| {
             format!("<shots><script xmlns=\"http://www{spelled}w3.org/1999/xhtml\">alert(1)</script></shots>")
@@ -759,13 +849,16 @@ mod tests {
         assert!(xml_is_plain(namespace("&#38;period;").as_bytes()));
         assert!(xml_is_plain(namespace("&period").as_bytes()));
         let text = |body: &str| format!("<shots><note>{body}</note></shots>");
-        for name in ["amp", "lt", "gt", "quot", "apos", "AMP", "Quot"] {
+        for name in ["amp", "lt", "gt", "quot", "apos"] {
             assert!(
                 xml_is_plain(text(&format!("Harbor &{name}; Lights")).as_bytes()),
                 "{name}"
             );
         }
-        for name in ["ampx", "am", "nbsp", "a:b", "é", "_x", "r.d-1"] {
+        // XML's five are lower case only (Dec 18, fourth review): `&AMP;` and `&Quot;` are no more theirs than `&LT;`.
+        for name in [
+            "AMP", "Quot", "ampx", "am", "nbsp", "a:b", "é", "_x", "r.d-1",
+        ] {
             assert!(
                 !xml_is_plain(text(&format!("Harbor &{name}; Lights")).as_bytes()),
                 "{name}"
@@ -779,10 +872,8 @@ mod tests {
 
     #[test]
     fn a_guarded_read_fails_for_a_named_reference_split_across_a_read() {
-        // `&period;` cut after `&per` at a 8 KiB read's edge, under the XHTML 1.0 public identifier: judged as it streams.
-        let mut page =
-            b"<!DOCTYPE shots PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"harbor.dtd\"><shots>"
-                .to_vec();
+        // `&period;` cut after `&per` at a 8 KiB read's edge, under a bare DOCTYPE: judged as it streams.
+        let mut page = b"<!DOCTYPE shots><shots>".to_vec();
         let start = b"<script xmlns=\"http://www&per";
         page.resize(8192 - start.len(), b' ');
         page.extend_from_slice(
