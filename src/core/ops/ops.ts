@@ -272,6 +272,11 @@ const stepClocks = new WeakMap<ProjectFile, Promise<{ last: number }>>();
  * D.4d review 3: a step is also later than every department copy's `made_at` the project lists (`copies`), read with the
  * newest step and raised when a copy is listed (stepAfter), so a computer whose clock runs slow never stamps a step made
  * after a copy before it: History says what changed since a copy was made (gearSince in src/core/ops/copyBringIn.ts).
+ * The read at open takes each copy's `update_times` and `revoked_at` too (COPIES_TIMES).
+ *
+ * The clock hands out one time that is no step's: Revoke's `revoked_at` (historyTime, C4). It is used up as a step's
+ * is, and read again at open, so no step ever shares a revoke's time or comes after it with an earlier one, even after
+ * the file is closed and opened again, here or on another computer.
  *
  * The newest time is read once per open file (one read of op_groups' timestamps, which have no index: a scan of that
  * one column, once), then kept here as groups are written. The store starts the read as the project opens
@@ -301,55 +306,74 @@ async function stepTime(file: ProjectFile, now: () => Date): Promise<string> {
 }
 
 /**
- * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), and every update's time in its entries'
- * `update_times` (D.6a review, M5), as one JSON array of texts, read in the same
- * statement as the newest step's time. Nested CASEs, so no JSON function runs on text that isn't JSON (it would throw),
- * and each entry is read only through a CASE that passes it on when it is an object, whatever order SQLite takes the
- * WHERE's terms in:
- * an entry this version can't read (not text, not JSON, another format, `copies` not a list) adds nothing.
+ * A time from History's clock (stepTime) for a writer that makes no step: Revoke's `revoked_at` (C4, Kevin Dec 18).
+ * History sets that time against its steps' times ("(this copy was revoked)", src/features/history/trustEnded.ts), so it
+ * must come from the same clock: when the file's newest step is ahead of this computer's clock, the computer's time
+ * would put the revoke before steps already made. The time is used up as a step's is, so the next step is strictly
+ * later; and the clock read when the file opens takes every `revoked_at` (COPIES_TIMES), so that holds after a reopen
+ * too. The clock's rules don't change.
+ */
+export function historyTime(file: ProjectFile, now: Date): Promise<string> {
+  return stepTime(file, () => now);
+}
+
+/**
+ * Every `made_at` the project's `copies` meta entry lists (D.4d review 3), every update's time in its entries'
+ * `update_times` (D.6a review, M5) and every `revoked_at` (C4 review: History's clock handed it out, so a reopen must
+ * not hand it out again or go below it), as one JSON array of texts, read in the same statement as the newest step's
+ * time. Each is stored text nothing has checked, so each goes through the same guard: only a JSON text is taken, and
+ * newestTime keeps only what copyTime reads as a time no more than a year ahead (of what: readStepClock). Nested CASEs,
+ * so no JSON function runs on text that isn't JSON (it would throw), and each entry is read only through a CASE that
+ * passes it on when it is an object, whatever order SQLite takes the WHERE's terms in: an entry this version can't read
+ * (not text, not JSON, another format, `copies` not a list) adds nothing.
  */
 const COPIES_ROW = `json_each(CASE WHEN typeof(meta.value) = 'text' AND json_valid(meta.value) THEN
       (CASE WHEN json_type(meta.value) = 'object' AND json_extract(meta.value, '$.format') IS 1 AND json_type(meta.value, '$.copies') = 'array'
         THEN meta.value ELSE '{"copies":[]}' END) ELSE '{"copies":[]}' END, '$.copies') AS e`;
-const COPIES_MADE_AT = `(SELECT json_group_array(t) FROM (
+const COPIES_TIMES = `(SELECT json_group_array(t) FROM (
     SELECT json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at') AS t
       FROM meta, ${COPIES_ROW}
       WHERE meta.key = '${COPIES_META_KEY}' AND json_type(CASE WHEN e.type = 'object' THEN e.value END, '$.made_at') IS 'text'
+    UNION ALL
+    SELECT json_extract(CASE WHEN e.type = 'object' THEN e.value END, '$.revoked_at') AS t
+      FROM meta, ${COPIES_ROW}
+      WHERE meta.key = '${COPIES_META_KEY}' AND json_type(CASE WHEN e.type = 'object' THEN e.value END, '$.revoked_at') IS 'text'
     UNION ALL
     SELECT u.value AS t
       FROM meta, ${COPIES_ROW},
         json_each(CASE WHEN e.type = 'object' AND json_type(e.value, '$.update_times') IS 'array' THEN e.value ELSE '{"update_times":[]}' END, '$.update_times') AS u
       WHERE meta.key = '${COPIES_META_KEY}' AND u.type = 'text'))`;
 
-/** The newest of the texts that read as times; -Infinity for none. */
-function newestTime(texts: readonly unknown[]): number {
+/** The newest of the texts that read as times, none more than a year ahead of `from`; -Infinity for none. */
+function newestTime(texts: readonly unknown[], from: number): number {
   let newest = Number.NEGATIVE_INFINITY;
   for (const text of texts) {
-    const at = typeof text === 'string' ? copyTime(text) : null;
+    const at = typeof text === 'string' ? copyTime(text, from) : null;
     if (at !== null && at > newest) newest = at;
   }
   return newest;
 }
 
-/** The furthest ahead of this computer's clock a copy's `made_at` is taken: a year. */
+/** The furthest ahead of its bound (this computer's clock unless said) a copy's time is taken: a year. */
 const MAX_AHEAD = 366 * 24 * 60 * 60_000;
 
 /**
- * A copy's `made_at` as a time the step clock takes, or null: one that isn't a time, or more than a year ahead of this
- * clock (D.4d review 4), adds nothing, so a hand-edited entry can neither push every step's time far away nor past the
- * last time a Date can hold (which would throw a RangeError at every step).
+ * A copy's time as the step clock takes it, or null: one that isn't a time, or more than a year ahead of `from` (this
+ * clock unless said; D.4d review 4), adds nothing, so a hand-edited entry can neither push every step's time far away
+ * nor past the last time a Date can hold (which would throw a RangeError at every step).
  */
-function copyTime(text: string): number | null {
+function copyTime(text: string, from = Date.now()): number | null {
   const at = Date.parse(text);
-  return Number.isNaN(at) || at > Date.now() + MAX_AHEAD ? null : at;
+  return Number.isNaN(at) || at > from + MAX_AHEAD ? null : at;
 }
 
 function readStepClock(file: ProjectFile): Promise<{ last: number }> {
   let reading = stepClocks.get(file);
   if (!reading) {
-    // The newest step's time and every department copy's `made_at` in one statement (D.4d review 3): a step is later
-    // than a copy listed before it, whatever this computer's clock says, so History tells what changed since a copy.
-    reading = file.query(`SELECT max(timestamp) AS last, ${COPIES_MADE_AT} AS made FROM op_groups`).then(([row]) => {
+    // The newest step's time and every department copy's times in one statement (D.4d review 3, C4 review): a step is
+    // later than a copy listed, updated or revoked before it, whatever this computer's clock says, so History tells what
+    // changed since a copy and which steps came after a revoke.
+    reading = file.query(`SELECT max(timestamp) AS last, ${COPIES_TIMES} AS made FROM op_groups`).then(([row]) => {
       const last = typeof row?.last === 'string' ? Date.parse(row.last) : Number.NaN;
       let made: unknown[] = [];
       try {
@@ -358,7 +382,12 @@ function readStepClock(file: ProjectFile): Promise<{ last: number }> {
       } catch {
         made = [];
       }
-      return { last: Math.max(Number.isNaN(last) ? Number.NEGATIVE_INFINITY : last, newestTime(made)) };
+      const newestStep = Number.isNaN(last) ? Number.NEGATIVE_INFINITY : last;
+      // Copy times are capped a year past the newer of this clock and the newest step (C4 review 2), never this clock
+      // alone: a revoke is always the newest step plus a millisecond or two, so on a computer whose clock is more than
+      // a year behind the file, a cap on this clock would drop every real revoke and the next step could come at or
+      // before it. A hand-edited entry still reaches no further past the log than it could past this clock.
+      return { last: Math.max(newestStep, newestTime(made, Math.max(Date.now(), newestStep))) };
     });
     stepClocks.set(file, reading);
     // A read that failed is asked again by the next step, never remembered.

@@ -1,0 +1,387 @@
+[
+  {
+    "name": "Final Cut Pro 7 xmeml with a DOCTYPE and no internal subset",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\"><sequence id=\"sequence-1\"><name>Harbor Lights reel 1</name><duration>1440</duration><rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "plain made-up XML",
+    "text": "<?xml version=\"1.0\"?><shots project=\"Harbor Lights\"><shot number=\"1A\" lens=\"35\"/></shots>",
+    "plain": true
+  },
+  {
+    "name": "plain XML in a namespace of its own",
+    "text": "<shots xmlns=\"urn:harbor-lights:shots\" xmlns:cam = 'urn:harbor-lights:camera'><shot cam:lens=\"50\"/></shots>",
+    "plain": true
+  },
+  {
+    "name": "plain XML naming an allowed encoding",
+    "text": "<?xml version=\"1.0\" encoding='Windows-1252' standalone=\"yes\"?><shots/>",
+    "plain": true
+  },
+  {
+    "name": "text that is not XML at all",
+    "text": "Harbor Lights: call 07:00, wrap 19:00. Robin Vale brings the 35 mm.",
+    "plain": true
+  },
+  {
+    "name": "an empty file",
+    "text": "",
+    "plain": true
+  },
+  {
+    "name": "XHTML with a script",
+    "text": "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><script>alert(1)</script></body></html>",
+    "plain": false
+  },
+  {
+    "name": "an SVG root",
+    "text": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><script>alert(1)</script></svg>",
+    "plain": false
+  },
+  {
+    "name": "an XHTML element with a prefix deep inside another root",
+    "text": "<shots><shot number=\"1A\"><notes><x:script xmlns:x=\"http://www.w3.org/1999/xhtml\">alert(1)</x:script></notes></shot></shots>",
+    "plain": false
+  },
+  {
+    "name": "the namespace written with a character reference",
+    "text": "<shots><script xmlns=\"http://www&#46;w3&#46;org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a prefixed namespace with a character reference and spaces around =",
+    "text": "<shots><h:script xmlns:h = 'http&#x3A;//www.w3.org/1999/xhtm&#108;'>alert(1)</h:script></shots>",
+    "plain": false
+  },
+  {
+    "name": "an entity declaration",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ENTITY reel \"Harbor Lights reel 1\">]><shots>&reel;</shots>",
+    "plain": false
+  },
+  {
+    "name": "an xml-stylesheet instruction",
+    "text": "<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/xsl\" href=\"shots.xsl\"?><shots/>",
+    "plain": false
+  },
+  {
+    "name": "upper-case XHTML namespace",
+    "text": "<HTML XMLNS=\"HTTP://WWW.W3.ORG/1999/XHTML\"><SCRIPT>alert(1)</SCRIPT></HTML>",
+    "plain": false
+  },
+  {
+    "name": "encoding utf-7 in the declaration",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-7\"?><shots/>",
+    "plain": false
+  },
+  {
+    "name": "an encoding the check cannot read in the declaration",
+    "text": "<?xml version=\"1.0\" encoding=\"ebcdic-cp-us\"?><shots/>",
+    "plain": false
+  },
+  {
+    "name": "XHTML after a UTF-8 byte order mark",
+    "base64": "77u/PD94bWwgdmVyc2lvbj0iMS4wIj8+PGh0bWwgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGh0bWwiPjxib2R5PjxzY3JpcHQ+YWxlcnQoMSk8L3NjcmlwdD48L2JvZHk+PC9odG1sPg==",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 LE with a mark holding XHTML",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiAD8APgA8AGgAdABtAGwAIAB4AG0AbABuAHMAPQAiAGgAdAB0AHAAOgAvAC8AdwB3AHcALgB3ADMALgBvAHIAZwAvADEAOQA5ADkALwB4AGgAdABtAGwAIgA+ADwAYgBvAGQAeQA+ADwAcwBjAHIAaQBwAHQAPgBhAGwAZQByAHQAKAAxACkAPAAvAHMAYwByAGkAcAB0AD4APAAvAGIAbwBkAHkAPgA8AC8AaAB0AG0AbAA+AA==",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 LE without a mark holding XHTML",
+    "base64": "PAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABoAHQAbQBsACAAeABtAGwAbgBzAD0AIgBoAHQAdABwADoALwAvAHcAdwB3AC4AdwAzAC4AbwByAGcALwAxADkAOQA5AC8AeABoAHQAbQBsACIAPgA8AGIAbwBkAHkAPgA8AHMAYwByAGkAcAB0AD4AYQBsAGUAcgB0ACgAMQApADwALwBzAGMAcgBpAHAAdAA+ADwALwBiAG8AZAB5AD4APAAvAGgAdABtAGwAPgA=",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 BE with a mark holding XHTML",
+    "base64": "/v8APAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABoAHQAbQBsACAAeABtAGwAbgBzAD0AIgBoAHQAdABwADoALwAvAHcAdwB3AC4AdwAzAC4AbwByAGcALwAxADkAOQA5AC8AeABoAHQAbQBsACIAPgA8AGIAbwBkAHkAPgA8AHMAYwByAGkAcAB0AD4AYQBsAGUAcgB0ACgAMQApADwALwBzAGMAcgBpAHAAdAA+ADwALwBiAG8AZAB5AD4APAAvAGgAdABtAGwAPg==",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 BE without a mark holding XHTML",
+    "base64": "ADwAPwB4AG0AbAAgAHYAZQByAHMAaQBvAG4APQAiADEALgAwACIAPwA+ADwAaAB0AG0AbAAgAHgAbQBsAG4AcwA9ACIAaAB0AHQAcAA6AC8ALwB3AHcAdwAuAHcAMwAuAG8AcgBnAC8AMQA5ADkAOQAvAHgAaAB0AG0AbAAiAD4APABiAG8AZAB5AD4APABzAGMAcgBpAHAAdAA+AGEAbABlAHIAdAAoADEAKQA8AC8AcwBjAHIAaQBwAHQAPgA8AC8AYgBvAGQAeQA+ADwALwBoAHQAbQBsAD4=",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 LE with a mark holding plain XML",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8AHMAaABvAHQAcwAgAHAAcgBvAGoAZQBjAHQAPQAiAEgAYQByAGIAbwByACAATABpAGcAaAB0AHMAIgA+ADwAcwBoAG8AdAAgAG4AdQBtAGIAZQByAD0AIgAxAEEAIgAgAGwAZQBuAHMAPQAiADMANQAiAC8APgA8AC8AcwBoAG8AdABzAD4A",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 LE without a mark holding plain XML",
+    "base64": "PAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABzAGgAbwB0AHMAIABwAHIAbwBqAGUAYwB0AD0AIgBIAGEAcgBiAG8AcgAgAEwAaQBnAGgAdABzACIAPgA8AHMAaABvAHQAIABuAHUAbQBiAGUAcgA9ACIAMQBBACIAIABsAGUAbgBzAD0AIgAzADUAIgAvAD4APAAvAHMAaABvAHQAcwA+AA==",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 BE with a mark holding plain XML",
+    "base64": "/v8APAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABzAGgAbwB0AHMAIABwAHIAbwBqAGUAYwB0AD0AIgBIAGEAcgBiAG8AcgAgAEwAaQBnAGgAdABzACIAPgA8AHMAaABvAHQAIABuAHUAbQBiAGUAcgA9ACIAMQBBACIAIABsAGUAbgBzAD0AIgAzADUAIgAvAD4APAAvAHMAaABvAHQAcwA+",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 BE without a mark holding plain XML",
+    "base64": "ADwAPwB4AG0AbAAgAHYAZQByAHMAaQBvAG4APQAiADEALgAwACIAPwA+ADwAcwBoAG8AdABzACAAcAByAG8AagBlAGMAdAA9ACIASABhAHIAYgBvAHIAIABMAGkAZwBoAHQAcwAiAD4APABzAGgAbwB0ACAAbgB1AG0AYgBlAHIAPQAiADEAQQAiACAAbABlAG4AcwA9ACIAMwA1ACIALwA+ADwALwBzAGgAbwB0AHMAPg==",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 LE with a non-ASCII character in plain XML",
+    "base64": "//48AHMAaABvAHQAcwAgAHAAcgBvAGoAZQBjAHQAPQAiAEgAYQByAGIAbwByACAATABpAGcAaAB0AHMAIAAUICAAZADtAGEAIAAyACIALwA+AA==",
+    "plain": true
+  },
+  {
+    "name": "UTF-32 BE with a mark",
+    "base64": "AAD+/wAAADwAAAA/AAAAeAAAAG0AAABsAAAAIAAAAHYAAABlAAAAcgAAAHMAAABpAAAAbwAAAG4AAAA9AAAAIgAAADEAAAAuAAAAMAAAACIAAAA/AAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAcwAAACAAAABwAAAAcgAAAG8AAABqAAAAZQAAAGMAAAB0AAAAPQAAACIAAABIAAAAYQAAAHIAAABiAAAAbwAAAHIAAAAgAAAATAAAAGkAAABnAAAAaAAAAHQAAABzAAAAIgAAAD4AAAA8AAAAcwAAAGgAAABvAAAAdAAAACAAAABuAAAAdQAAAG0AAABiAAAAZQAAAHIAAAA9AAAAIgAAADEAAABBAAAAIgAAACAAAABsAAAAZQAAAG4AAABzAAAAPQAAACIAAAAzAAAANQAAACIAAAAvAAAAPgAAADwAAAAvAAAAcwAAAGgAAABvAAAAdAAAAHMAAAA+",
+    "plain": false
+  },
+  {
+    "name": "UTF-32 LE with a mark",
+    "base64": "//4AADwAAAA/AAAAeAAAAG0AAABsAAAAIAAAAHYAAABlAAAAcgAAAHMAAABpAAAAbwAAAG4AAAA9AAAAIgAAADEAAAAuAAAAMAAAACIAAAA/AAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAcwAAACAAAABwAAAAcgAAAG8AAABqAAAAZQAAAGMAAAB0AAAAPQAAACIAAABIAAAAYQAAAHIAAABiAAAAbwAAAHIAAAAgAAAATAAAAGkAAABnAAAAaAAAAHQAAABzAAAAIgAAAD4AAAA8AAAAcwAAAGgAAABvAAAAdAAAACAAAABuAAAAdQAAAG0AAABiAAAAZQAAAHIAAAA9AAAAIgAAADEAAABBAAAAIgAAACAAAABsAAAAZQAAAG4AAABzAAAAPQAAACIAAAAzAAAANQAAACIAAAAvAAAAPgAAADwAAAAvAAAAcwAAAGgAAABvAAAAdAAAAHMAAAA+AAAA",
+    "plain": false
+  },
+  {
+    "name": "UTF-32 BE without a mark",
+    "base64": "AAAAPAAAAD8AAAB4AAAAbQAAAGwAAAAgAAAAdgAAAGUAAAByAAAAcwAAAGkAAABvAAAAbgAAAD0AAAAiAAAAMQAAAC4AAAAwAAAAIgAAAD8AAAA+AAAAPAAAAHMAAABoAAAAbwAAAHQAAABzAAAAIAAAAHAAAAByAAAAbwAAAGoAAABlAAAAYwAAAHQAAAA9AAAAIgAAAEgAAABhAAAAcgAAAGIAAABvAAAAcgAAACAAAABMAAAAaQAAAGcAAABoAAAAdAAAAHMAAAAiAAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAIAAAAG4AAAB1AAAAbQAAAGIAAABlAAAAcgAAAD0AAAAiAAAAMQAAAEEAAAAiAAAAIAAAAGwAAABlAAAAbgAAAHMAAAA9AAAAIgAAADMAAAA1AAAAIgAAAC8AAAA+AAAAPAAAAC8AAABzAAAAaAAAAG8AAAB0AAAAcwAAAD4=",
+    "plain": false
+  },
+  {
+    "name": "UTF-32 LE without a mark",
+    "base64": "PAAAAD8AAAB4AAAAbQAAAGwAAAAgAAAAdgAAAGUAAAByAAAAcwAAAGkAAABvAAAAbgAAAD0AAAAiAAAAMQAAAC4AAAAwAAAAIgAAAD8AAAA+AAAAPAAAAHMAAABoAAAAbwAAAHQAAABzAAAAIAAAAHAAAAByAAAAbwAAAGoAAABlAAAAYwAAAHQAAAA9AAAAIgAAAEgAAABhAAAAcgAAAGIAAABvAAAAcgAAACAAAABMAAAAaQAAAGcAAABoAAAAdAAAAHMAAAAiAAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAIAAAAG4AAAB1AAAAbQAAAGIAAABlAAAAcgAAAD0AAAAiAAAAMQAAAEEAAAAiAAAAIAAAAGwAAABlAAAAbgAAAHMAAAA9AAAAIgAAADMAAAA1AAAAIgAAAC8AAAA+AAAAPAAAAC8AAABzAAAAaAAAAG8AAAB0AAAAcwAAAD4AAAA=",
+    "plain": false
+  },
+  {
+    "name": "EBCDIC start",
+    "base64": "TG+nlEClhZk=",
+    "plain": false
+  },
+  {
+    "name": "UTF-7 start",
+    "text": "+ADw-shots+AD4-Harbor Lights+ADw-/shots+AD4-",
+    "plain": false
+  },
+  {
+    "name": "a made-up xmlns=\" in text before a namespace spelled with a reference",
+    "text": "<shots><note>xmlns=\"</note><script xmlns=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a made-up xmlns=' in another attribute's value before a namespace spelled with a reference",
+    "text": "<shots note=\"Harbor Lights xmlns='\"><script xmlns=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a prefix that is not ASCII on a namespace spelled with a reference",
+    "text": "<shots><é:script xmlns:é=\"http://www&#46;w3.org/1999/xhtml\">alert(1)</é:script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a default namespace from the internal subset's ATTLIST spelled with a reference",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ATTLIST script xmlns CDATA #FIXED \"http://www&#46;w3.org/1999/xhtml\">]><shots><script>alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "MathML with onclick",
+    "text": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" style=\"font-size:200px\"><mi onclick=\"alert(1)\">x</mi></math>",
+    "plain": false
+  },
+  {
+    "name": "MathML with autofocus and onfocus",
+    "text": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi tabindex=\"0\" autofocus=\"\" onfocus=\"alert(1)\">x</mi></math>",
+    "plain": false
+  },
+  {
+    "name": "an XML declaration past 1024 characters hiding encoding iso-2022-jp",
+    "text": "<?xml version=\"1.0\"                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            encoding=\"iso-2022-jp\"?><script xmlns=\"http://www.w3.org/1999/x\u001b(Bhtml\">alert(1)</script>",
+    "plain": false
+  },
+  {
+    "name": "ESC ( B inside the XHTML namespace with no declaration",
+    "text": "<script xmlns=\"http://www.w3.org/1999/x\u001b(Bhtml\">alert(1)</script>",
+    "plain": false
+  },
+  {
+    "name": "Word 2003 XML by its mso-application instruction",
+    "text": "<?xml version=\"1.0\"?><?mso-application progid=\"Word.Document\"?><w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\"><w:body><w:p><w:r><w:t>Harbor Lights</w:t></w:r></w:p></w:body></w:wordDocument>",
+    "plain": false
+  },
+  {
+    "name": "Excel XML by its mso-application instruction",
+    "text": "<?xml version=\"1.0\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet Name=\"Harbor Lights\"/></Workbook>",
+    "plain": false
+  },
+  {
+    "name": "an ATTLIST in the internal subset",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ATTLIST shot lens CDATA \"35\">]><shots><shot number=\"1A\"/></shots>",
+    "plain": false
+  },
+  {
+    "name": "an ELEMENT in the internal subset",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ELEMENT shots ANY>]><shots/>",
+    "plain": false
+  },
+  {
+    "name": "a reference with twelve leading zeros in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#00000000000046;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a hex reference with an upper-case X in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#X2E;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a decimal reference for a letter in the namespace",
+    "text": "<shots><script xmlns=\"http://www.w3.org/1999/xht&#109;l\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a reference over 64 characters long, all digits",
+    "text": "<shots><script xmlns=\"http://www&#000000000000000000000000000000000000000000000000000000000000000000000046;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a reference to an ampersand before #46; in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#38;#46;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": true
+  },
+  {
+    "name": "a comment holding an ENTITY declaration",
+    "text": "<?xml version=\"1.0\"?><!-- <!ENTITY reel \"Harbor Lights\"> --><shots/>",
+    "plain": false
+  },
+  {
+    "name": "two DOCTYPEs",
+    "text": "<!DOCTYPE shots><!DOCTYPE shots><shots/>",
+    "plain": false
+  },
+  {
+    "name": "Final Cut Pro 7 xmeml with &amp; and &#13; in its text",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\"><sequence><name>Harbor Lights &amp; Robin Vale&#13;reel 1</name></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "a DOCTYPE with a system identifier holding > in quotes and no subset",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor>lights.dtd\"><shots project=\"Harbor Lights\"/>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the XHTML namespace under the XHTML 1.0 Strict public identifier",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"harbor.dtd\"><shots><script xmlns=\"http://www&period;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "&sol; spelling the XHTML namespace under the XHTML 1.1 public identifier",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"harbor.dtd\"><shots><script xmlns=\"http://www.w3.org&sol;1999&sol;xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the MathML namespace under the MathML 2.0 public identifier",
+    "text": "<!DOCTYPE math PUBLIC \"-//W3C//DTD MathML 2.0//EN\" \"harbor.dtd\"><math xmlns=\"http://www&period;w3.org/1998/Math/MathML\" style=\"font-size:200px\"><mi onclick=\"alert(1)\">x</mi></math>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the SVG namespace under the XHTML plus MathML plus SVG public identifier",
+    "text": "<!DOCTYPE svg PUBLIC \"-//W3C//DTD XHTML 1.1 plus MathML 2.0 plus SVG 1.1//EN\" \"harbor.dtd\"><svg xmlns=\"http://www&period;w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    "plain": false
+  },
+  {
+    "name": "a named reference spelling the XHTML namespace with no DOCTYPE",
+    "text": "<?xml version=\"1.0\"?><shots><script xmlns=\"http://www&period;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "Final Cut Pro 7 xmeml with each of XML's five named references and &#13;",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\"><sequence><name>Harbor Lights &amp; Robin Vale &lt;reel 1&gt; &quot;final&quot; Robin&apos;s cut&#13;</name></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "prose with an ampersand, a name and a semicolon (R&D;)",
+    "text": "<shots><note>Harbor Lights R&D; Robin Vale</note></shots>",
+    "plain": false
+  },
+  {
+    "name": "prose with a lone ampersand (fish & chips)",
+    "text": "<shots><note>Harbor Lights fish & chips at wrap</note></shots>",
+    "plain": true
+  },
+  {
+    "name": "a decimal reference past 32 bits that a wrap would make a dot, in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#4294967342;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": true
+  },
+  {
+    "name": "a hex reference past 32 bits that a wrap would make a dot, in the namespace",
+    "text": "<shots><script xmlns=\"http://www&#x10000002E;w3.org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": true
+  },
+  {
+    "name": "an InfoPath form by its mso-infoPathSolution instruction",
+    "text": "<?xml version=\"1.0\"?><?mso-infoPathSolution solutionVersion=\"1.0.0.1\" href=\"file:///C:/Users/robin/Harbor.xsn\"?><my:shots xmlns:my=\"urn:harbor-lights\"/>",
+    "plain": false
+  },
+  {
+    "name": "plain XML naming the encoding label UTF8",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF8\"?><shots project=\"Harbor Lights\"/>",
+    "plain": true
+  },
+  {
+    "name": "B0: an undeclared &bogus; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots><script xmlns=\"http://www.w3.org/1999/x&bogus;html\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "B1: &LT; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots><script xmlns=\"http://www.w3.org/1999/x&LT;html\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "B2: UTF-16LE, &é; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8ACEARABPAEMAVABZAFAARQAgAHMAaABvAHQAcwAgAFMAWQBTAFQARQBNACAAIgBoAGEAcgBiAG8AcgAuAGQAdABkACIAPgA8AHMAaABvAHQAcwA+ADwAcwBjAHIAaQBwAHQAIAB4AG0AbABuAHMAPQAiAGgAdAB0AHAAOgAvAC8AdwB3AHcALgB3ADMALgBvAHIAZwAvADEAOQA5ADkALwB4ACYA6QA7AGgAdABtAGwAIgA+AGEAbABlAHIAdAAoADEAKQA8AC8AcwBjAHIAaQBwAHQAPgA8AC8AcwBoAG8AdABzAD4A",
+    "plain": false
+  },
+  {
+    "name": "B3: UTF-16LE, &bé; in the XHTML namespace under a SYSTEM DOCTYPE",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8ACEARABPAEMAVABZAFAARQAgAHMAaABvAHQAcwAgAFMAWQBTAFQARQBNACAAIgBoAGEAcgBiAG8AcgAuAGQAdABkACIAPgA8AHMAaABvAHQAcwA+ADwAcwBjAHIAaQBwAHQAIAB4AG0AbABuAHMAPQAiAGgAdAB0AHAAOgAvAC8AdwB3AHcALgB3ADMALgBvAHIAZwAvADEAOQA5ADkALwB4ACYAYgDpADsAaAB0AG0AbAAiAD4AYQBsAGUAcgB0ACgAMQApADwALwBzAGMAcgBpAHAAdAA+ADwALwBzAGgAbwB0AHMAPgA=",
+    "plain": false
+  },
+  {
+    "name": "B4: UTF-16LE, &é; in the XHTML namespace under a parameter-entity reference in the subset",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8ACEARABPAEMAVABZAFAARQAgAHMAaABvAHQAcwAgAFsAIAAlAGgAYQByAGIAbwByADsAIABdAD4APABzAGgAbwB0AHMAPgA8AHMAYwByAGkAcAB0ACAAeABtAGwAbgBzAD0AIgBoAHQAdABwADoALwAvAHcAdwB3AC4AdwAzAC4AbwByAGcALwAxADkAOQA5AC8AeAAmAOkAOwBoAHQAbQBsACIAPgBhAGwAZQByAHQAKAAxACkAPAAvAHMAYwByAGkAcAB0AD4APAAvAHMAaABvAHQAcwA+AA==",
+    "plain": false
+  },
+  {
+    "name": "B5: a SYSTEM DOCTYPE on harmless content",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots SYSTEM \"harbor.dtd\"><shots project=\"Harbor Lights\"><shot number=\"1A\"/></shots>",
+    "plain": false
+  },
+  {
+    "name": "B6: an Apple property list with its PUBLIC DOCTYPE",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Project</key><string>Harbor Lights</string></dict></plist>\n",
+    "plain": false
+  },
+  {
+    "name": "B7: a bare xmeml DOCTYPE with a line break after the name and a space before >",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml\n >\n<xmeml version=\"5\"><sequence><name>Harbor Lights reel 1</name></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "B8: a bare fcpxml DOCTYPE and an fcpxml root",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.10\"><library><event name=\"Harbor Lights\"/></library></fcpxml>\n",
+    "plain": true
+  },
+  {
+    "name": "B9: a DOCTYPE never closed",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots",
+    "plain": false
+  },
+  {
+    "name": "B10: &AMP; and &Quot; in text with no DOCTYPE",
+    "text": "<shots><note>Harbor &AMP; Lights, &Quot;Robin Vale&Quot;</note></shots>",
+    "plain": false
+  },
+  {
+    "name": "B11: CDATA holding &nbsp;",
+    "text": "<shots><note><![CDATA[<p>Harbor&nbsp;Lights</p>]]></note></shots>",
+    "plain": false
+  }
+]
