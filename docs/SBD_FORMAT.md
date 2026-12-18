@@ -3336,8 +3336,9 @@ For a copy whose departments are D:
   Sensitive only changes the switch below.
 - **A Sensitive script** (the project's kept script, Sensitive by its own value or inherited, or held back by a
   Sensitive folder above it not for the copy's departments): "Leave out dialogue and
-  action" starts on for every new copy none of whose departments is in its list (answer 12). The person can turn it
-  off; the window then says "The script is marked Sensitive. With this off, the frames' dialogue and action go in this
+  action" starts on for every new copy none of whose departments is in its list (answer 12). While it is on, the
+  window says why, naming the copy's departments ("On because the script is marked Sensitive and isn't for
+  Wardrobe."). The person can turn it off; the window then says "The script is marked Sensitive. With this off, the frames' dialogue and action go in this
   copy." As before, the switch as chosen is recorded in the copy's entry, and its updates keep it.
 - **Props of a file or a folder that goes:** every prop above, with D.7's stricter rules:
   - `source_path` never goes from the project, relative or not, on any file (a picture's original included);
@@ -3397,9 +3398,11 @@ after it, so nothing moves into or out of the department by the change itself:
   - Built: a change to a file, or its trash, applies only while the department's copy still carries it; else it is
     outside the scope. A create that names a folder or a file in the Trash is outside the scope: the row offers its
     trash, not its restore.
-  - Built: Send my changes… never sends a stored file made in the copy and names each once, by its name ("Fittings.pdf
-    stays in this copy: its file can't come back in a change file yet."; one with no name: "A file stays in this
-    copy…"), not also among the edits outside the row, and not once it is moved out of the department's folders.
+  - Built: Send my changes… never sends a stored file made in the copy and says so in one counted sentence, naming the
+    first three (named ones first, one with no name as "a file with no name"), then "and N more" ("4 new files added
+    in this copy don't travel with your changes: Fittings.docx, Swatches.png, Lookbook.pdf and 1 more."; with no name
+    at all, only the count), not also among the edits outside the row, and not once it is moved out of the
+    department's folders.
 - **Never wider:** a change that would grow who gets a file, or anything below a folder (Sharing, above), is outside
   the scope: "Only the project can share this more widely." Who gets it is worked out before and after, over the file
   or the folder and everything below it: a sharing change, a move (into a folder that shares more widely, or out of a
@@ -3495,9 +3498,12 @@ trashed media.
   prepared.
 - **Kinds:** only a file Save a copy can give back is added, so nothing goes in that can't come out: the desktop Save
   dialog's allow-list (`FILE_COPY_EXTENSIONS` in src-tauri/src/export.rs, matched word for word by
-  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that run script, carry macros (doc,
-  xls, ppt, docm, xlsm, pptm) or embed objects that run when opened (rtf, eps, xml), and archives (zip), are off it:
-  "Files of this kind can't be added yet". A picture redrawn is always added (its copy is its stored JPEG or PNG).
+  src/features/assets/fileCopyName.ts), with the export and script kinds. Kinds that run script and carry macros (doc,
+  xls, ppt, docm, xlsm, pptm), and archives (zip), are off it: "Files of this kind can't be added yet". rtf, eps and
+  xml are on it, since every copy is marked as a download; an `.xml` that is a web page, an SVG, MathML or an Office
+  XML document by its bytes is refused ("This XML file could open as a web page, a drawing or an Office document that
+  runs code, so Assets doesn't keep it.") and never written out (src-tauri/src/xml_kind.rs). A picture redrawn is
+  always added (its copy is its stored JPEG or PNG).
 - **Inside** (`byte_size` at most 52,428,800 bytes, "50 MB" as the app counts it, `MAX_PDF_BYTES`, the PDF limit):
   `file`, the SHA-256 of its bytes in `media_files` (`width` and `height` 0, `color_space` ''), as a PDF's. Kept byte
   for byte as it came: a Word file keeps its author's name, a video or a PDF where and when it was made. The window
@@ -3521,7 +3527,7 @@ trashed media.
 - **Open and Save a copy:** Save a copy writes the stored bytes out through src/core/storage, as a PDF's copy does,
   under the file's own name (a redrawn picture's with its stored kind, `.jpg` or `.png`). The desktop app's Save dialog
   writes only names ending in a kind it lists (src-tauri/src/export.rs, `FILE_COPY_EXTENSIONS`: documents, pictures,
-  sound, video, zip; never a program or a script), and the page holds the same list (src/features/assets/
+  sound, video; never a program, a script or an archive), and the page holds the same list (src/features/assets/
   fileCopyName.ts); a file whose name ends otherwise says it can't be saved as a copy. Open is offered only for a file
   whose stored bytes' signature said PDF (its `media_files` row), in the PDF reader as a PDF attachment opens (3.12);
   nothing else is ever opened outside the app. Every Save a copy (a stored PDF, an issued sheet, a file kept byte for

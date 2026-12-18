@@ -23,3 +23,8 @@ paths:
   beside files copied with a department's copy too; the app's own exports, .sbd files and change files never. The mark
   warns only where the system or program reads it (Word and Excel's Protected View on Windows, apps and programs on a
   Mac): never promise a warning for every file.
+- The kinds Assets keeps and Save a copy gives back gained rtf, eps and xml (Kevin, Dec 13 and 18; the mark is the
+  protection, so rtf and eps bytes are never checked). An `.xml` is kept and given back only when it isn't a web
+  page, an SVG, MathML or an Office XML document by its bytes: one rule, src-tauri/src/xml_kind.rs (the wall: Save a
+  copy, beside files copied with a department's copy) and src/features/assets/xmlKind.ts (Add refuses one), tested
+  against one list, src-tauri/testdata/xml-kind-cases.json.

@@ -103,7 +103,7 @@ export function cutText(text: string, askedOffset: number, limit: number): { off
 }
 
 /** read_script's refusal (D.7 part 2b): a Sensitive script, or one in a department's folder the assistant may not read. */
-export const SCRIPT_NOT_OPEN = "The project's script isn't open to the assistant.";
+export const SCRIPT_NOT_OPEN = "The script isn't shared with this assistant.";
 
 /**
  * Whether the kept script is closed to the assistant (D.7 part 2b, docs/SBD_FORMAT.md "The assistant (what D.7 needs)"):
