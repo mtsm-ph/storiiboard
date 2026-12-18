@@ -104,9 +104,38 @@ describe('protection of the complete copy in the keep rules and the cap', () => 
       { name: day(3), bytes: 3 * GB },
       ...[4, 5, 6].map((n) => ({ name: day(n), bytes: 0.1 * GB })),
     ];
-    // The file day 2 names is named by the unknown backup too, so deleting day 2 frees only its own size.
+    // 5.4 GB, the shared file not counted (the unknown backup names it, so it stays). Reached first, the unknown backup
+    // comes off the total as if it had gone, which brings it under: nothing goes in its place.
     const store = { files: [{ sha256: 'a'.repeat(64), bytes: 1 * GB }], named: { [day(1)]: [0], [day(2)]: [0] } };
-    expect(backupsOverCap(backups, 'Harbor Lights', BACKUP_CAP_BYTES, store)).toEqual([day(2), day(3)]);
+    expect(backupsOverCap(backups, 'Harbor Lights', BACKUP_CAP_BYTES, store)).toEqual([]);
+  });
+
+  it('an unknown backup over the cap by itself leaves every other backup in place', () => {
+    const backups: BackupFile[] = [
+      { name: day(1), bytes: 6 * GB, form: 'unknown' },
+      ...[2, 3, 4, 5, 6].map((n) => ({ name: day(n), bytes: 0.1 * GB })),
+    ];
+    expect(backupsOverCap(backups, 'Harbor Lights')).toEqual([]);
+    // Read as complete, it alone went.
+    expect(backupsOverCap(backups.map((backup) => ({ ...backup, form: 'complete' as const })), 'Harbor Lights')).toEqual([
+      day(1),
+    ]);
+  });
+
+  it('an unknown backup in the middle: what went before it still goes, and nothing goes in its place', () => {
+    const backups: BackupFile[] = [
+      { name: day(1), bytes: 1 * GB },
+      { name: day(2), bytes: 3 * GB, form: 'unknown' },
+      { name: day(3), bytes: 1 * GB },
+      { name: day(4), bytes: 1 * GB },
+      ...[5, 6, 7].map((n) => ({ name: day(n), bytes: 0.1 * GB })),
+    ];
+    // 6.3 GB: day 1 goes (5.3), day 2 would have (2.3); day 3 and day 4 stay as they would have.
+    expect(backupsOverCap(backups, 'Harbor Lights')).toEqual([day(1)]);
+    expect(backupsOverCap(backups.map((backup) => ({ ...backup, form: 'complete' as const })), 'Harbor Lights')).toEqual([
+      day(1),
+      day(2),
+    ]);
   });
 });
 
@@ -180,6 +209,27 @@ describe('pruning and the hand rule keep the complete copy', () => {
     clock = at(15);
     await expect(schedule.runNow()).resolves.toEqual({ created: name(15), deleted: [name(10), name(5)] });
     expect(await names()).toEqual([name(0), name(15)]);
+    schedule.stop();
+  });
+
+  it('an unknown backup the keep rules chose stays, and the cap weighs the rest as if it had gone', async () => {
+    const dated = (day: number, hour: number, minutes = 0) => backupFileName('Bey', new Date(2026, 11, day, hour, minutes));
+    const [unread, spare] = [dated(18, 8), dated(18, 8, 30)];
+    for (const old of [dated(15, 9), dated(16, 9), dated(17, 9), unread, spare]) await file.backup('scheduled', old);
+    unknown.add(unread);
+    const size = (await file.listBackups()).find((backup) => backup.name === dated(15, 9))?.bytes ?? 0;
+    expect(size).toBeGreaterThan(0);
+    // Under the cap with four backups, over it with five: the unknown one must not tip it.
+    const schedule = await startBackups(marking(), {
+      intervalMs: 3_600_000,
+      now: () => clock,
+      keep: { recent: 1, days: 4 },
+      capBytes: 4.5 * size,
+    });
+    await edit('1A');
+    clock = at(0);
+    await expect(schedule.runNow()).resolves.toEqual({ created: name(0), deleted: [spare] });
+    expect(await names()).toEqual([dated(15, 9), dated(16, 9), dated(17, 9), unread, name(0)]);
     schedule.stop();
   });
 

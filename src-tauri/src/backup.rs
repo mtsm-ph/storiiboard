@@ -171,6 +171,15 @@ pub fn read_form(path: &Path, own_name: &str) -> Form {
             Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => {
                 Form::Other
             }
+            // Plain SQLITE_ERROR, its extended code the primary one: a `meta` table that isn't a project's (no `key`
+            // column, say). A hot journal that can't be rolled back read-only says SQLITE_READONLY_ROLLBACK or
+            // SQLITE_CANTOPEN instead, and stays unknown below.
+            _ if matches!(&error,
+                rusqlite::Error::SqliteFailure(failure, _) | rusqlite::Error::SqlInputError { error: failure, .. }
+                    if failure.extended_code == rusqlite::ffi::SQLITE_ERROR) =>
+            {
+                Form::Other
+            }
             // Busy, locked, refused, an I/O error: it couldn't be read just now.
             _ => Form::Unknown,
         },
@@ -1010,6 +1019,41 @@ mod tests {
             .execute("DELETE FROM meta WHERE key = 'schema_version'", [])
             .unwrap();
         assert_eq!(read_form(&no_version, name), Form::Other);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_meta_table_that_isnt_a_projects_reads_as_not_a_project() {
+        let dir = form_dir("foreign-meta");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let foreign = dir.join("foreign.sbd");
+        Connection::open(&foreign)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE meta (label TEXT); INSERT INTO meta VALUES ('Robin Vale');",
+            )
+            .unwrap();
+        assert_eq!(read_form(&foreign, name), Form::Other);
+        // A backup left with a hot journal (a copy taken mid-write) can't be rolled back on a read-only connection: that
+        // is a moment's trouble, unknown, never "not a project".
+        let source = dir.join("source.sbd");
+        write_backup(&source, Some(mark(name, "id-harbor", "0.9.0")));
+        let writer = Connection::open(&source).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; CREATE TABLE filler (data BLOB);
+                 BEGIN; INSERT INTO filler SELECT zeroblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) SELECT i FROM n);
+                 UPDATE meta SET value = value;",
+            )
+            .unwrap();
+        let journal = dir.join("source.sbd-journal");
+        assert!(journal.exists(), "the write spilled to its journal");
+        let hot = dir.join("hot.sbd");
+        fs::copy(&source, &hot).unwrap();
+        fs::copy(&journal, dir.join("hot.sbd-journal")).unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+        assert_eq!(read_form(&hot, name), Form::Unknown);
         let _ = fs::remove_dir_all(&dir);
     }
 

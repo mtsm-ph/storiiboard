@@ -831,12 +831,14 @@ mod backups_and_app_data {
             (&listed[0]["complete"], &listed[1]["complete"]),
             (&json!(false), &json!(true))
         );
-        assert!(h
-            .call(
+        // A now it can't read is taken as none: the list still comes.
+        assert_eq!(
+            h.call(
                 "sbd_backups",
                 json!({ "handle": handle, "now": "2026-12-18T12:00" })
-            )
-            .is_err());
+            ),
+            h.call("sbd_backups", json!({ "handle": handle }))
+        );
         // Rust's guard: the newest marked backup by name order stays, whatever now is; an older marked one goes.
         assert_eq!(
             refused(h.call(

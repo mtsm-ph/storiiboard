@@ -47,7 +47,6 @@ describe('the desktop driver', () => {
     ]);
   });
 
-  // Pictures go over as raw bytes, not a JSON array of numbers four times their size (decided Nov 2).
   // The one complete copy: Rust has no local clock, so the list takes the page's as a stamp, only when given.
   it('asks for the backups with the page’s clock as a local stamp', async () => {
     invokeMock.mockImplementation((command: string) => Promise.resolve(command === 'sbd_open' ? 7 : []));
@@ -56,6 +55,7 @@ describe('the desktop driver', () => {
     expect(invokeMock.mock.calls[1]).toEqual(['sbd_backups', { handle: 7, now: '2026-12-18 09-05' }]);
   });
 
+  // Pictures go over as raw bytes, not a JSON array of numbers four times their size (decided Nov 2).
   it('sends a transaction with bytes in it as one raw body, and reads bytes back', async () => {
     invokeMock.mockImplementation((command: string) =>
       Promise.resolve(command === 'sbd_open' ? 7 : command === 'sbd_read_blob' ? new Uint8Array([9, 8]).buffer : null),

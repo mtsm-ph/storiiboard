@@ -30,6 +30,26 @@
       "stem": "Pilot 2026-12-18 09-05",
       "names": ["Pilot 2026-12-18 09-05 2026-12-01 08-00.sbd", "Pilot 2026-12-18 09-05.sbd", "Pilot 2026-12-18 09-05 2026-11-30 18-00 (3).sbd"],
       "newestFirst": ["Pilot 2026-12-18 09-05 2026-12-01 08-00.sbd", "Pilot 2026-12-18 09-05 2026-11-30 18-00 (3).sbd"]
+    },
+    {
+      "case": "a name of the right shape naming no real minute (a day the month hasn't, month 13, hour 25, minute 61, 29 February outside a leap year) sorts after every backup, in the order given",
+      "stem": "Harbor Lights",
+      "names": [
+        "Harbor Lights 2026-02-30 09-00.sbd",
+        "Harbor Lights 2026-12-18 09-05.sbd",
+        "Harbor Lights 2026-13-40 25-61.sbd",
+        "Harbor Lights 2026-02-29 09-00 (2).sbd",
+        "Harbor Lights 2024-02-29 09-00.sbd",
+        "Harbor Lights 2026-12-18 24-00.sbd"
+      ],
+      "newestFirst": [
+        "Harbor Lights 2026-12-18 09-05.sbd",
+        "Harbor Lights 2024-02-29 09-00.sbd",
+        "Harbor Lights 2026-02-30 09-00.sbd",
+        "Harbor Lights 2026-13-40 25-61.sbd",
+        "Harbor Lights 2026-02-29 09-00 (2).sbd",
+        "Harbor Lights 2026-12-18 24-00.sbd"
+      ]
     }
   ],
   "complete": [
@@ -119,6 +139,29 @@
       "backups": [
         { "name": "Harbor Lights 2026-12-18 09-00.sbd", "marked": true },
         { "name": "Harbor 2026-12-01 09-00.sbd", "marked": false }
+      ],
+      "complete": null,
+      "forWhole": false
+    },
+    {
+      "case": "a marked name naming no real minute is never the complete copy",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-02-30 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-13-40 25-61.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-01-10 09-00.sbd", "marked": true }
+      ],
+      "complete": "Harbor Lights 2026-01-10 09-00.sbd",
+      "forWhole": true
+    },
+    {
+      "case": "only marked names naming no real minute",
+      "stem": "Harbor Lights",
+      "now": "2026-12-18 09-05",
+      "backups": [
+        { "name": "Harbor Lights 2026-02-30 09-00.sbd", "marked": true },
+        { "name": "Harbor Lights 2026-13-40 25-61.sbd", "marked": true }
       ],
       "complete": null,
       "forWhole": false

@@ -1871,7 +1871,7 @@ export const es: Messages = {
   'error.backupFilesUnreadable': 'No se pueden leer los archivos guardados de este respaldo.',
   'error.backupStoreFileGone': 'Un archivo que este respaldo guarda en la carpeta Backups ya no está en el proyecto, así que se borró el respaldo. El siguiente se hace como siempre.',
   'error.backupCompleteKept': 'Ese respaldo es el marcado como Completo, así que se conservó.',
-  'error.backupsListTime': 'Se pidió la lista de respaldos con una hora que no se puede leer.',
+  'error.backupUnreadKept': 'Ese respaldo no se pudo leer ahora, así que se conservó.',
   'error.heic': 'Esta es una foto HEIC, que Storiiboard todavía no puede leer en esta computadora. Conviértela primero a JPEG.',
   'error.notAnImage': 'Este archivo no es una imagen que Storiiboard pueda leer. Sirven JPEG, PNG y WebP.',
   'error.cantDrawImages': 'Esta computadora no puede dibujar imágenes para el storyboard.',

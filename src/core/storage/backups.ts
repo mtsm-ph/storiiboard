@@ -190,10 +190,11 @@ export function backupsToDelete(
  * names. One that frees nothing is kept and the next is weighed. A file another project's backup names too counts here
  * all the same: the store keeps it while either names it.
  *
- * `protect`, the complete copy (newestComplete), and a backup whose form couldn't be read (`unknown`) are never deleted:
- * each counts at its own size as any backup does, and what it names stays, as what the newest three name. A complete copy
- * over the cap by itself is kept, as the newest three are however large, and every other backup that frees something
- * goes.
+ * `protect`, the complete copy (newestComplete), and a backup whose form couldn't be read (`unknown`) are never deleted,
+ * and what each names stays, as what the newest three name. The complete copy counts at its own size as any backup
+ * does: one over the cap by itself is kept, as the newest three are however large, and every other backup that frees
+ * something goes. An unknown backup is left in place and nothing goes instead of it: when the pass reaches it, its size
+ * comes off the total as if it had gone, so the pass deletes what it would have deleted, less that one backup.
  */
 export function backupsOverCap(
   backups: readonly BackupFile[],
@@ -226,7 +227,12 @@ export function backupsOverCap(
   const deleted: string[] = [];
   for (const backup of weighed) {
     if (total <= cap) break;
-    if (stays(backup)) continue;
+    if (backup.name === protect) continue;
+    // Left for the next pass to read again: a backup unreadable for a moment never makes newer ones go in its place.
+    if (backup.form === 'unknown') {
+      total -= backup.bytes;
+      continue;
+    }
     const own = [...new Set(named(backup.name))].filter((file) => namedBy.get(file) === 1);
     const frees = backup.bytes + own.reduce((sum, file) => sum + size(file), 0);
     if (frees <= 0) continue;
@@ -399,14 +405,17 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
     // The complete copy is never pruned; a backup that couldn't be read just now is never deleted in this pass.
     const complete = newestComplete(stem, backups, at)?.name ?? null;
     const unread = new Set(backups.filter((backup) => backup.form === 'unknown').map((backup) => backup.name));
-    const byAge = backupsToDelete(
+    const chosenByAge = backupsToDelete(
       backups.map((backup) => backup.name),
       stem,
       at,
       typeof keep === 'function' ? keep() : keep,
       complete,
-    ).filter((old) => !unread.has(old));
-    const left = backups.filter((backup) => !byAge.includes(backup.name));
+    );
+    // An unknown backup the keep rules chose stays on disk, but the cap weighs what's left as if it had gone, so keeping
+    // it never makes the cap delete a backup it would otherwise keep.
+    const left = backups.filter((backup) => !chosenByAge.includes(backup.name));
+    const byAge = chosenByAge.filter((old) => !unread.has(old));
     // The store's files, each counted once (D.7 part 4); the desktop app's alone.
     const store = await file.backupStore?.();
     // Never the copy just made: after the clock goes back (a time zone, a fix), it can sort as the oldest.

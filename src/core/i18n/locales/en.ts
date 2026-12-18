@@ -1875,7 +1875,7 @@ export const en = {
   'error.backupFilesUnreadable': 'This backup\'s stored files can\'t be read.',
   'error.backupStoreFileGone': 'A file this backup keeps in the Backups folder is no longer in the project, so the backup was deleted. The next one is made as usual.',
   'error.backupCompleteKept': 'That backup is the one marked Complete, so it was kept.',
-  'error.backupsListTime': 'The backups\' list was asked for with a time it can\'t read.',
+  'error.backupUnreadKept': 'That backup couldn’t be read just now, so it was kept.',
   'error.heic': 'This is an HEIC photo, which Storiiboard can’t read on this computer yet. Convert it to JPEG first.',
   'error.notAnImage': 'This file isn’t an image Storiiboard can read. JPEG, PNG and WebP work.',
   'error.cantDrawImages': 'This computer can’t draw images for the board.',
