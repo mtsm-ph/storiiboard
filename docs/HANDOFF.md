@@ -125,10 +125,12 @@ A new "start here" replaces the one before it, and the old one goes to the top o
 - **5, tests that failed twice (Kevin, Dec 13):** a test that failed only under full-suite load and has now failed
   twice gets its fix, counting work instead of seconds where it can, as `editCost.test.ts` does; never a longer
   timeout. Named once so far, so a second time means a fix: `e2e/player.spec.ts:342`, "the frame's clip plays in the
-  inspector, in to out, round and round, only when asked (2.8)" (Dec 18, a slow runner);
+  inspector, in to out, round and round, only when asked (2.8)" (Dec 18, a slow runner); `e2e/boardGrid.spec.ts:255`
+  (Dec 13). Earlier ones are in docs/handoff-archive.md. Fixed after its second failure (#379, Dec 18):
   `src/features/history/history.test.ts`, "Show older steps › reads a page at a time, newest first, and an undo still
-  names a step older than the page" (Dec 18, a local whole-suite run); `e2e/boardGrid.spec.ts:255` (Dec 13). Earlier
-  ones are in docs/handoff-archive.md.
+  names a step older than the page". It made 104 saved steps to fill the tile's page of 100 and now reads pages of 8.
+  Every saved step in a unit test is a commit the node driver syncs to disk, about 11 ms alone and several times that
+  under full-suite load: count the commits a test makes.
 - **Kevin's answers to the twelve of Dec 18's report (his second note of that day):** kept as built: the `.xml` rule
   (1), the complete backup's mark (2), the first backup of each day as the whole one (3), and a project with a damaged
   stored file getting no new complete copy while the older one stays (4). A backup the app can't read is never pruned:
