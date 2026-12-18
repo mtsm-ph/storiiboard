@@ -126,3 +126,36 @@ test('Open only for bytes that are a PDF, and a kind that couldn’t be saved ou
   await expect(assets(page).getByRole('button', { name: 'Open, Call sheet.pdf' })).toHaveCount(1);
   await expect(assets(page).getByRole('button', { name: 'Open, Not a sheet.pdf' })).toHaveCount(0);
 });
+
+test('an .xml that is a web page is refused with its words, and a plain one is kept (Kevin, Dec 18)', async ({ page }) => {
+  const chooser = page.waitForEvent('filechooser');
+  await assets(page).getByRole('button', { name: 'Add files…' }).click();
+  await (await chooser).setFiles([
+    { name: 'Page.xml', mimeType: 'application/xml', buffer: Buffer.from('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>') },
+    { name: 'Reel 1.xml', mimeType: 'application/xml', buffer: Buffer.from('<?xml version="1.0"?><!DOCTYPE xmeml><xmeml version="5"><name>Harbor Lights reel 1</name></xmeml>') },
+  ]);
+  const window = addWindow(page);
+  await expect(window.locator('[data-add-file="Page.xml"] [data-file-line]')).toHaveText('This XML file is a web page or a drawing that can run script, so Assets doesn’t keep it.');
+  await expect(window.locator('[data-add-file="Reel 1.xml"] [data-file-line]')).toHaveText(/^Adds /);
+  await window.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(window).toHaveCount(0);
+  await expect(assets(page)).toContainText('1 attachment');
+  await expect(assets(page).getByRole('button', { name: 'Save a copy…, Reel 1.xml' })).toHaveCount(1);
+});
+
+test('an .rtf is kept and saved out as a copy under its own name, byte for byte', async ({ page }) => {
+  const rtf = Buffer.from('{\\rtf1\\ansi Harbor Lights call sheet, day 1}');
+  const chooser = page.waitForEvent('filechooser');
+  await assets(page).getByRole('button', { name: 'Add files…' }).click();
+  await (await chooser).setFiles([{ name: 'Call sheet.rtf', mimeType: 'application/rtf', buffer: rtf }]);
+  const window = addWindow(page);
+  await expect(window.locator('[data-add-file="Call sheet.rtf"] [data-file-line]')).toHaveText(/^Adds /);
+  await window.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(window).toHaveCount(0);
+  await expect(assets(page)).toContainText('1 attachment');
+  const download = page.waitForEvent('download');
+  await assets(page).getByRole('button', { name: 'Save a copy…, Call sheet.rtf' }).click();
+  const saved = await download;
+  expect(saved.suggestedFilename()).toBe('Call sheet.rtf');
+  expect(readFileSync(await saved.path())).toEqual(rtf);
+});

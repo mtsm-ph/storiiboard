@@ -216,6 +216,26 @@ describe('adding files in Assets (D.7 part 3a)', () => {
     expect(fileLineText({ kind: 'refused', why: 'kind' })).toBe('Todavía no se pueden agregar archivos de este tipo');
   });
 
+  it('takes an .rtf, an .eps and a plain .xml, and refuses an .xml that is a web page, with the words (Kevin, Dec 18)', async () => {
+    const p = await harbor();
+    const rtf = new Uint8Array(ascii('{\\rtf1 Harbor Lights call sheet}'));
+    const eps = new Uint8Array(ascii('%!PS-Adobe-3.0 EPSF-3.0 Harbor Lights logo'));
+    const xml = new Uint8Array(ascii('<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="5"><name>Harbor Lights reel 1</name></xmeml>'));
+    const kept = [await prepare('Call sheet.rtf', rtf), await prepare('Logo.eps', eps), await prepare('Reel 1.xml', xml)];
+    expect(kept.map((file) => (file.kind === 'inside' ? file.mime : file.kind))).toEqual(['application/rtf', 'application/postscript', 'application/xml']);
+    await add(p, kept);
+    expect(projectAttachments(await recordsOf(p.file), p.projectId).map((item) => item.record.props.source_name)).toEqual(['Call sheet.rtf', 'Logo.eps', 'Reel 1.xml']);
+
+    const page = new Uint8Array(ascii('<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>'));
+    const words = 'This XML file is a web page or a drawing that can run script, so Assets doesn’t keep it.';
+    await expect(prepare('Page.xml', page)).rejects.toThrow(words);
+    await expect(prepare('Drawing.XML', new Uint8Array(ascii('<svg xmlns="http://www.w3.org/2000/svg"/>')))).rejects.toThrow(words);
+    // The same bytes under another kept name are only text: the check is for `.xml` names.
+    expect((await prepare('Page.md', page)).kind).toBe('inside');
+    setLocale('es');
+    await expect(prepare('Page.xml', page)).rejects.toThrow('Este archivo XML es una página web o un dibujo que puede ejecutar código, así que Recursos no lo guarda.');
+  });
+
   it('holds a picture to its own limits, not 50 MB: a 70 MB PNG is stored redrawn, at the stored picture’s size (M3)', async () => {
     const p = await harbor();
     const png = new Uint8Array(70 * 1024 * 1024);

@@ -19,6 +19,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use crate::mark::Mark;
 use crate::sbd::{name_fits, rename_no_replace, stable_identity, OpenFiles, Renamed};
 use crate::video::{Access, FileStatus, Linked};
+use crate::xml_kind::XmlGuard;
 
 /// The most folders tried for a copy's files: `<Copy name> Files`, then ` Files 2` to ` Files 99`.
 const MAX_FOLDERS: u32 = 99;
@@ -423,10 +424,12 @@ pub(crate) fn copy_beside_marked(
         if let Err(why) = (run.reach)(source) {
             return Err(failed(&made, &shown, why));
         }
+        // An `.xml` is checked as it is copied (xml_kind.rs), never read twice: one that is a web page or a drawing fails
+        // the copy at its last read at the latest, and what this run made goes, as for any file that can't be copied.
         let copied = crate::changes::open_regular(source).and_then(|(file, _)| {
             copy_whole(
                 Stoppable {
-                    inner: file,
+                    inner: XmlGuard::new(file, crate::xml_kind::names_xml(source)),
                     stop: run.stop,
                 },
                 &folder,
@@ -561,7 +564,12 @@ fn save_copy(source: &Path, dest: &Path) -> Result<Mark, String> {
     if same {
         return Err("A copy can't be saved over the file it copies.".into());
     }
-    let (mut file, _) = crate::changes::open_regular(source).map_err(|error| error.to_string())?;
+    let (file, _) = crate::changes::open_regular(source).map_err(|error| error.to_string())?;
+    // An `.xml` that is a web page or a drawing fails the fill, so the file filled beside the chosen one goes (xml_kind.rs).
+    let mut file = XmlGuard::new(
+        file,
+        crate::xml_kind::names_xml(source) || crate::xml_kind::names_xml(dest),
+    );
     crate::export::replace_marked(dest, |out| std::io::copy(&mut file, out).map(|_| ()))
 }
 
@@ -1277,5 +1285,75 @@ mod tests {
         assert_eq!(names_in(&made.folder), ["Fittings.mov", "Notes.docx"]);
         assert_eq!(fs::read(made.folder.join(&names[1])).unwrap(), b"notes");
         assert!(!has_mark(&made.folder.join(&names[0])));
+    }
+
+    const PAGE_XML: &[u8] =
+        b"<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><script>alert(1)</script></html>";
+    const PLAIN_XML: &[u8] =
+        b"<?xml version=\"1.0\"?><xmeml version=\"5\"><name>Harbor Lights reel 1</name></xmeml>";
+
+    #[test]
+    fn a_beside_xml_that_is_a_page_fails_the_department_copy_and_plain_xml_rtf_and_eps_are_copied_marked(
+    ) {
+        use crate::mark::{has_mark, APPLIES};
+        let temp = TempDir::new("files-xml");
+        let edit = temp.0.join("Reel 1.xml");
+        fs::write(&edit, PLAIN_XML).unwrap();
+        let sheet = temp.0.join("Call sheet.rtf");
+        fs::write(&sheet, b"{\\rtf1 Harbor Lights}").unwrap();
+        let logo = temp.0.join("Logo.eps");
+        fs::write(&logo, b"%!PS-Adobe-3.0 EPSF-3.0").unwrap();
+        let page = temp.0.join("Page.xml");
+        fs::write(&page, PAGE_XML).unwrap();
+        let out = temp.0.join("Out");
+        fs::create_dir_all(&out).unwrap();
+
+        // The page fails the copy as any file that can't be copied does, by its name, and nothing made is left.
+        let target = out.join("Harbor Lights Wardrobe copy.sbd");
+        let error =
+            copy_beside(&target, &[edit.clone(), sheet.clone(), page.clone()], &ANY).unwrap_err();
+        assert_eq!(
+            error,
+            copy_failed("Page.xml", crate::xml_kind::XML_NOT_PLAIN, None)
+        );
+        assert!(names_in(&out).is_empty(), "{:?}", names_in(&out));
+
+        // Without it, the others are copied whole and marked.
+        let (made, names, unmarked) =
+            copy_beside_marked(&target, &[edit.clone(), sheet.clone(), logo.clone()], &ANY)
+                .unwrap();
+        assert_eq!(unmarked, 0);
+        assert_eq!(names, ["Reel 1.xml", "Call sheet.rtf", "Logo.eps"]);
+        assert_eq!(fs::read(made.folder.join("Reel 1.xml")).unwrap(), PLAIN_XML);
+        for name in &names {
+            assert_eq!(has_mark(&made.folder.join(name)), APPLIES, "{name}");
+        }
+        assert_eq!(fs::read(&page).unwrap(), PAGE_XML);
+    }
+
+    #[test]
+    fn a_saved_copy_of_a_beside_xml_that_is_a_page_writes_nothing() {
+        use crate::mark::{has_mark, APPLIES, TAKEN_HERE};
+        let temp = TempDir::new("save-xml");
+        let page = temp.0.join("Page.xml");
+        fs::write(&page, PAGE_XML).unwrap();
+        let dest = temp.0.join("Page copy.xml");
+        assert_eq!(
+            save_copy(&page, &dest),
+            Err(crate::xml_kind::XML_NOT_PLAIN.into())
+        );
+        // Not even under another name: the source's own is checked too.
+        assert_eq!(
+            save_copy(&page, &temp.0.join("Page copy.md")),
+            Err(crate::xml_kind::XML_NOT_PLAIN.into())
+        );
+        assert_eq!(names_in(&temp.0), ["Page.xml"]);
+
+        let edit = temp.0.join("Reel 1.xml");
+        fs::write(&edit, PLAIN_XML).unwrap();
+        let dest = temp.0.join("Reel 1 copy.xml");
+        assert_eq!(save_copy(&edit, &dest), Ok(TAKEN_HERE));
+        assert_eq!(fs::read(&dest).unwrap(), PLAIN_XML);
+        assert_eq!(has_mark(&dest), APPLIES);
     }
 }

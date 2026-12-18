@@ -92,6 +92,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] [Windows] Save a copy onto an exFAT stick: the notice says it isn't marked, and the file opens. (Save a copy
   marks)
 - [ ] [Mac] Save a copy onto the same exFAT stick: no notice. (Save a copy marks)
+- [ ] Add an `.rtf`, an `.eps` and an edit's `.xml` (exported from your editing program) to Assets, Save a copy of each
+  and open each: Word shows Protected View for the rtf on Windows. (Save a copy kinds)
 - [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
   Empty Trash asks first. (3.11)
 

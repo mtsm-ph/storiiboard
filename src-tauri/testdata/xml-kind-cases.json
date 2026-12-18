@@ -1,0 +1,162 @@
+[
+  {
+    "name": "Final Cut Pro 7 xmeml with a DOCTYPE and no internal subset",
+    "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"5\"><sequence id=\"sequence-1\"><name>Harbor Lights reel 1</name><duration>1440</duration><rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate></sequence></xmeml>\n",
+    "plain": true
+  },
+  {
+    "name": "plain made-up XML",
+    "text": "<?xml version=\"1.0\"?><shots project=\"Harbor Lights\"><shot number=\"1A\" lens=\"35\"/></shots>",
+    "plain": true
+  },
+  {
+    "name": "plain XML in a namespace of its own",
+    "text": "<shots xmlns=\"urn:harbor-lights:shots\" xmlns:cam = 'urn:harbor-lights:camera'><shot cam:lens=\"50\"/></shots>",
+    "plain": true
+  },
+  {
+    "name": "plain XML naming an allowed encoding",
+    "text": "<?xml version=\"1.0\" encoding='Windows-1252' standalone=\"yes\"?><shots/>",
+    "plain": true
+  },
+  {
+    "name": "text that is not XML at all",
+    "text": "Harbor Lights: call 07:00, wrap 19:00. Robin Vale brings the 35 mm.",
+    "plain": true
+  },
+  {
+    "name": "an empty file",
+    "text": "",
+    "plain": true
+  },
+  {
+    "name": "XHTML with a script",
+    "text": "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><script>alert(1)</script></body></html>",
+    "plain": false
+  },
+  {
+    "name": "an SVG root",
+    "text": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><script>alert(1)</script></svg>",
+    "plain": false
+  },
+  {
+    "name": "an XHTML element with a prefix deep inside another root",
+    "text": "<shots><shot number=\"1A\"><notes><x:script xmlns:x=\"http://www.w3.org/1999/xhtml\">alert(1)</x:script></notes></shot></shots>",
+    "plain": false
+  },
+  {
+    "name": "the namespace written with a character reference",
+    "text": "<shots><script xmlns=\"http://www&#46;w3&#46;org/1999/xhtml\">alert(1)</script></shots>",
+    "plain": false
+  },
+  {
+    "name": "a prefixed namespace with a character reference and spaces around =",
+    "text": "<shots><h:script xmlns:h = 'http&#x3A;//www.w3.org/1999/xhtm&#108;'>alert(1)</h:script></shots>",
+    "plain": false
+  },
+  {
+    "name": "an entity declaration",
+    "text": "<?xml version=\"1.0\"?><!DOCTYPE shots [<!ENTITY reel \"Harbor Lights reel 1\">]><shots>&reel;</shots>",
+    "plain": false
+  },
+  {
+    "name": "an xml-stylesheet instruction",
+    "text": "<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/xsl\" href=\"shots.xsl\"?><shots/>",
+    "plain": false
+  },
+  {
+    "name": "upper-case XHTML namespace",
+    "text": "<HTML XMLNS=\"HTTP://WWW.W3.ORG/1999/XHTML\"><SCRIPT>alert(1)</SCRIPT></HTML>",
+    "plain": false
+  },
+  {
+    "name": "encoding utf-7 in the declaration",
+    "text": "<?xml version=\"1.0\" encoding=\"utf-7\"?><shots/>",
+    "plain": false
+  },
+  {
+    "name": "an encoding the check cannot read in the declaration",
+    "text": "<?xml version=\"1.0\" encoding=\"ebcdic-cp-us\"?><shots/>",
+    "plain": false
+  },
+  {
+    "name": "XHTML after a UTF-8 byte order mark",
+    "base64": "77u/PD94bWwgdmVyc2lvbj0iMS4wIj8+PGh0bWwgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGh0bWwiPjxib2R5PjxzY3JpcHQ+YWxlcnQoMSk8L3NjcmlwdD48L2JvZHk+PC9odG1sPg==",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 LE with a mark holding XHTML",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiAD8APgA8AGgAdABtAGwAIAB4AG0AbABuAHMAPQAiAGgAdAB0AHAAOgAvAC8AdwB3AHcALgB3ADMALgBvAHIAZwAvADEAOQA5ADkALwB4AGgAdABtAGwAIgA+ADwAYgBvAGQAeQA+ADwAcwBjAHIAaQBwAHQAPgBhAGwAZQByAHQAKAAxACkAPAAvAHMAYwByAGkAcAB0AD4APAAvAGIAbwBkAHkAPgA8AC8AaAB0AG0AbAA+AA==",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 LE without a mark holding XHTML",
+    "base64": "PAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABoAHQAbQBsACAAeABtAGwAbgBzAD0AIgBoAHQAdABwADoALwAvAHcAdwB3AC4AdwAzAC4AbwByAGcALwAxADkAOQA5AC8AeABoAHQAbQBsACIAPgA8AGIAbwBkAHkAPgA8AHMAYwByAGkAcAB0AD4AYQBsAGUAcgB0ACgAMQApADwALwBzAGMAcgBpAHAAdAA+ADwALwBiAG8AZAB5AD4APAAvAGgAdABtAGwAPgA=",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 BE with a mark holding XHTML",
+    "base64": "/v8APAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABoAHQAbQBsACAAeABtAGwAbgBzAD0AIgBoAHQAdABwADoALwAvAHcAdwB3AC4AdwAzAC4AbwByAGcALwAxADkAOQA5AC8AeABoAHQAbQBsACIAPgA8AGIAbwBkAHkAPgA8AHMAYwByAGkAcAB0AD4AYQBsAGUAcgB0ACgAMQApADwALwBzAGMAcgBpAHAAdAA+ADwALwBiAG8AZAB5AD4APAAvAGgAdABtAGwAPg==",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 BE without a mark holding XHTML",
+    "base64": "ADwAPwB4AG0AbAAgAHYAZQByAHMAaQBvAG4APQAiADEALgAwACIAPwA+ADwAaAB0AG0AbAAgAHgAbQBsAG4AcwA9ACIAaAB0AHQAcAA6AC8ALwB3AHcAdwAuAHcAMwAuAG8AcgBnAC8AMQA5ADkAOQAvAHgAaAB0AG0AbAAiAD4APABiAG8AZAB5AD4APABzAGMAcgBpAHAAdAA+AGEAbABlAHIAdAAoADEAKQA8AC8AcwBjAHIAaQBwAHQAPgA8AC8AYgBvAGQAeQA+ADwALwBoAHQAbQBsAD4=",
+    "plain": false
+  },
+  {
+    "name": "UTF-16 LE with a mark holding plain XML",
+    "base64": "//48AD8AeABtAGwAIAB2AGUAcgBzAGkAbwBuAD0AIgAxAC4AMAAiACAAZQBuAGMAbwBkAGkAbgBnAD0AIgBVAFQARgAtADEANgAiAD8APgA8AHMAaABvAHQAcwAgAHAAcgBvAGoAZQBjAHQAPQAiAEgAYQByAGIAbwByACAATABpAGcAaAB0AHMAIgA+ADwAcwBoAG8AdAAgAG4AdQBtAGIAZQByAD0AIgAxAEEAIgAgAGwAZQBuAHMAPQAiADMANQAiAC8APgA8AC8AcwBoAG8AdABzAD4A",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 LE without a mark holding plain XML",
+    "base64": "PAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABzAGgAbwB0AHMAIABwAHIAbwBqAGUAYwB0AD0AIgBIAGEAcgBiAG8AcgAgAEwAaQBnAGgAdABzACIAPgA8AHMAaABvAHQAIABuAHUAbQBiAGUAcgA9ACIAMQBBACIAIABsAGUAbgBzAD0AIgAzADUAIgAvAD4APAAvAHMAaABvAHQAcwA+AA==",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 BE with a mark holding plain XML",
+    "base64": "/v8APAA/AHgAbQBsACAAdgBlAHIAcwBpAG8AbgA9ACIAMQAuADAAIgA/AD4APABzAGgAbwB0AHMAIABwAHIAbwBqAGUAYwB0AD0AIgBIAGEAcgBiAG8AcgAgAEwAaQBnAGgAdABzACIAPgA8AHMAaABvAHQAIABuAHUAbQBiAGUAcgA9ACIAMQBBACIAIABsAGUAbgBzAD0AIgAzADUAIgAvAD4APAAvAHMAaABvAHQAcwA+",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 BE without a mark holding plain XML",
+    "base64": "ADwAPwB4AG0AbAAgAHYAZQByAHMAaQBvAG4APQAiADEALgAwACIAPwA+ADwAcwBoAG8AdABzACAAcAByAG8AagBlAGMAdAA9ACIASABhAHIAYgBvAHIAIABMAGkAZwBoAHQAcwAiAD4APABzAGgAbwB0ACAAbgB1AG0AYgBlAHIAPQAiADEAQQAiACAAbABlAG4AcwA9ACIAMwA1ACIALwA+ADwALwBzAGgAbwB0AHMAPg==",
+    "plain": true
+  },
+  {
+    "name": "UTF-16 LE with a non-ASCII character in plain XML",
+    "base64": "//48AHMAaABvAHQAcwAgAHAAcgBvAGoAZQBjAHQAPQAiAEgAYQByAGIAbwByACAATABpAGcAaAB0AHMAIAAUICAAZADtAGEAIAAyACIALwA+AA==",
+    "plain": true
+  },
+  {
+    "name": "UTF-32 BE with a mark",
+    "base64": "AAD+/wAAADwAAAA/AAAAeAAAAG0AAABsAAAAIAAAAHYAAABlAAAAcgAAAHMAAABpAAAAbwAAAG4AAAA9AAAAIgAAADEAAAAuAAAAMAAAACIAAAA/AAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAcwAAACAAAABwAAAAcgAAAG8AAABqAAAAZQAAAGMAAAB0AAAAPQAAACIAAABIAAAAYQAAAHIAAABiAAAAbwAAAHIAAAAgAAAATAAAAGkAAABnAAAAaAAAAHQAAABzAAAAIgAAAD4AAAA8AAAAcwAAAGgAAABvAAAAdAAAACAAAABuAAAAdQAAAG0AAABiAAAAZQAAAHIAAAA9AAAAIgAAADEAAABBAAAAIgAAACAAAABsAAAAZQAAAG4AAABzAAAAPQAAACIAAAAzAAAANQAAACIAAAAvAAAAPgAAADwAAAAvAAAAcwAAAGgAAABvAAAAdAAAAHMAAAA+",
+    "plain": false
+  },
+  {
+    "name": "UTF-32 LE with a mark",
+    "base64": "//4AADwAAAA/AAAAeAAAAG0AAABsAAAAIAAAAHYAAABlAAAAcgAAAHMAAABpAAAAbwAAAG4AAAA9AAAAIgAAADEAAAAuAAAAMAAAACIAAAA/AAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAcwAAACAAAABwAAAAcgAAAG8AAABqAAAAZQAAAGMAAAB0AAAAPQAAACIAAABIAAAAYQAAAHIAAABiAAAAbwAAAHIAAAAgAAAATAAAAGkAAABnAAAAaAAAAHQAAABzAAAAIgAAAD4AAAA8AAAAcwAAAGgAAABvAAAAdAAAACAAAABuAAAAdQAAAG0AAABiAAAAZQAAAHIAAAA9AAAAIgAAADEAAABBAAAAIgAAACAAAABsAAAAZQAAAG4AAABzAAAAPQAAACIAAAAzAAAANQAAACIAAAAvAAAAPgAAADwAAAAvAAAAcwAAAGgAAABvAAAAdAAAAHMAAAA+AAAA",
+    "plain": false
+  },
+  {
+    "name": "UTF-32 BE without a mark",
+    "base64": "AAAAPAAAAD8AAAB4AAAAbQAAAGwAAAAgAAAAdgAAAGUAAAByAAAAcwAAAGkAAABvAAAAbgAAAD0AAAAiAAAAMQAAAC4AAAAwAAAAIgAAAD8AAAA+AAAAPAAAAHMAAABoAAAAbwAAAHQAAABzAAAAIAAAAHAAAAByAAAAbwAAAGoAAABlAAAAYwAAAHQAAAA9AAAAIgAAAEgAAABhAAAAcgAAAGIAAABvAAAAcgAAACAAAABMAAAAaQAAAGcAAABoAAAAdAAAAHMAAAAiAAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAIAAAAG4AAAB1AAAAbQAAAGIAAABlAAAAcgAAAD0AAAAiAAAAMQAAAEEAAAAiAAAAIAAAAGwAAABlAAAAbgAAAHMAAAA9AAAAIgAAADMAAAA1AAAAIgAAAC8AAAA+AAAAPAAAAC8AAABzAAAAaAAAAG8AAAB0AAAAcwAAAD4=",
+    "plain": false
+  },
+  {
+    "name": "UTF-32 LE without a mark",
+    "base64": "PAAAAD8AAAB4AAAAbQAAAGwAAAAgAAAAdgAAAGUAAAByAAAAcwAAAGkAAABvAAAAbgAAAD0AAAAiAAAAMQAAAC4AAAAwAAAAIgAAAD8AAAA+AAAAPAAAAHMAAABoAAAAbwAAAHQAAABzAAAAIAAAAHAAAAByAAAAbwAAAGoAAABlAAAAYwAAAHQAAAA9AAAAIgAAAEgAAABhAAAAcgAAAGIAAABvAAAAcgAAACAAAABMAAAAaQAAAGcAAABoAAAAdAAAAHMAAAAiAAAAPgAAADwAAABzAAAAaAAAAG8AAAB0AAAAIAAAAG4AAAB1AAAAbQAAAGIAAABlAAAAcgAAAD0AAAAiAAAAMQAAAEEAAAAiAAAAIAAAAGwAAABlAAAAbgAAAHMAAAA9AAAAIgAAADMAAAA1AAAAIgAAAC8AAAA+AAAAPAAAAC8AAABzAAAAaAAAAG8AAAB0AAAAcwAAAD4AAAA=",
+    "plain": false
+  },
+  {
+    "name": "EBCDIC start",
+    "base64": "TG+nlEClhZk=",
+    "plain": false
+  },
+  {
+    "name": "UTF-7 start",
+    "text": "+ADw-shots+AD4-Harbor Lights+ADw-/shots+AD4-",
+    "plain": false
+  }
+]

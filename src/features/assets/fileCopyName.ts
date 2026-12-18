@@ -3,14 +3,15 @@ import { isPdfName } from './attachmentEdits';
 // The name Save a copy suggests for a file kept in Assets (D.7, kind `file`). The desktop app's Save dialog writes only
 // names that end in a kind it knows (src-tauri/src/export.rs: an export's, a kept script's copy's, and for these files
 // FILE_COPY_EXTENSIONS, which this list matches; fileCopyName.test.ts reads both), so a copy is offered only under such
-// a name: never a program, a script, a project or its lock.
+// a name: never a program, a script, a project or its lock. An `.xml` is kept and given back only when its bytes aren't a
+// web page or a drawing (xmlKind.ts), checked where the bytes are in hand.
 
 /** export.rs's FILE_COPY_EXTENSIONS, and the export and copy kinds a file may also be (pdf, png, csv, txt…). */
 export const FILE_COPY_EXTENSIONS = [
   'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'odg', 'md', 'pages', 'numbers', 'key', 'jpg', 'jpeg', 'gif', 'webp',
   'tif', 'tiff', 'heic', 'heif', 'bmp', 'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'psd', 'ai', 'mov', 'm4v',
   'mxf', 'avi', 'mkv', 'webm', 'wav', 'mp3', 'm4a', 'aif', 'aiff', 'flac', 'cube', '3dl', 'srt', 'edl', 'fcpxml',
-  'ale', 'otio', 'ics', 'vcf', 'ase', 'spmd',
+  'ale', 'otio', 'ics', 'vcf', 'ase', 'spmd', 'rtf', 'eps', 'xml',
 ] as const;
 /** What export.rs's Save dialog takes besides (EXTENSIONS and COPY_EXTENSIONS), which a kept file can be too. */
 export const ALSO_SAVED = ['csv', 'png', 'pdf', 'mp4', 'json', 'txt', 'fountain', 'fdx'];

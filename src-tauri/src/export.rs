@@ -28,18 +28,21 @@ const SEND_EXTENSIONS: &[&str] = &["sbdchanges"];
 
 /// What else the Save dialog may write, one file the person names: a copy of a file kept in Assets (D.7, kind `file`),
 /// under its own name. An allow-list of the kinds people keep beside a shoot (documents, pictures and camera raws, sound,
-/// video, edit lists, LUTs, contacts and calendars), never `.sbd` or `.lock`. Left off on purpose: kinds that run script
-/// (a program, a web page, `.svg`), kinds that carry macros (doc, xls, ppt, docm, xlsm, pptm), kinds that embed objects
-/// that run when opened (rtf, eps, and xml, which an Office program can open as a document), and archives (zip), since
-/// a copy saved here is a file someone opens. Assets refuses to add a file it couldn't give back. The page holds the
-/// same list (src/features/assets/fileCopyName.ts, whose test reads this one) and offers no copy of a file whose name
-/// ends otherwise.
+/// video, edit lists, LUTs, contacts and calendars), never `.sbd` or `.lock`. rtf, eps and xml can carry things that run
+/// when opened (an embedded object, PostScript, a document an Office program opens); they are on (Kevin, Dec 13 and 18)
+/// because every copy Save a copy writes is marked as a download (mark.rs), which is the protection for rtf and eps:
+/// their bytes are never checked. An `.xml` is written only when its bytes aren't a web page or an SVG (xml_kind.rs),
+/// since a browser runs the script of an XHTML or SVG document whatever its name. Left off on purpose: zip and the
+/// kinds that carry macros (doc, xls, ppt, docm, xlsm, pptm) until after the alpha test; kinds that run script (a
+/// program, a web page, `.svg`) for good. Assets refuses to add a file it couldn't give back. The page holds the same
+/// list (src/features/assets/fileCopyName.ts, whose test reads this one) and offers no copy of a file whose name ends
+/// otherwise.
 const FILE_COPY_EXTENSIONS: &[&str] = &[
     "docx", "xlsx", "pptx", "odt", "ods", "odp", "odg", "md", "pages", "numbers", "key", "jpg",
     "jpeg", "gif", "webp", "tif", "tiff", "heic", "heif", "bmp", "dng", "cr2", "cr3", "nef", "arw",
     "raf", "orf", "psd", "ai", "mov", "m4v", "mxf", "avi", "mkv", "webm", "wav", "mp3", "m4a",
     "aif", "aiff", "flac", "cube", "3dl", "srt", "edl", "fcpxml", "ale", "otio", "ics", "vcf",
-    "ase", "spmd",
+    "ase", "spmd", "rtf", "eps", "xml",
 ];
 
 /// The places chosen this session: whole files from the Save dialog, and folders made for a set of files.
@@ -578,6 +581,7 @@ fn target_of(chosen: &Chosen, header: &WriteHeader) -> Result<Target, String> {
 /// `write_to`, marked as coming from elsewhere (mark.rs) before the file has its name: a Save a copy of bytes a project
 /// holds. The file is written whole whether or not the drive keeps the mark; the answer says which.
 fn write_marked(target: &Target, bytes: &[u8]) -> Result<Mark, String> {
+    refuse_page_xml(target, bytes)?;
     match target {
         Target::Chosen(path) => replace_marked(path, |file| file.write_all(bytes)),
         Target::New(path) => {
@@ -599,7 +603,20 @@ fn write_marked(target: &Target, bytes: &[u8]) -> Result<Mark, String> {
     }
 }
 
+/// An `.xml` whose bytes are a web page or a drawing (xml_kind.rs) is never written, before anything is made: checked
+/// for every write, the page's word that a write is one of its own exports included, since nothing proves it.
+fn refuse_page_xml(target: &Target, bytes: &[u8]) -> Result<(), String> {
+    let path = match target {
+        Target::Chosen(path) | Target::New(path) => path,
+    };
+    if crate::xml_kind::names_xml(path) && !crate::xml_kind::xml_is_plain(bytes) {
+        return Err(crate::xml_kind::XML_NOT_PLAIN.into());
+    }
+    Ok(())
+}
+
 fn write_to(target: &Target, bytes: &[u8]) -> Result<(), String> {
+    refuse_page_xml(target, bytes)?;
     match target {
         Target::Chosen(path) => replace(path, |file| file.write_all(bytes)),
         Target::New(path) => {
@@ -1177,9 +1194,6 @@ mod tests {
             "Budget.xlsm",
             "Deck.pptm",
             "Refs.zip",
-            "Call sheet.rtf",
-            "Logo.eps",
-            "Shot list.xml",
         ] {
             assert!(!plain_save_name(name), "{name}");
         }
@@ -1187,12 +1201,73 @@ mod tests {
             assert!(
                 ![
                     "sbd", "lock", "exe", "html", "js", "bat", "doc", "xls", "ppt", "docm", "xlsm",
-                    "pptm", "zip", "rtf", "eps", "xml", "svg"
+                    "pptm", "zip", "svg"
                 ]
                 .contains(extension),
                 "{extension}"
             );
         }
+        // On since Kevin's word (Dec 13 and 18): every copy is marked as a download.
+        for name in ["Call sheet.rtf", "Logo.eps", "Shot list.xml", "Reel 1.XML"] {
+            assert!(plain_save_name(name), "{name}");
+            assert!(!plain_name(name), "{name}");
+            assert!(is_copy_kind(Path::new(name)), "{name}");
+        }
+    }
+
+    const PAGE_XML: &[u8] =
+        b"<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><script>alert(1)</script></html>";
+
+    #[test]
+    fn a_saved_copy_of_plain_xml_rtf_and_eps_is_written_marked_and_a_page_named_xml_is_not() {
+        let dir = temp("mark-kinds");
+        let chosen = Chosen::default();
+        for (name, bytes) in [
+            (
+                "Harbor Lights reel 1.xml",
+                &b"<?xml version=\"1.0\"?><xmeml version=\"5\"/>"[..],
+            ),
+            (
+                "Harbor Lights call sheet.rtf",
+                &b"{\\rtf1 Harbor Lights}"[..],
+            ),
+            ("Harbor Lights logo.eps", &b"%!PS-Adobe-3.0 EPSF-3.0"[..]),
+        ] {
+            let copy = dir.join(name);
+            remember(&chosen.files, &copy);
+            let target = target_of(&chosen, &header(&copy, None)).unwrap();
+            assert_eq!(write_marked(&target, bytes), Ok(TAKEN_HERE), "{name}");
+            assert_eq!(fs::read(&copy).unwrap(), bytes, "{name}");
+            assert_eq!(has_mark(&copy), APPLIES, "{name}");
+        }
+
+        // A page under an .xml name: nothing written, no partial file, and the file already there left as it was.
+        let page = dir.join("Harbor Lights page.xml");
+        remember(&chosen.files, &page);
+        let target = target_of(&chosen, &header(&page, None)).unwrap();
+        assert_eq!(
+            write_marked(&target, PAGE_XML),
+            Err(crate::xml_kind::XML_NOT_PLAIN.into())
+        );
+        let there = dir.join("Harbor Lights reel 1.xml");
+        assert_eq!(
+            write_marked(&Target::Chosen(there.clone()), PAGE_XML),
+            Err(crate::xml_kind::XML_NOT_PLAIN.into())
+        );
+        assert!(fs::read(&there).unwrap().starts_with(b"<?xml version"));
+        assert!(!fs::read(&there).unwrap().ends_with(b"</html>"));
+        // Nor by the page's word that it is one of the app's own exports, nor into a folder made for a set.
+        assert!(write_to(&Target::Chosen(page.clone()), PAGE_XML).is_err());
+        assert!(write_marked(&Target::New(dir.join("Set page.xml")), PAGE_XML).is_err());
+        assert_eq!(
+            names_in(&dir),
+            [
+                "Harbor Lights call sheet.rtf",
+                "Harbor Lights logo.eps",
+                "Harbor Lights reel 1.xml"
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

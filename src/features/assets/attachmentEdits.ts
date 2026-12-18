@@ -12,6 +12,7 @@ import type { Change } from '../../core/ops/ops';
 import type { Statement } from '../../core/storage/driver';
 import { chooseExportFile, type ExportTarget } from '../../core/storage/exportFiles';
 import { savedCopyWords } from './savedCopy';
+import { namesXml, xmlIsPlain } from './xmlKind';
 
 // The edits the Assets tile makes (3.11): PDFs and links added to the project or one of its items, renamed, sent to the
 // Trash. Each is one op group, so one ⌘Z; a PDF's bytes are written with it, by SHA-256, as a picture's are.
@@ -188,6 +189,12 @@ async function saveStoredCopy(sha256: string, name: string, saveAs: string): Pro
   const stored = await readOriginal(project.file, sha256);
   if (!stored) {
     showInfo(t('assets.pdfMissing', { name }));
+    return;
+  }
+  // One that came in a project, an update or a backup: said before the Save dialog opens. Rust refuses the write too
+  // (src-tauri/src/xml_kind.rs), whatever the page says.
+  if (namesXml(saveAs) && !xmlIsPlain(stored.bytes)) {
+    showNotice(t('error.xmlNotPlain'));
     return;
   }
   let target: ExportTarget | null = null;
