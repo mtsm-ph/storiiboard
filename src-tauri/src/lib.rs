@@ -42,6 +42,7 @@ mod timezone;
 mod video;
 mod weather;
 mod worker_csp;
+mod xml_kind;
 
 /// The commands the page may call, the plugins they use and the state they share. run() builds the app on it, and the
 /// command tests (command_tests.rs) build Tauri's mock runtime on it, so a command missing here is missing from both.
