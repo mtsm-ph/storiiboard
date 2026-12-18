@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import { MAX_COPIES_LENGTH } from '../../core/model/copyKeys';
-import { writeDepartmentCopy } from '../../core/storage/departmentCopy';
+import { listedCopies, writeDepartmentCopy } from '../../core/storage/departmentCopy';
+import { CHANGED_ON_DISK, type ProjectFile, type SqlValue } from '../../core/storage/driver';
 import { nodeDriver } from '../../core/storage/nodeDriver';
 import { createProject, type Project } from '../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
@@ -65,6 +66,45 @@ describe('revokeListed (D.6a)', () => {
       ok: false,
       failed: 'No se pudo revocar la copia de Vestuario: no se puede leer la lista de copias de este proyecto.',
     });
+  });
+
+  it('says a revoke that threw in the window’s own words, never the database’s, in English and Spanish (C4 review)', async () => {
+    // History's clock can't be read: a file object whose reads all fail, so revokeCopy throws before it writes.
+    const failing: ProjectFile = Object.create(project.file) as ProjectFile;
+    Object.defineProperty(failing, 'query', { value: () => Promise.reject(new Error('SQLITE_IOERR: disk I/O error')) });
+    expect(await revokeListed(failing, { copyId, departments: ['wardrobe'] }, at())).toEqual({
+      ok: false,
+      failed: 'This copy couldn’t be revoked. Check the list and try again.',
+    });
+    setLocale('es');
+    expect(await revokeListed(failing, { copyId, departments: ['wardrobe'] }, at())).toEqual({
+      ok: false,
+      failed: 'No se pudo revocar esta copia. Revisa la lista y vuelve a intentarlo.',
+    });
+    const rows = await listedCopies(project.file);
+    expect(rows === 'unreadable' ? null : rows.find((r) => r.copyId === copyId)?.revoked).toBe(false);
+  });
+
+  it('says a file a sync replaced in its own words (C4 review 2)', async () => {
+    const replaced: ProjectFile = Object.create(project.file) as ProjectFile;
+    Object.defineProperty(replaced, 'tx', { value: () => Promise.reject(new Error(CHANGED_ON_DISK)) });
+    expect(await revokeListed(replaced, { copyId, departments: ['wardrobe'] }, at())).toEqual({ ok: false, failed: CHANGED_ON_DISK });
+  });
+
+  it('says a list it couldn’t read again in the window’s words, never the database’s (C4 review 2)', async () => {
+    // The revoke writes nothing (the list no longer holds the copy); reading the list again to say why then fails.
+    let listReads = 0;
+    const failing: ProjectFile = Object.create(project.file) as ProjectFile;
+    Object.defineProperty(failing, 'query', {
+      value: (sql: string, params?: readonly SqlValue[]) => {
+        if (sql.includes('AS kind') && ++listReads > 1) return Promise.reject(new Error('SQLITE_IOERR: disk I/O error'));
+        return project.file.query(sql, params);
+      },
+    });
+    const said = await revokeListed(failing, { copyId: 'not-listed', departments: ['wardrobe'] }, at());
+    expect(listReads).toBe(2);
+    expect(said).toEqual({ ok: false, failed: 'This copy couldn’t be revoked. Check the list and try again.' });
+    expect(said.ok ? '' : said.failed).not.toMatch(/SQLITE/);
   });
 
   it('says a full list in its own words', async () => {

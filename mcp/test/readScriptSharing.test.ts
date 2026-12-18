@@ -83,7 +83,7 @@ const refused = (data: ProjectData, args: Parameters<typeof readScript>[1] = {})
 
 describe('read_script and the script’s sharing (D.7 part 2b)', () => {
   it('words its refusal as the draft does', () => {
-    expect(SCRIPT_NOT_OPEN).toBe("The project's script isn't open to the assistant.");
+    expect(SCRIPT_NOT_OPEN).toBe("The script isn't shared with this assistant.");
   });
 
   it('refuses a script Sensitive by its own value', async () => {

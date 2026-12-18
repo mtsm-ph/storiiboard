@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { fileMime } from '../../core/media/fileMime';
+import { fileMime, signatureMime } from '../../core/media/fileMime';
 import { ASSET_OVER_LIMIT } from '../../app/pictures';
 import { MAX_PDF_BYTES } from '../../core/model/attachment';
 import { MAX_PICTURE_BYTES } from './assetFiles';
@@ -16,7 +16,9 @@ describe('the name a file’s copy is saved under', () => {
     const rust = readFileSync(new URL('../../../src-tauri/src/export.rs', import.meta.url), 'utf8');
     const block = /const FILE_COPY_EXTENSIONS: &\[&str\] = &\[([^\]]*)\]/.exec(rust)?.[1] ?? '';
     expect([...block.matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1])).toEqual([...FILE_COPY_EXTENSIONS]);
-    for (const kind of ['doc', 'xls', 'ppt', 'docm', 'xlsm', 'pptm', 'zip', 'rtf', 'eps', 'xml', 'svg', 'exe', 'html', 'js']) expect(FILE_COPY_EXTENSIONS as readonly string[], kind).not.toContain(kind);
+    for (const kind of ['doc', 'xls', 'ppt', 'docm', 'xlsm', 'pptm', 'zip', 'svg', 'exe', 'html', 'js']) expect(FILE_COPY_EXTENSIONS as readonly string[], kind).not.toContain(kind);
+    // On since Kevin's word (Dec 13 and 18): every copy is marked as a download.
+    for (const kind of ['rtf', 'eps', 'xml']) expect(FILE_COPY_EXTENSIONS as readonly string[], kind).toContain(kind);
   });
 
   it('reads the same caps, refusal and other saved kinds as Rust does (src-tauri/src/pictures.rs and export.rs)', () => {
@@ -49,9 +51,16 @@ describe('the name a file’s copy is saved under', () => {
   });
 
   it('offers none for a kind the Save dialog won’t write, or a name no disk takes', () => {
-    for (const name of ['setup.exe', 'run.bat', 'page.html', 'Harbor Lights.sbd', 'notes', '.hidden.docx', 'CON.docx', 'a?b.docx', 'Old script.doc', 'Budget.xls', 'Deck.ppt', 'Macro.docm', 'Budget.xlsm', 'Deck.pptm', 'Refs.zip', 'Call sheet.rtf', 'Logo.eps', 'Shot list.xml', 'Map.svg']) {
+    for (const name of ['setup.exe', 'run.bat', 'page.html', 'Harbor Lights.sbd', 'notes', '.hidden.docx', 'CON.docx', 'a?b.docx', 'Old script.doc', 'Budget.xls', 'Deck.ppt', 'Macro.docm', 'Budget.xlsm', 'Deck.pptm', 'Refs.zip', 'Map.svg']) {
       expect(fileCopyName(name, 'application/octet-stream'), name).toBeNull();
     }
+  });
+
+  it('offers a copy of an .rtf, an .eps and an .xml under its own name', () => {
+    expect(fileCopyName('Call sheet.rtf', 'application/rtf')).toBe('Call sheet.rtf');
+    expect(fileCopyName('Logo.eps', 'application/postscript')).toBe('Logo.eps');
+    expect(fileCopyName('Shot list.xml', 'application/xml')).toBe('Shot list.xml');
+    expect(fileCopyName('Reel 1.XML', 'application/octet-stream')).toBe('Reel 1.XML');
   });
 });
 
@@ -90,5 +99,15 @@ describe('a file’s kind (D.7)', () => {
     expect(fileMime(new Uint8Array([1, 2]), 'Shot list.csv')).toBe('text/csv');
     expect(fileMime(new Uint8Array([1, 2]), 'Walkthrough.MOV')).toBe('video/quicktime');
     expect(fileMime(new Uint8Array([1, 2]), 'README')).toBe('application/octet-stream');
+  });
+
+  it('shows an EPS as PostScript by its bytes or its name, and an XML by its name', () => {
+    expect(fileMime(new Uint8Array(ascii('%!PS-Adobe-3.0 EPSF-3.0')), 'logo.bin')).toBe('application/postscript');
+    expect(fileMime(new Uint8Array([0xc5, 0xd0, 0xd3, 0xc6, 0x20, 0, 0, 0]), 'logo.bin')).toBe('application/postscript');
+    expect(signatureMime(new Uint8Array([0xc5, 0xd0, 0xd3, 0xc6]), 'Logo.eps')).toBe('application/postscript');
+    expect(fileMime(new Uint8Array([1, 2]), 'Logo.EPS')).toBe('application/postscript');
+    expect(fileMime(new Uint8Array(ascii('<?xml version="1.0"?>')), 'Reel 1.xml')).toBe('application/xml');
+    // PostScript that isn't Adobe's header is only what its name says.
+    expect(fileMime(new Uint8Array(ascii('%!PS')), 'notes.txt')).toBe('text/plain');
   });
 });
