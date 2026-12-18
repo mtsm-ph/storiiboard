@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { byNewest, parseBackup, type BackupKeep } from '../../core/storage/backups';
+import { byNewest, newestComplete, parseBackup, type BackupKeep } from '../../core/storage/backups';
 import type { BackupStoreStatus } from '../../core/storage/driver';
 import { useDraft } from '../settings/drafts';
 import { joinPath } from '../../core/storage/openBackup';
@@ -17,6 +17,8 @@ export function BackupsPanel() {
   const [found, setFound] = useState<{
     folder: string;
     names: readonly string[];
+    /** The complete copy by the clock when the list was read, if this project has one. */
+    complete: string | null;
     synced: string | null;
     store: BackupStoreStatus | null;
   } | null>(null);
@@ -47,9 +49,17 @@ export function BackupsPanel() {
     const synced = isTauriApp ? syncServiceOf(project.file.path).catch(() => null) : Promise.resolve(null);
     // The backup store's line, where the driver has one (the desktop app, D.7 part 4).
     const store = project.file.backupStoreStatus?.() ?? Promise.resolve(null);
-    Promise.all([project.file.backupsFolder(), project.file.listBackups(), synced, store])
-      .then(([folder, names, service, storeStatus]) => {
-        if (current) setFound({ folder, names: names.map((backup) => backup.name), synced: service, store: storeStatus });
+    const now = new Date();
+    Promise.all([project.file.backupsFolder(), project.file.listBackups(now), synced, store])
+      .then(([folder, backups, service, storeStatus]) => {
+        if (!current) return;
+        setFound({
+          folder,
+          names: backups.map((backup) => backup.name),
+          complete: newestComplete(project.name, backups, now)?.name ?? null,
+          synced: service,
+          store: storeStatus,
+        });
       })
       .catch(showNotice);
     return () => {
@@ -71,7 +81,7 @@ export function BackupsPanel() {
     project && found
       ? byNewest(project.name, found.names).map((name) => {
           const parsed = parseBackup(project.name, name);
-          return { name, at: parsed?.at ?? null, copy: parsed?.copy ?? 1 };
+          return { name, at: parsed?.at ?? null, copy: parsed?.copy ?? 1, complete: name === found.complete };
         })
       : [];
 

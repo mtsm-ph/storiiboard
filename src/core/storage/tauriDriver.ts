@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { fillWhole, type BackupFile, type BackupStoreStatus, type BackupStoreUse, type LockHolder, type ProjectFile, type Row, type SqlDriver, type Statement, type StoreRebuild } from './driver';
+import { stamp } from './backups';
 
 /**
  * Calls a Rust command. The commands reject with a plain message string; this turns it into an Error. Bytes as the
@@ -69,7 +70,8 @@ function tauriFile(handle: number, path: string): ProjectFile {
     },
     backup: (kind, fileName) => command('sbd_backup', { handle, kind, fileName }),
     compact: () => command('sbd_compact', { handle }),
-    listBackups: () => command<BackupFile[]>('sbd_backups', { handle }),
+    // The page's clock as a stamp: Rust has none of its own. Left out when not given, as before.
+    listBackups: (now) => command<BackupFile[]>('sbd_backups', { handle, now: now === undefined ? undefined : stamp(now) }),
     deleteBackup: (fileName) => command('sbd_delete_backup', { handle, fileName }),
     placeBackups: (nextToProject) => command<string>('sbd_place_backups', { handle, nextToProject }),
     backupsFolder: () => command<string>('sbd_backups_folder', { handle }),

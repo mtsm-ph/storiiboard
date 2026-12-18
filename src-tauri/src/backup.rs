@@ -114,6 +114,198 @@ pub fn give_file_own_id(path: &Path) -> Result<(), String> {
     conn.close().map_err(|(_, error)| text(error))
 }
 
+/// What a backup is, as the listing, pruning and the delete guard read it (docs/SBD_FORMAT.md, "Backups: the one
+/// complete copy", Reading forms). Read on a read-only connection, never under the project's lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// In the store's form (`backup_meta`): never marked, whatever it holds.
+    Store,
+    /// Reads as complete (no `backup_meta`, a `meta` with `schema_version`), not marked.
+    Complete,
+    /// Reads as complete and carries its own mark (`marked`).
+    Marked,
+    /// Answers that it isn't a project (0 bytes, not SQLite, no `meta` or no `schema_version`): an ordinary backup that
+    /// doesn't read as complete.
+    Other,
+    /// Couldn't be read just now (the system refused to open or read it, or SQLite found it busy or locked): never
+    /// deleted in the pass that couldn't read it, and read again at the next. Never cached.
+    Unknown,
+}
+
+/// Tests only: what `READ_FORM` runs.
+#[cfg(test)]
+pub(crate) type FormHook = Box<dyn FnMut(&Path) -> Option<Form>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: runs as `read_form` begins, with the file's path; an answer stands for the file's form (a read the
+    /// system refused is `Some(Form::Unknown)`), None reads it.
+    pub(crate) static READ_FORM: std::cell::RefCell<Option<FormHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How long a form's read waits for a backup another connection holds before it is unknown for this pass.
+const FORM_BUSY_WAIT: Duration = Duration::from_millis(200);
+
+/// Reads one backup's form, `own_name` being its file name now, on a read-only connection closed before returning.
+pub fn read_form(path: &Path, own_name: &str) -> Form {
+    #[cfg(test)]
+    if let Some(form) =
+        READ_FORM.with(|hook| hook.borrow_mut().as_mut().and_then(|hook| hook(path)))
+    {
+        return form;
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(path, flags) else {
+        return Form::Unknown;
+    };
+    if conn.busy_timeout(FORM_BUSY_WAIT).is_err() {
+        return Form::Unknown;
+    }
+    let form = match reads_as_complete(&conn) {
+        Ok(Some(form)) => form,
+        Ok(None) if marked(&conn, own_name) => Form::Marked,
+        Ok(None) => Form::Complete,
+        Err(error) => match error.sqlite_error_code() {
+            // It opened, and says it isn't a database (or not one SQLite can read as one): not a project.
+            Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) => {
+                Form::Other
+            }
+            // Busy, locked, refused, an I/O error: it couldn't be read just now.
+            _ => Form::Unknown,
+        },
+    };
+    drop(conn);
+    form
+}
+
+/// None when the file reads as complete; else its form (`Store` or `Other`).
+fn reads_as_complete(conn: &Connection) -> rusqlite::Result<Option<Form>> {
+    let mut statement = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'backup_meta')",
+    )?;
+    let tables = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if tables.iter().any(|name| name == "backup_meta") {
+        return Ok(Some(Form::Store));
+    }
+    if !tables.iter().any(|name| name == "meta") {
+        return Ok(Some(Form::Other));
+    }
+    let versioned: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'schema_version')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok((!versioned).then_some(Form::Other))
+}
+
+/// Whether a backup carries its own mark: it reads as complete, and its `MARK_KEY` row is text holding one JSON object
+/// whose string `name` is `own_name` (both compared as `same_name` does), and whose string `file_id` and `app_version`
+/// equal the file's own `meta` rows. Anything else, a mark that can't be read included, is not marked (never unknown).
+pub fn marked(conn: &Connection, own_name: &str) -> bool {
+    if !matches!(reads_as_complete(conn), Ok(None)) {
+        return false;
+    }
+    let value = |key: &str| -> Option<rusqlite::types::Value> {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .ok()
+    };
+    let text = |key: &str| match value(key) {
+        Some(rusqlite::types::Value::Text(text)) => Some(text),
+        _ => None,
+    };
+    let (Some(mark), Some(file_id), Some(app_version)) =
+        (text(MARK_KEY), text("file_id"), text("app_version"))
+    else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(mark)) = serde_json::from_str::<serde_json::Value>(&mark)
+    else {
+        return false;
+    };
+    let field = |key: &str| mark.get(key).and_then(serde_json::Value::as_str);
+    match (field("name"), field("file_id"), field("app_version")) {
+        (Some(name), Some(id), Some(version)) => {
+            same_name(name, own_name) && id == file_id && version == app_version
+        }
+        _ => false,
+    }
+}
+
+/// Whether two file names are one name, though one may hand an accented letter back as two code points (a decomposed
+/// spelling, as some drives and copy tools do). The design compares both in NFC; the app has no Unicode normalisation
+/// library (adding one is a dependency), so both are decomposed here by `DECOMPOSED`, the Latin letters with one accent
+/// (U+00C0 to U+017F, Spanish's included). Equal after that means the same name; a name using other composed letters
+/// compares exactly, so one handed back decomposed reads as another name: not marked, which protects nothing it
+/// shouldn't (the next backup that day is then made whole).
+pub fn same_name(a: &str, b: &str) -> bool {
+    a == b || decomposed(a).eq(decomposed(b))
+}
+
+fn decomposed(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars().flat_map(|c| {
+        let parts = DECOMPOSED
+            .binary_search_by_key(&c, |(composed, _)| *composed)
+            .map_or_else(|_| None, |at| Some(DECOMPOSED[at].1));
+        let (one, rest) = match parts {
+            Some(parts) => (None, parts.chars()),
+            None => (Some(c), "".chars()),
+        };
+        one.into_iter().chain(rest)
+    })
+}
+
+/// Each composed Latin letter of U+00C0 to U+017F and its canonical decomposition (Unicode's, as JavaScript's
+/// `normalize('NFD')` gives it), in code point order for the binary search.
+#[rustfmt::skip]
+const DECOMPOSED: &[(char, &str)] = &[
+    ('\u{00C0}', "A\u{0300}"), ('\u{00C1}', "A\u{0301}"), ('\u{00C2}', "A\u{0302}"), ('\u{00C3}', "A\u{0303}"),
+    ('\u{00C4}', "A\u{0308}"), ('\u{00C5}', "A\u{030A}"), ('\u{00C7}', "C\u{0327}"), ('\u{00C8}', "E\u{0300}"),
+    ('\u{00C9}', "E\u{0301}"), ('\u{00CA}', "E\u{0302}"), ('\u{00CB}', "E\u{0308}"), ('\u{00CC}', "I\u{0300}"),
+    ('\u{00CD}', "I\u{0301}"), ('\u{00CE}', "I\u{0302}"), ('\u{00CF}', "I\u{0308}"), ('\u{00D1}', "N\u{0303}"),
+    ('\u{00D2}', "O\u{0300}"), ('\u{00D3}', "O\u{0301}"), ('\u{00D4}', "O\u{0302}"), ('\u{00D5}', "O\u{0303}"),
+    ('\u{00D6}', "O\u{0308}"), ('\u{00D9}', "U\u{0300}"), ('\u{00DA}', "U\u{0301}"), ('\u{00DB}', "U\u{0302}"),
+    ('\u{00DC}', "U\u{0308}"), ('\u{00DD}', "Y\u{0301}"), ('\u{00E0}', "a\u{0300}"), ('\u{00E1}', "a\u{0301}"),
+    ('\u{00E2}', "a\u{0302}"), ('\u{00E3}', "a\u{0303}"), ('\u{00E4}', "a\u{0308}"), ('\u{00E5}', "a\u{030A}"),
+    ('\u{00E7}', "c\u{0327}"), ('\u{00E8}', "e\u{0300}"), ('\u{00E9}', "e\u{0301}"), ('\u{00EA}', "e\u{0302}"),
+    ('\u{00EB}', "e\u{0308}"), ('\u{00EC}', "i\u{0300}"), ('\u{00ED}', "i\u{0301}"), ('\u{00EE}', "i\u{0302}"),
+    ('\u{00EF}', "i\u{0308}"), ('\u{00F1}', "n\u{0303}"), ('\u{00F2}', "o\u{0300}"), ('\u{00F3}', "o\u{0301}"),
+    ('\u{00F4}', "o\u{0302}"), ('\u{00F5}', "o\u{0303}"), ('\u{00F6}', "o\u{0308}"), ('\u{00F9}', "u\u{0300}"),
+    ('\u{00FA}', "u\u{0301}"), ('\u{00FB}', "u\u{0302}"), ('\u{00FC}', "u\u{0308}"), ('\u{00FD}', "y\u{0301}"),
+    ('\u{00FF}', "y\u{0308}"), ('\u{0100}', "A\u{0304}"), ('\u{0101}', "a\u{0304}"), ('\u{0102}', "A\u{0306}"),
+    ('\u{0103}', "a\u{0306}"), ('\u{0104}', "A\u{0328}"), ('\u{0105}', "a\u{0328}"), ('\u{0106}', "C\u{0301}"),
+    ('\u{0107}', "c\u{0301}"), ('\u{0108}', "C\u{0302}"), ('\u{0109}', "c\u{0302}"), ('\u{010A}', "C\u{0307}"),
+    ('\u{010B}', "c\u{0307}"), ('\u{010C}', "C\u{030C}"), ('\u{010D}', "c\u{030C}"), ('\u{010E}', "D\u{030C}"),
+    ('\u{010F}', "d\u{030C}"), ('\u{0112}', "E\u{0304}"), ('\u{0113}', "e\u{0304}"), ('\u{0114}', "E\u{0306}"),
+    ('\u{0115}', "e\u{0306}"), ('\u{0116}', "E\u{0307}"), ('\u{0117}', "e\u{0307}"), ('\u{0118}', "E\u{0328}"),
+    ('\u{0119}', "e\u{0328}"), ('\u{011A}', "E\u{030C}"), ('\u{011B}', "e\u{030C}"), ('\u{011C}', "G\u{0302}"),
+    ('\u{011D}', "g\u{0302}"), ('\u{011E}', "G\u{0306}"), ('\u{011F}', "g\u{0306}"), ('\u{0120}', "G\u{0307}"),
+    ('\u{0121}', "g\u{0307}"), ('\u{0122}', "G\u{0327}"), ('\u{0123}', "g\u{0327}"), ('\u{0124}', "H\u{0302}"),
+    ('\u{0125}', "h\u{0302}"), ('\u{0128}', "I\u{0303}"), ('\u{0129}', "i\u{0303}"), ('\u{012A}', "I\u{0304}"),
+    ('\u{012B}', "i\u{0304}"), ('\u{012C}', "I\u{0306}"), ('\u{012D}', "i\u{0306}"), ('\u{012E}', "I\u{0328}"),
+    ('\u{012F}', "i\u{0328}"), ('\u{0130}', "I\u{0307}"), ('\u{0134}', "J\u{0302}"), ('\u{0135}', "j\u{0302}"),
+    ('\u{0136}', "K\u{0327}"), ('\u{0137}', "k\u{0327}"), ('\u{0139}', "L\u{0301}"), ('\u{013A}', "l\u{0301}"),
+    ('\u{013B}', "L\u{0327}"), ('\u{013C}', "l\u{0327}"), ('\u{013D}', "L\u{030C}"), ('\u{013E}', "l\u{030C}"),
+    ('\u{0143}', "N\u{0301}"), ('\u{0144}', "n\u{0301}"), ('\u{0145}', "N\u{0327}"), ('\u{0146}', "n\u{0327}"),
+    ('\u{0147}', "N\u{030C}"), ('\u{0148}', "n\u{030C}"), ('\u{014C}', "O\u{0304}"), ('\u{014D}', "o\u{0304}"),
+    ('\u{014E}', "O\u{0306}"), ('\u{014F}', "o\u{0306}"), ('\u{0150}', "O\u{030B}"), ('\u{0151}', "o\u{030B}"),
+    ('\u{0154}', "R\u{0301}"), ('\u{0155}', "r\u{0301}"), ('\u{0156}', "R\u{0327}"), ('\u{0157}', "r\u{0327}"),
+    ('\u{0158}', "R\u{030C}"), ('\u{0159}', "r\u{030C}"), ('\u{015A}', "S\u{0301}"), ('\u{015B}', "s\u{0301}"),
+    ('\u{015C}', "S\u{0302}"), ('\u{015D}', "s\u{0302}"), ('\u{015E}', "S\u{0327}"), ('\u{015F}', "s\u{0327}"),
+    ('\u{0160}', "S\u{030C}"), ('\u{0161}', "s\u{030C}"), ('\u{0162}', "T\u{0327}"), ('\u{0163}', "t\u{0327}"),
+    ('\u{0164}', "T\u{030C}"), ('\u{0165}', "t\u{030C}"), ('\u{0168}', "U\u{0303}"), ('\u{0169}', "u\u{0303}"),
+    ('\u{016A}', "U\u{0304}"), ('\u{016B}', "u\u{0304}"), ('\u{016C}', "U\u{0306}"), ('\u{016D}', "u\u{0306}"),
+    ('\u{016E}', "U\u{030A}"), ('\u{016F}', "u\u{030A}"), ('\u{0170}', "U\u{030B}"), ('\u{0171}', "u\u{030B}"),
+    ('\u{0172}', "U\u{0328}"), ('\u{0173}', "u\u{0328}"), ('\u{0174}', "W\u{0302}"), ('\u{0175}', "w\u{0302}"),
+    ('\u{0176}', "Y\u{0302}"), ('\u{0177}', "y\u{0302}"), ('\u{0178}', "Y\u{0308}"), ('\u{0179}', "Z\u{0301}"),
+    ('\u{017A}', "z\u{0301}"), ('\u{017B}', "Z\u{0307}"), ('\u{017C}', "z\u{0307}"), ('\u{017D}', "Z\u{030C}"),
+    ('\u{017E}', "z\u{030C}"),
+];
+
 /// Clones `source` to `dest`. Only APFS can, and only within one volume; any other case fails, as does a `dest` that
 /// already exists. Taken between transactions, the clone is as consistent as the file: nothing is half-written.
 #[cfg(target_os = "macos")]
@@ -621,6 +813,224 @@ fn text(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn form_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sbd-form-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A backup written by hand, its `meta` as a project's (file id `id-harbor`, app version 0.9.0), with `mark` as the
+    /// mark's value when given: until brief 2's writer exists, tests put the row in themselves.
+    fn write_backup(path: &Path, mark: Option<rusqlite::types::Value>) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);
+             INSERT INTO meta VALUES ('1', 'schema_version', '17', '', ''), ('2', 'file_id', 'id-harbor', '', ''),
+               ('3', 'app_version', '0.9.0', '', '');",
+        )
+        .unwrap();
+        if let Some(mark) = mark {
+            conn.execute(
+                "INSERT INTO meta VALUES ('4', ?1, ?2, '2026-12-18T14:05:31Z', '2026-12-18T14:05:31Z')",
+                rusqlite::params![MARK_KEY, mark],
+            )
+            .unwrap();
+        }
+    }
+
+    fn mark(name: &str, file_id: &str, app_version: &str) -> rusqlite::types::Value {
+        rusqlite::types::Value::Text(
+            serde_json::json!({ "name": name, "file_id": file_id, "app_version": app_version, "at": "2026-12-18T14:05:31Z" })
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn reads_a_backups_form_and_its_own_mark() {
+        let dir = form_dir("marked");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let path = dir.join(name);
+        write_backup(&path, Some(mark(name, "id-harbor", "0.9.0")));
+        assert_eq!(read_form(&path, name), Form::Marked);
+        // The same file under another name (a copy or a rename) names another file: not marked, still complete.
+        assert_eq!(
+            read_form(&path, "Harbor Lights 2026-12-18 09-10.sbd"),
+            Form::Complete
+        );
+        let plain = dir.join("Harbor Lights 2026-12-18 09-00.sbd");
+        write_backup(&plain, None);
+        assert_eq!(
+            read_form(&plain, "Harbor Lights 2026-12-18 09-00.sbd"),
+            Form::Complete
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_mark_is_not_marked_never_unknown() {
+        use rusqlite::types::Value;
+        let dir = form_dir("malformed");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let missing = Value::Text(
+            r#"{"name": "Harbor Lights 2026-12-18 09-05.sbd", "file_id": "id-harbor"}"#.into(),
+        );
+        let number = Value::Text(
+            r#"{"name": "Harbor Lights 2026-12-18 09-05.sbd", "file_id": "id-harbor", "app_version": 9}"#.into(),
+        );
+        let marks = [
+            ("not JSON", Value::Text("Harbor Lights".into())),
+            ("not an object", Value::Text(format!("[{:?}]", name))),
+            ("a string", Value::Text(format!("{:?}", name))),
+            ("a field missing", missing),
+            ("a field a number", number),
+            ("not text", Value::Integer(1)),
+            ("bytes", Value::Blob(b"{}".to_vec())),
+            ("null", Value::Null),
+            ("another app version", mark(name, "id-harbor", "0.9.1")),
+            ("another file id", mark(name, "id-robin-vale", "0.9.0")),
+            (
+                "another name",
+                mark("Harbor Lights 2026-12-17 09-05.sbd", "id-harbor", "0.9.0"),
+            ),
+        ];
+        for (index, (case, value)) in marks.into_iter().enumerate() {
+            let path = dir.join(format!("{index}.sbd"));
+            write_backup(&path, Some(value));
+            assert_eq!(read_form(&path, name), Form::Complete, "{case}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_version_rewritten_by_an_open_unmarks_it() {
+        let dir = form_dir("reopened");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        let path = dir.join(name);
+        write_backup(&path, Some(mark(name, "id-harbor", "0.9.0")));
+        assert_eq!(read_form(&path, name), Form::Marked);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '0.9.1' WHERE key = 'app_version'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(read_form(&path, name), Form::Complete);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '0.9.0' WHERE key = 'app_version'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = 'id-robin-vale' WHERE key = 'file_id'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(read_form(&path, name), Form::Complete);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_decomposed_file_name_matches_its_composed_mark() {
+        let dir = form_dir("nfd");
+        // "Canción" with ó as one code point in the mark, and as o and a combining acute in the name handed back.
+        let composed = "Canci\u{00F3}n 2026-12-18 09-05.sbd";
+        let decomposed = "Canci\u{006F}\u{0301}n 2026-12-18 09-05.sbd";
+        let path = dir.join("nfd.sbd");
+        write_backup(&path, Some(mark(composed, "id-harbor", "0.9.0")));
+        assert_eq!(read_form(&path, decomposed), Form::Marked);
+        assert_eq!(read_form(&path, composed), Form::Marked);
+        // And the other way round; a different letter is another name.
+        write_backup(
+            &dir.join("nfd2.sbd"),
+            Some(mark(decomposed, "id-harbor", "0.9.0")),
+        );
+        assert_eq!(read_form(&dir.join("nfd2.sbd"), composed), Form::Marked);
+        assert_eq!(
+            read_form(&path, "Canci\u{00F2}n 2026-12-18 09-05.sbd"),
+            Form::Complete
+        );
+        assert!(same_name(
+            "A\u{00D1}o \u{00FC}",
+            "A\u{004E}\u{0303}o u\u{0308}"
+        ));
+        assert!(!same_name("A\u{00D1}o", "ANo"));
+        // The table is in code point order, as the binary search needs, and each entry decomposes.
+        assert!(DECOMPOSED.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(DECOMPOSED
+            .iter()
+            .all(|(_, parts)| parts.chars().count() == 2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_store_form_backup_or_a_file_that_isnt_a_project_reads_as_ordinary() {
+        let dir = form_dir("ordinary");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        // The store's form, whatever its backup_meta holds: never marked.
+        let store = dir.join("store.sbd");
+        let conn = Connection::open(&store).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE backup_meta (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO backup_meta VALUES ('4', ?1, ?2, '', '')",
+            rusqlite::params![MARK_KEY, mark(name, "id-harbor", "0.9.0")],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(read_form(&store, name), Form::Store);
+        let empty = dir.join("empty.sbd");
+        fs::write(&empty, b"").unwrap();
+        assert_eq!(read_form(&empty, name), Form::Other);
+        let text = dir.join("text.sbd");
+        fs::write(&text, vec![b'x'; 4096]).unwrap();
+        assert_eq!(read_form(&text, name), Form::Other);
+        let no_meta = dir.join("no-meta.sbd");
+        Connection::open(&no_meta)
+            .unwrap()
+            .execute_batch("CREATE TABLE shots (id TEXT)")
+            .unwrap();
+        assert_eq!(read_form(&no_meta, name), Form::Other);
+        let no_version = dir.join("no-version.sbd");
+        write_backup(&no_version, Some(mark(name, "id-harbor", "0.9.0")));
+        Connection::open(&no_version)
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key = 'schema_version'", [])
+            .unwrap();
+        assert_eq!(read_form(&no_version, name), Form::Other);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_that_cant_be_read_just_now_is_unknown() {
+        let dir = form_dir("unknown");
+        let name = "Harbor Lights 2026-12-18 09-05.sbd";
+        // Gone, or never there: the system refuses the open.
+        assert_eq!(read_form(&dir.join(name), name), Form::Unknown);
+        assert!(!dir.join(name).exists(), "a read-only open makes no file");
+        // Another connection holds it in a write: busy.
+        let path = dir.join(name);
+        write_backup(&path, Some(mark(name, "id-harbor", "0.9.0")));
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(read_form(&path, name), Form::Unknown);
+        holder.execute_batch("COMMIT").unwrap();
+        drop(holder);
+        assert_eq!(read_form(&path, name), Form::Marked);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn names_the_partial_copy_after_its_backup() {
