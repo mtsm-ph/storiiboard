@@ -3,6 +3,24 @@
 Moved here word for word from docs/HANDOFF.md (Kevin, Dec 14): earlier "start here" sections, gate checklists, reviews
 and decisions. Nothing here is current; docs/HANDOFF.md is.
 
+### Earlier: start here (Dec 13, late: paused by Kevin; settings in, the gh api work unfinished)
+
+- **First checks passed** on Claude Code 2.1.346 (the VS Code extension's; the `claude` on PATH is 2.1.302, so
+  `claude doctor` was skipped by Kevin's word): each of the five hooks refused a harmless command (merge.ts fed a
+  subagent's call directly, as subagent.ts refuses every real one first), a subagent's call still carries `agent_id` or
+  `agent_type`, the PowerShell tool isn't offered, the write block refused a new file outside the repo, and the builder
+  ran on claude-opus-5-5.
+- **Merged:** #357, `.claude/settings.json` as Kevin copied it (PowerShell off and denied, `"onFailure": "block"` on
+  the five hooks), on its own checks green on `v2`'s head (settings only: no checkpoint job runs it).
+- **Unfinished, unreviewed:** the `gh api` write refusal, on branch `wip/gh-api-writes` (one WIP commit on top of
+  #357's). Done: a builder's partial deletes.ts and deletes.test.ts, as they stood when Kevin paused the session. Not
+  done: the builder's own checks to the end, the review, the reversed tests listed before and after, CLAUDE.md's line,
+  the PR. Kevin's word (Dec 13): the five allowed writes are right (POST only: rerun a run, rerun its failed jobs,
+  rerun a job, cancel a run, a PR comment), and so is the GraphQL rule (a read unless it holds a mutation or its query
+  can't be read); the reversed tests are covered by his yes and are listed, each before and after, when it resumes.
+- **First, next chat:** the first checks; then finish `wip/gh-api-writes` (a builder from a full brief, run its checks,
+  review, PR); then the rest of Kevin's Dec 13 second note in its order (D.5b's redo words next).
+
 ## Merged (Phase 2, into `v2`)
 
 | PR | Milestone |

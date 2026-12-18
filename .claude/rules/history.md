@@ -41,3 +41,6 @@ paths:
   reader is This is me, else `local`; steps you made count as read; the status bar's count opens the tile.
   - Unread count; filters for all, unread and the current scene; Mark all read. Filtered to one item, it is that
     item's history.
+- Clean up old pictures deletes pictures only (merged Dec 17): a stored row is a picture by its own stored type (JPEG
+  or PNG), never a record's word. A PDF's, an issued sheet's, a script's and a kept file's bytes stay; only Empty
+  Trash frees them, when it deletes their record.
