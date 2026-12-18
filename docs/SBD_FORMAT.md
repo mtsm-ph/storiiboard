@@ -3931,7 +3931,8 @@ deletes it by hand.
   a failed write does today, and the copy is deleted. The earlier complete copy stays the complete copy, protected and
   never converted. A failed check is remembered in the run's memory as soon as the check finds the damage, before
   anything after it, so a backup that then fails (its sync, its rename) still counts as the day's failed attempt. No
-  second whole attempt is made that day in this run; after a restart the app has forgotten, so the next backup that day makes one more attempt. Settings →
+  second whole attempt is made that day in this run; after a restart the app has forgotten, so the next backup that
+  day makes one more attempt. Settings →
   Backups' store status (`sbd_backup_store_status`) carries the day (`YYYY-MM-DD`, from the backup's name, local time)
   this run's last whole attempt for the project failed, and the page shows the line only while that day is today on
   this computer, since it says "Today's"; the date it names is the complete copy's, written as that copy's row in the
