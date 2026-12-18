@@ -57,6 +57,9 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] A project in a synced folder keeps its backups in a local folder; the setting puts them next to the project.
   (1.4)
 - [ ] Open backup: the copy opens as a separate project and the original is untouched. (Phase 0)
+- [ ] [Windows] A project that holds pictures or files: after the day's first backup, Settings → Backups marks one
+  backup Complete. Delete the `files` folder inside `Backups`, then Open backup of the Complete one: every picture and
+  file is there. The next day's first backup becomes the Complete one. (The one complete copy, #374 to #376)
 - [ ] The status bar reads "Saved 14:32 · Backup 14:30" and a click opens Settings → Backups. After travel to another
   time zone the backup time can be off until the next backup. (6.5.4)
 - [ ] Open a real project from before Phase 6, and a Phase 2 one with frame approvals: a backup is written first, the
@@ -74,6 +77,10 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 - [ ] Import a project made by an older build on the Mac: its pictures open as they were. (6.27b)
 - [ ] [Mac] Import project data and Export → Department copy… onto an exFAT or FAT drive (a shuttle drive): each makes
   its file, and nothing named `.… .partial-…` is left beside it. [Windows] The same onto a network share. (Dec 8)
+- [ ] Send my changes in a department's copy with two files added in Assets: the notice says "2 new files added in
+  this copy don't travel with your changes" and names them. (#369)
+- [ ] The Department copy window with a Sensitive script not for the picked department: the reason shows while the
+  "Leave out dialogue and action" switch is on. (#370)
 - [ ] [Kevin] The same with your largest board on the Mac and on Windows: how long each takes, and whether the app
   strains. (2.9)
 - [ ] Your workspaces: save one from the Layout menu; rename, duplicate and delete in Manage workspaces…; it is there
@@ -98,6 +105,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
   Resolve) and say if any is refused. An `.xml` whose DOCTYPE names a DTD (`SYSTEM` or `PUBLIC`, as an Apple property
   list's or a MusicXML score's does), or holding `&nbsp;`-style references, even inside CDATA, is refused on purpose:
   say if a real file of yours is. (Save a copy kinds)
+- [ ] The `.xml` rule in Firefox: open three of the refused test pages there (the main session supplies them at the
+  alpha) and say if any runs. (Save a copy kinds, #368)
 - [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
   Empty Trash asks first. (3.11)
 
@@ -409,6 +418,7 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
 - [ ] [Kevin] Waits for departments by file: a department's "The assistant may read this department's files" off,
   then ask the assistant for that department's files: it can't read them; another department's it can. Today no
   department keeps files, so the switch changes nothing the assistant sees. (Dec 6)
+- [ ] Ask an assistant to read a Sensitive script: it answers "The script isn't shared with this assistant." (#371)
 - [ ] With the project open in the app, edit a frame, then ask the assistant again: it sees the edit. Beside the
   project, no new file appears (no lock, journal or backup from the server), and the app never says the file changed
   on disk. (7.5)

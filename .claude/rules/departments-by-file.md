@@ -97,10 +97,14 @@ paths:
   `file` record with only its path, reached through Rust by the video's rule, and copied whole beside a department's
   copy only when ticked (3b, src-tauri/src/beside.rs); a full-copy backup keeps each stored file once in
   `Backups/files/<sha-256>` under a lock with its own token, swept only when no readable backup names it (4,
-  docs/SBD_FORMAT.md). "One complete copy" is Kevin's and not built.
+  docs/SBD_FORMAT.md). "One complete copy" is built but for its conversion step (project-file.md).
 - D.8 (merged Dec 13): `list_shots` gives each shot its departments' notes through the shared filter; a department the
   assistant may not read keeps its notes out of every answer (docs/MCP.md).
 - D.5b's redo words (merged Dec 17): a redo or bring back that applies a trusted copy's bring-in again says so when the
   copy is revoked or no longer trusted, in its History step, on the Redo button and in its notice
   (src/features/history/trustEnded.ts: read from what the step itself applied, never stored). Stop trusting is an
   edit, so it clears Redo; after it only Bring back applies the step again.
+- Dec 18 (merged on dec18-b): Revoke's `revoked_at` comes from History's clock (`historyTime`, src/core/ops/ops.ts), and
+  the clock reads every revoke when a project opens (#372); Send my changes says in one counted sentence that new files
+  added in the copy don't travel, and names them (#369); the Department copy window says why "Leave out dialogue and
+  action" is on when a Sensitive script isn't for the picked department (#370).

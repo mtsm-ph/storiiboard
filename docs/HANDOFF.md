@@ -27,6 +27,17 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
   up; the mend at open; the contact filter's " at " rule; the department copy names the nearest hospital's numbers;
   the checked rename on exFAT; `list_suggestions` naming availability's and a board item's fields.
 - **His Mac, the HDR HEIF.**
+- **Dec 18's readings he can overrule:** an `.xml` is refused by its bytes when it could open as a web page, a drawing
+  or an Office document (strict: a DOCTYPE naming a DTD, any named reference beyond XML's five, an unusual encoding and
+  Excel 2003 XML are refused too); "the newest daily backup" is the first backup of each day; the checked whole copy
+  carries a mark, one `meta` row that exists only in that backup; a project with a damaged stored file gets no new
+  complete copy and keeps the older one; a Mac that normally clones never gets a whole copy; a backup the app can't
+  read is never pruned by it.
+- **A dependency question:** names are compared after decomposing accented Latin letters by a table; exact Unicode
+  normalisation would mean naming `icu_normalizer` (already in Cargo.lock through another crate) as a dependency.
+- **Firefox was never tried** for the `.xml` rule (not installed where the probe ran): one by-hand line in
+  docs/ALPHA_TEST.md.
+- **The 200,000 compaction setting did not take effect** in the Dec 18 chat (it passed 700,000 without compacting).
 - Standing, for him alone: any format or schema change he hasn't answered, a dependency he hasn't approved, any change to
   the tool list, anything on main, anything that deletes, a screenshot change no item explains, a red job the session
   can't explain.
@@ -74,38 +85,50 @@ line in the report, rerun up to three times) and `mcp/.away` (gone). Still his:
 A new "start here" replaces the one before it, and the old one goes to the top of docs/handoff-archive.md in the same PR
 (Kevin, Dec 14). Gate checklists, reviews and older decisions are there too.
 
-### Next session: start here (Dec 17: tokens measured, files slimmed, hooks and four of Kevin's answers built)
+### Next session: start here (Dec 18: Kevin's ten answers; Save a copy's kinds; four small ones; the complete backup copy begun)
 
-- **First checks passed** on Claude Code 2.1.348 (the VS Code extension's; the `claude` on PATH is still 2.1.302, so
-  `claude doctor` was skipped): each of the five hooks refused a harmless command, and the builder and the reviewer ran
-  on claude-opus-5-5.
-- **Tokens (Kevin, Dec 14):** measured for Dec 11 to 13 with a script kept on Kevin's PC (git-ignored): builders used
-  72% of all tokens, mostly re-reading their own long contexts; CLAUDE.md, loaded into every context, was 6.4% of all
-  cache reads. #359 moved all but the live parts of this file to docs/handoff-archive.md; #360 split CLAUDE.md into a
-  core and one rule file per area in `.claude/rules/`, loaded when a file its paths cover is read (shown with a marker
-  for a builder and a reviewer). A chat reads CLAUDE.md as it starts, so the shorter one counts from the next chat: the
-  second measurement is due after two working days from then, with the same script, side by side.
-- **Merged:** #361, the hooks refuse a `gh api` write unless it is one of five (and an assignment written `NAME+=value`
-  before a command no longer hides it from any hook), on its own checks; #362, D.5b's redo words, on dec17-a (its Mac
-  end-to-end job rerun once: GitHub's machine lost contact); #363, Clean up old pictures deletes pictures only, and #364,
-  Show in Finder or Explorer for a file kept beside the project, on dec17-b. Every PR's own checks green on `v2`'s head;
-  no failed or flaky test in any run; both launch checks passing every step.
-- **Merged too:** #365, Save a copy marks its files as downloaded (Mark-of-the-Web, the Mac's quarantine flag), on dec17-c.
-- **Next, in Kevin's Dec 13 order:** the kinds Save a copy gives back gain rtf, eps and xml (#365 is in, so this is free to go); question 1,
-  one complete backup copy (docs/SBD_FORMAT.md first); questions 2 and 3 as one format change (a reorder from a copy;
-  the History label for a root made for a copy); question 10, the ffmpeg build on UCRT64 in its own PR with a full
-  checkpoint; the tile accent's numbers on WebKit; then the second Dec 12 note's four, in its order. Still open from that
-  note: the Send window saying new files don't travel, with their count (6); the script switch's reason (8);
-  `read_script`'s words (9); a fix for any test that has failed twice under full-suite load.
-- **How to work, from the numbers:** a builder's brief names line ranges, not whole files, and a round of fixes after a
-  review goes to a fresh builder with a short brief once the first one's context is long. Before any push: the whole
-  unit suite, then the names check, the push chained behind it.
-- **Kevin's Dec 18 answers:** kept as built: a file anywhere but the project's own folder has no Show in Finder or
-  Explorer button; an opened backup's redo says nothing of trust; the stored files in `Backups/files` carry no downloaded
-  mark; CLAUDE.md keeps its length (the aim was tokens). To build: Revoke takes History's clock, in a small PR of its
-  own. How to work: a checkpoint is cited only for the PR whose tree it was (`v2` plus that PR), and a report says what
-  else one held; while waiting on a builder, a PR's checks or a checkpoint, never a loop of short looks and never more
-  than about 50 minutes without a request; merged branches are no longer listed in reports.
+- **First checks passed** on Claude Code 2.1.348 (the VS Code extension's; the `claude` on PATH is still 2.1.302): each
+  of the five hooks refused a harmless command. The chat itself ran on Fable 5.2, the builders and reviewers on
+  claude-opus-5-5. Every chat now says in its first lines which model it runs on (Kevin, Dec 18).
+- **Tokens (Kevin, Dec 18):** the measurement gained input, the two kinds of cache write, list price, cache misses
+  and compactions. No change to the agent files: 0.9% and 0.8% of builders' turns and 0.4% and 4.1% of reviewers'
+  followed a pause of five minutes to an hour (the test was 1 in 20), and every such pause was a finished agent sent
+  more work late, each one a cache miss. So: a fix after a review goes to a fresh agent, or back to the same one
+  inside five minutes. The second measurement is due two working days from Dec 18, with the same script and the new
+  columns, and with the share of finding-things turns that looked for a symbol.
+- **Merged:** #367, the two old sections of this file to the archive, "Compact instructions" in CLAUDE.md, one line in
+  the Phase 8 checklist. #368, Save a copy's kinds gain rtf, eps and xml, on dec18-a: an `.xml` that could open as a
+  web page, a drawing or an Office document is refused by its bytes, in Rust and on the page, after four break-it
+  reviews and a probe in Chromium and WebKit. #369 to #372 on dec18-b, which held #368 too: Send my changes says once,
+  with a count, that new files don't travel; the Department copy window says why "Leave out dialogue and action" is
+  on; `read_script` says "The script isn't shared with this assistant."; Revoke takes its time from History's clock,
+  and the clock reads every revoke when a project opens. #373, the format section for the one complete backup copy.
+  #374, #375 and #376, its first three steps, on dec18-c, dec18-d and dec18-e: the mark's row dropped everywhere it
+  must never be; the complete copy known and never removed; the day's whole copy written, checked as read back and
+  marked.
+- **Checkpoints:** dec18-b took three attempts: one Player test failed on a slow runner and passed on the rerun
+  (`e2e/player.spec.ts:342`, "the frame's clip plays in the inspector, in to out, round and round, only when asked
+  (2.8)": named once; a second time means a fix), GitHub never started its Mac installer job, then failed it on a
+  name lookup, then ran it green. A unit test timed out once in a local whole-suite run and passed alone:
+  `src/features/history/history.test.ts`, "Show older steps › reads a page at a time, newest first, and an undo
+  still names a step older than the page".
+- **Next, in Kevin's Dec 18 order:** the last step of the complete backup copy, the conversion of the earlier whole
+  copy into the store's form (the section in docs/SBD_FORMAT.md says "To build" for it; the build plan is on Kevin's
+  PC, git-ignored); then a reorder from a copy with the History label, as one format change; the ffmpeg build on
+  UCRT64 in its own PR with a full checkpoint; the tile accent's numbers on WebKit; the second Dec 12 note's four; a
+  fix for any test that has failed twice under full-suite load.
+- **Carried into the conversion PR, from #376's second review (lows):** in the Rust test
+  `a_failed_check_is_remembered_before_the_store_step_runs`, assert that `back_up` returned an error, and run it (red
+  means the test needs a store step that really fails); a Drop guard so the whole-attempt claim can't leak on a panic;
+  `give_file_own_id` (the Mac clone path) opens without create, as `open_partial` does; the comments on
+  `Checked::Unread`, `check_whole` and the unused last parameter of `needs_whole`; the Settings line on a Backups tile
+  left open across midnight.
+- **How to work, learned Dec 18:** a reviewer reading one branch while a builder is on another reads the touched files
+  from a snapshot written under test-results/; `v2` is merged into a PR's branch without the working tree
+  (`git merge-tree --write-tree`, `git commit-tree`, then a push that names the commit and the branch in full: the
+  hook refuses a push whose target it can't read); a wait on a builder, a PR's checks or a checkpoint is one
+  background wait that ends when the thing ends or after 45 minutes; a checkpoint is cited only for the PR whose tree
+  it was, and a report says what else it held; a design that guards data gets its review before any code.
 
 ## Not in the repo
 

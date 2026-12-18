@@ -44,3 +44,5 @@ paths:
 - Clean up old pictures deletes pictures only (merged Dec 17): a stored row is a picture by its own stored type (JPEG
   or PNG), never a record's word. A PDF's, an issued sheet's, a script's and a kept file's bytes stay; only Empty
   Trash frees them, when it deletes their record.
+- History's clock (`stepTime`, src/core/ops/ops.ts) also starts from each department copy's `revoked_at`, capped a year
+  past the newer of this computer's clock and the newest step, since Revoke takes its time from it (#372).
