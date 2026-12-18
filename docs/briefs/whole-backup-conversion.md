@@ -29,8 +29,8 @@ from #376. It is not a complete brief: the main session writes that, with line r
 
 Today a whole copy whose check fails has its mark deleted and then takes the store step where the store may be used
 (`Saved::WholeFailed`). Kevin: it is named as it is instead, unmarked, with no store step, so a store step that fails
-on the same damage never loses the copy. One line in the format section says so, in this PR. The PC session's reading,
-to confirm in the brief: this is for a check that found damage (`Checked::Failed`); a check that only couldn't read
+on the same damage never loses the copy. One line in the format section says so, in this PR. Kevin, Dec 18, his third
+note: only a check that found damage (`Checked::Failed`) keeps the copy as it is; a copy that couldn't be read
 (`Checked::Unread`) stays as built.
 
 ## The changes, file by file (from the plan; check each against the code first)

@@ -89,7 +89,9 @@ A new "start here" replaces the one before it, and the old one goes to the top o
   fails there, and `deletes.ts` refuses the `gh api` writes that replace it. Kevin, Dec 18: add two to the five of
   `GH_API_WRITES`, for the main session only. His words, the files and the tests are in
   docs/briefs/hooks-gh-api-open-merge.md. The session builds it from a brief with a break-it review, pushes the branch
-  and stops there: Kevin opens and merges that one PR by hand. On his PC, `gh pr` goes on as before.
+  and stops there: Kevin opens and merges that one PR by hand. On his PC, `gh pr` goes on as before. Kevin settled the
+  brief's readings in his third Dec 18 note (the strict ones; a file for a title or a body only from test-results/).
+  A session on his PC leaves this job to a cloud session unless it reaches the end of the list.
 - **Then, in Kevin's order:**
   1. The conversion of the earlier whole copy into the store's form, the last step of the one complete backup copy:
      docs/briefs/whole-backup-conversion.md. It carries Kevin's answer 9 and the five small items from #376's last
@@ -136,11 +138,12 @@ A new "start here" replaces the one before it, and the old one goes to the top o
   agent file takes effect changes once a marker in a new chat shows it, no hurry (10). The compaction setting: a new
   chat is the cure (11). The standing items stand; the Dec 17 cache miss is left unless it happens again; the
   session's line count for Dec 11 to 13 (30,794) is the one to use; no change to the agent files (12).
-- **Checkpoints a session may run on its own** (Kevin, Dec 13; his first Dec 18 note says that note still stands):
-  named for the day they are pushed, `checkpoint/decDD-a` to `decDD-j`; `checkpoint/baselines-decDDa` to `decDDc`;
-  launch runs as needed, `checkpoint/launch-decDD-1` to `decDD-3`. A checkpoint is cited only for the PR whose tree it
-  was (`v2` plus that PR alone); several PRs share one only when Kevin says so, and the report names all it held.
-  Dec 18 used dec18-a to dec18-e.
+- **Checkpoints a session may run on its own** (Kevin, Dec 13; standing, he said again in his third Dec 18 note): named
+  for the day they are pushed, `checkpoint/decDD-a` to `decDD-j`; `checkpoint/baselines-decDDa` to `decDDc`; launch
+  runs as needed, `checkpoint/launch-decDD-1` to `decDD-3`. A checkpoint is cited only for the tree it was. Several PRs
+  may share one, as dec18-b did (Kevin, Dec 18): they merge one after another in one sitting, `v2`'s tree after the
+  last equals the checkpoint's, and the report names all it held. If one can't merge, stop and tell Kevin. Dec 18 used
+  dec18-a to dec18-e.
 - **What waits for Kevin's PC:** the second Dec 12 note's four; the second token measurement; anything that needs his
   sample files; the by-hand Windows checks (docs/ALPHA_TEST.md). A cloud session starts none of them.
 - **Tokens (Kevin, Dec 18), still standing:** a fix after a review goes to a fresh agent, or back to the same one
