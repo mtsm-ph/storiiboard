@@ -89,24 +89,27 @@ export function DepartmentCopyDialog() {
 
 /**
  * The window itself, given the open project and its records (the dialog reads them from the store), and optionally a
- * first choice of departments and of "Leave out contact details": what a test renders it with.
+ * first choice of departments, of "Leave out contact details" and of "Leave out dialogue and action" as if the person
+ * had set it: what a test renders it with.
  */
 export function DepartmentCopyWindow({
   project,
   records,
   initialDepartments = [],
   initialLeaveOutContacts = false,
+  initialLeaveOutText = null,
 }: {
   project: ProjectState['project'];
   records: Readonly<Record<string, SbdRecord>>;
   initialDepartments?: readonly Department[];
   initialLeaveOutContacts?: boolean;
+  initialLeaveOutText?: boolean | null;
 }) {
   const [departments, setDepartments] = useState<ReadonlySet<Department>>(new Set(initialDepartments));
   const [leaveOutContacts, setLeaveOutContacts] = useState(initialLeaveOutContacts);
   // "Leave out dialogue and action" as the person set it; null until they do, so it starts on for a Sensitive script
   // none of the copy's departments is listed for (D.7, answer 12).
-  const [textChosen, setTextChosen] = useState<boolean | null>(null);
+  const [textChosen, setTextChosen] = useState<boolean | null>(initialLeaveOutText);
   // The beside files ticked to go with the copy (D.7 part 3b), by record id: each starts off.
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [running, setRunning] = useState<string | null>(null);
@@ -372,7 +375,7 @@ export function DepartmentCopyWindow({
           checked={leaveOutText}
           disabled={running !== null}
           onChange={setTextChosen}
-          // The Sensitive script's sentence is read with the switch (review L7).
+          // The Sensitive script's sentence, why it is on or what off sends, is read with the switch (review L7).
           describedBy={scriptLine !== null ? 'department-copy-text department-copy-script' : 'department-copy-text'}
         />
         <p id="department-copy-text" className="text-[12px] text-text-muted">
