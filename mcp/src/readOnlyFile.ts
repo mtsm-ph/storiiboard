@@ -139,6 +139,8 @@ export function openReadOnly(path: string): ReadOnlyFile {
   try {
     db = new DatabaseSync(path, { readOnly: true });
     db.exec('PRAGMA query_only = ON');
+    // As the app (sbd.rs): no schema object may call a function SQLite doesn't mark safe.
+    db.exec('PRAGMA trusted_schema = OFF');
     // A save under way holds the file for a moment: wait for it, at most 2 s, rather than fail.
     db.exec('PRAGMA busy_timeout = 2000');
   } catch (error) {
@@ -200,6 +202,9 @@ function checkSchema(db: DatabaseSync): void {
     if (refused) throw refused;
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").all();
     if (tables.length === 0) throw new ProjectRefused("This file isn't a Storiiboard project.");
+    // The app's schema has no triggers or views, and the app refuses a file holding one (S1.2): so does the server.
+    const foreign = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type IN ('trigger', 'view') LIMIT 1").get();
+    if (foreign !== undefined) throw new ProjectRefused("This file isn't a Storiiboard project.");
     const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
     version = Number(row?.value);
   } catch (error) {

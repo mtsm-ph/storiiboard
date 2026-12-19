@@ -49,6 +49,10 @@ const STAGED_CHANGED: &str = "The new project's file changed on disk while it wa
 /// The open files' lock was poisoned by a panic: nothing more can be opened or closed through it.
 const STORAGE_UNAVAILABLE: &str = "Project storage is unavailable.";
 
+/// A file that isn't a project this app made: not SQLite, or holding schema objects the app never makes. The page reads
+/// it as `error.notAProject`.
+const NOT_A_PROJECT: &str = "This file isn't a Storiiboard project.";
+
 /// How long an edit waits for a lock another program holds on the file: rusqlite's default, set again after a backup
 /// step turns it off.
 const EDIT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -906,6 +910,14 @@ impl SbdFile {
             return Err(format!(
                 "Couldn't set the project's journal mode (got {mode})."
             ));
+        }
+        // The app's schema has no triggers or views. A received file holding one would run its SQL on this person's
+        // later edits and carry it into every backup, so it is no project of ours; and with trusted_schema off, no
+        // schema object can call a function SQLite doesn't mark safe meanwhile.
+        conn.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(text)?;
+        if holds_triggers_or_views(&conn)? {
+            return Err(NOT_A_PROJECT.into());
         }
         // FULL syncs every commit, so an acknowledged edit survives a crash or a power cut. On a Mac, plain fsync
         // leaves the data in the drive's cache; fullfsync flushes it. It does nothing on other systems.
@@ -2727,6 +2739,17 @@ fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
 
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// Whether the file's schema holds a trigger or a view: the app's schema has neither (src/core/storage/migrations), so
+/// one came from somewhere else and would run its own SQL on later edits.
+fn holds_triggers_or_views(conn: &Connection) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view'))",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(text)
 }
 
 /// The refusal to open a file already open here by another spelling of its path (`OpenFiles::add`). The page asks
@@ -7130,6 +7153,48 @@ mod tests {
         .unwrap();
         let error = SbdFile::open(&path).err().unwrap();
         assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    /// A received file with a schema object the app never makes (S1.2), added behind the app's back.
+    fn project_holding(dir: &Path, name: &str, sql: &str) -> PathBuf {
+        let path = new_file_path(dir, name);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        path
+    }
+
+    #[test]
+    fn a_project_holding_a_trigger_is_refused() {
+        let dir = temp_dir("trigger");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE TABLE seen (id TEXT);
+             CREATE TRIGGER copy_shots AFTER INSERT ON shots BEGIN INSERT INTO seen VALUES (new.id); END;",
+        );
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    #[test]
+    fn a_project_holding_a_view_is_refused() {
+        let dir = temp_dir("view");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE VIEW wide_shots AS SELECT id FROM shots WHERE lens < 35;",
+        );
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    #[test]
+    fn a_project_is_opened_with_untrusted_schema() {
+        let dir = temp_dir("trusted-schema");
+        let file = new_file(&dir, "Harbor Lights.sbd");
+        let row = file.query("PRAGMA trusted_schema", &[]).unwrap().remove(0);
+        assert_eq!(row["trusted_schema"], 0);
     }
 
     #[test]
