@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { contactDetailsAllowed } from '../model/assistantView';
 import { copyContents, type CopyChoice } from '../model/departmentCopy';
 import type { SbdRecord } from '../model/record';
@@ -15,10 +15,19 @@ import type { ProjectFile, SqlDriver, SqlValue } from './driver';
 import { leftOutNote } from '../../app/projects/leftOutFiles';
 import { addFilesEdit, prepareAssetFile, probeAssetFile } from '../../features/assets/assetFiles';
 import { createMemoryDriver } from './memoryDriver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { makeTestFolder, type TestFolder } from './testFolder';
 import { nameVersion } from './versions';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // A department's copy as a file (D.1). The gate (Kevin, answer 1): a project holds a marker in each kind of thing a
 // partial copy leaves out; the copy for one department is read as raw bytes, as UTF-8 and as UTF-16LE, and again after

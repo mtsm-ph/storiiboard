@@ -18,6 +18,24 @@ function checkExtension(path: string): void {
   if (!/\.sbd$/i.test(path)) throw new Error('A Storiiboard project file ends in .sbd.');
 }
 
+// Every commit syncs to disk, as sbd.rs does, for every caller: the MCP server and the app's own Node uses. Only the
+// unit suite turns it off (Kevin, Dec 18): a saved step there is a commit, and its sync alone is about 11 ms and
+// several times that under the full suite's load, so a test that makes a hundred steps ran out of time (#379). What
+// reaches the disk is then the OS's business; tests about durability turn it back on in their own beforeAll.
+let syncEveryCommit = true;
+
+/**
+ * Test-only: whether connections opened from now on sync every commit (`synchronous = FULL`, `fullfsync = ON`) or not
+ * (`synchronous = OFF`). Called from the unit suite's setup file (src/core/storage/testNoSync.ts) and from tests
+ * about the disk. It throws outside Vitest, so a stray call in the MCP server or app code fails loudly instead of
+ * quietly dropping the sync a crash needs: the environment is read only here, when the setter is called, never in the
+ * driver's own paths.
+ */
+export function setSyncForTests(sync: boolean): void {
+  if (!process.env.VITEST) throw new Error('setSyncForTests runs only under Vitest.');
+  syncEveryCommit = sync;
+}
+
 function configure(db: DatabaseSync): void {
   try {
     db.exec('PRAGMA journal_mode = DELETE');
@@ -28,8 +46,12 @@ function configure(db: DatabaseSync): void {
     }
     throw error;
   }
-  db.exec('PRAGMA synchronous = FULL');
-  db.exec('PRAGMA fullfsync = ON');
+  if (syncEveryCommit) {
+    db.exec('PRAGMA synchronous = FULL');
+    db.exec('PRAGMA fullfsync = ON');
+  } else {
+    db.exec('PRAGMA synchronous = OFF');
+  }
   db.exec('PRAGMA foreign_keys = ON');
   // As the app does: deleted rows are overwritten, so what Empty Trash deletes is gone from the file itself.
   db.exec('PRAGMA secure_delete = ON');

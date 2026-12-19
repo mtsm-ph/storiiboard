@@ -1,12 +1,21 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { addScene, board } from '../../features/storyboard/board';
 import { placePictures, type FramePicture } from '../../features/storyboard/framePictures';
 import type { PreparedImage } from '../media/store';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject } from './project';
 import { makeTestFolder } from './testFolder';
+
+// These timings stand for the app's saves, so the Node driver syncs every commit here, as it does outside the unit
+// suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Saving on native SQLite with a 300-frame project with pictures (quality pass, Nov 5): the same edit, undo and open
 // code the desktop runs, on node:sqlite in place of rusqlite (no window, no IPC). Run on request:

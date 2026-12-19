@@ -188,6 +188,8 @@ export default defineConfig({
     // packages, so this run passes without mcp/node_modules.
     include: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'e2e/**/*.test.ts'],
     environment: 'node',
+    // The Node driver skips its per-commit sync in this suite only (Kevin, Dec 18; src/core/storage/testNoSync.ts).
+    setupFiles: ['src/core/storage/testNoSync.ts'],
     // The JSON report keeps every failed test's name (3.19): `npm run failed-tests` lists them, and CI keeps the file.
     reporters: ['default', 'json'],
     outputFile: { json: 'test-results/unit.json' },

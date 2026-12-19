@@ -1,13 +1,22 @@
 import { copyFileSync, existsSync, readdirSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { isBackupName, isReplacedName, replacedFileName } from '../../core/storage/backups';
 import { CHANGED_ON_DISK, NOT_REPLACED, type ProjectFile } from '../../core/storage/driver';
-import { nodeDriver, nodeDriverFor } from '../../core/storage/nodeDriver';
+import { nodeDriver, nodeDriverFor, setSyncForTests } from '../../core/storage/nodeDriver';
 import { createProject, openProject, type Project } from '../../core/storage/project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { openProjectFile, reopenProjectFile } from '../openFiles';
 import { createProjectStore } from '../projectStore';
 import { changedReopenedNotice, keepReplacedVersion } from './changedNotice';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // What the reopen after a sync replaced the project says (file-swapped-words): the changes counted, the ones found in
 // the newer file after all, and where the version being edited was kept. reopenChangedProject (actions.ts) runs these
