@@ -662,6 +662,10 @@ impl SbdFile {
         for _ in 0..2 {
             let before = stable_identity(path);
             let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+            // Untrusted before the first read below, so no schema object in a received file can call a function SQLite
+            // doesn't mark safe while the file is looked at.
+            conn.pragma_update(None, "trusted_schema", "OFF")
+                .map_err(text)?;
             // A backup in the store's form (D.7 part 4) is no project: refused before anything else reads or sets it.
             if let Some(refusal) = store::refusal(&conn) {
                 return Err(refusal.into());
@@ -896,6 +900,10 @@ impl SbdFile {
     }
 
     fn configure(conn: Connection, path: &Path) -> Result<Self, String> {
+        // Before anything reads the file, so no schema object can call a function SQLite doesn't mark safe (`open` has
+        // set it already, before its own first read; `create` and `create_staged` come straight here).
+        conn.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(text)?;
         // The rollback journal, not WAL: WAL keeps -wal and -shm files beside the project, and Dropbox or email can
         // split them from it. This is also the first read of the file, so it's where a non-SQLite file fails.
         let mode: String = conn
@@ -912,10 +920,8 @@ impl SbdFile {
             ));
         }
         // The app's schema has no triggers or views. A received file holding one would run its SQL on this person's
-        // later edits and carry it into every backup, so it is no project of ours; and with trusted_schema off, no
-        // schema object can call a function SQLite doesn't mark safe meanwhile.
-        conn.pragma_update(None, "trusted_schema", "OFF")
-            .map_err(text)?;
+        // later edits and carry it into every backup, so it is no project of ours; and with trusted_schema off (above),
+        // no schema object can call a function SQLite doesn't mark safe meanwhile.
         if holds_triggers_or_views(&conn)? {
             return Err(NOT_A_PROJECT.into());
         }
@@ -2741,11 +2747,13 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Whether the file's schema holds a trigger or a view: the app's schema has neither (src/core/storage/migrations), so
-/// one came from somewhere else and would run its own SQL on later edits.
+/// Whether the file's schema holds a trigger, a view or anything else but tables and indexes: the app's schema has only
+/// those (src/core/storage/migrations), so anything more came from somewhere else and could run its own SQL on later
+/// edits. SQLite compares a row's type ignoring case when it loads the schema, so the check does too (a row retyped
+/// 'TRIGGER' through writable_schema still works).
 fn holds_triggers_or_views(conn: &Connection) -> Result<bool, String> {
     conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view'))",
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE lower(type) NOT IN ('table', 'index'))",
         [],
         |row| row.get(0),
     )
@@ -7185,6 +7193,46 @@ mod tests {
             "Harbor Lights.sbd",
             "CREATE VIEW wide_shots AS SELECT id FROM shots WHERE lens < 35;",
         );
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    /// SQLite compares a schema row's type ignoring case when it loads the file (it re-parses `sql`), so a row whose type
+    /// was rewritten in another case still works: the check must not be fooled by it.
+    fn retyped(path: &Path, name: &str, new_type: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA writable_schema = ON;").unwrap();
+        conn.execute(
+            "UPDATE sqlite_master SET type = ?1 WHERE name = ?2",
+            [new_type, name],
+        )
+        .unwrap();
+        drop(conn);
+    }
+
+    #[test]
+    fn a_project_holding_a_trigger_retyped_in_capitals_is_refused() {
+        let dir = temp_dir("trigger-retyped");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE TABLE seen (id TEXT);
+             CREATE TRIGGER copy_shots AFTER INSERT ON shots BEGIN INSERT INTO seen VALUES (new.id); END;",
+        );
+        retyped(&path, "copy_shots", "TRIGGER");
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    #[test]
+    fn a_project_holding_a_view_retyped_in_another_case_is_refused() {
+        let dir = temp_dir("view-retyped");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE VIEW wide_shots AS SELECT id FROM shots WHERE lens < 35;",
+        );
+        retyped(&path, "wide_shots", "View");
         let error = SbdFile::open(&path).err().unwrap();
         assert_eq!(error, "This file isn't a Storiiboard project.");
     }

@@ -203,7 +203,10 @@ function checkSchema(db: DatabaseSync): void {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").all();
     if (tables.length === 0) throw new ProjectRefused("This file isn't a Storiiboard project.");
     // The app's schema has no triggers or views, and the app refuses a file holding one (S1.2): so does the server.
-    const foreign = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type IN ('trigger', 'view') LIMIT 1").get();
+    // Only tables and indexes pass, their type compared ignoring case as SQLite compares it when it loads the schema.
+    const foreign = db
+      .prepare("SELECT 1 AS found FROM sqlite_master WHERE lower(type) NOT IN ('table', 'index') LIMIT 1")
+      .get();
     if (foreign !== undefined) throw new ProjectRefused("This file isn't a Storiiboard project.");
     const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
     version = Number(row?.value);

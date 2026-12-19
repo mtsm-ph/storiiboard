@@ -41,6 +41,24 @@ describe('nodeDriver refuses schema objects the app never makes', () => {
     await expect(nodeDriver.open(path)).rejects.toThrow("This file isn't a Storiiboard project.");
   });
 
+  // SQLite compares a schema row's type ignoring case when it loads the file, so a row retyped in another case still
+  // works: the check must not be fooled by it.
+  it('a project holding a trigger retyped in capitals is refused', async () => {
+    const path = await projectHolding(
+      'CREATE TABLE seen (id TEXT); CREATE TRIGGER copy_shots AFTER INSERT ON shots BEGIN INSERT INTO seen VALUES (new.id); END;' +
+        " PRAGMA writable_schema = ON; UPDATE sqlite_master SET type = 'TRIGGER' WHERE name = 'copy_shots';",
+    );
+    await expect(nodeDriver.open(path)).rejects.toThrow("This file isn't a Storiiboard project.");
+  });
+
+  it('a project holding a view retyped in another case is refused', async () => {
+    const path = await projectHolding(
+      'CREATE VIEW wide_shots AS SELECT id FROM shots WHERE lens < 35;' +
+        " PRAGMA writable_schema = ON; UPDATE sqlite_master SET type = 'View' WHERE name = 'wide_shots';",
+    );
+    await expect(nodeDriver.open(path)).rejects.toThrow("This file isn't a Storiiboard project.");
+  });
+
   it('a project is opened with an untrusted schema', async () => {
     const path = await projectHolding('CREATE TABLE notes (id TEXT);');
     const file = await nodeDriver.open(path);

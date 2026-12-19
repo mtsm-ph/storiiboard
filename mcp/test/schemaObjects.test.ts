@@ -48,6 +48,24 @@ describe('a project holding schema objects the app never makes (S1.2)', () => {
     await expect(readProject(path)).rejects.toThrow("This file isn't a Storiiboard project.");
   });
 
+  // SQLite compares a schema row's type ignoring case when it loads the file, so a row retyped in another case still
+  // works: the check must not be fooled by it.
+  it('a project holding a trigger retyped in capitals is refused', async () => {
+    const path = await projectHolding(
+      "CREATE TRIGGER stamp_meta AFTER UPDATE ON meta BEGIN UPDATE meta SET value = 'x' WHERE key = 'note'; END;" +
+        " PRAGMA writable_schema = ON; UPDATE sqlite_master SET type = 'TRIGGER' WHERE name = 'stamp_meta';",
+    );
+    await expect(readProject(path)).rejects.toThrow("This file isn't a Storiiboard project.");
+  });
+
+  it('a project holding a view retyped in another case is refused', async () => {
+    const path = await projectHolding(
+      'CREATE VIEW every_meta AS SELECT key FROM meta;' +
+        " PRAGMA writable_schema = ON; UPDATE sqlite_master SET type = 'View' WHERE name = 'every_meta';",
+    );
+    await expect(readProject(path)).rejects.toThrow("This file isn't a Storiiboard project.");
+  });
+
   it('a project is read with an untrusted schema', async () => {
     const path = await projectHolding('SELECT 1;');
     const file = openReadOnly(path);
