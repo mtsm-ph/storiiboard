@@ -116,6 +116,55 @@ describe('the 5 GB cap', () => {
   });
 });
 
+describe('pruning after the clock goes back (alpha sweep S2.2, Dec 19)', () => {
+  const GB = 1e9;
+  const at = (hours: number, minutes: number, day = 19) => new Date(2026, 11, day, hours, minutes);
+  const name = (hours: number, minutes: number, day = 19) => backupFileName('Harbor Lights', at(hours, minutes, day));
+  // Twelve backups named 14:00 to 14:55, made before the computer's clock went back.
+  const before = Array.from({ length: 12 }, (_, i) => name(14, i * 5));
+
+  it('keeps a backup made after the clock went back, though twelve are named later', () => {
+    const names = [...before, name(11, 25), name(11, 30)];
+    expect(backupsToDelete(names, 'Harbor Lights', at(11, 30), DEFAULT_KEEP)).toEqual([]);
+  });
+
+  it('keeps every backup ahead of the clock and the newest twelve since, through three hours of backups', () => {
+    // Named 18:00 to 18:55, then the clock went back three hours: a backup every 5 minutes from 15:00 to 17:55.
+    const ahead = Array.from({ length: 12 }, (_, i) => name(18, i * 5));
+    let folder = [...ahead];
+    const since: string[] = [];
+    for (let i = 0; i < 36; i += 1) {
+      const now = at(15 + Math.floor(i / 12), (i % 12) * 5);
+      const made = backupFileName('Harbor Lights', now);
+      since.push(made);
+      folder.push(made);
+      const deleted = backupsToDelete(folder, 'Harbor Lights', now, DEFAULT_KEEP);
+      expect(deleted.filter((gone) => ahead.includes(gone))).toEqual([]);
+      folder = folder.filter((kept) => !deleted.includes(kept));
+      expect(folder.filter((kept) => since.includes(kept))).toEqual(since.slice(-12));
+    }
+  });
+
+  it('applies the rules to every backup once the clock passes them', () => {
+    const names = [name(9, 0, 18), name(10, 0, 18), ...before, name(11, 25), name(11, 30)];
+    expect(backupsToDelete(names, 'Harbor Lights', at(15, 0), DEFAULT_KEEP).sort()).toEqual(
+      [name(9, 0, 18), name(11, 25), name(11, 30)].sort(),
+    );
+  });
+
+  it('caps the oldest backups made since first and never one ahead of the clock', () => {
+    const ahead = [name(14, 0), name(14, 5), name(14, 10)].map((n) => ({ name: n, bytes: 2 * GB }));
+    const since = [0, 5, 10, 15, 20, 25].map((minutes) => ({ name: name(11, minutes), bytes: GB }));
+    const backups = [...since, ...ahead];
+    // 12 GB over a 5 GB cap: the newest three made since stay, as every one ahead does, so 9 GB is left.
+    expect(backupsOverCap(backups, 'Harbor Lights', BACKUP_CAP_BYTES, undefined, null, at(11, 30))).toEqual(
+      since.slice(0, 3).map((b) => b.name),
+    );
+    // With little over the cap, only the oldest goes.
+    expect(backupsOverCap(backups, 'Harbor Lights', 11 * GB, undefined, null, at(11, 30))).toEqual([since[0]?.name]);
+  });
+});
+
 describe('the 5 GB cap with the backup store (D.7 part 4)', () => {
   const GB = 1e9;
   const backup = (hour: number, bytes: number) => ({ name: backupFileName('Bey', new Date(2026, 10, 3, hour, 0)), bytes });
