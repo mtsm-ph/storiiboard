@@ -891,8 +891,15 @@ describe('deletes.ts', () => {
         `gh api -X PUT /${MERGE} -f merge_method=merge -f sha=${SHA}`,
         `gh api -X PUT ${MERGE} -f merge_method=merge -f sha=${SHA} -f commit_title='Merge 7' -F commit_message=@test-results/m.txt`,
         `gh api -X PUT ${MERGE} -f sha=${SHA} -f merge_method=merge -F commit_title=@test-results/t.txt`,
-        `cd C:/Users/robin/harbor-lights; gh api -X POST ${OPEN} -f base=v2 -F body=@test-results/pr.md`,
       ])('lets it through from the main session: %s', (command) => { passes(command); });
+
+      // Second break-it review (Dec 18): opening or merging runs alone on its line, even after a cd to the root.
+      it('refuses opening a PR after a cd to the repo\'s root, as not alone on its line', () => {
+        const command = `cd C:/Users/robin/harbor-lights; gh api -X POST ${OPEN} -f base=v2 -F body=@test-results/pr.md`;
+        for (const tool of ['Bash', 'PowerShell'] as const) {
+          expect(on(command, 'feat/x', tool), tool).toContain('opening or merging a PR through gh api runs alone on its line: it holds ";"');
+        }
+      });
 
       // PowerShell reads an unquoted `{` as a script block, so gh's `{owner}/{repo}` unquoted is Bash's form.
       it.each([
@@ -1154,8 +1161,10 @@ describe('deletes.ts', () => {
           expect(both(`${OPENS} -f body=x*`, 'Bash')).toContain('a word Bash may expand to file names');
         });
 
-        it.each([`${OPENS} -f 'body=what? *[x]'`, `${OPENS} -f "body=what?"`])('lets a quoted glob character through in Bash: %s', (command) => {
-          expect(both(command, 'Bash')).toBeNull();
+        // Second break-it review (Dec 18): every word plain, quoted or not.
+        it.each([`${OPENS} -f 'body=what? *[x]'`, `${OPENS} -f "body=what?"`])('refuses a quoted glob character in Bash: %s', (command) => {
+          expect(both(command, 'Bash')).toMatch(github);
+          expect(both(command, 'Bash')).toContain('which a shell or gh may read as more than its text');
         });
 
         // 2. Arguments xargs adds.
@@ -1227,8 +1236,8 @@ describe('deletes.ts', () => {
           expect(both(`sudo -D docs ${OPENS} ${BODY}`, 'Bash')).toContain('other than the repo\'s root');
         });
 
-        it('still opens a PR with no file after a function is defined', () => {
-          expect(both(`f() { :; }; ${OPENS}`, 'Bash')).toBeNull();
+        it('refuses opening a PR after a function is defined, as not alone on its line', () => {
+          expect(both(`f() { :; }; ${OPENS}`, 'Bash')).toContain('opening or merging a PR through gh api runs alone on its line: it holds "("');
         });
 
         // 5. Inherited names.
@@ -1243,6 +1252,111 @@ describe('deletes.ts', () => {
           `${MERGES} -F constructor=@test-results/x`,
         ])('refuses a field name every object inherits, as one this write may not carry: %s', (command) => {
           for (const tool of ['Bash', 'PowerShell'] as const) expect(both(command, tool), tool).toContain("which isn't one this write may carry");
+        });
+      });
+
+      describe('second break-it review (Dec 18): opening or merging stands alone, plain, with gh api\'s known options', () => {
+        const alone = 'runs alone on its line';
+        const KEVIN_OPEN = "gh api -X POST repos/{owner}/{repo}/pulls -f base=v2 -f head=feat/x -f 'title=Backups: the conversion' -F body=@test-results/pr.md";
+        const KEVIN_MERGE = `gh api -X PUT repos/{owner}/{repo}/pulls/7/merge -f merge_method=merge -f sha=${SHA}`;
+
+        // Rule 1: the raw text is one simple command, `gh api ...`, and nothing else.
+        it.each([
+          `${OPENS} >| test-results/o.json -F base=main`,
+          `${OPENS} >&test-results/o.json -F base=main`,
+          `gh api -X POST ${OPEN} -f base=v2 -f head=feat/x -f title=x<(:) -F base=main`,
+          `${MERGES} -f commit_title=x<(:) -F merge_method=squash`,
+          `${OPENS}\r-F base=main`,
+          `X=1 ${OPENS}`,
+          `stdbuf -oL ${OPENS}`,
+          `stdbuf -oL ${MERGES}`,
+          `cd test-results; ${OPENS}`,
+          `${OPENS} && echo ok`,
+          `${OPENS} | cat`,
+          `${MERGES} | cat`,
+        ])('refuses opening or merging with anything else on the line: %s', (command) => {
+          refusedEverywhere(command);
+          expect(on(command, 'feat/x', 'Bash')).toContain(alone);
+        });
+
+        // Rule 2: the hook input's own cwd is where gh reads a title or body file.
+        it('reads a title or body file only when the hook\'s cwd is the repo\'s root', () => {
+          const from = (cwd: string, tool: Tool): string | null =>
+            check({ tool, command: KEVIN_OPEN.replace('repos/{owner}/{repo}/pulls', OPEN), subagent: false, cwd, projectDir: REPO, exists: () => false });
+          for (const tool of ['Bash', 'PowerShell'] as const) {
+            expect(from(`${REPO}/docs`, tool), tool).toMatch(github);
+            expect(from('C:/Users/robin/elsewhere', tool), tool).toMatch(github);
+            expect(from(REPO, tool), tool).toBeNull();
+          }
+        });
+
+        // Rule 3: every word plain, quoted or not.
+        it('refuses PowerShell splatting', () => {
+          expect(on(`$p = 'a: b','-F','base=main'; ${OPENS} -H @p`, 'feat/x', 'PowerShell')).toMatch(github);
+          expect(on(`${OPENS} -H @p`, 'feat/x', 'PowerShell')).toMatch(github);
+          expect(on(`${OPENS} -H @p`, 'feat/x', 'Bash')).toContain(alone);
+        });
+
+        it.each([
+          `${OPENS} -H {Accept: a} -F base=main`,
+          `${OPENS} -H 'Accept: x" -F base=main -f "z=y'`,
+          `gh api -X POST ${OPEN} -f base=v2 -f 'title=a b\\' -f 'body=x -F base=main -f z=y'`,
+          `${OPENS} "-"*`,
+          `${OPENS} -f 'body=what? *[x]'`,
+          `${OPENS} -f 'body=50 {x}'`,
+          `${OPENS} -f 'body=a@b'`,
+          `${OPENS} -F 'body=@test-results/a@b.md'`,
+          `${MERGES} -f 'commit_title=a\\'`,
+          `${MERGES} -f 'commit_message=x?'`,
+        ])('refuses a word that isn\'t plain text, quoted or not: %s', (command) => { refusedEverywhere(command); });
+
+        it.each([
+          `${OPENS} -f 'body=a\u2019 -f base=main'`,
+          `${OPENS} -f 'body=a\nb'`,
+          `${OPENS}\u00a0-f body=x`,
+          `${OPENS} #-f body=x`,
+        ])('refuses a curly quote, a line break, an odd space or a comment: %j', (command) => { refusedEverywhere(command); });
+
+        // Rule 4: only gh api's known options.
+        it.each([
+          `${OPENS} --paginate`,
+          `${OPENS} --input test-results/pr.json`,
+          `${OPENS} --jq .`,
+          `${OPENS} -p x`,
+          `${OPENS} --slurp`,
+          `${OPENS} --silent=x`,
+          `${OPENS} -iX POST`,
+          `${MERGES} --paginate`,
+          `${MERGES} -- x`,
+        ])('refuses an option gh api\'s known few don\'t include: %s', (command) => { refusedEverywhere(command); });
+
+        it.each([
+          `${OPENS} --silent`,
+          `${OPENS} -i`,
+          `${OPENS} --include`,
+          `${OPENS} --verbose`,
+          `${OPENS} --hostname github.com`,
+          `${OPENS} -H 'Accept: application/vnd.github+json'`,
+          `${MERGES} --header 'Accept: application/vnd.github+json'`,
+        ])('lets the known options through: %s', (command) => { passes(command); });
+
+        it('lets Kevin\'s two calls through from the repo\'s root, in both shells', () => {
+          for (const command of [KEVIN_OPEN, KEVIN_MERGE]) expect(on(command, 'feat/x', 'Bash'), command).toBeNull();
+          // PowerShell reads an unquoted `{` as a script block (the reader refuses it, as before): there the placeholders are quoted.
+          passes(KEVIN_OPEN.replace('repos/{owner}/{repo}/pulls', "'repos/{owner}/{repo}/pulls'"));
+          passes(KEVIN_MERGE.replace('repos/{owner}/{repo}/pulls/7/merge', "'repos/{owner}/{repo}/pulls/7/merge'"));
+        });
+
+        it('keeps a read of the same endpoints as it was', () => {
+          passes("gh api repos/{owner}/{repo}/pulls --jq '.[].number'".replace('repos/{owner}/{repo}/pulls', OPEN));
+          expect(on(`stdbuf -oL gh api ${OPEN} --jq .`, 'feat/x', 'Bash')).toBeNull();
+          expect(on(`gh api -X GET ${MERGE} | cat`, 'feat/x', 'Bash')).toBeNull();
+        });
+
+        it('names the rule', () => {
+          expect(on(`stdbuf -oL ${OPENS}`, 'feat/x', 'Bash')).toContain('opening or merging a PR through gh api runs alone on its line: it must start "gh api"');
+          expect(on(`${OPENS} --paginate`, 'feat/x', 'Bash')).toContain('"--paginate" isn\'t one of the options it may carry');
+          expect(on(`${OPENS} -f 'body=x?'`, 'feat/x', 'Bash')).toContain('holds "?"');
         });
       });
     });

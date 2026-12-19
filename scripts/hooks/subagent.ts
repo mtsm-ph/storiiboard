@@ -43,8 +43,18 @@ const RUN_VALUES = new Set(['-w', '--workspace', '--prefix', '--script-shell', '
 /** The repo's Playwright scripts: e2e, e2e:smoke, test:e2e. */
 const PLAYWRIGHT_SCRIPT = /^(test:)?e2e(:|$)/;
 
+/**
+ * True when `gh` is a word of the raw text outside single quotes (Dec 18, second review): the shared reader doesn't see
+ * gh behind every runner (`stdbuf -oL gh pr list`), and a subagent runs no gh at all, so the text itself is read.
+ */
+function rawGh(raw: string): boolean {
+  const outside = raw.replace(/'[^']*'/g, ' ');
+  return /(^|[\s;&|()<>`"{}=$/\\])gh(\.exe)?(?=$|[\s;&|()<>`"{}])/i.test(outside);
+}
+
 export function check(input: HookInput): string | null {
   if (!input.subagent) return null;
+  if (rawGh(input.command)) return refusal(HOOK, 'a subagent runs no gh command', "GitHub is the main session's; report what you need.");
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind !== 'command') continue;
     const words = commandWords(cmd.words);

@@ -115,6 +115,26 @@ describe('subagent.ts', () => {
     }
   });
 
+  // Dec 18, second review: the reader doesn't see gh behind every runner, so a subagent's raw text is read for it.
+  it.each([
+    '>| test-results/o.json gh api -X PUT repos/{owner}/{repo}/pulls/7/merge -f merge_method=squash',
+    'stdbuf -oL gh pr list',
+    'nohup gh pr list',
+    'x=$(gh pr list)',
+    'C:/tools/gh.exe pr list',
+  ])('refuses gh as any word outside single quotes from a subagent, in Bash and in PowerShell: %s', (command) => {
+    for (const tool of ['Bash', 'PowerShell'] as const) {
+      expect(call(command, tool), tool).toMatch(/^Refused by scripts\/hooks\/subagent\.ts: a subagent runs no gh command/);
+    }
+  });
+
+  it.each(["grep -rn 'gh api' scripts/hooks", 'git log --oneline -- scripts/hooks/ghost.ts', 'git log --grep=ghp'])(
+    'lets gh through from a subagent when it is quoted text or part of another word: %s',
+    (command) => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toBeNull();
+    },
+  );
+
   it('lets the main session through, whatever it runs', () => {
     for (const command of ['git commit -m x', 'gh pr merge 12', 'git push', 'npx playwright test -u']) {
       for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool, false)).toBeNull();
