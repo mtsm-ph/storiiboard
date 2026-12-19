@@ -706,6 +706,19 @@ impl SbdFile {
         }
         let conn =
             Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
+        // As `open` (S1.2): untrusted before the first read, and a file holding a trigger or a view refused before any
+        // copy is made. The copy would carry it into the draft, where the rebuild's deletes and inserts would run it
+        // before the open that follows could refuse the draft.
+        conn.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(text)?;
+        let foreign =
+            holds_foreign_schema(&conn).map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::NotADatabase) => NOT_A_PROJECT.to_string(),
+                _ => text(error),
+            })?;
+        if foreign {
+            return Err(NOT_A_PROJECT.into());
+        }
         let dest_text = dest.to_str().ok_or("The copy's path isn't valid text.")?;
         // A backup in the store's form (D.7 part 4): the store's lock is held, waiting for it as a backup does, from
         // before its copy until its rebuild ends, so no sweep takes a file it names meanwhile. One that stays held is
@@ -740,6 +753,11 @@ impl SbdFile {
             });
         let rebuilt = copied.and_then(|()| {
             let draft = Connection::open(dest).map_err(text)?;
+            // The source was refused above if it held a trigger or a view; untrusted here too, as every connection to a
+            // file the app didn't make.
+            draft
+                .pragma_update(None, "trusted_schema", "OFF")
+                .map_err(text)?;
             // Nothing reads the draft until it's named, so it needs no journal (as a backup's copy).
             draft
                 .pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
@@ -2752,12 +2770,17 @@ fn text(error: impl std::fmt::Display) -> String {
 /// edits. SQLite compares a row's type ignoring case when it loads the schema, so the check does too (a row retyped
 /// 'TRIGGER' through writable_schema still works).
 fn holds_triggers_or_views(conn: &Connection) -> Result<bool, String> {
+    holds_foreign_schema(conn).map_err(text)
+}
+
+/// `holds_triggers_or_views` with SQLite's own error, for a caller that answers a file that isn't a database in its
+/// own words (`copy`).
+fn holds_foreign_schema(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE lower(type) NOT IN ('table', 'index'))",
         [],
         |row| row.get(0),
     )
-    .map_err(text)
 }
 
 /// The refusal to open a file already open here by another spelling of its path (`OpenFiles::add`). The page asks
@@ -9893,6 +9916,37 @@ mod store_tests {
         );
         assert!(!draft.exists(), "the draft goes with the refusal");
         drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The rebuild deletes and inserts rows in the draft: a trigger a received backup carries would run on those writes
+    /// (S1.2, round 2), so the source is refused before anything is copied.
+    #[test]
+    fn open_a_copy_of_a_store_form_file_holding_a_trigger_is_refused_and_runs_nothing() {
+        let dir = temp_dir("copy-trigger");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        Connection::open(&backup)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE seen (id TEXT);
+                 CREATE TRIGGER t AFTER DELETE ON media_files BEGIN INSERT INTO seen VALUES (old.id); END;",
+            )
+            .unwrap();
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        assert_eq!(
+            SbdFile::copy(&backup, &draft).err().as_deref(),
+            Some("This file isn't a Storiiboard project.")
+        );
+        assert!(!draft.exists(), "no draft is made");
+        // The backup itself is untouched: nothing ran in it either.
+        let seen: i64 = read_only(&backup)
+            .query_row("SELECT count(*) FROM seen", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(seen, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 
