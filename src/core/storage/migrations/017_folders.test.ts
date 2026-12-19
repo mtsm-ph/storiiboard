@@ -1,14 +1,23 @@
 import { readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { SbdRecord } from '../../model/record';
 import { apply, loadRecords, log } from '../../ops/ops';
 import type { ProjectFile } from '../driver';
 import { migrate, NewerProjectError } from '../migrate';
-import { nodeDriver } from '../nodeDriver';
+import { nodeDriver, setSyncForTests } from '../nodeDriver';
 import { makeTestFolder, type TestFolder } from '../testFolder';
 import { MIGRATIONS, SCHEMA_VERSION } from '.';
 import { folders } from './017_folders';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Schema 17 (D.7 part 1, folders): no table change and nothing rewritten. A schema 16 file is backed up before it
 // migrates (the backup still reads 16), opens at 17 with every row as it was, and then takes folders and a file's

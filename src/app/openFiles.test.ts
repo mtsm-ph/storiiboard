@@ -1,12 +1,21 @@
 import { copyFileSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { LockHolder } from '../core/storage/driver';
-import { nodeDriver, nodeDriverFor } from '../core/storage/nodeDriver';
+import { nodeDriver, nodeDriverFor, setSyncForTests } from '../core/storage/nodeDriver';
 import { createProject } from '../core/storage/project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from '../core/storage/testFolder';
 import { createProjectFile, OpenFileError, openProjectFile, reopenProjectFile, type LockedChoice } from './openFiles';
 import { isOpeningProject } from './openingProject';
 import { createProjectStore } from './projectStore';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 let folder: TestFolder;
 const store = createProjectStore();

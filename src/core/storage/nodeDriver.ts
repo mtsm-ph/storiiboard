@@ -18,11 +18,13 @@ function checkExtension(path: string): void {
   if (!/\.sbd$/i.test(path)) throw new Error('A Storiiboard project file ends in .sbd.');
 }
 
-// Every commit syncs to disk, as sbd.rs does, for every caller: the MCP server and the app's own Node uses. Only the
-// unit suite turns it off (Kevin, Dec 18): a saved step there is a commit, and its sync alone is about 11 ms and
+// Every commit syncs to disk, as sbd.rs does, for every caller outside the unit suite (the MCP tests included). Only
+// the unit suite turns it off (Kevin, Dec 18): a saved step there is a commit, and its sync alone is about 11 ms and
 // several times that under the full suite's load, so a test that makes a hundred steps ran out of time (#379). What
 // reaches the disk is then the OS's business; tests about durability turn it back on in their own beforeAll.
-let syncEveryCommit = true;
+/** The setting every connection starts from until a test calls setSyncForTests: sync every commit. */
+export const SYNC_BY_DEFAULT = true;
+let syncEveryCommit = SYNC_BY_DEFAULT;
 
 /**
  * Test-only: whether connections opened from now on sync every commit (`synchronous = FULL`, `fullfsync = ON`) or not

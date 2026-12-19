@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setLocale, tn } from '../i18n';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { cleanUpConfirmed, emptyTrashConfirmed } from '../../app/deleteForGood';
 import { writeIssue } from '../../features/callsheets/issueCallSheet';
 import { openVersionCopy } from '../../app/openVersion';
@@ -17,7 +17,7 @@ import { addStroke, eraseStrokes } from '../../features/storyboard/sketch/stroke
 import { imageStatements, mediaProps, readOriginal, readThumbnail, type PreparedImage } from '../media/store';
 import { videoProps } from '../media/video';
 import { shotFields } from '../model/storyboard';
-import { nodeDriver } from '../storage/nodeDriver';
+import { nodeDriver, setSyncForTests } from '../storage/nodeDriver';
 import { createProject, openProject, type Project } from '../storage/project';
 import { makeTestFolder, type TestFolder } from '../storage/testFolder';
 import { deleteVersion, listVersions, nameVersion } from '../storage/versions';
@@ -26,6 +26,15 @@ import { writeImport } from '../../features/script/keepScript';
 import { projectScript } from '../model/keptScript';
 import { parseFountain } from '../script/fountain';
 import { cleanUpPictures, historyOnlyPictures, log, opsOfRecords, restoreTo, trashedRoots } from './ops';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 function picture(seed: number): FramePicture {
   const bytes = new Uint8Array(4000).map((_, i) => (i * seed) % 256);
