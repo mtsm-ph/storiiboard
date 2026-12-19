@@ -1,5 +1,6 @@
 import {
   assistantView,
+  folderOrFileWord,
   knownProp,
   suggestionFieldsLeftOut,
   suggestionType,
@@ -42,7 +43,7 @@ import { sceneSetups, frameSetup, type Setup } from '../../src/core/model/setup'
 import { dayFrames, dayLabel, dayTotals, frameDayId, projectShootDays, setupMinutes, unscheduledFrames, type ShootDay } from '../../src/core/model/shootDay';
 import { lightReferenceOf } from '../../src/core/model/scoutPhoto';
 import { pagesText, pictureIsAi, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../src/core/model/storyboard';
-import { keptSuggestion, reviewFlagWords, reviewSuggestion } from '../../src/core/model/suggestion';
+import { keptSuggestion, reviewFlagWords, reviewSuggestion, type SuggestionFlag } from '../../src/core/model/suggestion';
 import { sunReadingOf, type SunReadingOf } from '../../src/core/model/sunSources';
 import { windowSunsOf } from '../../src/core/model/windowSun';
 import type { ProjectData, Records } from './project';
@@ -849,6 +850,53 @@ function suggestedFields(records: Records, record: SbdRecord): string[] {
   return [...names, ...(unknown.size === 0 ? [] : [`${String(unknown.size)} unknown field${unknown.size === 1 ? '' : 's'}`])];
 }
 
+/** The kinds of media a department's Assets rows hold as files (D.7): a stored file, a PDF, a link. */
+const FOLDER_FILE_KINDS: ReadonlySet<string> = new Set(['file', 'pdf', 'link']);
+
+/**
+ * Whether a suggestion acts on a folder or a file in Assets (R2.1), by its target as the project holds it, else by what
+ * it says it makes: such a suggestion is named only as what it is, since a folder's or a file's name can name a person.
+ */
+function folderOrFile(r: Read, record: SbdRecord, targetType: string): 'folder' | 'file' | null {
+  const type = suggestionType(r.scoped, record);
+  if (type === 'folder' || targetType === 'folder') return 'folder';
+  if (type !== 'media' && targetType !== 'media') return null;
+  const targetId = record.props.target_id;
+  const target = typeof targetId === 'string' && Object.hasOwn(r.scoped, targetId) ? r.scoped[targetId] : undefined;
+  const data = record.props.data;
+  const sent = typeof data === 'object' && data !== null && !Array.isArray(data) ? [data.props, data.before] : [];
+  const fields = [target?.props, ...sent].filter((p): p is Props => typeof p === 'object' && p !== null && !Array.isArray(p));
+  const isFile = fields.some((p) => (typeof p.kind === 'string' && FOLDER_FILE_KINDS.has(p.kind)) || typeof p.folder_id === 'string');
+  return isFile ? 'file' : null;
+}
+
+/**
+ * A folder's or a file's suggestion's data (R2.1): its props are read by the folder's or the media's row, which gives
+ * none of them, and its `type` only as the one it is; the ids stay. A type typed as anything else could be a name.
+ */
+function folderOrFileData(given: JsonValue | undefined, what: 'folder' | 'file'): JsonValue {
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) return given ?? null;
+  const out: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(given)) {
+    if (key === 'type') {
+      if (value === (what === 'folder' ? 'folder' : 'media')) out[key] = value;
+    } else if (key === 'props' || key === 'before' || key === 'parent_id' || key === 'after_id') out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * A flag on a folder's or a file's suggestion in words (R2.1): by its kind, never with a name it carries (a field the
+ * copy typed, say). An item's type is said as the generic word; anything else named reads as "?".
+ */
+function folderOrFileFlagWords(flag: SuggestionFlag, targetType: string, label: string): string {
+  if (flag.kind === 'newer' || flag.kind === 'outside_scope') {
+    const typed = flag.kind === 'outside_scope' && (flag.what === 'record' || flag.what === 'type');
+    return reviewFlagWords({ ...flag, name: typed ? label.toLowerCase() : '?' }, targetType);
+  }
+  return reviewFlagWords(flag, targetType);
+}
+
 /**
  * list_suggestions (7.5). Round 3: a suggestion from an assistant's change file (`created_by: "mcp"`, its source `mcp`)
  * never comes back with its values or its note, only what it is: its kind and status, its target as the project's own
@@ -896,22 +944,25 @@ export function listSuggestions(context: ToolContext, args: { status?: 'pending'
       }
       const given = givenOf(r, record.id);
       const author = given.author;
+      // R2.1: a folder or a file is named only as what it is, its data and its flags' words without its name.
+      const asset = folderOrFile(r, record, s.targetType);
+      const assetLabel = asset === null ? '' : folderOrFileWord(asset);
       return [
         {
           id: s.id,
           // What the suggestion says of itself is typed by whoever sent it: scrubbed and bounded (round 2).
           kind: word(s.kind ?? s.kindName),
           status: s.status,
-          target: { id: s.targetId, type: word(s.targetType), label: text(given, 'target_label') },
+          target: { id: s.targetId, type: word(s.targetType), label: asset === null ? text(given, 'target_label') : assetLabel },
           source: word(s.source),
           author: typeof author === 'object' && author !== null && !Array.isArray(author) ? { name: typeof author.name === 'string' ? author.name : '', role: typeof author.role === 'string' ? author.role : '' } : null,
           note: text(given, 'note'),
           suggested_at: s.suggestedAt,
           decided_by: text(given, 'decided_by') || null,
           decided_at: s.decidedAt,
-          data: given.data ?? null,
+          data: asset === null ? (given.data ?? null) : folderOrFileData(given.data, asset),
           fields_left_out: suggestionFieldsLeftOut(r.data.records, record),
-          flags,
+          flags: asset === null ? flags : review.flags.map((flag) => ({ kind: flag.kind, words: folderOrFileFlagWords(flag, s.targetType, assetLabel) })),
           can_apply: review.canApply,
           ...trashed(record),
         },

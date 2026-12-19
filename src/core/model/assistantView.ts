@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { isDepartment, type Department } from './department';
 import { departmentRecords } from './departmentSettings';
 import { noteOf } from './departmentStatus';
@@ -1048,6 +1049,12 @@ export function viewTextExcept(value: JsonValue, opened: ReadonlySet<string>): J
 
 /** Whether a value is a canonical UUID, as every record's id is. */
 export const isUuid = (value: string): boolean => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+/**
+ * What a suggestion on a folder or a file in Assets is called to the assistant (R2.1, list_suggestions): only what it
+ * is, in the language in use, never the label it came with, since a folder's or a file's name can name a person.
+ */
+export const folderOrFileWord = (what: 'folder' | 'file'): string => t(what === 'folder' ? 'assistant.suggestionFolder' : 'assistant.suggestionFile');
 
 /**
  * The type a suggestion's data is read by: its target's own type when the target is in the project (a call sheet's

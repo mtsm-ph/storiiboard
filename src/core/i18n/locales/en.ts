@@ -2035,6 +2035,9 @@ export const en = {
   'assistant.arrive': 'The assistant never changes the project. Each time it suggests something, it writes one new change file into the “{folder}” folder beside the project, and nothing else. Storiiboard brings the file in when the project opens, as one step you can undo, or offers it when its window comes back to the front; you apply or reject each suggestion in the Suggestions tile.',
   'assistant.arriveNoProject': 'The assistant never changes the project. Each time it suggests something, it writes one new change file into the project’s Suggestions folder beside it, and nothing else. Storiiboard brings the file in when the project opens, as one step you can undo, or offers it when its window comes back to the front; you apply or reject each suggestion in the Suggestions tile.',
   'assistant.tools': 'The assistant’s tools',
+  // mcp/src/tools.ts (list_suggestions, R2.1): what a suggestion on a folder or a file is called, never its name
+  'assistant.suggestionFolder': 'A folder',
+  'assistant.suggestionFile': 'A file',
   'assistant.kind.read': 'Reads',
   'assistant.kind.check': 'Checks',
   'assistant.kind.propose': 'Suggests (writes a change file)',

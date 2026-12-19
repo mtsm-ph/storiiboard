@@ -716,8 +716,10 @@ suggestions: [{ id, kind, status, target: { id, type, label }, source, author: {
 decided_by, decided_at, data, fields_left_out, flags: [{ kind, words }], can_apply, trashed? }], note }`. Each is read
 by the app's own reader (`reviewSuggestion`); `data`'s fields are given or left out by the target's type (its real
 type when the target is in the project), every value scrubbed, and `fields_left_out` names those left out that are
-known props (a suggested phone number, say) and counts the rest (`"2 unknown fields"`). A person applies each one in
-the app.
+known props (a suggested phone number, say) and counts the rest (`"2 unknown fields"`). A suggestion on a folder or a
+file in Assets (a department copy's create, update, trash or move) is labelled only "A folder" or "A file", never with
+the label it came with, its `data` holds none of the folder's or file's props and only its own type and ids, and its
+flags' words name no field or item it carries. A person applies each one in the app.
 
 Round 3: a suggestion from an assistant's change file (`created_by: "mcp"`, its `source` `mcp`) comes back without its
 values, its note or its author: `{ id, kind, status, target: { id, type, label }, source, suggested_at, decided_at,

@@ -846,3 +846,77 @@ describe('a department’s notes on frames (D.8)', () => {
     expect(JSON.stringify(listSuggestions({ data: short }, { status: 'all', include_trashed: true }))).not.toContain('HL-BEFORE-NOTE');
   });
 });
+
+// R2.1 (Dec 19): a department copy's suggestion on a folder or a file never gives the assistant its name, through the
+// label the copy wrote, the props it sent or the words of a flag. A frame's suggestion keeps its label.
+describe('a suggestion on a folder or a file names neither (R2.1)', () => {
+  const NAME = 'Contracts Mara Vale';
+  const root = 'harbor-r21-sound-root';
+  const contracts = 'harbor-r21-contracts';
+  const pdf = 'harbor-r21-pdf';
+  const made = (id: string, type: SbdRecord['type'], parentId: string, props: Props): SbdRecord => ({
+    id,
+    type,
+    parentId,
+    sortKey: id,
+    props,
+    trashedAt: null,
+    trashedBy: null,
+    createdAt: '2026-12-12T10:00:00.000Z',
+    updatedAt: '2026-12-12T10:00:00.000Z',
+  });
+  const fromCopy = (id: string, props: Props) => suggestion(id, { source: 'copy', scope: 'department:sound', target_label: NAME, ...props });
+  const project = (...suggestions: SbdRecord[]) =>
+    changed(
+      made(root, 'folder', data.projectId, { name: null, department: 'sound' }),
+      made(contracts, 'folder', root, { name: NAME }),
+      made(pdf, 'media', data.projectId, { kind: 'pdf', source_name: `${NAME}.pdf`, byte_size: 10, folder_id: contracts }),
+      ...suggestions,
+    );
+  const listedAll = (p: ProjectData) => listSuggestions({ data: p }, { status: 'all', include_trashed: true }) as { suggestions: Record<string, unknown>[] };
+
+  it('gives a folder’s create, update, trash and move only as “A folder”, with none of its props', () => {
+    const ids = ['30000000-0000-4000-8000-000000000031', '30000000-0000-4000-8000-000000000032', '30000000-0000-4000-8000-000000000033', '30000000-0000-4000-8000-000000000034'];
+    const p = project(
+      fromCopy(ids[0] ?? '', {
+        kind: 'create',
+        target_id: '30000000-0000-4000-8000-0000000000aa',
+        target_type: 'folder',
+        data: { type: 'folder', parent_id: root, after_id: null, props: { name: NAME } },
+      }),
+      fromCopy(ids[1] ?? '', { kind: 'update', target_id: contracts, target_type: 'folder', data: { props: { name: `${NAME} 2`, [NAME]: true }, before: { name: NAME } } }),
+      fromCopy(ids[2] ?? '', { kind: 'trash', target_id: contracts, target_type: 'folder' }),
+      fromCopy(ids[3] ?? '', { kind: 'reorder', target_id: contracts, target_type: 'folder', data: { parent_id: data.projectId, after_id: null } }),
+    );
+    const answer = listedAll(p);
+    const text = JSON.stringify(answer);
+    expect(text).not.toContain('Mara Vale');
+    const ours = answer.suggestions.filter((s) => ids.includes(s.id as string));
+    expect(ours).toHaveLength(4);
+    for (const s of ours) {
+      expect((s.target as { label: string }).label).toBe('A folder');
+      // The answer's shape stays: the same keys, the values made generic.
+      for (const key of ['id', 'kind', 'status', 'target', 'source', 'author', 'note', 'data', 'fields_left_out', 'flags', 'can_apply']) expect(Object.hasOwn(s, key)).toBe(true);
+    }
+  });
+
+  it('gives a file’s suggestion only as “A file”', () => {
+    const id = '30000000-0000-4000-8000-000000000035';
+    const created = '30000000-0000-4000-8000-000000000036';
+    const p = project(
+      fromCopy(id, { kind: 'trash', target_id: pdf, target_type: 'media' }),
+      fromCopy(created, { kind: 'create', target_id: '30000000-0000-4000-8000-0000000000ab', target_type: 'media', data: { type: NAME, parent_id: contracts, after_id: null, props: { kind: 'link', url: 'https://example.com/x', title: NAME } } }),
+    );
+    const answer = listedAll(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const labels = answer.suggestions.filter((s) => s.id === id || s.id === created).map((s) => (s.target as { label: string }).label);
+    expect(labels).toEqual(['A file', 'A file']);
+  });
+
+  it('keeps a frame’s suggestion’s label', () => {
+    const id = '30000000-0000-4000-8000-000000000037';
+    const p = project(fromCopy(id, { kind: 'update', target_id: IDS.shotA, target_type: 'shot', target_label: 'SC 12 · 12A', data: { props: { description: 'Wider.' } } }));
+    const s = listedAll(p).suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('SC 12 · 12A');
+  });
+});

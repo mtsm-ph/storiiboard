@@ -2030,6 +2030,8 @@ export const es: Messages = {
   'assistant.arrive': 'El asistente nunca cambia el proyecto. Cada vez que sugiere algo, escribe un archivo de cambios nuevo en la carpeta “{folder}” junto al proyecto, y nada más. Storiiboard trae el archivo al abrir el proyecto, como un solo paso que puedes deshacer, o lo ofrece cuando su ventana vuelve al frente; tú aplicas o rechazas cada sugerencia en el panel Sugerencias.',
   'assistant.arriveNoProject': 'El asistente nunca cambia el proyecto. Cada vez que sugiere algo, escribe un archivo de cambios nuevo en la carpeta de sugerencias junto al proyecto, y nada más. Storiiboard trae el archivo al abrir el proyecto, como un solo paso que puedes deshacer, o lo ofrece cuando su ventana vuelve al frente; tú aplicas o rechazas cada sugerencia en el panel Sugerencias.',
   'assistant.tools': 'Las herramientas del asistente',
+  'assistant.suggestionFolder': 'Una carpeta',
+  'assistant.suggestionFile': 'Un archivo',
   'assistant.kind.read': 'Lee',
   'assistant.kind.check': 'Revisa',
   'assistant.kind.propose': 'Sugiere (escribe un archivo de cambios)',
