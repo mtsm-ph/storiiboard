@@ -1004,6 +1004,7 @@ pub fn convert(
     };
     // A read that fails just now (busy, locked, refused) is no answer on whether it has rows to store.
     if source.busy_timeout(Duration::from_secs(1)).is_err()
+        || source.pragma_update(None, "trusted_schema", "OFF").is_err()
         || source
             .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
                 row.get::<_, i64>(0)
@@ -1011,6 +1012,18 @@ pub fn convert(
             .is_err()
     {
         return Converted::Unread;
+    }
+    // A backup is a file in the backups folder, which someone could drop there or a synced folder carry: the writes to
+    // its partial would run a trigger (or a view's) it holds. Only tables and indexes are ever converted; anything else
+    // is never ours, so it ends as a source not in the marked form does.
+    match source.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type IS NULL OR lower(type) NOT IN ('table', 'index')",
+        [],
+        |row| row.get::<_, i64>(0),
+    ) {
+        Ok(0) => {}
+        Ok(_) => return Converted::Gone,
+        Err(_) => return Converted::Unread,
     }
     match has_rows_to_store(&source) {
         Ok(true) => {}
@@ -1099,6 +1112,9 @@ fn write_converted(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|error| failed(text(error)))?;
+    // Checked trigger-free before the copy; this too, so nothing in the schema runs a function of its own.
+    dest.pragma_update(None, "trusted_schema", "OFF")
+        .map_err(|error| failed(text(error)))?;
     // No journal (a `-journal` beside the partial would be a file the leftover cleanup doesn't know) and no syncs while
     // it is written: it is synced once, whole.
     dest.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))

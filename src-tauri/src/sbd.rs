@@ -12875,6 +12875,40 @@ mod whole_copy_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_backup_holding_a_trigger_is_never_converted() {
+        // A backup is a file in the backups folder, which someone could drop there or a synced folder carry: the
+        // conversion's writes to its partial must never run a trigger it holds.
+        let dir = temp_dir("convert-trigger");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, _two) = two_days(&files, handle, &dir);
+        let source = dir.join("Backups").join(&one);
+        {
+            let conn = Connection::open(&source).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE fired (at TEXT);
+                 CREATE TRIGGER on_delete AFTER DELETE ON meta BEGIN INSERT INTO fired VALUES ('meta'); END;",
+            )
+            .unwrap();
+        }
+        let before = fs::read(&source).unwrap();
+        assert!(!convert_now(&files, handle));
+        unhook_conversion();
+        assert_eq!(fs::read(&source).unwrap(), before);
+        assert_eq!(form(&dir, &one), Form::Marked);
+        let conn = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let fired: i64 = conn
+            .query_row("SELECT count(*) FROM fired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fired, 0);
+        drop(conn);
+        assert!(partials(&dir).is_empty());
+        assert_eq!(to_convert(&files, handle), None);
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Makes `READ_FORM` read the backup named `newer` as unknown (a read the system refused) while `when` is set.
     fn newer_unread_while(newer: &str, when: Rc<Cell<bool>>) {
         let newer = newer.to_owned();
