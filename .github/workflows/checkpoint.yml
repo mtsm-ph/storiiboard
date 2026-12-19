@@ -37,8 +37,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -61,7 +63,7 @@ jobs:
         run: echo "count=$(git status --porcelain --untracked-files=all -- 'e2e/*-snapshots/*-linux.png' | wc -l)" >> "$GITHUB_OUTPUT"
       - name: Upload the Linux baselines to commit
         if: ${{ !cancelled() && (inputs.update_visual_baselines || startsWith(github.ref_name, 'checkpoint/baselines')) && steps.baselines.outputs.count != '0' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: visual-baselines-linux
           path: e2e/*-snapshots/*-linux.png
@@ -73,14 +75,14 @@ jobs:
         run: npm run failed-tests -- test-results/e2e.json
       - name: Keep the Linux end-to-end report
         if: ${{ !cancelled() && hashFiles('test-results/e2e.json') != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-report-linux
           path: test-results/e2e.json
           retention-days: 14
       - name: Upload the Playwright results
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-results-linux
           path: test-results/
@@ -96,8 +98,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -111,14 +115,14 @@ jobs:
         run: npm run failed-tests -- test-results/e2e.json
       - name: Keep the Chromium end-to-end report
         if: ${{ !cancelled() && hashFiles('test-results/e2e.json') != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-report-linux-chromium
           path: test-results/e2e.json
           retention-days: 14
       - name: Upload the Playwright results
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-results-linux-chromium
           path: test-results/
@@ -133,8 +137,10 @@ jobs:
     # The whole suite (Kevin, Nov 14), smoke and screenshots included; the report says how long it took.
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -161,7 +167,7 @@ jobs:
         run: echo "count=$(git status --porcelain --untracked-files=all -- 'e2e/*-snapshots/*-darwin.png' | wc -l)" >> "$GITHUB_OUTPUT"
       - name: Upload the macOS baselines to commit
         if: ${{ !cancelled() && (inputs.update_visual_baselines || startsWith(github.ref_name, 'checkpoint/baselines')) && steps.baselines.outputs.count != '0' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: visual-baselines-macos
           path: e2e/*-snapshots/*-darwin.png
@@ -173,14 +179,14 @@ jobs:
         run: npm run failed-tests -- test-results/e2e.json
       - name: Keep the macOS end-to-end report
         if: ${{ !cancelled() && hashFiles('test-results/e2e.json') != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-report-macos
           path: test-results/e2e.json
           retention-days: 14
       - name: Upload the Playwright results
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-results-macos
           path: test-results/
@@ -194,15 +200,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
       # No install scripts: a malicious postinstall mustn't run before this job reports it, and nothing here needs them.
       - run: npm ci --ignore-scripts
       # For cargo tree alone: it reads the crates' manifests and builds nothing, so no system library or sidecar.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15 (no releases)
+        with:
+          toolchain: stable
       # From its GitHub release, never through npx or a package manager, and checked before it runs.
       - name: Fetch OSV-Scanner v2.7.1 and check it
         env:
@@ -245,7 +255,7 @@ jobs:
           --tree-windows test-results/advisories/tree-windows.txt --tree-mac test-results/advisories/tree-mac.txt
       - name: Keep what the job read
         if: ${{ !cancelled() && hashFiles('test-results/advisories/*') != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: advisories-report
           path: test-results/advisories/
@@ -259,11 +269,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Kept in a cache any runner can read (enableCrossOsArchive), by the pins' own hash.
       - name: Restore the sources
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ffmpeg-sources
           key: ffmpeg-sources-${{ hashFiles('scripts/ffmpeg/sources.sh') }}
@@ -273,7 +285,7 @@ jobs:
         run: scripts/ffmpeg/sources.sh ffmpeg-sources
       - name: Save the sources
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ffmpeg-sources
           key: ffmpeg-sources-${{ hashFiles('scripts/ffmpeg/sources.sh') }}
@@ -310,19 +322,23 @@ jobs:
     # A cold ffmpeg build under MSYS2 takes a good part of an hour before the Rust tests and the release build.
     timeout-minutes: 100
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15 (no releases)
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
       - run: npm ci
       # The sources the job above fetched; the build still checks each against its checksum, and downloads any that
       # isn't there.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ffmpeg-sources
           key: ffmpeg-sources-${{ hashFiles('scripts/ffmpeg/sources.sh') }}
@@ -334,7 +350,7 @@ jobs:
         with:
           triple: ${{ matrix.triple }}
       # Kept a week, so a developer's computer can use the same build (scripts/ffmpeg/README.md).
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ffmpeg-${{ matrix.triple }}
           path: src-tauri/binaries
@@ -356,7 +372,7 @@ jobs:
           ps -A -o pid,stat,etime,command 2>/dev/null | grep -i -E 'ffmpeg|ffprobe|VTEncoder|storiiboard' | grep -v grep | head -40 || tasklist 2>/dev/null | grep -i -E 'ffmpeg|ffprobe|storiiboard' || true
       # With no tag or release given, tauri-action only builds. The Mac app gets an ad-hoc signature
       # (bundle.macOS.signingIdentity "-"), so Apple Silicon opens it with right-click, Open.
-      - uses: tauri-apps/tauri-action@v1
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         id: build
       # Double-clicking a .sbd opens Storiiboard (0.6). The association lives in what the bundler writes, so check
       # it there rather than trust the config.
@@ -374,7 +390,7 @@ jobs:
           if (-not $found) { throw 'Neither installer registers .sbd files.' }
           $found | ForEach-Object { "$($_.Path): $($_.Line.Trim())" }
       # Uploaded before the listing below, so a check there that is itself wrong never costs the installers.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: storiiboard-${{ matrix.name }}
           path: ${{ matrix.bundles }}
