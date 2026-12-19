@@ -43,18 +43,88 @@ const RUN_VALUES = new Set(['-w', '--workspace', '--prefix', '--script-shell', '
 /** The repo's Playwright scripts: e2e, e2e:smoke, test:e2e. */
 const PLAYWRIGHT_SCRIPT = /^(test:)?e2e(:|$)/;
 
+/** A program name read as gh: `gh`, `gh.exe`, behind any folder. */
+const GH_NAME = /^(.*\/)?gh(\.exe)?$/i;
+
+/** True when a glob or brace word may expand to gh's name (`g[h]`, `g?`, `{g,x}h`): only one with a `g` in it is read. */
+function globMayBeGh(segment: string): boolean {
+  if (!/g/i.test(segment) || !/[*?[{]/.test(segment)) return false;
+  let pattern = '';
+  for (let k = 0; k < segment.length; k++) {
+    const c = segment.charAt(k);
+    const close = c === '[' ? segment.indexOf(']', k + 2) : c === '{' ? segment.indexOf('}', k + 1) : -1;
+    if (c === '*') pattern += '.*';
+    else if (c === '?') pattern += '.';
+    else if (c === '[' && close > 0) {
+      pattern += `[${segment.slice(k + 1, close).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&')}]`;
+      k = close;
+    } else if (c === '{' && close > 0) {
+      pattern += `(${segment.slice(k + 1, close).split(/,|\.\./).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`;
+      k = close;
+    } else pattern += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  try {
+    return new RegExp(`^${pattern}$`, 'i').test('gh') || new RegExp(`^${pattern}$`, 'i').test('gh.exe');
+  } catch {
+    return true;
+  }
+}
+
 /**
- * True when `gh` is a word of the raw text outside single quotes (Dec 18, second review): the shared reader doesn't see
- * gh behind every runner (`stdbuf -oL gh pr list`), and a subagent runs no gh at all, so the text itself is read.
+ * True when the raw text may run gh (Dec 18, second review; Dec 19, third): the shared reader doesn't see gh behind
+ * every runner (`stdbuf -oL gh pr list`), and a subagent runs no gh at all, so the text itself is read. Its words are
+ * read through their quotes (`"g"h`, `g''h`, `g\h`, PowerShell's `` g`h ``), a double-quoted span splitting where plain
+ * text does; a single-quoted span stays one piece of text, so `grep -rn 'gh api'` passes; a `#` starting a word starts
+ * a comment. A backslash is read both as taken out and as a folder's (`C:\tools\gh.exe`).
  */
-function rawGh(raw: string): boolean {
-  const outside = raw.replace(/'[^']*'/g, ' ');
-  return /(^|[\s;&|()<>`"{}=$/\\])gh(\.exe)?(?=$|[\s;&|()<>`"{}])/i.test(outside);
+function rawGh(raw: string, pwsh: boolean): boolean {
+  const words: string[] = [];
+  let word = '';
+  let quote: '' | "'" | '"' = '';
+  const end = (): void => {
+    if (word !== '') words.push(word);
+    word = '';
+  };
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw.charAt(k);
+    if (quote === "'") {
+      if (c === "'") quote = '';
+      else word += c;
+      continue;
+    }
+    if (c === '\\' || (pwsh && c === '`')) {
+      word += `\\${raw.charAt(k + 1)}`;
+      k++;
+      continue;
+    }
+    if (c === '"') {
+      quote = quote === '"' ? '' : '"';
+      continue;
+    }
+    if (quote === '' && c === "'") {
+      quote = "'";
+      continue;
+    }
+    if (quote === '' && c === '#' && word === '') {
+      while (k + 1 < raw.length && raw.charAt(k + 1) !== '\n') k++;
+      continue;
+    }
+    if (/[\s;&|()<>`]/.test(c)) end();
+    else word += c;
+  }
+  end();
+  return words.some((whole) => {
+    for (const text of [whole.replace(/\\/g, ''), whole.replace(/\\/g, '/')]) {
+      if (text.split(/[{}=$,:@]/).some((part) => GH_NAME.test(part))) return true;
+      if (globMayBeGh(text.split('/').pop() ?? '')) return true;
+    }
+    return false;
+  });
 }
 
 export function check(input: HookInput): string | null {
   if (!input.subagent) return null;
-  if (rawGh(input.command)) return refusal(HOOK, 'a subagent runs no gh command', "GitHub is the main session's; report what you need.");
+  if (rawGh(input.command, input.tool === 'PowerShell')) return refusal(HOOK, 'a subagent runs no gh command', "GitHub is the main session's; report what you need.");
   for (const cmd of parse(input.command, input.tool)) {
     if (cmd.kind !== 'command') continue;
     const words = commandWords(cmd.words);

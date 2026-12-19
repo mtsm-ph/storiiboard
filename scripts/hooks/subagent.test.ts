@@ -128,6 +128,35 @@ describe('subagent.ts', () => {
     }
   });
 
+  // Dec 19, third round: the raw text is read through its quotes, and a glob or brace word that may be gh counts.
+  it.each([
+    'echo "it\'s"; stdbuf -oL gh pr list # don\'t',
+    'stdbuf -oL "g"h pr list',
+    "g''h pr list",
+    'g\\h pr list',
+    '/usr/bin/g[h] pr list',
+    'g? pr list',
+    '/usr/bin/g* pr list',
+    '{g,x}h pr list',
+    'C:\\tools\\gh.exe pr list',
+    'echo "x $(gh pr list)"',
+  ])('refuses gh read through quotes, escapes and globs from a subagent, in Bash and in PowerShell: %s', (command) => {
+    for (const tool of ['Bash', 'PowerShell'] as const) {
+      expect(call(command, tool), tool).toMatch(/^Refused by scripts\/hooks\/subagent\.ts: a subagent runs no gh command/);
+    }
+  });
+
+  it('refuses gh behind a PowerShell backtick escape from a subagent', () => {
+    expect(call('g`h pr list', 'PowerShell')).toMatch(/^Refused by scripts\/hooks\/subagent\.ts: a subagent runs no gh command/);
+  });
+
+  it.each(["git log --grep='gh api'", 'git log --oneline -- scripts/hooks/ghost.ts scripts/hooks/*.ts', "git grep -n 'ghost' -- '*.ts'", 'git log --grep=gh-pages # notes'])(
+    'round 3 (Dec 19): lets quoted text, another word and a glob without gh through from a subagent: %s',
+    (command) => {
+      for (const tool of ['Bash', 'PowerShell'] as const) expect(call(command, tool), tool).toBeNull();
+    },
+  );
+
   it.each(["grep -rn 'gh api' scripts/hooks", 'git log --oneline -- scripts/hooks/ghost.ts', 'git log --grep=ghp'])(
     'lets gh through from a subagent when it is quoted text or part of another word: %s',
     (command) => {
