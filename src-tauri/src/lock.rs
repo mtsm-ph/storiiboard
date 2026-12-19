@@ -518,7 +518,17 @@ mod tests {
     fn a_link_to_an_endless_file_reads_as_no_holder() {
         let dir = temp_dir("zero");
         let project = dir.join("Harbor Lights.sbd");
-        std::os::unix::fs::symlink("/dev/zero", lock_path(&project).unwrap()).unwrap();
+        let link = lock_path(&project).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+        // The test's own look through the link is bounded, so the test itself never reads forever: the link really
+        // gives more than a lock's worth of bytes.
+        let mut seen = Vec::new();
+        fs::File::open(&link)
+            .unwrap()
+            .take(MOST + 1)
+            .read_to_end(&mut seen)
+            .unwrap();
+        assert_eq!(seen.len() as u64, MOST + 1);
         let asked = project.clone();
         let answer = within(Duration::from_secs(5), move || {
             holder(&asked, &machine("laptop", "Laptop"), now_ms())
@@ -542,6 +552,49 @@ mod tests {
             holder(&asked, &machine("laptop", "Laptop"), now_ms())
         });
         assert_eq!(answer, Some(None), "answered at once, with no holder");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn takes_and_refreshes_over_an_existing_hidden_lock() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        let hidden = |path: &Path| {
+            fs::metadata(path).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+        };
+        let dir = temp_dir("hidden");
+        let project = dir.join("Harbor Lights.sbd");
+        let path = lock_path(&project).unwrap();
+        let first = Lock::take(&project, &machine("studio", "Studio"), 1_000)
+            .expect("the first take writes the lock");
+        assert!(hidden(&path), "the first lock is hidden");
+        // The rename replaces the hidden lock already there.
+        let mut second = Lock::take(&project, &machine("laptop", "Laptop"), 2_000)
+            .expect("a second take replaces the hidden lock");
+        assert_eq!(read(&path).unwrap().session, second.info.session);
+        assert!(
+            hidden(&path),
+            "the lock the second take put in place is hidden"
+        );
+        second
+            .refresh(3_000)
+            .expect("a refresh replaces the hidden lock");
+        let info = read(&path).unwrap();
+        assert_eq!(info.session, second.info.session);
+        assert_eq!(info.refreshed_at, 3_000);
+        assert!(hidden(&path), "the refreshed lock is hidden");
+        // No temporary file is left beside it.
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![".Harbor Lights.sbd.lock".to_string()]);
+        drop(first);
+        assert!(path.exists(), "the first lock's drop leaves the second's");
+        drop(second);
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
