@@ -22,3 +22,7 @@ paths:
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
   page's policy only on .html, and a worker never inherits it.
+- The Checkpoint's WebKit run on the Mac is three shards (Kevin, Dec 18), each its own Mac job (`--shard=i/3`, report
+  `e2e-test-report-macos-<i>`); the job "Mac shards hold the whole suite" lists the whole suite and each shard and
+  fails, naming the tests, on one in no shard or in two (scripts/shardCheck.ts). A red shard is rerun alone: that
+  shard's job, not the run.
