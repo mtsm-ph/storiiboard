@@ -305,3 +305,6 @@ building in that area. A new line about one area goes in its rule file, never he
   - the session's mistakes so far;
   - what waits for Kevin under Only Kevin.
 - After a compaction: read Kevin's note again, and the rule file of the area in hand before the next brief.
+
+## Compact instructions
+Write the summary as bullet points, under 200 lines. Keep: current branch and head, open and pushed branches, the PR-to-open list in order, the Only Kevin and Decided-for-you items, and the job in progress with its next step.
