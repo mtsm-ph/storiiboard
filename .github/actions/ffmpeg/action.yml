@@ -19,22 +19,62 @@ runs:
       with:
         path: src-tauri/binaries
         key: ffmpeg-${{ inputs.triple }}-${{ hashFiles('scripts/ffmpeg/build.sh', 'scripts/ffmpeg/sources.sh', '.github/actions/ffmpeg/action.yml') }}
-    # Windows builds in MSYS2's MINGW64 shell, statically, so the .exe needs nothing beside it. zimg builds with
+    # Windows builds in MSYS2's UCRT64 shell, statically, so the .exe needs nothing beside it (UCRT is part of Windows
+    # 10 and later). MSYS2 retired MINGW64 in March and is dropping its packages (Kevin, Dec 13). zimg builds with
     # autotools, dav1d with meson and ninja (D1).
     - name: Set up MSYS2
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
       uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
       with:
-        msystem: MINGW64
+        msystem: UCRT64
         update: true
         install: >-
           make diffutils tar xz curl autoconf automake libtool
-          mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm mingw-w64-x86_64-pkgconf mingw-w64-x86_64-zlib
-          mingw-w64-x86_64-meson mingw-w64-x86_64-ninja
+          mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-zlib
+          mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja
     - name: Build ffmpeg (Windows)
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
       shell: msys2 {0}
       run: scripts/ffmpeg/build.sh "${{ inputs.triple }}" src-tauri/binaries
+    # The sidecars' size and the DLLs they import, so a change of toolchain shows (a static build should import only
+    # Windows' own DLLs). Every Windows run, a build restored from the cache too, so in Git Bash, as MSYS2 is set up
+    # only when it builds: objdump if it is on the PATH, else Node (which every job using this action sets up first)
+    # reads the PE import table itself.
+    - name: What the Windows sidecars import
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        TRIPLE: ${{ inputs.triple }}
+      run: |
+        for tool in ffmpeg ffprobe; do
+          exe="src-tauri/binaries/${tool}-${TRIPLE}.exe"
+          echo "${exe}: $(stat -c %s "$exe") bytes"
+          if command -v objdump >/dev/null; then
+            objdump -p "$exe" | grep 'DLL Name' | sort
+          else
+            # COFF header, optional header, data directory 1 (imports), then each import descriptor's name, mapped
+            # from its virtual address to the file through the section table.
+            node -e '
+              const b = require("fs").readFileSync(process.argv[1]);
+              const pe = b.readUInt32LE(0x3c), sections = b.readUInt16LE(pe + 6), opt = pe + 24;
+              const dirs = opt + (b.readUInt16LE(opt) === 0x20b ? 112 : 96);
+              const table = opt + b.readUInt16LE(pe + 20);
+              const at = (rva) => {
+                for (let i = 0; i < sections; i++) {
+                  const s = table + i * 40, va = b.readUInt32LE(s + 12), size = b.readUInt32LE(s + 16);
+                  if (rva >= va && rva < va + size) return rva - va + b.readUInt32LE(s + 20);
+                }
+                throw new Error("address outside every section");
+              };
+              const names = [];
+              for (let d = at(b.readUInt32LE(dirs + 8)); b.readUInt32LE(d + 12) !== 0; d += 20) {
+                const n = at(b.readUInt32LE(d + 12));
+                names.push("\tDLL Name: " + b.toString("latin1", n, b.indexOf(0, n)));
+              }
+              console.log(names.sort().join("\n"));
+            ' "$exe"
+          fi
+        done
     - name: Install the build tools (Linux)
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
       shell: bash
