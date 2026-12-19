@@ -426,6 +426,28 @@ describe('the footer credits', () => {
   });
 });
 
+describe('a place whose time zone could not be found (S4.1)', () => {
+  const saved = process.env.TZ;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  });
+
+  it('names the zone its times are in, this computer’s, in English and Spanish', async () => {
+    process.env.TZ = 'America/Los_Angeles';
+    const records = project({ location: { name: 'Harbor Lights Pier', map_name: 'Pier 17, New York', latitude: 40.7057, longitude: -74.0019 } });
+    const sheet = callSheet(records, 'p', 'd', undefined, new Map([['loc', null]]));
+    if (!sheet) throw new Error('no sheet');
+    expect(sheet.timesIn).toEqual({ zone: 'America/Los_Angeles', source: 'computer' });
+    for (const [locale, words] of [['en', 'this computer'], ['es', 'esta computadora']] as const) {
+      setLocale(locale);
+      const text = await allText((await callSheetPdf({ ...input(records), sheet })).bytes);
+      expect(text, locale).toContain('America/Los_Angeles');
+      expect(text, locale).toContain(words);
+    }
+  });
+});
+
 describe('the words', () => {
   it('are Spanish in Spanish, with none of English’s labels left, and every character printed', async () => {
     setLocale('es');

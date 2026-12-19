@@ -2479,7 +2479,7 @@ export const en = {
   'callSheet.sunDown': 'Sun down all day',
   'callSheet.noSunPlace': 'Pick the address on the map for sun times',
   'callSheet.timesIn': 'Times in {zone}',
-  'callSheet.timesInComputer': 'Times in this computer’s time zone',
+  'callSheet.timesInComputer': 'Times in {zone} (this computer’s zone)',
   'callSheet.allDay': 'All day',
   'callSheet.nextDay': '+1 day',
   'callSheet.previousDay': '−1 day',
