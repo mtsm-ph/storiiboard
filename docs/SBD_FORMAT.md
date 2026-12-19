@@ -2497,9 +2497,10 @@ in its folder, "A move"), and a file that carries one is version 3. Everything e
 - **Written only when needed:** Send my changes… writes version 3 only when the file holds at least one `reorder` op;
   any other file stays version 2. A project on a version from before this never takes a version 3 file, the copy's
   other changes in it included: it refuses the whole file. Since every send carries every change since the copy was
-  made, a copy's later files stay version 3 from its first move in effect on, until that move is undone in the copy (or
-  the copy takes an update, whose sends start after it: Taking an update); until then such a project takes none of the
-  copy's changes. So Send my changes… says, in words, when the file it writes is version 3: "This file holds a folder
+  made, a copy's later files stay version 3 from its first move in effect on, until that move is undone in the copy,
+  or the copy takes an update whose `taken_through` covers the move (a later move is replayed and still sent); until
+  then such a project takes none of the copy's changes. So Send my changes… says, in words, when the file it writes
+  is version 3: "This file holds a folder
   move, so the project needs this version of Storiiboard or later to bring it in." The words are added to en and es
   with the code.
 - **Signed under its own version:** `mac` is HMAC-SHA256 over `storiiboard.changes/3` and a line feed, then the body,
@@ -2510,14 +2511,21 @@ in its folder, "A move"), and a file that carries one is version 3. Everything e
   exactly as before: a `reorder` op in it is refused whole, as now. A `reorder` whose `after_id` isn't null is out of
   shape (a copy never sends a place among siblings): the file is refused whole, as for any field not as the format
   says. Within a change a `reorder` comes before an `update` of the same folder, as the writer puts them; a change
-  with them the other way round is out of shape too. The Suggestions folder (7.6) still reads version 1
+  with them the other way round is out of shape too. So is a change with two `reorder` ops of one folder, or a
+  `reorder` and a `trash` of one folder: the file is refused whole. A `reorder` whose target isn't a folder is read
+  (its shape is sound) and comes in outside the scope by the row (What a department may change in its folder, "A
+  move"). The Suggestions folder (7.6) still reads version 1
   only: a version 3 file there is counted among those that couldn't be read, as a version 2 file is.
 - **An older version and a move already brought in:** a version from D.7 part 2b on, opening a project in which this
   version brought in a copy's move still pending, reads that suggestion as a `reorder` with `source` `copy` under the
   department's row and applies it through its built folder move. Its own checks still hold (no loop, the 32-deep
-  limit, the department's ownership as its records read it, never wider), but not this version's unseen-since rule nor
-  its check that the department's copy still carries the folder and both parents (What a department may change in its
-  folder, "A move"). This is listed for Kevin; nothing here designs a fix.
+  limit, the department's ownership as its records read it, never wider), but none of what this version adds at Apply
+  (What a department may change in its folder, "A move"): it lacks the unseen-since rule over the moved subtree and
+  both parents; the check that the department's copy still carries the folder, both parents and everything below the
+  folder; the kept-script check at Apply; the rule that anything in the Trash in the moved subtree makes the move
+  outside the scope; and the words for a move whose folder or either parent is in the Trash (it says
+  its own *in the Trash* words,
+  which say to restore first). This is listed for Kevin; nothing here designs a fix.
 - No other field, kind or bound changes; `pending_groups` doesn't change (Taking an update, "Nothing the copy wasn't
   sent rides along").
 
@@ -3044,7 +3052,9 @@ project.
     `left_out`, and the dropped move is counted in words of its own: Update copy… says "1 folder move waiting here
     doesn't go with the update", and Take update… says "1 folder move waiting in the project didn't come with this
     update" (with `tn()`'s plural). Take update… finds it from the copy's own log, never the row: a pending group whose
-    own step in the copy moved a folder that the group's ops don't move. No field is added to `pending_groups`.
+    own step in the copy moved a folder that the group's ops don't move. No field is added to `pending_groups`. Test: a
+    step in the copy that moves and renames a folder, pending in the project: Update copy… and Take update… each show
+    the "1 folder move…" line, and nothing is added to `pending_groups` (its group carries the `update` op alone).
 - **Bounded like a change file:** version 2's bounds, checked as the writer of a change file checks them: at most
   2,000 groups and 2,000 ops in all, each op at most 256 KB as UTF-8 JSON, strings at most 10,000 characters and keys
   100, 18 deep, the row at most 5 MB. Groups are taken whole, oldest first in the copy's order: each is kept while,
@@ -3322,19 +3332,25 @@ update, and a folder in a broken chain read as Sensitive.
     `stack_below` the undo top before it, `undo_top` itself, `redo_top` null, so one ⌘Z takes it back as now and it
     empties ⌘⇧Z's stack; it is no starting point (Restore to a point, Open version, Bring back and putting back an old
     value work across it as across an edit). Every reader that reads an edit's ops reads its ops alike (History's item
-    view, Notifications, Restore, Bring back, `heldSince`, `folderHistorySince`). The readers keyed on group kind, each
-    by name: the op writer's `undo_top` (src/core/ops/ops.ts ~509) sets it to the group's own id, as for `edit`,
-    `restore` and `bring_back`; History's lines (src/features/history/steps.ts ~130, ~135, ~138) read its ops for the
-    root's name, its pictures (none) and its records, as an edit's; `GoneRecord.made` (src/core/ops/ops.ts ~2458) counts
-    its `create` as a making, as an edit's, so a root it made and a hard removal took back is offered as made. The
-    readers of a trusted bring-in (steps.ts ~203, ~211) and of a suggestion import (src/features/notifications/
-    notificationsStore.ts ~112) stay `edit` only: a `copy_root` is neither. The copy's own readers
-    (src/core/model/copyChanges.ts, src/core/storage/sendChanges.ts, updateState.ts, takeUpdate.ts) never meet one: a
-    copy makes no root, and a copy or update carries no History. Tests: ⌘Z takes back the root, then the next ⌘Z the
-    step before it; the top bar's Undo line names the department ("Undo: Made the Assets folder of Wardrobe for a
-    copy"); Restore to a point before it and Bring back of it work; an older build, given a file holding one, shows "a
-    step" and its ⌘Z takes the root back. History words it "Made the Assets
-    folder of Wardrobe for a copy", or "Restored the Assets folder of Wardrobe from the Trash for a copy", the
+    view, Notifications' list of History's steps, worded as History words them, Restore, Bring back, `heldSince`,
+    `folderHistorySince`). The readers keyed on group kind, each by name: the op writer's `undo_top`
+    (src/core/ops/ops.ts ~509) sets it to the group's own id, as for `edit`, `restore` and `bring_back`; History's lines
+    (src/features/history/steps.ts ~130, ~135, ~138) read its ops for the root's name, its pictures (none) and its
+    records, as an edit's; History's check of what a step's records were then (steps.ts ~439, `trashedThen`, and ~451,
+    the `brought` set) reads its ops as an edit's, `copy_root` joining `edit` in both lists, so a root it restored from
+    the Trash counts as brought back by it; `GoneRecord.made` (src/core/ops/ops.ts ~2458) counts its `create` as a
+    making, as an edit's, so a root it made and a hard removal took back is offered as made. The readers of a trusted
+    bring-in (steps.ts ~203, ~211) and Notifications' reader of a suggestion import (src/features/notifications/
+    notificationsStore.ts ~112, whose `alone` reads the import's step) stay `edit` only: a `copy_root` is neither. The
+    copy's own readers (src/core/model/copyChanges.ts, src/core/storage/sendChanges.ts, updateState.ts, takeUpdate.ts)
+    never meet one: a copy makes no root, and a copy or update carries no History. Tests: ⌘Z takes back the root, then
+    the next ⌘Z the step before it; the top bar's Undo line names the department ("Undo: Made the Assets folder of
+    Wardrobe for a copy"); Restore to a point before it and Bring back of it work; a `copy_root` that restored a root
+    from the Trash, the root later trashed and purged by Empty Trash: History shows the restore as done, never unsure;
+    a unit test with a group of a made-up kind (for an older version's reading of `copy_root`, below): History words
+    it "a step" (summary.ts's default case) and ⌘Z takes back its ops, read from the group's stored `undo_top`.
+    History words it "Made the Assets folder of Wardrobe for a copy", or "Restored the Assets folder of Wardrobe from
+    the Trash for a copy", the
     department read from the root's own op (its `department`, in the language in use); "Made an Assets folder for a
     copy" when the op can't be read (Empty Trash purged it). Its undo and redo read "Undid: " and "Redid: " with that
     line, as for any step. A root made the first time a department's folder opens in Assets stays an `edit` ("Added
@@ -3537,25 +3553,46 @@ after it, so nothing moves into or out of the department by the change itself:
     names (the new parent) must each be the department's own as the copy held it (What counts as held, below:
     `heldSince`), and the folder not a root; else the op comes in with `scope` `outside`, flagged outside the scope and
     never applied, trusted or not. "The department's own" is one department's: for a copy with several departments, the
-    folder, both parents and everything below the folder must all be the SAME department's own, the one whose row the
-    op comes in under (`scope` `department:<id>`); a move split between two departments' trees is outside the scope.
-  - To build, the moved subtree is held (as a folder's trash already requires, Trash, "Built: at bring-in, everything
-    below it"): at bring-in every folder and file below the moved folder must be that department's own as the copy held
-    it, else the op comes in `outside`. A folder that holds the kept script, at any depth below it, is never moved by a
-    copy (outside the scope), and no copy's move is applied that would leave the kept script under different Sensitive
-    settings than it has now (its value as `sharingOf` reads it, own or inherited, or held back by a Sensitive folder).
-    A subtree that holds anything Sensitive for another department (held back from this copy, so the copy never saw
-    it) makes the move outside the scope too. Tests the code carries: a move whose subtree holds a folder or a file
-    another department put there since the copy was made comes in `outside`; one whose subtree holds the kept script
-    comes in `outside`, at any depth; one whose subtree holds something Sensitive for another department comes in
-    `outside`; a move that would change the kept script's Sensitive settings is never applied; a subtree written since
-    the move came in (a file added, renamed or re-shared below it) makes Apply refuse it with the unseen words; a
-    copy with two departments moving a folder of one into a folder of the other comes in `outside`.
+    folder, both parents and the moved subtree (below) must all be the SAME department's own, the one whose row the op
+    comes in under (`scope` `department:<id>`); a move split between two departments' trees is outside the scope. A
+    `reorder` whose target isn't a folder (a frame, a scene, a file or anything else) comes in outside the scope by the
+    row: no department's row allows a copy any `reorder` but a folder's, and it is never applied.
+  - To build, the moved subtree, defined once and read the same by all three checks that name it (held at bring-in,
+    still going to the department's copy at Apply, and the unseen-since rule): every folder whose parent chain reaches
+    the moved folder, and every `media` record of any kind (scripts included, not only the files Assets lists) whose
+    `folder_id` names the moved folder or one of those folders, live or in the Trash.
+    - Held, as a folder's trash already requires (Trash, "Built: at bring-in, everything below it"): at bring-in each
+      record in the set must be that department's own as the copy held it, else the op comes in `outside`. A script is
+      never in a copy (D.1, decision 12), so a set holding any script, the kept script or another, live or in the
+      Trash, makes the move outside the scope; so does a file attached through a record other than a scene, a frame,
+      a location or a person (a file on an odd holder chain, as for a change to a folder above it, "Built: a file
+      attached through a record other than…"), and anything Sensitive for another department (held back from this
+      copy, so the copy never saw it).
+    - The Trash: anything in the Trash in the set (a folder or a media record trashed itself, or a file whose holder is
+      in the Trash, which Assets doesn't list either) makes the move outside the scope, at bring-in and again at
+      Apply, never applied, with words of its own that offer nothing to do first: "Something in this folder is in the
+      Trash, so this move from a copy can't be applied." A later restore of that thing changes nothing the copy did:
+      the move was never applied, so the restored record comes back where it was, under the Sensitive settings it had.
+    - The kept script's settings: no copy's move is applied that would leave the kept script under different Sensitive
+      settings than it has now (its value as `sharingOf` reads it, own or inherited, or held back by a Sensitive
+      folder). This is a backstop, with no test of its own: a move changes the Sensitive settings only of the records
+      in its set, and a set holding the kept script is already outside the scope by the held rule above (a script is
+      never held), which always fires first.
+    - Tests the code carries: (A) a file in the Trash below the moved folder whose own value is Everybody, under a
+      folder Sensitive for that department only: the move comes in `outside`, and restoring the file later changes
+      nothing the copy did; (B) the kept script in the Trash below the folder: `outside`; a second live script (not
+      the kept one) below the folder: `outside`; a file attached to a frame in the Trash, below the folder: `outside`;
+      a file on an odd holder chain below the folder: `outside`; a move into a folder Sensitive for another department
+      (the new parent not held): `outside`; a set holding a folder or a file another department put there since the
+      copy was made: `outside`; a set holding something Sensitive for another department: `outside`; a set written
+      since the move came in (a file added, renamed or re-shared below it) makes Apply refuse it with the unseen words;
+      a copy with two departments moving a folder of one into a folder of the other: `outside`.
   - To build, made in the copy: the new parent may be a folder a `create` of the same copy makes, held as What counts
     as held reads a new folder; while that create is pending the move is *waiting*, its `after_suggestion` naming it,
-    as a copy's update of a record a pending create makes waits (D.4d). The moved folder may be one the copy made too:
-    while its create is pending, `after_suggestion` names the moved folder's create, and the old parent is that
-    create's parent (its `data`'s `parent_id`, judged held as the create itself was). When both creates are pending,
+    as a copy's update of a record a pending create makes waits (D.4d), and with D.4d's waiting words, none of its
+    own. The moved folder may be one the copy made too: while its create is pending, `after_suggestion` names the moved
+    folder's create, and the old parent is that create's parent (its `data`'s `parent_id`, judged held as the create
+    itself was). When both creates are pending,
     `after_suggestion` names the moved folder's, and the move stays *waiting* after that one applies until the new
     parent's create applies too, read at Apply from the copy's pending suggestions, nothing stored. Test: a move of a
     folder the copy made into another the copy made, both creates pending, is waiting; applying the moved folder's
@@ -3564,17 +3601,18 @@ after it, so nothing moves into or out of the department by the change itself:
   - To build, at Apply: the engine's checks stay as built (never into itself or below itself; 32 deep over the whole
     moved subtree, Trash included; never wider), against the project as it is then; a target already in its new folder
     is *no change*. The folder, its parent now and its new parent must each still go to the department's copy
-    (`receives`, src/core/model/suggestion.ts), as an update and a trash of a folder require, and so must everything
-    below the folder; else it is outside the scope. A move whose folder, or either parent, is in the project's Trash is
-    *in the Trash* and never applied, with words of its own that offer nothing to do first ("This folder, or where it
+    (`receives`, src/core/model/suggestion.ts), as an update and a trash of a folder require, and so must every record
+    of the moved subtree (above); else it is outside the scope. A move whose folder, or either parent, is in the
+    project's Trash is *in the Trash* and never applied, with words of its own that offer nothing to
+    do first ("This folder, or where it
     was going, is in the Trash, so this move can't be applied."); it is never offered Restore and apply. A revoked
     copy's pending move keeps Apply and Reject, as its other pending changes do, and is never offered Restore and
     apply. The folder goes to the end of its new folder, its key made only by the guarded helpers of
     src/core/ops/order.ts (`moveFolder`'s `keyAfterKeys`), never from anything in the file; `after_id` (null, or the
     file was refused at bring-in: Version 3, "Read") is never read for a folder, and any other field in `data` is one
     this version doesn't know (needs a newer Storiiboard, never applied). The unseen rule of a folder's trash holds for
-    a move too: no step since the change came in may have written the folder, anything below it, its parent now or the
-    new parent but the groups that applied this copy's own changes here (`folderHistorySince`,
+    a move too: no step since the change came in may have written the folder, any record of the moved subtree, its
+    parent now or the new parent but the groups that applied this copy's own changes here (`folderHistorySince`,
     src/core/ops/copyHistory.ts, read by Apply and by the Suggestions tile for the change shown); else it is outside
     the scope, with words of its own ("This folder or where it goes has changed since this move came in.").
   - To build, trusted or reviewed: a trusted copy's move applies on import with its other changes when it has no flag
