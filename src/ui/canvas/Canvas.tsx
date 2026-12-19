@@ -7,7 +7,7 @@ import type { CanvasViewChoice } from '../../core/storage/settings';
 import { cx } from '../cx';
 import { CanvasMenu } from './CanvasMenu';
 import { boundsFor, boundsOf, fitViewOf, rectFromCorners, topmostAt, turnsByHandle } from './hitTest';
-import { arrangeForKey, commandForKey, hostToolForKey, isCommand, quickSideFor, toolForKey, zoomShortcut, zoomStepFor, type KeyLike } from './keys';
+import { arrangeForKey, commandForKey, hostToolForKey, isCommand, paneKey, quickSideFor, toolForKey, zoomShortcut, zoomStepFor, type KeyLike } from './keys';
 import { drawnItems, mountedItems } from './culling';
 import { beyondKey, ItemNodes, UPRIGHT, type RegisterNode } from './ItemNodes';
 import { fitScreenSized, holdScreenSized, releaseScreenSized } from './screenSized';
@@ -275,6 +275,11 @@ export interface CanvasProps {
    */
   insetLeft?: number;
   /**
+   * F6 with something selected (S5.1): the host moves the focus to the fields that edit the selection, and says whether
+   * it did. Left out, F6 is the browser's.
+   */
+  onNextPane?: () => boolean;
+  /**
    * Whether the middle of the view, where the keyboard places an item or starts a run, is the middle of what is seen
    * right of `insetLeft` (a plan, whose first view is centred there too) rather than the canvas's own middle (a board).
    */
@@ -366,6 +371,7 @@ export function Canvas({
   liveItems,
   onLiveDrawn,
   insetLeft = 0,
+  onNextPane,
   insetMiddle = false,
   onCrop,
   menuActions,
@@ -1402,6 +1408,12 @@ export function Canvas({
         if (!event.repeat) onQuickCreate(only.id, quickSide);
         return;
       }
+    }
+    // F6, the standard key for the next pane: Tab here walks the items, so this is how a keyboard reaches the fields
+    // that edit the selection (S5.1). The host's properties take Shift+F6 to come back.
+    if (paneKey(event) === 'next' && picked.length > 0 && onNextPane?.()) {
+      event.preventDefault();
+      return;
     }
     if (event.key === 'Tab' && !modifiers && picked.length > 0) {
       event.preventDefault();

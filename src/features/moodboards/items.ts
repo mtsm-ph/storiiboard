@@ -2,7 +2,7 @@ import { t, tn } from '../../core/i18n';
 import type { Props, SbdRecord } from '../../core/model/record';
 import type { Change } from '../../core/ops/ops';
 import { keyAfterKeys, keyBetween } from '../../core/ops/order';
-import { atLeastMinimum, MIN_SIZE, pasted, tidy } from '../../ui/canvas/placement';
+import { atLeastMinimum, MIN_SIZE, normalisedRotation, pasted, tidy } from '../../ui/canvas/placement';
 import { sectionContents } from '../../ui/canvas/sections';
 import type { CanvasColours, CanvasItem, Geometry, GeometryChange, ReorderMode, SectionLook } from '../../ui/canvas/types';
 import { reordered, sortKeysFor } from '../../ui/canvas/zOrder';
@@ -31,6 +31,9 @@ export type ItemKind = ShapeKind | 'text' | 'sticky' | MediaKind | 'section' | L
 const KINDS: readonly string[] = [...SHAPE_KINDS, 'text', 'sticky', ...MEDIA_KINDS, 'section', ...LIVE_KINDS, 'page', 'field_card'];
 /** A section (5.3) and a deck's page (5.5) are frames: drawn under the connectors and the items, picked by their tab or edge, upright, and they hold what lies wholly inside them. */
 export const isFrameKind = (kind: ItemKind): kind is 'section' | 'page' => kind === 'section' || kind === 'page';
+
+/** A picture, video, live card or page keeps its shape when resized (a page keeps its format's ratio). */
+export const keepsRatio = (kind: ItemKind): boolean => kind === 'picture' || kind === 'video' || isLiveKind(kind) || kind === 'page';
 /** Text boxes, sticky notes and field cards carry a font, a size and an alignment. */
 export const hasTextStyle = (kind: ItemKind): kind is 'text' | 'sticky' | 'field_card' => kind === 'text' || kind === 'sticky' || kind === 'field_card';
 export { isLiveKind, type LiveKind };
@@ -341,7 +344,7 @@ export function canvasItems(records: Records, boardId: string): CanvasItem[] {
       // A field card opens where its value is edited (5.5).
       openable: fields.kind === 'video' || fields.kind === 'link' || isLiveKind(fields.kind) || fields.kind === 'field_card',
       // A picture, video, live card or page keeps its shape when resized (a page keeps its format's ratio).
-      keepRatio: fields.kind === 'picture' || fields.kind === 'video' || isLiveKind(fields.kind) || fields.kind === 'page',
+      keepRatio: keepsRatio(fields.kind),
       // A sticky, shape or text box can be copied with a connector (5.2).
       quick: isTextKind(fields.kind) || isShapeKind(fields.kind),
       // A picture can be cropped (6.5.7b): its kept part, the whole picture when it has no crop.
@@ -529,6 +532,41 @@ export function geometryChanges(records: Records, changes: readonly GeometryChan
     if (now && Object.entries(set).every(([key, value]) => now[key as keyof typeof now] === value)) return [];
     return [{ kind: 'update', id: c.id, set }];
   });
+}
+
+/** A size or rotation typed in the properties strip (S5.1). */
+export interface TypedGeometry {
+  width?: number;
+  height?: number;
+  rotation?: number;
+}
+
+/**
+ * One item's size or rotation as typed in the properties strip (S5.1), as the box a finished resize or turn hands
+ * `geometryChanges`: its middle stays where it is, and an item that keeps its shape when its handles resize it keeps it
+ * here too. Null when the id isn't a live item, or a size is under the least an item can be.
+ */
+export function typedGeometry(records: Records, id: string, patch: TypedGeometry): GeometryChange | null {
+  const record = records[id];
+  const now = record?.type === 'board_item' && record.trashedAt === null ? itemFields(record.props) : null;
+  if (!now) return null;
+  for (const size of [patch.width, patch.height]) {
+    if (size !== undefined && (!Number.isFinite(size) || size < MIN_SIZE)) return null;
+  }
+  if (patch.rotation !== undefined && !Number.isFinite(patch.rotation)) return null;
+  let width = patch.width ?? now.width;
+  let height = patch.height ?? now.height;
+  if (keepsRatio(now.kind) && now.width > 0 && now.height > 0) {
+    if (patch.width !== undefined) height = (width * now.height) / now.width;
+    else if (patch.height !== undefined) width = (height * now.width) / now.height;
+  }
+  width = tidy(width);
+  height = tidy(height);
+  if (width < MIN_SIZE || height < MIN_SIZE) return null;
+  const cx = now.x + now.width / 2;
+  const cy = now.y + now.height / 2;
+  const rotation = patch.rotation === undefined ? now.rotation : normalisedRotation(patch.rotation);
+  return { id, x: tidy(cx - width / 2), y: tidy(cy - height / 2), width, height, rotation };
 }
 
 /**
