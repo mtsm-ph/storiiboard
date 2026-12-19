@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { fdxScriptBody, fdxTokens, parseFdx } from './fdx';
-import { boneyards, fountainBodyStart, parseFountain } from './fountain';
-import { characterName, eighthsFromLength, looksLikeHeading, parseHeading } from './script';
+import { boneyards, fountainBodyStart, headingNumberAt, noteLines, notes, parseFountain } from './fountain';
+import { keptScriptScenes } from './keptText';
+import {
+  characterName,
+  eighthsFromLength,
+  looksLikeHeading,
+  parseHeading,
+  withoutEndingDots,
+  withoutParentheses,
+} from './script';
 
 const FOUNTAIN = `Title: Bey County
 Credit: written by
@@ -296,7 +304,8 @@ describe('a script that never closes what it opens', () => {
   const texts = (alphabet: readonly string[], count: number): string[] => {
     let seed = 7;
     const next = () => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
+      // Math.imul keeps every bit of the product, which a plain * past 2^53 rounds away.
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
       return seed / 2147483648;
     };
     return Array.from({ length: count }, () =>
@@ -329,6 +338,64 @@ describe('a script that never closes what it opens', () => {
         cdata: token.cdata,
       }));
       expect(read, JSON.stringify(xml)).toEqual(old);
+    }
+  });
+
+  it('reads a Fountain text of unclosed notes in one pass', () => {
+    for (const source of ['[[ '.repeat(100_000), '[[\n'.repeat(100_000)]) {
+      expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+      expect(timed(() => fountainBodyStart(source))).toBeLessThan(1000);
+      expect(timed(() => keptScriptScenes(source, 'fountain'))).toBeLessThan(1000);
+    }
+  });
+
+  it('reads a run of ( in a Fountain cue and a Final Draft character in one pass', () => {
+    const source = '('.repeat(100_000) + '\nHELLO';
+    expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+    const xml =
+      '<FinalDraft><Content><Paragraph Type="Scene Heading"><Text>INT. HOUSE - DAY</Text></Paragraph>' +
+      `<Paragraph Type="Character"><Text>${'('.repeat(100_000)}</Text></Paragraph></Content></FinalDraft>`;
+    expect(timed(() => parseFdx(xml))).toBeLessThan(1000);
+    expect(parseFdx(xml).scenes).toHaveLength(1);
+    expect(timed(() => characterName('A' + ' '.repeat(100_000) + 'B'))).toBeLessThan(1000);
+  });
+
+  it('reads a heading with a long run of spaces or full stops in one pass', () => {
+    const source = '.A' + ' '.repeat(100_000) + 'B';
+    expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+    expect(parseFountain(source).scenes).toHaveLength(1);
+    expect(timed(() => keptScriptScenes(source, 'fountain'))).toBeLessThan(1000);
+    expect(timed(() => parseHeading('INT. HOUSE - ' + '.'.repeat(100_000) + 'X'))).toBeLessThan(1000);
+  });
+
+  const OLD_NOTES = /\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\]/g;
+  const OLD_NOTE_LINES = /^[ \t]*(?:\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\][ \t]*)+\n/gm;
+  const OLD_LINE_NOTES = /\[\[(?:(?!\]\]).)*\]\]/g;
+  const cutsOf = (text: string, pattern: RegExp) =>
+    Array.from(text.matchAll(pattern), (m) => ({ index: m.index, length: m[0].length }));
+
+  it('finds the same notes the old patterns did', () => {
+    const alphabet = ['[', ']', '[[', ']]', '\n', ' ', '\t', 'a', '\r', '\u2028', '\n\n', '\n \n'];
+    const extra = [FOUNTAIN, '[[a]]\n', '  [[a]] [[b]]\t\n', '[[a\n]][[b]]\nx', '[[[a]]]', '[[a\n\nb]]', 'x\u2028[[a]]\n'];
+    for (const text of [...texts(alphabet, 5000), ...extra]) {
+      expect([...notes(text)], JSON.stringify(text)).toEqual(cutsOf(text, OLD_NOTES));
+      expect([...notes(text, true)], JSON.stringify(text)).toEqual(cutsOf(text, OLD_LINE_NOTES));
+      expect([...noteLines(text)], JSON.stringify(text)).toEqual(cutsOf(text, OLD_NOTE_LINES));
+    }
+  });
+
+  it('takes out the same parentheses, scene numbers and full stops the old patterns did', () => {
+    for (const text of [...texts(['(', ')', ' ', '\t', '\n', 'a', 'B', '\u00a0'], 3000), "MARY (V.O.) (CONT'D)", ' ( a ) ']) {
+      expect(withoutParentheses(text, true), JSON.stringify(text)).toBe(text.replace(/\s*\([^)]*\)/g, ''));
+      expect(withoutParentheses(text, false), JSON.stringify(text)).toBe(text.replace(/\([^)]*\)/g, ''));
+    }
+    for (const line of [...texts(['#', ' ', '\t', 'a', '1', '.'], 3000), 'INT. HOUSE - DAY #4A#', '#1#', '# 1#', '##', ' #1# ']) {
+      const old = /\s*#([^#\s][^#]*)#\s*$/.exec(line);
+      const read = headingNumberAt(line);
+      expect(read, JSON.stringify(line)).toEqual(old ? { index: old.index, number: old[1] } : null);
+    }
+    for (const text of [...texts(['.', 'a', ' ', '\n'], 2000), '...', 'NOCHE.']) {
+      expect(withoutEndingDots(text), JSON.stringify(text)).toBe(text.replace(/\.+$/, ''));
     }
   });
 

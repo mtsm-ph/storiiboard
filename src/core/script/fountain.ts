@@ -1,4 +1,13 @@
-import { characterName, eighthsFromLines, looksLikeHeading, parseHeading, printedLines, type Script, type ScriptScene } from './script';
+import {
+  characterName,
+  eighthsFromLines,
+  looksLikeHeading,
+  parseHeading,
+  printedLines,
+  withoutParentheses,
+  type Script,
+  type ScriptScene,
+} from './script';
 
 // Fountain (fountain.io), the plain-text screenplay format, read by its rules: scene headings, character cues and
 // dialogue, with the title page, notes ([[ ]]) and the boneyard (/* */) left out. Only what an import needs is kept.
@@ -55,6 +64,109 @@ export function* boneyards(text: string): Generator<Cut> {
   }
 }
 
+/** What ends a line for `^` with the m flag and for `.`. */
+const LINE_ENDS = new Set(['\n', '\r', '\u2028', '\u2029']);
+
+/**
+ * Per place in `text`, the first place at or after it where a note's text must stop: a `]]`, or a line ending that ends
+ * a note's room (`inLine`: any line ending, as `.` reads it; else a blank line, `\n[ \t]*\n`); text.length with none.
+ * Read once from the end, so each note's end is found in one step whatever comes before it.
+ */
+function noteStops(text: string, inLine: boolean): Int32Array {
+  const stops = new Int32Array(text.length + 1);
+  stops[text.length] = text.length;
+  // Whether, from the place after i, only spaces and tabs come before a \n.
+  let breakAhead = false;
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const char = text[i];
+    const ends = inLine ? LINE_ENDS.has(char ?? '') : char === '\n' && breakAhead;
+    const closes = char === ']' && text[i + 1] === ']';
+    stops[i] = ends || closes ? i : (stops[i + 1] ?? text.length);
+    breakAhead = char === '\n' || ((char === ' ' || char === '\t') && breakAhead);
+  }
+  return stops;
+}
+
+/**
+ * The notes: each [[ to its ]], holding no blank line (`inLine`: no line ending), as
+ * `/\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\]/g` (`inLine`: `/\[\[(?:(?!\]\]).)*\]\]/g`) reads them, in one pass
+ * (S1.3). The pattern went back over the rest of the text from every [[ it couldn't close, so a hostile script hung the
+ * window; here where each note's text stops is read once (noteStops).
+ */
+export function* notes(text: string, inLine = false): Generator<Cut> {
+  let stops: Int32Array | null = null;
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf('[[', from);
+    if (start === -1) return;
+    stops ??= noteStops(text, inLine);
+    const stop = stops[start + 2] ?? text.length;
+    if (text[stop] === ']') {
+      yield { index: start, length: stop + 2 - start };
+      from = stop + 2;
+    } else {
+      from = start + 1;
+    }
+  }
+}
+
+const isSpaceOrTab = (char: string | undefined) => char === ' ' || char === '\t';
+
+/**
+ * Lines that hold only notes: from a line's start, spaces and tabs, one note or more each followed by spaces and tabs,
+ * and the line ending, as `/^[ \t]*(?:\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\][ \t]*)+\n/gm` reads them, in one pass
+ * (S1.3). A note can run over several lines, so the run of notes after one note's end is found once and kept.
+ */
+export function* noteLines(text: string): Generator<Cut> {
+  if (!text.includes('[[')) return;
+  const stops = noteStops(text, false);
+  // Per place just after a note's ]], where the run of notes from it stops (-1 while not known).
+  const runEnds = new Int32Array(text.length + 1).fill(-1);
+  // Where the note at `at` ends (after its ]]), or -1 when no note starts there.
+  const noteEnd = (at: number): number => {
+    if (!text.startsWith('[[', at)) return -1;
+    const stop = stops[at + 2] ?? text.length;
+    return text[stop] === ']' ? stop + 2 : -1;
+  };
+  const runEnd = (from: number): number => {
+    const seen: number[] = [];
+    let at = from;
+    for (;;) {
+      const known = runEnds[at] ?? -1;
+      if (known !== -1) {
+        at = known;
+        break;
+      }
+      seen.push(at);
+      while (isSpaceOrTab(text[at])) at += 1;
+      const end = noteEnd(at);
+      if (end === -1) break;
+      at = end;
+    }
+    for (const place of seen) runEnds[place] = at;
+    return at;
+  };
+  let line = 0;
+  while (line < text.length) {
+    let at = line;
+    while (isSpaceOrTab(text[at])) at += 1;
+    const first = noteEnd(at);
+    if (first !== -1) {
+      const end = runEnd(first);
+      if (text[end] === '\n') {
+        yield { index: line, length: end + 1 - line };
+        line = end + 1;
+        continue;
+      }
+    }
+    // The next line starts after any line ending, as ^ with the m flag reads one.
+    let next = line;
+    while (next < text.length && !LINE_ENDS.has(text[next] ?? '')) next += 1;
+    if (next >= text.length) return;
+    line = next + 1;
+  }
+}
+
 /**
  * The steps parseFountain takes before it splits off the title page, in order: each match is taken out, except a lone
  * carriage return, which becomes a line break. Kept in one list so fountainBodyStart reads the text the parser reads.
@@ -70,8 +182,8 @@ const CLEANING: readonly { pattern: RegExp | ((text: string) => Iterable<Cut>); 
   // A note on a line of its own goes with its line, so it never splits a cue from its dialogue.
   // (Up to its own ]] only: a note that starts a line of text isn't a whole line; several notes can be.)
   // A note holds no blank line (Fountain: two spaces keep one), so a stray [[ never swallows the scenes after it.
-  { pattern: /^[ \t]*(?:\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\][ \t]*)+\n/gm, to: '' },
-  { pattern: /\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\]/g, to: '' },
+  { pattern: noteLines, to: '' },
+  { pattern: (text) => notes(text), to: '' },
 ];
 
 /**
@@ -145,16 +257,32 @@ function titlePageEnd(text: string): number | null {
   return lines.slice(0, end + 1).reduce((n, line) => n + line.length + 1, 0);
 }
 
+/**
+ * A scene number written at a line's end between #s, as `/\s*#([^#\s][^#]*)#\s*$/.exec` reads it: where the match
+ * starts (the spaces before the first #) and what is between the #s, or null. In one pass (S1.3): the pattern started
+ * again at every space of a run, so a hostile line hung the window. Only the last two #s can hold it.
+ */
+export function headingNumberAt(line: string): { index: number; number: string } | null {
+  const last = line.lastIndexOf('#');
+  if (last <= 0) return null;
+  for (let i = last + 1; i < line.length; i += 1) if (!/\s/.test(line[i] ?? '')) return null;
+  const first = line.lastIndexOf('#', last - 1);
+  if (first === -1 || first + 1 === last || /\s/.test(line[first + 1] ?? '')) return null;
+  let index = first;
+  while (index > 0 && /\s/.test(line[index - 1] ?? '')) index -= 1;
+  return { index, number: line.slice(first + 1, last) };
+}
+
 /** A heading's scene number, written at its end between #s: `INT. HOUSE - DAY #4A#`. */
 function headingNumber(line: string): { text: string; number: string | null } {
-  const match = /\s*#([^#\s][^#]*)#\s*$/.exec(line);
+  const match = headingNumberAt(line);
   if (!match) return { text: line, number: null };
-  return { text: line.slice(0, match.index), number: match[1]?.trim() ?? null };
+  return { text: line.slice(0, match.index), number: match.number.trim() };
 }
 
 const isUpperCue = (line: string) => {
   // The cue without its extension, which may be lowercase: MARY (cont'd).
-  const bare = line.replace(/\([^)]*\)/g, '').replace(/\^\s*$/, '').trim();
+  const bare = withoutParentheses(line, false).replace(/\^\s*$/, '').trim();
   return /[A-Z]/.test(bare) && bare === bare.toUpperCase() && !/^[\d\W]+$/.test(bare);
 };
 
