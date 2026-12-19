@@ -55,10 +55,17 @@ fn viewbox(latitude: f64, longitude: f64, km: f64) -> String {
     format!("{west:.5},{north:.5},{east:.5},{south:.5}")
 }
 
-/// The search address on `server`, one of the servers listed in services.rs.
+/// A coordinate cut to 3 decimals, about 100 m: the pin can be someone's home, and the box sent around it must not
+/// give it away to the metre. The page caches a search under the same 3 decimals (hospitalKey in hospitals.ts).
+fn rounded(degrees: f64) -> f64 {
+    (degrees * 1000.0).round() / 1000.0
+}
+
+/// The search address on `server`, one of the servers listed in services.rs. The box is centred on the place rounded
+/// to about 100 m; the page still sorts what comes back by the distance from the full coordinates.
 fn search_url(server: &str, latitude: f64, longitude: f64, km: f64) -> Url {
     let limit = ASKED.to_string();
-    let view = viewbox(latitude, longitude, km);
+    let view = viewbox(rounded(latitude), rounded(longitude), km);
     Url::parse_with_params(
         &format!("{server}/search"),
         [
@@ -273,6 +280,26 @@ mod tests {
             .expect("number")
             .abs()
             <= 180.0));
+    }
+
+    #[test]
+    fn the_box_is_centred_on_the_place_rounded_to_about_100_m() {
+        // A pin can be someone's home: the box around it must not give the place away to the metre.
+        let url = search_url(
+            "https://nominatim.openstreetmap.org",
+            -13.5167674,
+            -71.9787787,
+            NEAR_KM,
+        );
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let parts: Vec<f64> = query["viewbox"]
+            .split(',')
+            .map(|p| p.parse().expect("number"))
+            .collect();
+        assert!(((parts[1] + parts[3]) / 2.0 - -13.517).abs() < 1e-5);
+        assert!(((parts[0] + parts[2]) / 2.0 - -71.979).abs() < 1e-5);
+        // Its size is unchanged.
+        assert!((parts[1] - parts[3] - 2.0 * NEAR_KM / KM_PER_DEGREE).abs() < 1e-3);
     }
 
     #[test]
