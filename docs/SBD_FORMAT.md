@@ -85,7 +85,7 @@ One row per op group: one user action, or one undo, redo, restore or bring_back.
 | Column | Type | Notes |
 |---|---|---|
 | seq | integer, unique | Order of the groups |
-| kind | text | `edit`, `undo`, `redo`, `restore`, `empty_trash` (1.21), `bring_back` (item 7, Nov 20), and `copy_made` (D.1: a department's copy's first step, with no ops, on neither stack). The column has no CHECK, so a later kind needs no migration (below: a kind a version doesn't know) |
+| kind | text | `edit`, `undo`, `redo`, `restore`, `empty_trash` (1.21), `bring_back` (item 7, Nov 20), and `copy_made` (D.1: a department's copy's first step, with no ops, on neither stack). To build: `copy_root` (a department's root folder the project makes for a copy or an update; Sharing, D.7 part 2a). The column has no CHECK, so a later kind needs no migration (below: a kind a version doesn't know) |
 | target_group_id | text, null | For `undo` and `redo`: the group undone or redone. For `bring_back`: the newest `undo` of the run it takes back, or the `restore` |
 | restore_to | text, null | For `restore`: the group whose end state the project went back to; null for the project as created |
 | stack_below | text, null | On `edit`, `restore` and `bring_back`: the group ⌘Z takes once this one is undone. On `undo`: the group ⌘⇧Z takes once the undone group is redone. Null on `redo` |
@@ -2480,6 +2480,32 @@ writer checks version 2's bounds before it signs: an op past a per-op bound stay
 than 2,000 changes or ops in all is refused with words that say to ask for a new copy (until D.6's "sent through"
 marker), and names the file `<Project> <Departments> changes YYYY-MM-DD HH-mm.sbdchanges`.
 
+#### Version 3: a copy's folder moves (to build)
+
+To build: a copy's move of a folder in its department's folders travels as a `reorder` op (What a department may change
+in its folder, "A move"), and a file that carries one is version 3. Everything else is version 2's, unchanged.
+
+- **Why a version, not a flag inside version 2:** both would be refused whole by a version from before this, writing
+  nothing, but with different words. A version 2 reader takes only `create`, `update` and `trash` ops and refuses any
+  other kind as a field out of shape (src/core/storage/signedChangeFile.ts:173 and :286): "This change file wasn't
+  brought in: in change 3, a field isn't as the format says.", which blames a file that is sound. A version above its
+  own it refuses as made by a newer Storiiboard (signedChangeFile.ts:212; a version before D.4, changeFile.ts:230):
+  "This change file was made by a newer Storiiboard. Update Storiiboard to bring it in.", which says what to do. So the
+  version goes up, as the `version` field's rule says (it goes up for a change an older app can't read safely).
+- **Written only when needed:** Send my changes… writes version 3 only when the file holds at least one `reorder` op;
+  any other file stays version 2, so a project on an older version still takes a copy's other changes. Since every
+  send carries every change since the copy was made, a copy's files stay version 3 from its first move in effect on,
+  until that move is undone in the copy or an update takes the copy past it.
+- **Signed under its own version:** `mac` is HMAC-SHA256 over `storiiboard.changes/3` and a line feed, then the body,
+  as version 2's is over `storiiboard.changes/2`; so a version 3 file whose header is changed to say 2 fails the check
+  ("changed after it was made"), and a `reorder` can never be read as version 2's.
+- **Read:** as version 2, in the same order and with the same bounds, but that an op's kind may also be `reorder`, with
+  `target` and `data` as a version 1 `reorder`'s (`data` `{ "parent_id", "after_id" }`). A version 2 file is read
+  exactly as before: a `reorder` op in it is refused whole, as now. The Suggestions folder (7.6) still reads version 1
+  only: a version 3 file there is counted among those that couldn't be read, as a version 2 file is.
+- No other field, kind or bound changes; `pending_groups` doesn't change (Taking an update, "Nothing the copy wasn't
+  sent rides along").
+
 #### Bringing one in (D.4d)
 
 Departments decisions 4, 5 and 8 (Nov 16) and Kevin's answers of Dec 8: a copy's changes come back as pending
@@ -2989,8 +3015,16 @@ project.
   record this update holds as the copy's department's own (or, for a create, under a parent it holds so); its `data`,
   the values after and the values before alike, keeps only the props D.1's table sends with that record to this copy
   (its departments and the switches the project's entry records) that the department's row (D.3) also lets it change.
-  A reorder never goes (a copy never sends one). A group none of whose ops is left goes into `left_out`, at most 2,000
-  ids; the writer checks each group's depth as the reader checks the whole row's.
+  A reorder never goes: `pending_groups` carries `create`, `update` and `trash` ops only (as built, a copy never sent a
+  `reorder`; src/core/storage/pendingGroups.ts:26 and :108 drop any other kind). A group none of whose ops is left
+  goes into `left_out`, at most 2,000 ids; the writer checks each group's depth as the reader checks the whole row's.
+  - To build, when a copy sends its folder moves (Version 3: a copy's folder moves): a pending move still doesn't go
+    back with an update. Kevin's limits for the move cover a copy's move coming in, not the project's update carrying
+    one out; carrying it would change `pending_groups`' ops and Take update…'s laying and replay, a format change of its
+    own. So a pending move's op is dropped as now, and its group, with nothing else left, goes into `left_out`: the
+    update puts the folder where the project has it, and Take update… counts the move among "changes waiting in the
+    project couldn't come with this update". Since a sent move is no longer among what D.4c wouldn't send, it isn't
+    replayed either: it stays in the project, pending, until a person applies or rejects it there.
 - **Bounded like a change file:** version 2's bounds, checked as the writer of a change file checks them: at most
   2,000 groups and 2,000 ops in all, each op at most 256 KB as UTF-8 JSON, strings at most 10,000 characters and keys
   100, 18 deep, the row at most 5 MB. Groups are taken whole, oldest first in the copy's order: each is kept while,
@@ -3262,6 +3296,23 @@ update, and a folder in a broken chain read as Sensitive.
   carries its roots and never makes one. One in the Trash is restored rather than made twice ("Restored the Assets
   folder of Wardrobe from the Trash for this copy."). A root the project can't write stops the copy: nothing is written,
   and the window says which.
+  - To build, its History step (Kevin, Dec 13): a root made or restored for a copy or an update (`makeCopyRoots`,
+    src/features/export/copyRoots.ts) is an op group of a kind of its own, `copy_root`, holding the same ops as now
+    (the root's `create`, or the Trash's `restore` of it and what went with it). On the stacks it is an edit:
+    `stack_below` the undo top before it, `undo_top` itself, `redo_top` null, so one ⌘Z takes it back as now and it
+    empties ⌘⇧Z's stack; it is no starting point (Restore to a point, Open version, Bring back and putting back an old
+    value work across it as across an edit). Every reader that reads an edit's ops reads its ops alike (History's item
+    view, Notifications, Restore, Bring back, `heldSince`, `folderHistorySince`). History words it "Made the Assets
+    folder of Wardrobe for a copy", or "Restored the Assets folder of Wardrobe from the Trash for a copy", the
+    department read from the root's own op (its `department`, in the language in use); "Made an Assets folder for a
+    copy" when the op can't be read (Empty Trash purged it). Its undo and redo read "Undid: " and "Redid: " with that
+    line, as for any step. A root made the first time a department's folder opens in Assets stays an `edit` ("Added
+    folder Wardrobe"). The words are added to en and es with the code.
+  - To build, in an older version: `copy_root` is a group kind it doesn't know. History words it "a step" (and its undo
+    "Undid: a step"; src/features/history/summary.ts:2638, the default case); undo and redo read only ops and the stack
+    pointers, so ⌘Z and ⌘⇧Z work on it (src/core/ops/ops.ts:630 takes the newest group's stored `undo_top`); its
+    readers that read only edits' ops (History's line for a step, src/features/history/steps.ts:130) read none of it,
+    and the Full archive and the JSON import keep the row as it is. No migration: the `kind` column has no CHECK.
 - **A folder's department** is its root's. A walk that meets a record that isn't a live folder before the project,
   passes 32 folders or loops reads as no department and as Sensitive with no departments: left out of every copy.
 
@@ -3438,8 +3489,42 @@ after it, so nothing moves into or out of the department by the change itself:
   - Built: the engine checks a `reorder` so ("Can't be applied: a folder can't go into itself or into a folder below
     it."; "Can't be applied: folders go at most 32 deep.") and puts the folder at the end of its new folder, as the
     Assets tile's Move does. Version 2's change file carries only `create`, `update` and `trash` ops (Version 2: a
-    department copy's changes), so a copy doesn't send a folder's move yet: Send my changes… counts it among the edits
-    that stay in the copy, and what the department may change, in words, offers no move.
+    department copy's changes), so as built a copy's Send my changes… counts a folder's move among the edits that stay
+    in the copy, and what the department may change, in words, offers no move. The "To build" bullets below replace
+    this once built.
+  - To build, sent (Kevin, Dec 13): Send my changes… sends a folder's move as a `reorder` op, in a version 3 file
+    (Version 3: a copy's folder moves), when the folder, its parent before the move and its parent after it are all in
+    the department's own folders as the copy's records read them; the folder is never a root. Its `target` is the
+    folder (as a `trash` names it) and its `data` `{ "parent_id": <the new parent>, "after_id": null }`: no sort key is
+    sent, and none is read. A step that also changed the folder's props sends an `update` op beside it, in the same
+    change. A move into or out of the department's folders stays in the copy and is counted with the edits that stay, as
+    before. Assets has no edit that changes a folder's place among its siblings alone, so a move that keeps its parent
+    is never sent. A file's move is unchanged: an `update` of its `folder_id` within its tree. What the department may
+    change, in words, now offers moving its folders within its folders.
+  - To build, brought in: the scope is judged from the project's own records, never the file's word: the folder named
+    by `target.id`, its parent as the project holds it (the old parent: the file names none) and the folder `parent_id`
+    names (the new parent) must each be the department's own as the copy held it (What counts as held, below:
+    `heldSince`), and the folder not a root; else the op comes in with `scope` `outside`, flagged outside the scope and
+    never applied, trusted or not. The new parent may be a folder a `create` of the same copy makes, held as What counts
+    as held reads a new folder; while that create is pending the move is *waiting*, its `after_suggestion` naming it,
+    as a copy's update of a record a pending create makes waits (D.4d).
+  - To build, at Apply: the engine's checks stay as built (never into itself or below itself; 32 deep over the whole
+    moved subtree, Trash included; never wider), against the project as it is then; a target already in its new folder
+    is *no change*. The folder goes to the end of its new folder, its key made only by the guarded helpers of
+    src/core/ops/order.ts (`moveFolder`'s `keyAfterKeys`), never from anything in the file; `after_id` is never read for
+    a folder, and any other field in `data` is one this version doesn't know (needs a newer Storiiboard, never applied).
+    The unseen rule of a folder's trash holds for a move too: no step since the change came in may have written the
+    folder, its parent now or the new parent but the groups that applied this copy's own changes here
+    (`folderHistorySince`, src/core/ops/copyHistory.ts, read by Apply and by the Suggestions tile for the change shown);
+    else it is outside the scope, with words of its own ("This folder or where it goes has changed since this move came
+    in.").
+  - To build, trusted or reviewed: a trusted copy's move applies on import with its other changes when it has no flag
+    at all (A trusted copy, D.5b); a move of a folder this same file wrote first, or of a folder holding one, stays
+    pending, as a trash does. An untrusted copy's move is reviewed in the file's group, Apply and Reject, one by one.
+  - To build, words: the review screen says "Move folder Fittings into Swatches" (as History words a folder's move);
+    History says "Applied a suggestion: move folder Fittings into Swatches" and "Rejected a suggestion: move folder
+    Fittings into Swatches", each folder by its own record's name as the step left it (a root by its department). The
+    words are added to en and es with the code.
 - **Never:** the kept script, the project's own folders, another department's tree, any `source_path`, `file`,
   `byte_size` or `mime`.
   - Built: what the copy is sent (`copySendsProp`, which every field of a change from the copy is held to) includes a
