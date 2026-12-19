@@ -174,7 +174,7 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 /// A leftover temporary lock file older than this is from a crash, not a write in progress.
 const LEFTOVER: Duration = Duration::from_secs(60);
 
-/// `.Bey County.sbd.lock` → `.Bey County.sbd.lock.<pid>-<n>.tmp` beside it.
+/// `.Harbor Lights.sbd.lock` → `.Harbor Lights.sbd.lock.<pid>-<n>.tmp` beside it.
 fn temp_path(lock: &Path) -> Option<PathBuf> {
     let name = lock.file_name()?.to_str()?;
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
