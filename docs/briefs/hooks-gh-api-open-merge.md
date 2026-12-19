@@ -98,6 +98,11 @@ Title and body may be anything, a file too.
 
 ## Using the two, once merged
 
+- As built after two break-it reviews (Dec 18-19): the call stands alone on its line (nothing before or after it, no
+  redirection), from a session whose folder is the repo's root; every word is plain (no `$ % { } * ? [ ] "` or
+  backslash, quoted or not), so a title with any of those comes from `-F title=@test-results/<file>`; only gh api's
+  method, field, header and output-free options. A commit message that spells out such a call goes through `git
+  commit -F <file>`.
 - Open: `gh api -X POST repos/{owner}/{repo}/pulls -f base=v2 -f head=<branch> -f title=<title> -F
   body=@test-results/<file>`, run from the repo's root.
 - Before a merge, as always: every one of the PR's own checks green on a commit that holds `v2`'s head, read by REST for
