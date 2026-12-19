@@ -541,6 +541,30 @@ export interface TypedGeometry {
   rotation?: number;
 }
 
+/** The size a typed width or height gives: an item that keeps its shape brings its other side along. */
+function typedSize(now: ItemFields, patch: TypedGeometry): { width: number; height: number } {
+  let width = patch.width ?? now.width;
+  let height = patch.height ?? now.height;
+  if (keepsRatio(now.kind) && now.width > 0 && now.height > 0) {
+    if (patch.width !== undefined) height = (width * now.height) / now.width;
+    else if (patch.height !== undefined) width = (height * now.width) / now.height;
+  }
+  return { width: tidy(width), height: tidy(height) };
+}
+
+/**
+ * The side a shape-keeping item's typed size would bring under the least an item can be, when the side typed is itself
+ * big enough: the refusal then names that side, as "not a size" would puzzle someone who typed 10.
+ */
+export function derivedSideTooSmall(now: ItemFields, patch: TypedGeometry): 'width' | 'height' | null {
+  if (!keepsRatio(now.kind)) return null;
+  const typed = patch.width ?? patch.height;
+  if (typed === undefined || !Number.isFinite(typed) || typed < MIN_SIZE) return null;
+  const { width, height } = typedSize(now, patch);
+  if (patch.width !== undefined) return height < MIN_SIZE ? 'height' : null;
+  return width < MIN_SIZE ? 'width' : null;
+}
+
 /**
  * One item's size or rotation as typed in the properties strip (S5.1), as the box a finished resize or turn hands
  * `geometryChanges`: its middle stays where it is, and an item that keeps its shape when its handles resize it keeps it
@@ -554,14 +578,7 @@ export function typedGeometry(records: Records, id: string, patch: TypedGeometry
     if (size !== undefined && (!Number.isFinite(size) || size < MIN_SIZE)) return null;
   }
   if (patch.rotation !== undefined && !Number.isFinite(patch.rotation)) return null;
-  let width = patch.width ?? now.width;
-  let height = patch.height ?? now.height;
-  if (keepsRatio(now.kind) && now.width > 0 && now.height > 0) {
-    if (patch.width !== undefined) height = (width * now.height) / now.width;
-    else if (patch.height !== undefined) width = (height * now.width) / now.height;
-  }
-  width = tidy(width);
-  height = tidy(height);
+  const { width, height } = typedSize(now, patch);
   if (width < MIN_SIZE || height < MIN_SIZE) return null;
   const cx = now.x + now.width / 2;
   const cy = now.y + now.height / 2;

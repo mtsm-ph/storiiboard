@@ -2,7 +2,7 @@ import { t } from '../../core/i18n';
 import { parseDegrees } from '../../core/model/plan';
 import { tidy } from '../../ui/canvas/placement';
 import { degreesText, TypedField } from '../birdseye/plan/selectionFields';
-import { isFrameKind, type ItemFields, type TypedGeometry } from './items';
+import { derivedSideTooSmall, isFrameKind, type ItemFields, type TypedGeometry } from './items';
 
 // Width, Height and Rotation typed for one selected item (S5.1): what a keyboard user has where a pointer has the
 // handles. The plan's Selection tile's fields (6.2a), each written when it's left or Enter is pressed, one op group each.
@@ -11,6 +11,13 @@ import { isFrameKind, type ItemFields, type TypedGeometry } from './items';
 export function parseSize(typed: string): number | null {
   const text = typed.trim().replace(',', '.');
   return /^(\d+(\.\d*)?|\.\d+)$/.test(text) ? Number(text) : null;
+}
+
+/** The words a typed size is refused with when the item keeps its shape and its other side would fall under 8. */
+export function sizeRefusal(fields: ItemFields, patch: TypedGeometry): string | null {
+  const side = derivedSideTooSmall(fields, patch);
+  if (side === null) return null;
+  return side === 'height' ? t('moodboard.sizeRefusedHeight') : t('moodboard.sizeRefusedWidth');
 }
 
 interface SizeFieldsProps {
@@ -25,7 +32,9 @@ export function SizeFields({ id, fields, onChange }: SizeFieldsProps) {
   const keyed = (field: string) => `${id}:${field}`;
   const size = (apply: (value: number) => TypedGeometry) => (typed: string) => {
     const value = parseSize(typed);
-    return value !== null && onChange(id, apply(value));
+    if (value === null) return false;
+    const patch = apply(value);
+    return sizeRefusal(fields, patch) ?? onChange(id, patch);
   };
   return (
     <div role="group" aria-label={t('moodboard.geometry')} className="flex items-end gap-2">

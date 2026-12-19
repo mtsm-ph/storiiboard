@@ -8,7 +8,7 @@ import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { openDepartmentBoard } from './boards';
 import { createItems, itemFields, typedGeometry, type TypedGeometry } from './items';
 import { moveChanges } from './sections';
-import { parseSize } from './SizeFields';
+import { parseSize, sizeRefusal } from './SizeFields';
 
 // Width, height and rotation typed in the board's properties strip (S5.1): written as a finished resize or turn is, the
 // item's middle kept, one op group per field, and each undoes.
@@ -95,6 +95,29 @@ describe('a typed size or rotation (S5.1)', () => {
     expect(typedGeometry(records(), 'not-an-item', { width: 300 })).toBeNull();
     expect(await groups()).toBe(before);
     expect(box(id)).toMatchObject({ width: 200, height: 120 });
+  });
+
+  it('names the side a kept shape would bring under 8, in en and es, and writes nothing', async () => {
+    const boardId = await camera();
+    const id = crypto.randomUUID();
+    await store.getState().apply([{ kind: 'create', record: { id, type: 'board_item', parentId: boardId, sortKey: 'a0', props: { kind: 'picture', x: 0, y: 0, width: 400, height: 100, rotation: 0 } } }]);
+    const fields = itemFields(records()[id]?.props ?? {});
+    if (!fields) throw new Error('no picture');
+    const before = await groups();
+    // 20 wide makes it 5 high; 10 high makes it 40 wide, which is fine.
+    expect(typedGeometry(records(), id, { width: 20 })).toBeNull();
+    expect(sizeRefusal(fields, { width: 20 })).toBe('That makes the height under 8. Type a larger width.');
+    expect(sizeRefusal(fields, { height: 10 })).toBeNull();
+    const tall = { ...fields, width: 100, height: 400 };
+    expect(sizeRefusal(tall, { height: 20 })).toBe('That makes the width under 8. Type a larger height.');
+    // A size that is itself under 8 is "not a size", and a rectangle keeps no shape.
+    expect(sizeRefusal(fields, { width: 7 })).toBeNull();
+    expect(sizeRefusal({ ...fields, kind: 'rect' }, { width: 20 })).toBeNull();
+    setLocale('es');
+    expect(sizeRefusal(fields, { width: 20 })).toBe('Eso deja el alto por debajo de 8. Escribe un ancho mayor.');
+    expect(sizeRefusal(tall, { height: 20 })).toBe('Eso deja el ancho por debajo de 8. Escribe un alto mayor.');
+    expect(await groups()).toBe(before);
+    expect(box(id)).toMatchObject({ width: 400, height: 100 });
   });
 
   it('writes nothing when the value is the one already there', async () => {
