@@ -32,18 +32,41 @@ function splitTitlePage(text: string): { title: string | null; body: string } {
   return { title: title === '' ? null : title, body: end === -1 ? '' : lines.slice(end + 1).join('\n') };
 }
 
+/** A stretch a cleaning step finds: where it starts and how long it is. */
+interface Cut {
+  index: number;
+  length: number;
+}
+
+/**
+ * The boneyard: each /* to the first *\/ after it, as `/\/\*[\s\S]*?\*\//g` reads it, in one pass (S1.3). The pattern
+ * went back over the rest of the text from every /* it couldn't close, so a hostile script hung the window. With no *\/
+ * after a /*, no later /* has one either: the scan stops there.
+ */
+export function* boneyards(text: string): Generator<Cut> {
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf('/*', from);
+    if (start === -1) return;
+    const end = text.indexOf('*/', start + 2);
+    if (end === -1) return;
+    yield { index: start, length: end + 2 - start };
+    from = end + 2;
+  }
+}
+
 /**
  * The steps parseFountain takes before it splits off the title page, in order: each match is taken out, except a lone
  * carriage return, which becomes a line break. Kept in one list so fountainBodyStart reads the text the parser reads.
  */
-const CLEANING: readonly { pattern: RegExp; to: '' | '\n' }[] = [
+const CLEANING: readonly { pattern: RegExp | ((text: string) => Iterable<Cut>); to: '' | '\n' }[] = [
   // The byte order mark, by its code so no invisible character sits in the source.
   { pattern: new RegExp(`^${String.fromCharCode(0xfeff)}`, 'g'), to: '' },
   // \r\n becomes \n (its \r taken out); a lone \r becomes \n.
   { pattern: /\r(?=\n)/g, to: '' },
   { pattern: /\r/g, to: '\n' },
   // The boneyard and notes are never part of the script.
-  { pattern: /\/\*[\s\S]*?\*\//g, to: '' },
+  { pattern: boneyards, to: '' },
   // A note on a line of its own goes with its line, so it never splits a cue from its dialogue.
   // (Up to its own ]] only: a note that starts a line of text isn't a whole line; several notes can be.)
   // A note holds no blank line (Fountain: two spaces keep one), so a stray [[ never swallows the scenes after it.
@@ -65,10 +88,14 @@ function cleanedWithPlaces(source: string): { text: string; rawAt: (at: number) 
     let out = '';
     let from = 0;
     let shift = 0;
-    for (const match of text.matchAll(pattern)) {
-      out += text.slice(from, match.index) + to;
-      from = match.index + match[0].length;
-      const removed = match[0].length - to.length;
+    const cuts: Iterable<Cut> =
+      typeof pattern === 'function'
+        ? pattern(text)
+        : Array.from(text.matchAll(pattern), (match) => ({ index: match.index, length: match[0].length }));
+    for (const cut of cuts) {
+      out += text.slice(from, cut.index) + to;
+      from = cut.index + cut.length;
+      const removed = cut.length - to.length;
       if (removed > 0) {
         shift += removed;
         marks.push({ outAt: out.length, shift });
