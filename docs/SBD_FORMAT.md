@@ -3605,12 +3605,13 @@ after it, so nothing moves into or out of the department by the change itself:
     it apply; rejecting either create leaves it never applied.
   - To build, at Apply: the engine's checks stay as built (never into itself or below itself; 32 deep over the whole
     moved subtree, Trash included; never wider), against the project as it is then; a target already in its new folder
-    is *no change*. The folder, its parent now and its new parent must each still go to the department's copy
-    (`receives`, src/core/model/suggestion.ts), as an update and a trash of a folder require, and so must every record
-    of the moved subtree (above); else it is outside the scope. "Never wider" is judged on the moved subtree only: a
-    move may newly send the new parent's chain to another department's copy as unnamed path folders, and stop sending
-    the old parent's, as the Assets tile's own Move and a copy's move of a file already do; neither parent's chain is
-    a widening. A move whose folder, or either parent, is in the project's Trash is *in the Trash* and never applied,
+    is *no change*. The folder must still go to the department's copy (`receives`, src/core/model/suggestion.ts), as an
+    update and a trash of a folder require, and so must every record of the moved subtree (above). For its parent now
+    and its new parent, the parent itself still goes to the department's copy (named or as a path); odd chains
+    elsewhere under a parent don't matter, the moved subtree is read whole. Else it is outside the scope. "Never wider"
+    is judged on the moved subtree only: a move may newly send the new parent's chain to another department's copy as
+    unnamed path folders, and stop sending the old parent's, as the Assets tile's own Move and a copy's move of a file
+    already do; neither parent's chain is a widening. A move whose folder, or either parent, is in the project's Trash is *in the Trash* and never applied,
     with words of its own that offer nothing to do first ("This folder, or where it was going, is in the Trash, so this
     move can't be applied."); it is never offered Restore and apply. Two pending moves of one folder from one copy: the
     later one (in the copy's op group order) wins; applying the earlier after the later is refused as superseded, with

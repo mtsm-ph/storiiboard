@@ -296,6 +296,35 @@ describe('a copy’s folder move at Apply', () => {
     }
   });
 
+  it('says the Trash words, not the general outside words, for a move brought in while its folder or new parent is in the Trash', async () => {
+    await apply(project.file, trashFolder(await records(), projectId, 'WO'));
+    await apply(project.file, trashFolder(await records(), projectId, 'WY'));
+    const { made } = await bring([[await move('WO', 'WX')], [await move('WZS', 'WY')]]);
+    expect(made.map((s) => s.props.scope)).toEqual(['outside', 'outside']);
+    // A change this copy's changes came in under Wardrobe, so the records name the copy's department.
+    await bring([[await move('WZT', 'WX')]]);
+    for (const s of made) {
+      const review = await reviewOf(s.id);
+      expect(review.canApply, s.id).toBe(false);
+      expect(words(review.flags), s.id).toEqual([TRASHED]);
+      expect(restoreApplyCopy(await records(), s.id)).toBeNull();
+      expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(false);
+    }
+    // Restored, the records no longer show it: the general words for outside the scope.
+    await apply(project.file, [{ kind: 'restore', id: 'WY' }]);
+    expect((await reviewOf(made[1]?.id ?? '')).flags).toEqual([{ kind: 'outside_scope', what: 'field', name: 'scope' }]);
+  });
+
+  it('keeps a trusted move pending when the same file changed a file filed in the folder', async () => {
+    const spare: Op = { kind: 'update', target: { id: 'spare', type: 'media', label: '', updated_at: (await records()).spare?.updatedAt ?? at }, data: { props: { title: 'Spare hangers' }, before: { title: 'spare' } } };
+    const { made, applied } = await bring([[spare], [await move('WOS', 'WX')]], true);
+    expect(made.map((s) => s.props.status)).toEqual(['approved', 'pending']);
+    expect(applied).toBe(1);
+    const now = await records();
+    expect(now.spare?.props.title).toBe('Spare hangers');
+    expect(now.WOS?.parentId).toBe('WO');
+  });
+
   it('refuses an earlier move once a later one of the same folder from the same copy is applied', async () => {
     const { made } = await bring([[await move('WO', 'WX')], [await move('WO', 'WY')]]);
     const [earlier, later] = made;

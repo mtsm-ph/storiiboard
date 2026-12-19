@@ -130,6 +130,33 @@ function waitingDone(before: readonly string[], now: PendingRead, laidGroups: Re
   };
 }
 
+/** A change's folder moves (`reorder` ops) whose folder the update doesn't hold where the move puts it. */
+function waitingMoves(change: CopyChange | undefined, update: Readonly<Record<string, SbdRecord>>): CopyChange['ops'] {
+  return (change?.ops ?? []).filter((op) => {
+    if (op.kind !== 'reorder') return false;
+    const id = op.target.id;
+    const record = typeof id === 'string' && Object.hasOwn(update, id) ? update[id] : undefined;
+    return record === undefined || record.parentId !== op.data?.parent_id;
+  });
+}
+
+/**
+ * What D.4c sends now, by change name, with a group's folder moves counted as sent only when the update shows the project
+ * knows that group (docs/SBD_FORMAT.md, the copy-update section): waiting there (`pending_groups`' groups or `left_out`),
+ * or its moves already applied (the update holds each folder where its move puts it). A group the project took in from a
+ * file written before version 3 (by an older version of the copy) never carried its move, which is then replayed here,
+ * never dropped unseen.
+ */
+function knownMoves(changes: readonly CopyChange[], pending: PendingRead, update: Readonly<Record<string, SbdRecord>>): Map<string, CopyChange> {
+  const known = new Set([...pending.groups.map((g) => g.group), ...pending.leftOut]);
+  return new Map(
+    changes.map((change) => {
+      if (known.has(change.group) || waitingMoves(change, update).length === 0) return [change.group, change];
+      return [change.group, { ...change, ops: change.ops.filter((op) => op.kind !== 'reorder') }];
+    }),
+  );
+}
+
 /** Each group's writes, record by record: its first write's before and its last write's after. */
 function touchesOf(ops: readonly { groupId: string; recordId: string; kind: string; before: SbdRecord | null; after: SbdRecord | null }[]): Map<string, Map<string, Touch>> {
   const byGroup = new Map<string, Map<string, Touch>>();
@@ -180,7 +207,7 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
   const named = checked.takenThrough === null ? [] : groups.filter((g) => (g.kind === 'edit' || g.kind === 'restore' || g.kind === 'bring_back') && sentName(g) === checked.takenThrough);
   const sentSeq = named.length === 0 ? null : Math.max(...named.map((g) => g.seq));
   const read = await readCopyChanges(copy, copyRecords, checked.entry);
-  const sent = new Map<string, CopyChange>(fittingChanges(read.changes).changes.map((change) => [change.group, change]));
+  const sent = knownMoves(fittingChanges(read.changes).changes, pending, updateRecords);
   const madeHere = new Set((await firstOps(copy)).filter((op) => op.before === null && op.after !== null).map((op) => op.recordId));
 
   const plan = planTake({
@@ -241,12 +268,9 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
   statements.push(pendingStatement(pending, now));
   // Version 3 (docs/SBD_FORMAT.md, the copy-update section): a waiting group whose own step here moved a folder, which no
   // op of the group moves (a move never rides), read from this copy's own log.
-  const appliedOf = new Map(inEffect.map((g) => [g.id, g.applied]));
-  const foldersMoved = pending.groups.filter((group) => {
-    const applied = appliedOf.get(group.group);
-    const own = applied === undefined ? undefined : touches.get(applied);
-    return own !== undefined && [...own.values()].some((touch) => touch.after?.type === 'folder' && touch.before !== null && touch.before.parentId !== touch.after.parentId);
-  }).length;
+  // Only a move that was sent (a `reorder` the sender writes, so a folder within the department's own folders) and is still
+  // waiting there: the update doesn't yet hold the folder where the move puts it.
+  const foldersMoved = pending.groups.reduce((count, group) => count + waitingMoves(sent.get(group.group), updateRecords).length, 0);
   // Through the import's door: the update's stored files are written as they came, each checked against its name.
   await copy.tx(statements, { imported: true });
   return {

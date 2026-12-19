@@ -1107,17 +1107,33 @@ function holderTrashed(records: Records, projectId: string, file: SbdRecord): bo
 }
 
 /**
- * A copy's folder move the bring-in kept outside the scope, when the records show something in the Trash in its moved
- * subtree (trashBelow), read as heldBackTrash reads a folder trash: its words win over every other outside words. Once
- * that thing is restored the records no longer show it, and the move says the general words.
+ * A copy's folder move the bring-in kept outside the scope, read again from the records, as heldBackTrash reads a folder
+ * trash: its folder or its new parent in the Trash says the Trash words of a move ("At Apply"), and something in the Trash
+ * in its moved subtree (trashBelow) says its own; each wins over every other outside words. Once that thing is restored
+ * the records no longer show it, and the move says the general words. Null for none of these.
  */
-function heldBackMove(records: Records, projectId: string, suggestion: Suggestion): boolean {
-  if (suggestion.scope !== 'outside' || suggestion.kind !== 'reorder' || suggestion.targetType !== 'folder') return false;
+function heldBackMove(records: Records, projectId: string, suggestion: Suggestion): SuggestionFlag | null {
+  if (suggestion.scope !== 'outside' || suggestion.kind !== 'reorder' || suggestion.targetType !== 'folder') return null;
   const target = recordOf(records, suggestion.targetId);
-  if (target?.type !== 'folder' || target.trashedAt !== null) return false;
-  const department = folderDepartment(records, projectId, target.id);
-  if (department === null || !copyDepartments(records, suggestion.copyId).has(department)) return false;
-  return trashBelow(records, projectId, target.id);
+  if (target?.type !== 'folder') return null;
+  const parentId = suggestion.data?.kind === 'reorder' ? suggestion.data.parentId : null;
+  const parent = parentId === null ? null : recordOf(records, parentId);
+  const trashed = target.trashedAt !== null || (parent?.type === 'folder' && parent.trashedAt !== null);
+  // A folder in the Trash has no department of its own as the tree reads it: read from the nearest live folder above it.
+  const department = trashed ? departmentAbove(records, projectId, target) : folderDepartment(records, projectId, target.id);
+  if (department === null || !copyDepartments(records, suggestion.copyId).has(department)) return null;
+  if (trashed) return MOVE_TRASHED;
+  return trashBelow(records, projectId, target.id) ? { kind: 'outside_scope', what: 'trash_below', name: 'folder' } : null;
+}
+
+/** The department of the nearest live folder at or above a folder, walking up through folders in the Trash. */
+function departmentAbove(records: Records, projectId: string, folder: SbdRecord): Department | null {
+  let at: SbdRecord | null = folder;
+  for (let depth = 0; at !== null && at.type === 'folder' && depth <= MAX_FOLDER_DEPTH + 1; depth += 1) {
+    if (at.trashedAt === null) return folderDepartment(records, projectId, at.id);
+    at = at.parentId === null ? null : recordOf(records, at.parentId);
+  }
+  return null;
 }
 
 /**
@@ -1976,9 +1992,10 @@ export function reviewSuggestion(
   let { data } = suggestion;
   const row = scopeRowFor(suggestion);
   if (row === null) {
+    const heldMove = fromCopy ? heldBackMove(records, projectId, suggestion) : null;
     flags.push(
-      fromCopy && heldBackMove(records, projectId, suggestion)
-        ? { kind: 'outside_scope', what: 'trash_below', name: 'folder' }
+      heldMove !== null
+        ? heldMove
         : fromCopy && heldBackTrash(records, projectId, suggestion, record.createdAt, history)
           ? { kind: 'outside_scope', what: 'unseen', name: 'folder' }
           : { kind: 'outside_scope', what: 'field', name: 'scope' },

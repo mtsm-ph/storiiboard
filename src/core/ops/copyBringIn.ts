@@ -960,6 +960,8 @@ export function trustedBringIn(
   // one of them, or of what holds one, stays pending, whatever times the file gives.
   const written = new Set<string>();
   const holders = new Set<string>();
+  /** The folders files this file's applied changes wrote are filed in (`folder_id`). */
+  const filed = new Set<string>();
   const atTime = Date.parse(at);
   for (const create of made) {
     const id = create.record.id;
@@ -971,6 +973,7 @@ export function trustedBringIn(
     if (props.kind === 'reorder' || props.kind === 'trash') {
       const target = typeof props.target_id === 'string' ? props.target_id : '';
       if (written.has(target) || holders.has(target)) continue;
+      if (props.kind === 'reorder' && filed.has(target)) continue;
     }
     if (props.kind === 'trash') {
       // A "since" time later than this bring-in (a copy's clock ahead, or a time made up) reads as changed since.
@@ -982,14 +985,22 @@ export function trustedBringIn(
     if (!review?.canApply || review.flags.length > 0) continue;
     const { changes } = applySuggestionChanges(working, projectId, id, decision, NOTHING_FOREIGN);
     if (changes === null) continue;
+    const own = changes.filter((change) => change.kind !== 'update' || change.id !== id);
+    // A move reads its subtree by `folder_id` too (docs/SBD_FORMAT.md, "A move"): a file this file changed, filed in a
+    // folder before the change or after it, makes a move of that folder wait. A trash keeps its own rule, by parent.
+    const filedIn = (target: string | undefined) => {
+      const folderId = target === undefined ? undefined : working[target]?.props.folder_id;
+      if (typeof folderId === 'string') filed.add(folderId);
+    };
+    for (const change of own) filedIn(change.kind === 'create' ? change.record.id : change.id);
     if (incremental) {
       const after = recordsAfter(working, changes, at, decision.by);
       writeInPlace(working, after.written);
     } else working = applyToRecords(working, changes, at, decision.by).records;
-    const own = changes.filter((change) => change.kind !== 'update' || change.id !== id);
     for (const change of own) {
       const target = change.kind === 'create' ? change.record.id : change.id;
       if (target === undefined) continue;
+      filedIn(target);
       written.add(target);
       const parent = working[target]?.parentId;
       if (typeof parent === 'string') holders.add(parent);
