@@ -10,11 +10,11 @@ system's installed app; an item with neither works on either, and is worth doing
 **[Other PC]** needs a computer that isn't one of Kevin's two (Windows 10, a PC without WebView2, an N edition, a
 mid Windows laptop, a managed PC): those are set apart at the end, so the main pass doesn't wait on them.
 
-What CI already proves (Dec 19): the whole end-to-end suite runs in Chromium on Linux and in WebKit on a Mac, on the
-app's in-page memory build, not the installed app. The Rust tests run natively on the Mac and Windows installer jobs,
-on those systems' own file systems. The installers' launch check starts each app just built in its real webview
-(WKWebView, WebView2) and runs its nine steps there. No CI run opens a project in the installed app, so a line marked
-"(CI: …)" needs only a glance on the real app; the name after it is the spec or test that proves the rest.
+What CI already proves (Dec 19): the whole end-to-end suite runs in Chromium on Linux and in WebKit on three Macs, in
+shards, on the app's in-page memory build, not the installed app. The Rust tests run natively on the Mac and Windows
+installer jobs, on those systems' own file systems. The installers' launch check starts each app just built in its real
+webview (WKWebView, WebView2) and runs its nine steps there. No CI run opens a project in the installed app, so a line
+marked "(CI: …)" needs only a glance on the real app; the name after it is the spec or test that proves the rest.
 
 ## Install and first open
 
@@ -65,6 +65,9 @@ on those systems' own file systems. The installers' launch check starts each app
   src-tauri/src/sbd.rs makes_a_full_copy_a_step_at_a_time_and_keeps_edits_made_between_steps)
 - [ ] A project in a synced folder keeps its backups in a local folder; the setting puts them next to the project.
   (1.4)
+- [ ] [Windows] Synced detection: a project in "OneDrive - <Company>" (a work OneDrive) or in a Dropbox team folder is
+  said to be synced, and its backups go to the local folder. The same with Google Drive's streaming drive
+  (`G:\My Drive`) and Box Drive, which are unproven so far: say what happens. (Dec 19)
 - [ ] Open backup: the copy opens as a separate project and the original is untouched. (Phase 0) (CI:
   e2e/projects.spec.ts)
 - [ ] [Windows] A project that holds pictures or files: after the day's first backup, Settings → Backups marks one
@@ -72,6 +75,10 @@ on those systems' own file systems. The installers' launch check starts each app
   file is there. The next day's first backup becomes the Complete one. (The one complete copy, #374 to #376) (CI:
   src-tauri/src/sbd.rs the_whole_copy_opens_with_every_file_after_the_files_folder_is_deleted,
   the_first_backup_of_each_day_is_whole_and_marked_the_rest_in_the_stores_form)
+- [ ] [Mac] [Windows] Lock and conversion: with a project on an SMB share, and then in a synced folder, open it on the
+  other computer: the lock warning names the other computer, and no hidden .tmp files pile up beside the project. The
+  day after a Complete backup, the old whole copy shrinks to the store's form, and Open backup of it has every file.
+  (Dec 19)
 - [ ] The status bar reads "Saved 14:32 · Backup 14:30" and a click opens Settings → Backups. After travel to another
   time zone the backup time can be off until the next backup. (6.5.4) (CI: e2e/savedSign.spec.ts)
 - [ ] Open a real project from before Phase 6, and a Phase 2 one with frame approvals: a backup is written first, the
@@ -95,6 +102,10 @@ on those systems' own file systems. The installers' launch check starts each app
   this copy don't travel with your changes" and names them. (#369)
 - [ ] The Department copy window with a Sensitive script not for the picked department: the reason shows while the
   "Leave out dialogue and action" switch is on. (#370) (CI: src/features/export/departmentCopyWindow.test.tsx)
+- [ ] The copy's folder move: in a department's copy, move a folder within its folders; Send my changes… says the
+  project needs this version. In the project, the review says "Move folder X into Y"; Apply; History says "Applied a
+  suggestion: move folder …"; ⌘Z takes it back. With the move still pending, Update copy… and Take update… each show
+  their "1 folder move…" line. (Dec 19)
 - [ ] [Kevin] Export → Project data (JSON) and Full archive, then Import project data…, with your largest board, on
   the Mac and on Windows: how long each takes, and whether the app strains. (2.9)
 - [ ] Your workspaces: save one from the Layout menu; rename, duplicate and delete in Manage workspaces…; it is there
@@ -124,30 +135,35 @@ on those systems' own file systems. The installers' launch check starts each app
   say if a real file of yours is. (Save a copy kinds)
 - [ ] The `.xml` rule in Firefox: open three of the refused test pages there (the main session supplies them at the
   alpha) and say if any runs. (Save a copy kinds, #368)
-- [ ] Trash a PDF on a frame that has a picture, restore it: it comes back as itself and the picture is untouched;
-  Empty Trash asks first. (3.11) (CI: e2e/assets.spec.ts, e2e/emptyTrash.spec.ts)
+- [ ] Trash a PDF on a frame, restore it: it comes back as itself; Empty Trash asks first. (3.11) (CI:
+  e2e/assets.spec.ts, e2e/emptyTrash.spec.ts) By hand only, as the spec's frame has none: on a frame that has a
+  picture, the picture is untouched.
 - [ ] [Mac] [Windows] Disk full while editing: on the Mac, make a 30 MB APFS disk image in Disk Utility, mount it and
   put a project on it; on Windows, a small USB stick. Add pictures and edit until the disk fills: the app says in words
-  that it can't write, and never crashes. Free some space, quit and reopen: every edit the app showed as saved before
-  the disk filled is there. (alpha sweep, Dec 19)
+  that it can't write, and never crashes. Free some space, quit and reopen: every edit shown as saved before it filled
+  is there. (alpha sweep, Dec 19)
 - [ ] [Mac] [Windows] The drive or share of the open project goes away mid-edit (pull the stick, unmount the image,
   cut the network to the share): the app stops writing and says so in words. Bring it back and reopen: the project
   opens cleanly, with no false "changed on disk" notice. (alpha sweep, Dec 19)
-- [ ] Recovery drill: make a copy of a project in Finder or Explorer, empty it to 0 bytes (or cut it short) and open
-  it: the app refuses it in words, leaves the file as it was, and shows the way to the project's backups. Open the
-  newest backup from there and carry on editing in it. (alpha sweep, Dec 19)
+- [ ] Recovery drill: make a copy of a project in Finder or Explorer and empty the copy to 0 bytes yourself: on the
+  Mac in Terminal, `: > "<the copy>"`; on Windows in PowerShell, `Clear-Content "<the copy>"` (or cut it short). Open
+  it: the app refuses it in words and leaves the file as it was. Then Projects → Open backup…, pick the newest backup
+  of the original, and carry on editing in it. (alpha sweep, Dec 19)
 - [ ] [Mac] [Windows] The same project opened twice on one computer: from Recent, then by double-clicking it in Finder
   or Explorer, and on the Mac a second app with `open -n` in Terminal: only one window writes to it; the other says
   it's open already and writes nothing. (alpha sweep, Dec 19)
 - [ ] [Mac] [Windows] An online-only .sbd opened from Recent (iCloud Drive with Optimize Mac Storage, OneDrive with
   Files On-Demand, the file not on this computer yet): it downloads and opens, or the app says in words why it can't;
   never a hang or a damaged file. (alpha sweep, Dec 19)
-- [ ] [Mac] [Windows] Quit, then restart the computer, in the middle of a write: a PNG export, a department's copy, a
-  playback copy and a backup, each while it is being written. Afterwards no half-written file sits under a real name
-  (a partial is hidden or gone), and the project opens. (alpha sweep, Dec 19)
+- [ ] [Mac] [Windows] A write cut short: a PNG export, a department's copy, a playback copy and a backup, each while it
+  is being written. To catch one mid-write, put a large project (many pictures) on a slow USB stick, so each write
+  takes seconds. Two trials for each: quit the app mid-write (⌘Q on the Mac, Alt+F4 on Windows), then restart the
+  computer mid-write. Afterwards no half-written file sits under a real name (a partial is hidden or gone), and the
+  project opens. (alpha sweep, Dec 19)
 - [ ] [Mac] [Windows] Accented names and long paths: a project named "Cafetería – Día 1" deep in a synced folder, and on
   Windows a path over 260 characters: backups, PNG export, Save a copy, the suggestions folder and the department's
-  copy all work. (alpha sweep, Dec 19)
+  copy all work. To make a path over 260 characters on Windows, nest folders with long names (say five of 50
+  characters each) and put the project in the deepest. (alpha sweep, Dec 19)
 
 ## Script import
 
@@ -312,10 +328,11 @@ on those systems' own file systems. The installers' launch check starts each app
 - [ ] [Kevin] Print an issued call sheet on paper, A4 and Letter, at 100% (no "fit to page"): times, phone numbers and
   scene and shot numbers read clearly, nothing is cut at an edge, and the QR code scanned with a phone opens
   directions to the location's pin, not somewhere near it. (alpha sweep, Dec 19)
-- [ ] [Mac] [Windows] Another system time zone: issue a day's call sheet, quit, set the computer to a zone several
-  hours away (System Settings → General → Date & Time; Windows Settings → Time & language), reopen: call times, sun
-  times and the issued PDF are unchanged, and the sheet doesn't say "Changed since issued". Set the zone back after.
-  (alpha sweep, Dec 19)
+- [ ] [Mac] [Windows] Another system time zone: issue a day's call sheet at a location whose time zone is set or found,
+  quit, set the computer to a zone several hours away (System Settings → General → Date & Time; Windows Settings →
+  Time & language), reopen: call times, sun times and the issued PDF are unchanged, and the sheet doesn't say "Changed
+  since issued". Then a day at a location whose zone wasn't found: the sheet and its PDF say "Times in <zone> (this
+  computer's zone)", and that zone follows the change. Set the zone back after. (alpha sweep, Dec 19)
 
 ## Moodboards and decks
 
@@ -350,6 +367,9 @@ on those systems' own file systems. The installers' launch check starts each app
 - [ ] Crop a picture with Ctrl (⌘) + a handle; a single selected picture shows 8 handles and a plain drag of a middle
   one keeps proportions; Reset crop; a border on and off; the PDF holds only the kept part. (6.5.7b) (CI:
   e2e/boardCrop.spec.ts)
+- [ ] [Mac] [Windows] Board fields by keyboard: select an item and press F6 (fn F6 on a Mac keyboard): Width has the
+  focus; type 300, Enter. Tab to Rotation, type 90, Enter. Shift+F6 goes back to the board with the item still
+  selected. ⌘Z twice undoes both. (Dec 19)
 - [ ] [Kevin] A new board's first view is centred on its origin, not fitted: say if it should change. (6.5.2)
 - [ ] [Mac] [Kevin] The 500-item board on your Mac: pan, zoom and drag feel smooth. (5.7)
 - [ ] [Kevin] The Dark view on a board and a deck: readable, chosen colours and pictures unchanged; the PDF stays on
