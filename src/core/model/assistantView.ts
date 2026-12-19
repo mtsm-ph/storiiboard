@@ -1052,9 +1052,26 @@ export const isUuid = (value: string): boolean => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9
 
 /**
  * What a suggestion on a folder or a file in Assets is called to the assistant (R2.1, list_suggestions): only what it
- * is, in the language in use, never the label it came with, since a folder's or a file's name can name a person.
+ * is, in the language in use, never the label it came with, since a folder's or a file's name can name a person. A
+ * copy's suggestion on an item the project doesn't hold, of a type with no label of its own, is only "an item" (F1).
  */
-export const folderOrFileWord = (what: 'folder' | 'file'): string => t(what === 'folder' ? 'assistant.suggestionFolder' : 'assistant.suggestionFile');
+export const folderOrFileWord = (what: 'folder' | 'file' | 'item'): string =>
+  t(what === 'folder' ? 'assistant.suggestionFolder' : what === 'file' ? 'assistant.suggestionFile' : 'assistant.suggestionItem');
+
+/**
+ * A flag's words on such a suggestion when the app's own would name what the copy typed (R2.1, round 3 F1): the kind
+ * or field is left out of the words, never shown as "?".
+ */
+export const folderOrFileFlagWord = (what: 'newerKind' | 'newerField' | 'outsideKind' | 'outsideField'): string =>
+  t(
+    what === 'newerKind'
+      ? 'assistant.suggestionFlag.newerKind'
+      : what === 'newerField'
+        ? 'assistant.suggestionFlag.newerField'
+        : what === 'outsideKind'
+          ? 'assistant.suggestionFlag.outsideKind'
+          : 'assistant.suggestionFlag.outsideField',
+  );
 
 /**
  * The type a suggestion's data is read by: its target's own type when the target is in the project (a call sheet's

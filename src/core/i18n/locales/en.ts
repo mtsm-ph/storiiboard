@@ -2038,6 +2038,11 @@ export const en = {
   // mcp/src/tools.ts (list_suggestions, R2.1): what a suggestion on a folder or a file is called, never its name
   'assistant.suggestionFolder': 'A folder',
   'assistant.suggestionFile': 'A file',
+  'assistant.suggestionItem': 'An item',
+  'assistant.suggestionFlag.newerKind': 'Needs a newer Storiiboard: a kind of change this version doesn’t know.',
+  'assistant.suggestionFlag.newerField': 'Needs a newer Storiiboard: a field this version doesn’t know.',
+  'assistant.suggestionFlag.outsideKind': 'Outside what suggestions may do: this kind of change.',
+  'assistant.suggestionFlag.outsideField': 'Outside what suggestions may change: a field of this item.',
   'assistant.kind.read': 'Reads',
   'assistant.kind.check': 'Checks',
   'assistant.kind.propose': 'Suggests (writes a change file)',

@@ -913,6 +913,39 @@ describe('a suggestion on a folder or a file names neither (R2.1)', () => {
     expect(labels).toEqual(['A file', 'A file']);
   });
 
+  // Round 3, F1: the label never rests on what the assistant may see; a target it can't find fails closed.
+  const listedLive = (p: ProjectData) => listSuggestions({ data: p }, { status: 'all' }) as { suggestions: Record<string, unknown>[] };
+
+  it('gives a copy’s trash of a file now in the Trash only as “A file”, read without the Trash', () => {
+    const id = '30000000-0000-4000-8000-000000000038';
+    const base = project(fromCopy(id, { kind: 'trash', target_id: pdf, target_type: 'media' }));
+    const file = base.records[pdf];
+    if (!file) throw new Error('The file is there.');
+    const p = { ...base, records: { ...base.records, [pdf]: { ...file, trashedAt: '2026-12-13T10:00:00.000Z', trashedBy: 'local' } } };
+    const answer = listedLive(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const s = answer.suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('A file');
+  });
+
+  it('gives a copy’s update of a file not yet in the project only as “A file”, its props naming no kind', () => {
+    const id = '30000000-0000-4000-8000-000000000039';
+    const p = project(fromCopy(id, { kind: 'update', target_id: '30000000-0000-4000-8000-0000000000ac', target_type: 'media', data: { props: { sharing: 'everybody' } } }));
+    const answer = listedLive(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const s = answer.suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('A file');
+  });
+
+  it('gives a copy’s suggestion on an item it can’t find, of a type with no label of its own, only as “An item”', () => {
+    const id = '30000000-0000-4000-8000-00000000003a';
+    const p = project(fromCopy(id, { kind: 'update', target_id: '30000000-0000-4000-8000-0000000000ad', target_type: 'plan_item', data: { props: { label: NAME } } }));
+    const answer = listedLive(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const s = answer.suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('An item');
+  });
+
   it('keeps a frame’s suggestion’s label', () => {
     const id = '30000000-0000-4000-8000-000000000037';
     const p = project(fromCopy(id, { kind: 'update', target_id: IDS.shotA, target_type: 'shot', target_label: 'SC 12 · 12A', data: { props: { description: 'Wider.' } } }));
