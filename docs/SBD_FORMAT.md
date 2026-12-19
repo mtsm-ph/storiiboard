@@ -2500,9 +2500,8 @@ in its folder, "A move"), and a file that carries one is version 3. Everything e
   made, a copy's later files stay version 3 from its first move in effect on, until that move is undone in the copy,
   or the copy takes an update whose `taken_through` covers the move (a later move is replayed and still sent); until
   then such a project takes none of the copy's changes. So Send my changes… says, in words, when the file it writes
-  is version 3: "This file holds a folder
-  move, so the project needs this version of Storiiboard or later to bring it in." The words are added to en and es
-  with the code.
+  is version 3: "This file holds a folder move, so the project needs this version of Storiiboard or later to bring it
+  in." The words are added to en and es with the code.
 - **Signed under its own version:** `mac` is HMAC-SHA256 over `storiiboard.changes/3` and a line feed, then the body,
   as version 2's is over `storiiboard.changes/2`; so a version 3 file whose header is changed to say 2 fails the check
   ("changed after it was made"), and a `reorder` can never be read as version 2's.
@@ -2514,18 +2513,20 @@ in its folder, "A move"), and a file that carries one is version 3. Everything e
   with them the other way round is out of shape too. So is a change with two `reorder` ops of one folder, or a
   `reorder` and a `trash` of one folder: the file is refused whole. A `reorder` whose target isn't a folder is read
   (its shape is sound) and comes in outside the scope by the row (What a department may change in its folder, "A
-  move"). The Suggestions folder (7.6) still reads version 1
-  only: a version 3 file there is counted among those that couldn't be read, as a version 2 file is.
+  move"). The Suggestions folder (7.6) still reads version 1 only: a version 3 file there is counted among those that
+  couldn't be read, as a version 2 file is.
 - **An older version and a move already brought in:** a version from D.7 part 2b on, opening a project in which this
   version brought in a copy's move still pending, reads that suggestion as a `reorder` with `source` `copy` under the
   department's row and applies it through its built folder move. Its own checks still hold (no loop, the 32-deep
-  limit, the department's ownership as its records read it, never wider), but none of what this version adds at Apply
-  (What a department may change in its folder, "A move"): it lacks the unseen-since rule over the moved subtree and
-  both parents; the check that the department's copy still carries the folder, both parents and everything below the
-  folder; the kept-script check at Apply; the rule that anything in the Trash in the moved subtree makes the move
-  outside the scope; and the words for a move whose folder or either parent is in the Trash (it says
-  its own *in the Trash* words,
-  which say to restore first). This is listed for Kevin; nothing here designs a fix.
+  limit, never wider, and the department's ownership re-checked as its records read it: `rowOwns` on the folder as it
+  is and as it would be under the new parent, src/core/model/suggestion.ts, `folderMove`), but none of what this
+  version adds at Apply (What a department may change in its folder, "A move"): it lacks the unseen-since rule over
+  the moved subtree and both parents; the check that the department's copy still carries the folder, both parents and
+  everything below the folder; the kept-script check at Apply; and the rule that anything in the Trash in the moved
+  subtree makes the move outside the scope. For the Trash it has three cases, as built: the moved folder in the Trash
+  gets its own *in the Trash* words, which say to restore first; the new parent in the Trash gets "where it would go
+  is in the Trash"; the old parent isn't checked at all, so the move applies while the folder is live. This is listed
+  for Kevin; nothing here designs a fix.
 - No other field, kind or bound changes; `pending_groups` doesn't change (Taking an update, "Nothing the copy wasn't
   sent rides along").
 
@@ -3350,11 +3351,10 @@ update, and a folder in a broken chain read as Sensitive.
     a unit test with a group of a made-up kind (for an older version's reading of `copy_root`, below): History words
     it "a step" (summary.ts's default case) and ⌘Z takes back its ops, read from the group's stored `undo_top`.
     History words it "Made the Assets folder of Wardrobe for a copy", or "Restored the Assets folder of Wardrobe from
-    the Trash for a copy", the
-    department read from the root's own op (its `department`, in the language in use); "Made an Assets folder for a
-    copy" when the op can't be read (Empty Trash purged it). Its undo and redo read "Undid: " and "Redid: " with that
-    line, as for any step. A root made the first time a department's folder opens in Assets stays an `edit` ("Added
-    folder Wardrobe"). The words are added to en and es with the code.
+    the Trash for a copy", the department read from the root's own op (its `department`, in the language in use);
+    "Made an Assets folder for a copy" when the op can't be read (Empty Trash purged it). Its undo and redo read
+    "Undid: " and "Redid: " with that line, as for any step. A root made the first time a department's folder opens in
+    Assets stays an `edit` ("Added folder Wardrobe"). The words are added to en and es with the code.
   - To build, in an older version: `copy_root` is a group kind it doesn't know. History words it "a step" (and its undo
     "Undid: a step"; src/features/history/summary.ts:2638, the default case); undo and redo read only ops and the stack
     pointers, so ⌘Z and ⌘⇧Z work on it (src/core/ops/ops.ts:630 takes the newest group's stored `undo_top`); its
@@ -3567,17 +3567,23 @@ after it, so nothing moves into or out of the department by the change itself:
       Trash, makes the move outside the scope; so does a file attached through a record other than a scene, a frame,
       a location or a person (a file on an odd holder chain, as for a change to a folder above it, "Built: a file
       attached through a record other than…"), and anything Sensitive for another department (held back from this
-      copy, so the copy never saw it).
+      copy, so the copy never saw it). On purpose, a set holding a picture, a video or an issued call sheet's PDF makes
+      the move outside the scope too: a copy never receives one as a file of its folders, so it is never held.
     - The Trash: anything in the Trash in the set (a folder or a media record trashed itself, or a file whose holder is
       in the Trash, which Assets doesn't list either) makes the move outside the scope, at bring-in and again at
       Apply, never applied, with words of its own that offer nothing to do first: "Something in this folder is in the
       Trash, so this move from a copy can't be applied." A later restore of that thing changes nothing the copy did:
       the move was never applied, so the restored record comes back where it was, under the Sensitive settings it had.
+      These words win over every other outside-the-scope words whenever the project's records show something in the
+      Trash in the moved subtree: reviewed, an `outside` move of a folder of one of the copy's departments is read
+      again from the records, as `heldBackTrash` reads an `outside` folder trash (src/core/model/suggestion.ts), and
+      says them. Once that thing is restored, the records no longer show it, and the move says the general words for
+      outside the scope.
     - The kept script's settings: no copy's move is applied that would leave the kept script under different Sensitive
       settings than it has now (its value as `sharingOf` reads it, own or inherited, or held back by a Sensitive
       folder). This is a backstop, with no test of its own: a move changes the Sensitive settings only of the records
-      in its set, and a set holding the kept script is already outside the scope by the held rule above (a script is
-      never held), which always fires first.
+      in its set, and a set holding the kept script is already outside the scope by the held rule at bring-in; at
+      Apply the still-goes rule (a script never goes to a copy). Both always fire first.
     - Tests the code carries: (A) a file in the Trash below the moved folder whose own value is Everybody, under a
       folder Sensitive for that department only: the move comes in `outside`, and restoring the file later changes
       nothing the copy did; (B) the kept script in the Trash below the folder: `outside`; a second live script (not
@@ -3592,20 +3598,23 @@ after it, so nothing moves into or out of the department by the change itself:
     as a copy's update of a record a pending create makes waits (D.4d), and with D.4d's waiting words, none of its
     own. The moved folder may be one the copy made too: while its create is pending, `after_suggestion` names the moved
     folder's create, and the old parent is that create's parent (its `data`'s `parent_id`, judged held as the create
-    itself was). When both creates are pending,
-    `after_suggestion` names the moved folder's, and the move stays *waiting* after that one applies until the new
-    parent's create applies too, read at Apply from the copy's pending suggestions, nothing stored. Test: a move of a
-    folder the copy made into another the copy made, both creates pending, is waiting; applying the moved folder's
-    create leaves it waiting; applying the new parent's create lets it apply; rejecting either create leaves it never
-    applied.
+    itself was). When both creates are pending, `after_suggestion` names the moved folder's, and the move stays
+    *waiting* after that one applies until the new parent's create applies too, read at Apply from the copy's pending
+    suggestions, nothing stored. Test: a move of a folder the copy made into another the copy made, both creates
+    pending, is waiting; applying the moved folder's create leaves it waiting; applying the new parent's create lets
+    it apply; rejecting either create leaves it never applied.
   - To build, at Apply: the engine's checks stay as built (never into itself or below itself; 32 deep over the whole
     moved subtree, Trash included; never wider), against the project as it is then; a target already in its new folder
     is *no change*. The folder, its parent now and its new parent must each still go to the department's copy
     (`receives`, src/core/model/suggestion.ts), as an update and a trash of a folder require, and so must every record
-    of the moved subtree (above); else it is outside the scope. A move whose folder, or either parent, is in the
-    project's Trash is *in the Trash* and never applied, with words of its own that offer nothing to
-    do first ("This folder, or where it
-    was going, is in the Trash, so this move can't be applied."); it is never offered Restore and apply. A revoked
+    of the moved subtree (above); else it is outside the scope. "Never wider" is judged on the moved subtree only: a
+    move may newly send the new parent's chain to another department's copy as unnamed path folders, and stop sending
+    the old parent's, as the Assets tile's own Move and a copy's move of a file already do; neither parent's chain is
+    a widening. A move whose folder, or either parent, is in the project's Trash is *in the Trash* and never applied,
+    with words of its own that offer nothing to do first ("This folder, or where it was going, is in the Trash, so this
+    move can't be applied."); it is never offered Restore and apply. Two pending moves of one folder from one copy: the
+    later one (in the copy's op group order) wins; applying the earlier after the later is refused as superseded, with
+    words of its own ("A later move of this folder from the same copy has been applied."). A revoked
     copy's pending move keeps Apply and Reject, as its other pending changes do, and is never offered Restore and
     apply. The folder goes to the end of its new folder, its key made only by the guarded helpers of
     src/core/ops/order.ts (`moveFolder`'s `keyAfterKeys`), never from anything in the file; `after_id` (null, or the

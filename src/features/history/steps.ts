@@ -1,7 +1,7 @@
 import type { PlanUnit } from '../../core/model/length';
 import type { SbdRecord } from '../../core/model/record';
 import { APP_SOURCE } from '../../core/model/suggestion';
-import { UPDATE_TAKEN, opsBeforeUpdate, childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup } from '../../core/ops/ops';
+import { EDIT_KINDS, UPDATE_TAKEN, opsBeforeUpdate, childrenInLog, dayOpsSince, lastOpSeq, log, logBefore, logOf, NO_DAY_RECORDS, opsOfGroups, opsOfRecords, opsSince, placesBefore, projectAt, purgedSince, recordsBefore, storedPictures, stepBefore, undoTops, type BroughtBack, type DayRecords, type GoneRecord, type LoggedOp, type OpGroup } from '../../core/ops/ops';
 import type { ProjectFile } from '../../core/storage/driver';
 import { listVersions, type NamedVersion } from '../../core/storage/versions';
 import { latestTaken } from '../../core/storage/updateState';
@@ -127,15 +127,16 @@ async function describeSteps(
   // Only an edit's line reads its own ops (an Empty Trash's counts them from the log's own count); History reads every
   // group's too, for the records each step wrote (Notifications filters by them). An undo, redo or restore is named by
   // the step it points at, and a Restore to here or an Empty Trash can hold about 125k ops (#241).
-  const read = everyOp ? [...kinds.keys()] : [...kinds].filter(([, kind]) => kind === 'edit').map(([id]) => id);
+  // A copy's root (`copy_root`) reads its ops as an edit does.
+  const read = everyOp ? [...kinds.keys()] : [...kinds].filter(([, kind]) => EDIT_KINDS.has(kind)).map(([id]) => id);
   const ops = await opsOfGroups(file, read);
   const byGroup = byStep(ops);
   // Only the pictures the edits' own records name, by describeEdit's own rule: whether each is still stored is all their
   // lines ask (1.21).
-  const pictures = [...byGroup].flatMap(([id, written]) => (kinds.get(id) === 'edit' ? stepPictures(written) : []));
+  const pictures = [...byGroup].flatMap(([id, written]) => (EDIT_KINDS.has(kinds.get(id) ?? '') ? stepPictures(written) : []));
   const stored = await storedPictures(file, pictures);
   // Only an edit's line names its own records; undo, redo and restore name the step they point at.
-  const { around, unsure, trashed } = await stepRecords(file, new Map([...byGroup].filter(([id]) => kinds.get(id) === 'edit')));
+  const { around, unsure, trashed } = await stepRecords(file, new Map([...byGroup].filter(([id]) => EDIT_KINDS.has(kinds.get(id) ?? ''))));
   // Oldest first, so the step an undo, redo or restore names already has its line.
   const titles = new Map<string, Line>();
   const byId = new Map(groups.map((g) => [g.id, g]));
@@ -436,7 +437,7 @@ export async function stepRecords(
     }
     const last = list[lo - 1];
     if (!last) return false;
-    return (last.kind === 'trash' && (last.groupKind === 'edit' || last.groupKind === 'redo' || last.groupKind === 'bring_back')) || (last.kind === 'restore' && last.groupKind === 'undo');
+    return (last.kind === 'trash' && (EDIT_KINDS.has(last.groupKind) || last.groupKind === 'redo' || last.groupKind === 'bring_back')) || (last.kind === 'restore' && last.groupKind === 'undo');
   };
   for (const { group, start } of reads) {
     const ops = byGroup.get(group) ?? [];
@@ -448,7 +449,7 @@ export async function stepRecords(
       ops
         .filter(
           (op) =>
-            (op.kind === 'restore' && (op.groupKind === 'edit' || op.groupKind === 'redo' || op.groupKind === 'bring_back')) ||
+            (op.kind === 'restore' && (EDIT_KINDS.has(op.groupKind) || op.groupKind === 'redo' || op.groupKind === 'bring_back')) ||
             (op.kind === 'trash' && op.groupKind === 'undo') ||
             op.kind === 'revert' ||
             op.kind === 'create',

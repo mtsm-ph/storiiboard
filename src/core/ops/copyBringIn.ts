@@ -901,7 +901,10 @@ export function trustedBringIn(
     const id = create.record.id;
     if (id === undefined) continue;
     const props = create.record.props ?? {};
-    if (props.kind === 'trash' || props.kind === 'reorder') {
+    // A copy's folder move (version 3) stays pending for a person until its own checks at bring-in and Apply are built
+    // (docs/SBD_FORMAT.md, "A move", "To build, trusted or reviewed"): never applied on import, trusted or not.
+    if (props.kind === 'reorder') continue;
+    if (props.kind === 'trash') {
       const target = typeof props.target_id === 'string' ? props.target_id : '';
       if (written.has(target) || holders.has(target)) continue;
       // A "since" time later than this bring-in (a copy's clock ahead, or a time made up) reads as changed since.

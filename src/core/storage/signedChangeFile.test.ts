@@ -9,7 +9,18 @@ import { copiesOf } from './departmentCopy';
 import type { ProjectFile } from './driver';
 import { nodeDriver } from './nodeDriver';
 import { createProject, type Project } from './project';
-import { hmacHex, MAC_PREFIX, readAnyChangeFile, readSignedChangeFile, wellFormed, writeSignedChangeFile, type SignedBody } from './signedChangeFile';
+import {
+  bodyVersion,
+  hmacHex,
+  MAC_PREFIX,
+  macPrefix,
+  readAnyChangeFile,
+  readSignedChangeFile,
+  signedBodyText,
+  wellFormed,
+  writeSignedChangeFile,
+  type SignedBody,
+} from './signedChangeFile';
 import { makeTestFolder, type TestFolder } from './testFolder';
 
 // The version 2 change file's gate (D.4b; docs/SBD_FORMAT.md, "Version 2: a department copy's changes"): HMAC-SHA256
@@ -412,5 +423,98 @@ describe('version 1 goes the old way', () => {
     expect(readChangeFile(bytes(v2), project.projectId)).toEqual({ ok: false, refusal: { kind: 'newer_version' } });
     const both = await readAnyChangeFile(bytes(v2), project.projectId, () => copiesOf(project.file));
     expect(both.version === 2 && both.read.ok).toBe(true);
+  });
+});
+
+describe('version 3: a copy’s folder moves (docs/SBD_FORMAT.md, “Version 3: a copy’s folder moves”)', () => {
+  const FOLDER = '0a1b0000-0000-4000-8000-0000000000f1';
+  const INTO = '0a1b0000-0000-4000-8000-0000000000f2';
+  const move = (more: Record<string, JsonValue> = {}) => ({ kind: 'reorder', target: { id: FOLDER, type: 'folder', label: 'Fittings' }, data: { parent_id: INTO, after_id: null, ...more } });
+  const rename = { kind: 'update', target: { id: FOLDER, type: 'folder', label: 'Fittings' }, data: { props: { name: 'Fittings day 1' }, before: { name: 'Fittings' } } };
+  const trash = { kind: 'trash', target: { id: FOLDER, type: 'folder', label: 'Fittings' } };
+  const withOps = (ops: SignedBody['changes'][number]['ops']) =>
+    body(project.projectId, { changes: [{ group: '33333333-3333-4333-8333-333333333333', at: '2026-12-09T08:10:00.000Z', author: 'Mara Vale', ops }] });
+
+  it('is written as version 3 only when it holds a reorder, signed under its own prefix, and reads back whole', async () => {
+    expect(bodyVersion(body(project.projectId))).toBe(2);
+    expect(outer(await writeSignedChangeFile(body(project.projectId), KEY)).version).toBe(2);
+    const moved = withOps([move(), rename]);
+    expect(bodyVersion(moved)).toBe(3);
+    const file = outer(await writeSignedChangeFile(moved, KEY));
+    expect(file).toMatchObject({ format: 'storiiboard.changes', version: 3 });
+    expect(macPrefix(3)).toBe('storiiboard.changes/3\n');
+    expect(file.mac).toBe(createHmac('sha256', Buffer.from(KEY, 'base64url')).update(`storiiboard.changes/3\n${String(file.body)}`, 'utf8').digest('hex'));
+    const read = await check(JSON.stringify(file));
+    if (!read.ok) throw new Error('The file was refused.');
+    expect(read.file.changes).toEqual([
+      {
+        group: '33333333-3333-4333-8333-333333333333',
+        at: '2026-12-09T08:10:00.000Z',
+        author: 'Mara Vale',
+        ops: [
+          { kind: 'reorder', target: { id: FOLDER, type: 'folder', label: 'Fittings' }, data: { parent_id: INTO, after_id: null } },
+          { ...rename, data: rename.data },
+        ],
+      },
+    ]);
+    // readAnyChangeFile takes it as the signed family's.
+    const any = await readAnyChangeFile(bytes(JSON.stringify(file)), project.projectId, () => copiesOf(project.file));
+    expect(any.version === 2 && any.read.ok).toBe(true);
+    // A version 1 reader refuses it as made by a newer Storiiboard.
+    expect(readChangeFile(bytes(JSON.stringify(file)), project.projectId)).toEqual({ ok: false, refusal: { kind: 'newer_version' } });
+  });
+
+  it('refuses a version 3 file whose header is changed to say 2: changed after it was made', async () => {
+    const file = outer(await writeSignedChangeFile(withOps([move()]), KEY));
+    expect(await refusal(JSON.stringify({ ...file, version: 2 }))).toEqual({ kind: 'tampered' });
+  });
+
+  it('refuses a version 2 file with a reorder, though signed as version 2', async () => {
+    const text = signedBodyText(withOps([move()]));
+    const mac = createHmac('sha256', Buffer.from(KEY, 'base64url')).update(MAC_PREFIX + text, 'utf8').digest('hex');
+    const file = { ...outer(await writeSignedChangeFile(withOps([move()]), KEY)), version: 2, body: text, mac };
+    expect(await refusal(JSON.stringify(file))).toEqual({ kind: 'bad_field', at: { in: 'change', position: 1 } });
+  });
+
+  it('refuses a later version than 3 as made by a newer Storiiboard', async () => {
+    const file = outer(await writeSignedChangeFile(withOps([move()]), KEY));
+    expect(await refusal(JSON.stringify({ ...file, version: 4 }))).toEqual({ kind: 'newer_version' });
+  });
+
+  it('refuses whole, at the change, a reorder out of shape', async () => {
+    const outOfShape: [string, SignedBody['changes'][number]['ops']][] = [
+      ['an after_id that isn’t null', [move({ after_id: 'other-folder' })]],
+      ['no after_id at all', [{ kind: 'reorder', target: { id: FOLDER, type: 'folder' }, data: { parent_id: INTO } }]],
+      ['no data', [{ kind: 'reorder', target: { id: FOLDER, type: 'folder' } }]],
+      ['two reorders of one folder', [move(), move({ parent_id: 'elsewhere' })]],
+      ['a reorder and a trash of one folder', [move(), trash]],
+      ['a trash, then a reorder of one folder', [trash, move()]],
+      ['an update, then a reorder of one folder', [rename, move()]],
+    ];
+    for (const [what, ops] of outOfShape) {
+      expect(await refusal(await writeSignedChangeFile(withOps(ops), KEY)), what).toEqual({ kind: 'bad_field', at: { in: 'change', position: 1 } });
+    }
+  });
+
+  it('reads a reorder of something not a folder, and two folders’ moves in one change: their scope is the bring-in’s', async () => {
+    const frame = { kind: 'reorder', target: { id: 's1', type: 'shot' }, data: { parent_id: 'sc4', after_id: null } };
+    const other = { kind: 'reorder', target: { id: INTO, type: 'folder' }, data: { parent_id: 'W', after_id: null } };
+    expect((await check(await writeSignedChangeFile(withOps([frame, move(), other]), KEY))).ok).toBe(true);
+  });
+
+  it('keeps version 2’s bounds: at most 2,000 ops in all, and the depth inside an op’s data', async () => {
+    const many = (n: number) =>
+      body(project.projectId, {
+        changes: Array.from({ length: n }, (_, i) => ({
+          group: `g-${String(i)}`,
+          at: '2026-12-09T08:00:00.000Z',
+          author: 'Mara Vale',
+          ops: [{ kind: 'reorder', target: { id: `f-${String(i)}`, type: 'folder' }, data: { parent_id: INTO, after_id: null } }],
+        })),
+      });
+    expect(await refusal(await writeSignedChangeFile(many(2001), KEY))).toEqual({ kind: 'too_many', what: 'changes' });
+    expect((await check(await writeSignedChangeFile(many(2000), KEY))).ok).toBe(true);
+    const nest = (levels: number): JsonValue => (levels === 0 ? 'x' : { a: nest(levels - 1) });
+    expect(await refusal(await writeSignedChangeFile(withOps([move({ extra: nest(13) })]), KEY))).toEqual({ kind: 'too_deep' });
   });
 });

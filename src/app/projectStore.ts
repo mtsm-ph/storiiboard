@@ -30,6 +30,8 @@ const noop = (): void => undefined;
 export interface BuiltEdit {
   changes: readonly Change[];
   alsoWrite?: OpOptions['alsoWrite'];
+  /** `copy_root`: a department's root made for a copy (makeCopyRoots), worded as its own step in History. */
+  groupKind?: OpOptions['groupKind'];
 }
 
 /** What Empty Trash did, as the store gives it (ProjectState's `emptyTrash`). */
@@ -497,7 +499,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
           // A build may wait (for a font to load): it keeps its place in the queue meanwhile, so no later edit, undo or
           // delete lands before it. It is handed the records as they were when its turn began; one that waits reads
           // them again from the store when it is done waiting.
-          const { changes, alsoWrite } = await build(get().records, get().slateNumbers);
+          const { changes, alsoWrite, groupKind } = await build(get().records, get().slateNumbers);
           // A project closed or switched during the wait: the edit belongs to the one it was made in, so it's dropped,
           // and the caller is told it wasn't written.
           if (get().project !== project) {
@@ -506,7 +508,7 @@ export function createProjectStore({ author = () => 'local' }: { author?: () => 
             return null;
           }
           if (changes.length === 0) return null;
-          const touched = await commit(() => apply(project.file, changes, { author: author(), ...(alsoWrite ? { alsoWrite } : {}) }));
+          const touched = await commit(() => apply(project.file, changes, { author: author(), ...(alsoWrite ? { alsoWrite } : {}), ...(groupKind ? { groupKind } : {}) }));
           if (alsoWrite?.length) set((s) => ({ picturesWritten: s.picturesWritten + 1 }));
           return touched;
         });

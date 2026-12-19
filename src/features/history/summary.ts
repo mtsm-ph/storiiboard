@@ -2590,6 +2590,23 @@ function framesSetupLine(all: readonly LoggedOp[], around: ReadonlyMap<string, S
 }
 
 /**
+ * A department's root folder the project made, or brought back from the Trash, for a copy or an update (`copy_root`;
+ * docs/SBD_FORMAT.md, Sharing, "its History step"): named by the department its own op gives, in the language in use.
+ * An op Empty Trash has purged since names none: "Made an Assets folder for a copy".
+ */
+function describeCopyRoot(ops: readonly LoggedOp[]): Line {
+  for (const op of ops) {
+    if (op.kind !== 'create' && op.kind !== 'restore') continue;
+    const record = op.after ?? op.before;
+    const department = record?.type === 'folder' ? record.props.department : undefined;
+    if (!isDepartment(department)) continue;
+    const key = op.kind === 'create' ? 'history.copyRootMade' : 'history.copyRootRestored';
+    return [t(key, { department: DEPARTMENT_LABELS[department] })];
+  }
+  return [t('history.copyRootUnknown')];
+}
+
+/**
  * A step's line. Undo and redo say what they took back or did again; a restore, the point it went back to; Empty
  * Trash, how many items it deleted for good.
  */
@@ -2635,6 +2652,8 @@ export function describeGroup(
     case 'file_adopted':
       // The one question's Yes (D.6b's additions): this file updates the project's copies, and no copy is trusted.
       return [t('history.fileAdopted')];
+    case 'copy_root':
+      return describeCopyRoot(ops);
     default:
       // A kind a later version adds, read from its file: this version can't word it, but undo and redo still work on it.
       return [t('history.aStep')];
@@ -2756,6 +2775,7 @@ const FIELD_HOW: Readonly<Record<GroupKind, MessageKey>> = {
   copy_made: 'history.how.edit',
   update_taken: 'history.how.edit',
   file_adopted: 'history.how.edit',
+  copy_root: 'history.how.edit',
 };
 
 /** A step's own wording of a whole-record change, by the way it went through History; a kind a later version adds reads as an edit's. */
