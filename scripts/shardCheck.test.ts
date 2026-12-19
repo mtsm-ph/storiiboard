@@ -29,6 +29,28 @@ describe('the Mac shards against the whole suite', () => {
     expect(result.problems).toEqual(['Shard 3 holds no test.']);
   });
 
+  it('passes an empty shard with --allow-empty-shards, for a run e2e/ONLY.txt narrows to one spec', () => {
+    expect(checkShards(['a'], [['a'], [], []], { allowEmptyShards: true })).toEqual({
+      ok: true,
+      counts: { whole: 1, shards: [1, 0, 0] },
+      problems: [],
+    });
+    const without = checkShards(['a'], [['a'], [], []]);
+    expect(without.ok).toBe(false);
+    expect(without.problems).toEqual(['Shard 2 holds no test.', 'Shard 3 holds no test.']);
+  });
+
+  it('fails on an empty whole suite, even with --allow-empty-shards', () => {
+    const result = checkShards([], [[], [], []], { allowEmptyShards: true });
+    expect(result.ok).toBe(false);
+    expect(result.problems).toEqual(['The whole suite holds no test.']);
+  });
+
+  it('still fails on a test in no shard with --allow-empty-shards', () => {
+    const result = checkShards(['a', 'b'], [['a'], [], []], { allowEmptyShards: true });
+    expect(result.problems).toEqual(['In no shard: b']);
+  });
+
   it('fails on a test a shard holds that the whole suite doesn’t', () => {
     const result = checkShards(['a', 'b', 'c'], [['a'], ['b'], ['c', 'x']]);
     expect(result.problems).toEqual(['In shard 3 but not in the whole suite: x']);

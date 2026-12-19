@@ -3,7 +3,10 @@
 // the whole suite and of each shard, and fails when a test is in no shard, in two, or a shard is empty. A test is its
 // file, its title path and its project, so two files' tests with one title stay two tests.
 //
-//   node scripts/shardCheck.ts whole.json shard-1.json shard-2.json shard-3.json
+//   node scripts/shardCheck.ts [--allow-empty-shards] whole.json shard-1.json shard-2.json shard-3.json
+//
+// --allow-empty-shards is for a run narrowed by e2e/ONLY.txt: Playwright shards by whole files when nothing is
+// fullyParallel, so one or two specs leave a shard with nothing to run. The whole listing still must hold a test.
 //
 // Prints the counts, names every test that differs, and exits 1 on any difference or a listing it can't read. Plain
 // TypeScript Node runs as is (type stripping, Node 22.18 and later): no enums.
@@ -44,13 +47,18 @@ export interface ShardCheck {
 }
 
 /** Compares the whole suite's tests with the shards': the union is the whole, no test twice, no shard empty. */
-export function checkShards(whole: readonly string[], shards: readonly (readonly string[])[]): ShardCheck {
+export function checkShards(
+  whole: readonly string[],
+  shards: readonly (readonly string[])[],
+  { allowEmptyShards = false }: { allowEmptyShards?: boolean } = {},
+): ShardCheck {
   const problems: string[] = [];
+  if (whole.length === 0) problems.push('The whole suite holds no test.');
   const wholeSet = new Set(whole);
   for (const id of whole.filter((id, at) => whole.indexOf(id) !== at)) problems.push(`Listed twice in the whole suite: ${id}`);
   const where = new Map<string, number[]>();
   shards.forEach((ids, at) => {
-    if (ids.length === 0) problems.push(`Shard ${String(at + 1)} holds no test.`);
+    if (ids.length === 0 && !allowEmptyShards) problems.push(`Shard ${String(at + 1)} holds no test.`);
     for (const id of ids) where.set(id, [...(where.get(id) ?? []), at + 1]);
   });
   for (const id of whole) if (!where.has(id)) problems.push(`In no shard: ${id}`);
@@ -61,9 +69,11 @@ export function checkShards(whole: readonly string[], shards: readonly (readonly
   return { ok: problems.length === 0, counts: { whole: whole.length, shards: shards.map((ids) => ids.length) }, problems };
 }
 
-function main(args: readonly string[]): number {
+function main(argv: readonly string[]): number {
+  const allowEmptyShards = argv.includes('--allow-empty-shards');
+  const args = argv.filter((arg) => arg !== '--allow-empty-shards');
   if (args.length < 2) {
-    console.error('Usage: node scripts/shardCheck.ts whole.json shard-1.json [shard-2.json …]');
+    console.error('Usage: node scripts/shardCheck.ts [--allow-empty-shards] whole.json shard-1.json [shard-2.json …]');
     return 1;
   }
   const listings: string[][] = [];
@@ -82,7 +92,7 @@ function main(args: readonly string[]): number {
     }
   }
   const [whole = [], ...shards] = listings;
-  const result = checkShards(whole, shards);
+  const result = checkShards(whole, shards, { allowEmptyShards });
   console.log(`The whole suite: ${String(result.counts.whole)} tests.`);
   result.counts.shards.forEach((count, at) => {
     console.log(`Shard ${String(at + 1)}/${String(shards.length)}: ${String(count)} tests.`);
