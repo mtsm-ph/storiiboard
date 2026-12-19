@@ -370,6 +370,10 @@ export async function stepRecords(
     const decided = ops.find((op) => op.after?.type === 'suggestion');
     const targetId = decided?.after?.props.target_id;
     if (typeof targetId === 'string' && targetId !== '' && targetId.length <= 100 && !ops.some((op) => op.recordId === targetId)) asks.push({ group, id: targetId, seq: end });
+    // A copy's folder move decided (version 3): the folder it goes into, as the step left it, so a Reject names it too.
+    const decidedData = decided?.after?.props.data;
+    const movedTo = decided?.after?.props.kind === 'reorder' && decided.after.props.target_type === 'folder' && isObject(decidedData) ? decidedData.parent_id : undefined;
+    if (typeof movedTo === 'string' && movedTo !== '' && movedTo.length <= 100 && !ops.some((op) => op.recordId === movedTo)) asks.push({ group, id: movedTo, seq: end });
     // Where a drag put frames, notes, scenes or pages (Kevin, Nov 18): the place, and what was in it just before the
     // step, so the line names the neighbour as numbered when it was dragged ("Moved 4A to after 3C").
     const start = ops.reduce((min, op) => Math.min(min, op.seq), Number.MAX_SAFE_INTEGER);

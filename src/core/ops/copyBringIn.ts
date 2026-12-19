@@ -6,7 +6,8 @@ import type { JsonValue, Props, SbdRecord } from '../model/record';
 import { COPY_SOURCE, KNOWN_PROPS } from '../model/suggestion';
 import { isOwnPerson } from '../model/availability';
 import { DEPARTMENT_ROW_PREFIX, DEPARTMENT_ROWS, fileOwner, folderOwner, planItemDepartment, scopeField, scopeType } from '../model/suggestionScope';
-import { folderChain } from '../model/folder';
+import { folderChain, isRootFolder, movedSubtree } from '../model/folder';
+import { subtreeReachRead } from '../model/sharing';
 import { ownApplyGroups, type FolderHistory } from './copyHistory';
 import { trashFolder } from './folderEdits';
 import type { ChangeFileRefusal } from '../storage/changeFile';
@@ -530,6 +531,8 @@ class Splitter {
       if (op.kind === 'create' && (stored?.type !== 'availability' || !isObject(data) || data.parent_id !== stored.parentId)) return [{ department: null, data }];
       return [{ department: this.stretchDepartment(op.target.id), data }];
     }
+    // A copy's folder move (version 3): judged from the project's records, never the file's word.
+    if (type === 'folder' && op.kind === 'reorder') return [{ department: this.moveDepartment(op), data }];
     if (type === 'folder' || type === 'media') {
       // D.7 part 2b: a new folder or link is the department's whose folder it is made in; one naming a record the project
       // holds is read as that record, as the copy held it.
@@ -569,6 +572,58 @@ class Splitter {
       return [{ department, data }];
     }
     return [{ department: null, data }];
+  }
+
+  /**
+   * The department a copy's folder move is under (docs/SBD_FORMAT.md, "A move", "To build, brought in"), else null
+   * (outside the scope): the folder (no root), its parent as the project holds it and the folder `parent_id` names must
+   * each be ONE department's own as the copy held it, and so must the whole moved subtree (movedSubtree). A folder this
+   * copy made whose create is still pending is that create's department (its parent judged held as the create was); a
+   * new parent a pending create of this copy makes, likewise.
+   */
+  private moveDepartment(op: SignedOp): Department | null {
+    const projectId = this.projectId();
+    const id = op.target.id;
+    const newParentId = isObject(op.data) ? op.data.parent_id : undefined;
+    if (projectId === null || typeof id !== 'string' || typeof newParentId !== 'string') return null;
+    const stored = recordOf(this.records, id);
+    let department: Department | null;
+    if (stored === null) department = ownedBy(this.creates.get(id)?.department, this.departments);
+    else {
+      if (stored.type !== 'folder' || stored.trashedAt !== null || isRootFolder(stored, projectId)) return null;
+      department = this.departmentOf(id);
+      if (department === null) return null;
+      const oldParent = recordOf(this.records, stored.parentId);
+      if (oldParent === null || !this.heldFolder(oldParent, department, projectId)) return null;
+      if (!this.subtreeHeld(stored, department, projectId)) return null;
+    }
+    if (department === null) return null;
+    const newParent = recordOf(this.records, newParentId);
+    if (newParent === null) return ownedBy(this.creates.get(newParentId)?.department, this.departments) === department ? department : null;
+    return this.heldFolder(newParent, department, projectId) ? department : null;
+  }
+
+  /**
+   * A live folder the department's copy held as its own, and still carries itself (Sensitive for another department:
+   * never). What else hangs below a parent is no part of the move, so an odd chain elsewhere in it doesn't count here.
+   */
+  private heldFolder(folder: SbdRecord, department: Department, projectId: string): boolean {
+    if (folder.type !== 'folder' || folder.trashedAt !== null || this.departmentOf(folder.id) !== department) return false;
+    return subtreeReachRead(this.records, projectId, folder).reach.get(department)?.has(folder.id) === true;
+  }
+
+  /**
+   * Whether the moved folder and its whole subtree are the department's own as the copy held them: nothing in the Trash
+   * (a file whose holder is, too), no script, picture, video or issued call sheet's PDF (a copy never receives one as a
+   * file of its folders), nothing on an odd holder chain, nothing Sensitive for another department, and nothing put there
+   * or moved since the copy was made (departmentOf, from History).
+   */
+  private subtreeHeld(folder: SbdRecord, department: Department, projectId: string): boolean {
+    const read = subtreeReachRead(this.records, projectId, folder);
+    const reach = read.reach.get(department);
+    if (read.odd || reach?.has(folder.id) !== true) return false;
+    const { folders, media } = movedSubtree(this.records, folder.id);
+    return [...folders, ...media].every((record) => record.trashedAt === null && reach.has(record.id) && this.departmentOf(record.id) === department);
   }
 
   /**
@@ -758,6 +813,15 @@ function copySuggestions(
   return { byGroup, creates, copyMade };
 }
 
+/**
+ * A folder move whose folder is no pending create's but whose new parent is (S7): it waits on that create. When both are
+ * pending the moved folder's create is named, and Apply reads the new parent's from the copy's pending suggestions.
+ */
+function moveWaitsOn(op: SignedOp, creates: ReadonlyMap<string, PendingCreate>): string | null {
+  if (op.kind !== 'reorder' || !isObject(op.data) || typeof op.data.parent_id !== 'string') return null;
+  return creates.get(op.data.parent_id)?.suggestionId ?? null;
+}
+
 const hasMark = (record: SbdRecord): boolean => record.props.withdrawn_at !== undefined && record.props.withdrawn_at !== null;
 
 /**
@@ -817,7 +881,7 @@ export function copyBringInChanges(
       const targetId = op.target.id;
       // A create makes a record under the copy's id: only one shaped as every record's id is (M1), else the file is refused.
       if (op.kind === 'create' && !(typeof targetId === 'string' && RECORD_UUID.test(targetId))) return none({ kind: 'bad_field', at: { in: 'change', position: position + 1 } });
-      const waitsOn = op.kind !== 'create' && typeof targetId === 'string' ? (creates.get(targetId)?.suggestionId ?? null) : null;
+      const waitsOn = op.kind !== 'create' && typeof targetId === 'string' ? (creates.get(targetId)?.suggestionId ?? moveWaitsOn(op, creates)) : null;
       for (const part of splitter.parts(op)) {
         const { department } = part;
         const props = suggestionProps(op, part.data, department, change, file, waitsOn);
@@ -901,12 +965,14 @@ export function trustedBringIn(
     const id = create.record.id;
     if (id === undefined) continue;
     const props = create.record.props ?? {};
-    // A copy's folder move (version 3) stays pending for a person until its own checks at bring-in and Apply are built
-    // (docs/SBD_FORMAT.md, "A move", "To build, trusted or reviewed"): never applied on import, trusted or not.
-    if (props.kind === 'reorder') continue;
-    if (props.kind === 'trash') {
+    // A copy's folder move (version 3) applies on import with its other changes when it has no flag at all; a move of a
+    // folder this same file wrote first, or of a folder holding one, stays pending, as a trash does (docs/SBD_FORMAT.md,
+    // "A move", "trusted or reviewed").
+    if (props.kind === 'reorder' || props.kind === 'trash') {
       const target = typeof props.target_id === 'string' ? props.target_id : '';
       if (written.has(target) || holders.has(target)) continue;
+    }
+    if (props.kind === 'trash') {
       // A "since" time later than this bring-in (a copy's clock ahead, or a time made up) reads as changed since.
       const since = typeof props.target_updated_at === 'string' ? Date.parse(props.target_updated_at) : Number.NaN;
       if (Number.isNaN(since) || since > atTime) continue;

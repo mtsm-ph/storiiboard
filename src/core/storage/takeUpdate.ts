@@ -61,6 +61,11 @@ export interface TakeDone {
    * no longer waiting with this update.
    */
   waiting?: TakenWaiting;
+  /**
+   * Version 3: folder moves waiting in the project that didn't come, in groups that came by their other ops; found from
+   * the copy's own log, never the row (absent for none).
+   */
+  foldersMoved?: number;
 }
 
 /** The waiting changes a take found (D.6b's additions), counted apart as the words say them. */
@@ -234,6 +239,14 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
   const before = waitingGroupIds(await pendingRowOf(copy));
   // Always written, empty when the update carries none, so what was waiting before never lingers.
   statements.push(pendingStatement(pending, now));
+  // Version 3 (docs/SBD_FORMAT.md, the copy-update section): a waiting group whose own step here moved a folder, which no
+  // op of the group moves (a move never rides), read from this copy's own log.
+  const appliedOf = new Map(inEffect.map((g) => [g.id, g.applied]));
+  const foldersMoved = pending.groups.filter((group) => {
+    const applied = appliedOf.get(group.group);
+    const own = applied === undefined ? undefined : touches.get(applied);
+    return own !== undefined && [...own.values()].some((touch) => touch.after?.type === 'folder' && touch.before !== null && touch.before.parentId !== touch.after.parentId);
+  }).length;
   // Through the import's door: the update's stored files are written as they came, each checked against its name.
   await copy.tx(statements, { imported: true });
   return {
@@ -245,6 +258,7 @@ export async function takeUpdate(copy: ProjectFile, update: ProjectFile, options
       directorChanged: plan.marks.length,
       taken: plan.sentFound,
       ...(pending.present ? { waiting: waitingDone(before, pending, lay.laidGroups) } : {}),
+      ...(foldersMoved > 0 ? { foldersMoved } : {}),
     },
   };
 }

@@ -2056,6 +2056,23 @@ function suggestionWhat(record: SbdRecord, around: ReadonlyMap<string, SbdRecord
 }
 
 /**
+ * A copy's folder move decided (version 3; docs/SBD_FORMAT.md, "A move", words): the folder and the folder it went into,
+ * or would have, each by its own record's name as the step left it (a root by its department): the folder as the step's
+ * own write left it, else as it was then; where it went, from that write's parent, else the suggestion's `parent_id`.
+ * Null for any other suggestion.
+ */
+function suggestionFolderMove(record: SbdRecord, applied: readonly LoggedOp[], around: ReadonlyMap<string, SbdRecord>): Part[] | null {
+  const read = readSuggestion(record);
+  if (read.kind !== 'reorder' || read.targetType !== 'folder') return null;
+  const written = applied.find((op) => op.recordId === read.targetId && op.after?.type === 'folder')?.after ?? null;
+  const target = written ?? (read.targetId === null ? undefined : around.get(read.targetId));
+  const toId = written?.parentId ?? (read.data?.kind === 'reorder' ? read.data.parentId : null);
+  const to = toId === null ? undefined : around.get(toId);
+  const name = target?.type === 'folder' ? folderName(target) : read.targetLabel || t('history.aFolder');
+  return line('history.suggestion.moveFolder', {}, { name, to: to?.type === 'folder' ? folderName(to) : t('history.aFolder') });
+}
+
+/**
  * A revised script imported (7.11): only pending suggestions this app made from it (`scope` `script_revision`), and the
  * kept script's own op beside them. Counted as the preview counted them: a scene changed, added or dropped. Null for
  * any other step.
@@ -2217,10 +2234,13 @@ export function describeEdit(
   // rejected, as what it would have done, named as the suggester saw it.
   const decided = suggestionDecision(opsIn);
   if (decided) {
-    if (decided.status === 'rejected') return [t('history.suggestion.rejected'), ...suggestionWhat(decided.record, around)];
     const applied = opsIn.filter((op) => op !== decided.op);
+    // A copy's folder move (version 3): "move folder Fittings into Swatches", applied or rejected.
+    const moved = decided.status === 'rejected' || applied.length > 0 ? suggestionFolderMove(decided.record, applied, around) : null;
+    if (decided.status === 'rejected') return [t('history.suggestion.rejected'), ...(moved ?? suggestionWhat(decided.record, around))];
     // The project read as suggested already: the step wrote only the decision.
     if (applied.length === 0) return [t('history.suggestion.appliedNothing')];
+    if (moved) return [t('history.suggestion.applied'), ...moved];
     return [t('history.suggestion.applied'), ...describeEdit(applied, stored, around, unit, unsure, trashed, copies)];
   }
   // A call sheet made with its first note reads as that note being set, not as a call sheet added (4.1): its create

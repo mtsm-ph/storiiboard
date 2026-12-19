@@ -14,8 +14,9 @@ import { makeTestFolder, type TestFolder } from './testFolder';
 
 // A copy's folder moves (docs/SBD_FORMAT.md, "A move", "To build, sent"; "Version 3: a copy's folder moves"): Send my
 // changes… sends a folder's move within one department's folders as a `reorder` op in a version 3 file, and only then;
-// a move into or out of them stays in the copy, counted. Brought in, a move stays pending for a person, trusted or not
-// (part 1: its checks at bring-in and Apply come next). Made-up names: Harbor Lights, Mara Vale.
+// a move into or out of them stays in the copy, counted. Brought in, a trusted copy's clean move applies on import, and
+// a move of a folder the same file made stays pending; an untrusted copy's is reviewed. Made-up names: Harbor Lights,
+// Mara Vale.
 
 const at = () => new Date('2026-12-12T10:00:00.000Z');
 const WARDROBE: CopyChoice = { departments: ['wardrobe'], leaveOutContacts: false, leaveOutText: false };
@@ -127,7 +128,7 @@ describe('Send my changes… with a folder’s move', () => {
 
 for (const trusted of [false, true]) {
   describe(`a copy’s folder move brought in (${trusted ? 'trusted' : 'not trusted'})`, () => {
-    it('comes in as a pending reorder under the department’s row and is never applied on import', async () => {
+    it(`comes in as a reorder under the department’s row, ${trusted ? 'applied on import' : 'pending for a person'}`, async () => {
       const path = folder.path('Copy.sbd');
       const { meta } = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
       if (trusted) await setCopyTrust(project.file, meta.copy_id, true);
@@ -149,10 +150,38 @@ for (const trusted of [false, true]) {
       const now = await recordsOf(project.file);
       const made = Object.values(now).filter((r) => r.type === 'suggestion');
       const move = made.find((s) => s.props.kind === 'reorder');
-      expect(move?.props).toMatchObject({ source: 'copy', scope: 'department:wardrobe', status: 'pending', target_id: 'WF', target_type: 'folder' });
-      expect(now.WF?.parentId).toBe('W');
+      expect(move?.props).toMatchObject({ source: 'copy', scope: 'department:wardrobe', status: trusted ? 'approved' : 'pending', target_id: 'WF', target_type: 'folder' });
+      expect(now.WF?.parentId).toBe(trusted ? 'WO' : 'W');
       // The rename beside it goes as its kind always has: applied on import when trusted.
       expect(made.find((s) => s.props.kind === 'update')?.props.status).toBe(trusted ? 'approved' : 'pending');
+    });
+
+    it('keeps pending a move of a folder the same file made, trusted or not', async () => {
+      const path = folder.path('Copy.sbd');
+      const { meta } = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
+      if (trusted) await setCopyTrust(project.file, meta.copy_id, true);
+      const sketches = '0a1b0000-0000-4000-8000-0000000000f4';
+      const copy = await openProject(path, { driver: nodeDriver, backups: false });
+      let text = '';
+      try {
+        await apply(copy.file, [{ kind: 'create', record: { id: sketches, type: 'folder', parentId: 'W', sortKey: 'z', props: { name: 'Sketches' } } }]);
+        await apply(copy.file, moveFolder(await recordsOf(copy.file), projectId, sketches, 'WO'));
+        const entry = await readCopyMeta(copy.file);
+        if (entry === null) throw new Error('Not a copy.');
+        const read = await copyChangeFile(copy.file, await recordsOf(copy.file), entry, { projectName: 'Harbor Lights', sender: { name: 'Mara Vale' } });
+        if (read.kind !== 'ready') throw new Error(`Not ready: ${read.kind}`);
+        text = read.text;
+      } finally {
+        await copy.close();
+      }
+      const done = await bringInAnyChangeFile(project.file, projectId, new TextEncoder().encode(text), { author: 'Kevin' });
+      expect(done).toMatchObject({ version: 2, ok: true, broughtIn: { added: 2, applied: trusted ? 1 : 0 } });
+      const now = await recordsOf(project.file);
+      const made = Object.values(now).filter((r) => r.type === 'suggestion');
+      const create = made.find((s) => s.props.kind === 'create');
+      const move = made.find((s) => s.props.kind === 'reorder');
+      expect(move?.props).toMatchObject({ scope: 'department:wardrobe', status: 'pending', target_id: sketches, after_suggestion: create?.id });
+      expect(now[sketches]?.parentId).toBe(trusted ? 'W' : undefined);
     });
   });
 }

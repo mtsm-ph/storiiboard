@@ -256,7 +256,7 @@ describe('the gate: each refused whole, in the format’s order, nothing written
 
   it('a later version: made by a newer Storiiboard', async () => {
     const file = outer(await writeSignedChangeFile(body(project.projectId), KEY));
-    expect(await refusal(JSON.stringify({ ...file, version: 3 }))).toEqual({ kind: 'newer_version' });
+    expect(await refusal(JSON.stringify({ ...file, version: 4 }))).toEqual({ kind: 'newer_version' });
     expect(refusalWords({ kind: 'newer_version' })).toBe('This change file was made by a newer Storiiboard. Update Storiiboard to bring it in.');
   });
 

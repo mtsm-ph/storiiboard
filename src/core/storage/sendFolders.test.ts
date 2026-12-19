@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
 import type { CopyChoice } from '../model/departmentCopy';
 import type { Props, SbdRecord } from '../model/record';
-import { reviewSuggestion } from '../model/suggestion';
+import { folderHistoryAsk, reviewSuggestion } from '../model/suggestion';
+import { folderHistorySince } from '../ops/copyHistory';
 import { bringInAnyChangeFile } from '../ops/copyBringIn';
 import { fileToFolder, moveFolder, newFolder, openDepartmentFolder, renameFolder, trashFolder } from '../ops/folderEdits';
 import { apply, loadRecords, setCopyTrust, undo, type Change } from '../ops/ops';
@@ -17,8 +18,8 @@ import { makeTestFolder, type TestFolder } from './testFolder';
 // The signed round trip with folders and files (D.7 part 2b): in a Wardrobe copy of Harbor Lights, a folder made in
 // Wardrobe's folder and renamed, a link made and filed in it, an existing folder renamed; Send my changes… writes the
 // signed file (copyChanges), and the project brings it in (copyBringIn), each change then applied by a person, or in
-// the bring-in for a trusted copy. A file stored in the copy stays there and is named; a folder's move stays in the copy
-// too (version 2 carries no move yet). Made-up names: Harbor Lights, Mara Vale.
+// the bring-in for a trusted copy. A file stored in the copy stays there and is named; a folder's move goes as a version 3
+// file's `reorder`. Made-up names: Harbor Lights, Mara Vale.
 
 const at = () => new Date('2026-12-12T10:00:00.000Z');
 const WARDROBE: CopyChoice = { departments: ['wardrobe'], leaveOutContacts: false, leaveOutText: false };
@@ -100,25 +101,30 @@ async function workInCopy(path: string): Promise<{ text: string; storedFiles: re
 
 for (const trusted of [false, true]) {
   describe(`a Wardrobe copy’s folders and files, sent and brought in (${trusted ? 'trusted' : 'not trusted'})`, () => {
-    it('brings its folder and link back, named and filed, and keeps its stored file and its move', async () => {
+    it('brings its folder and link back, named and filed, and keeps its stored file and sends its move', async () => {
       const path = folder.path('Wardrobe copy.sbd');
       const { meta } = await writeDepartmentCopy(nodeDriver, path, project.file, { choice: WARDROBE, madeBy: null, author: 'Kevin', now: at });
       if (trusted) await setCopyTrust(project.file, meta.copy_id, true);
       const { text, storedFiles, kept } = await workInCopy(path);
       // Each stored file in Wardrobe's folders listed once by its name ('' for none), and not counted again (L2).
       expect(storedFiles).toEqual(['Fittings reel.mov', '']);
-      // What stays in the copy otherwise: the move, and the three steps of the file taken out of Wardrobe's folders.
-      expect(kept).toBe(4);
+      // What stays in the copy otherwise: the three steps of the file taken out of Wardrobe's folders (the move is sent).
+      expect(kept).toBe(3);
+      expect((JSON.parse(text) as { version: unknown }).version).toBe(3);
       expect(text).not.toContain('Fittings reel.mov');
 
       const done = await bringInAnyChangeFile(project.file, projectId, new TextEncoder().encode(text), { author: 'Kevin' });
       if (!done.ok || done.version !== 2) throw new Error('Not brought in.');
       const made = (await loadRecords(project.file)).filter((r) => r.type === 'suggestion').sort((a, b) => (a.sortKey < b.sortKey ? -1 : 1));
       for (const s of made) expect(s.props.scope, textOf(s.props.target_id)).toBe('department:wardrobe');
-      if (trusted) expect(done.broughtIn.applied).toBe(made.length);
+      // Trusted, the move of INNER stays pending: this same file made INNER first (as a trash would).
+      if (trusted) expect(done.broughtIn.applied).toBe(made.length - 1);
       else {
         for (const s of made) {
-          const review = reviewSuggestion(await recordsOf(project.file), projectId, s.id);
+          // A folder's move is read with History since it came in, as Apply reads it (folderHistorySince).
+          const ask = folderHistoryAsk(await recordsOf(project.file), s.id);
+          const history = ask === null ? undefined : await folderHistorySince(project.file, ask.copyId, ask.since);
+          const review = reviewSuggestion(await recordsOf(project.file), projectId, s.id, undefined, 'full', history);
           expect(review?.canApply, textOf(s.props.target_id)).toBe(true);
           expect((await applySuggestion(project.file, projectId, s.id)).applied).toBe(true);
         }
@@ -128,8 +134,10 @@ for (const trusted of [false, true]) {
       expect(now[MOOD]).toMatchObject({ type: 'media', props: { kind: 'link', url: 'https://example.com/mood', title: 'Mood', folder_id: SKETCHES } });
       expect(now.WF?.props.name).toBe('Fittings day 1');
       expect(now[REEL]).toBeUndefined();
-      // Made in the project, not moved: its move stayed in the copy.
-      expect(now[INNER]).toMatchObject({ type: 'folder', parentId: 'W', props: { name: 'Inner' } });
+      // Made in the project, and moved into Sketches by its sent move: applied by a person; trusted, pending still.
+      expect(now[INNER]).toMatchObject({ type: 'folder', parentId: trusted ? 'W' : SKETCHES, props: { name: 'Inner' } });
+      const move = made.find((s) => s.props.kind === 'reorder');
+      expect(now[move?.id ?? '']?.props).toMatchObject({ target_id: INNER, scope: 'department:wardrobe', status: trusted ? 'pending' : 'approved' });
     });
   });
 }

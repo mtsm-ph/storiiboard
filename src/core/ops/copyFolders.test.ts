@@ -357,22 +357,22 @@ describe('a folder’s move, checked again at Apply against the project as it is
   it('is in the row: a folder of its tree moves within it, as the Assets tile moves one', async () => {
     expect(scopeType(WARDROBE, 'folder')?.kinds).toContain('reorder');
     const recs = await records();
-    const done = move(recs, 'WF', 'WX');
+    const done = move(recs, 'WO', 'WX');
     expect(done.flags).toEqual([]);
-    expect(done.writes).toEqual(moveFolder(recs, projectId, 'WF', 'WX'));
+    expect(done.writes).toEqual(moveFolder(recs, projectId, 'WO', 'WX'));
   });
 
   it('refuses a loop the project made since: the destination moved into the folder', async () => {
-    expect(move(await records(), 'WF', 'WX').flags).toEqual([]);
-    await apply(project.file, moveFolder(await records(), projectId, 'WX', 'WF'));
-    const done = move(await records(), 'WF', 'WX');
+    expect(move(await records(), 'WO', 'WX').flags).toEqual([]);
+    await apply(project.file, moveFolder(await records(), projectId, 'WX', 'WO'));
+    const done = move(await records(), 'WO', 'WX');
     expect(done.writes).toEqual([]);
     expect(done.flags).toContainEqual({ kind: 'cant_apply', why: 'into_itself' });
     expect(words(done.flags, 'folder')).toContain('Can’t be applied: a folder can’t go into itself or into a folder below it.');
   });
 
   it('refuses a move past 32 deep once the project deepened the moved tree since', async () => {
-    // A chain under Wardrobe's root 30 deep (the root counts 1, so its last folder is 31 deep), and Fittings with one
+    // A chain under Wardrobe's root 30 deep (the root counts 1, so its last folder is 31 deep), and Racks with one
     // folder in it: moved under the 30th, its tree ends at 32.
     const chain: string[] = [];
     let parent = 'W';
@@ -382,11 +382,11 @@ describe('a folder’s move, checked again at Apply against the project as it is
       chain.push(id);
       parent = id;
     }
-    await apply(project.file, newFolder(await records(), projectId, 'WF', 'Inner', 'WF1'));
+    await apply(project.file, newFolder(await records(), projectId, 'WX', 'Inner', 'WF1'));
     const last = chain.at(-1) ?? '';
-    expect(move(await records(), 'WF', last).flags).toEqual([]);
+    expect(move(await records(), 'WX', last).flags).toEqual([]);
     await apply(project.file, newFolder(await records(), projectId, 'WF1', 'Innermost', 'WF2'));
-    const done = move(await records(), 'WF', last);
+    const done = move(await records(), 'WX', last);
     expect(done.writes).toEqual([]);
     expect(done.flags).toContainEqual({ kind: 'cant_apply', why: 'too_deep' });
   });
@@ -399,12 +399,12 @@ describe('a folder’s move, checked again at Apply against the project as it is
     expect(trashRoot.flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
     expect(trashRoot.writes).toEqual([]);
     expect(move(recs, 'CF', 'WX').flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
-    expect(move(recs, 'WF', 'CF').flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
-    expect(move(recs, 'WF', 'WE').flags).toContainEqual({ kind: 'outside_scope', what: 'wider', name: 'folder' });
+    expect(move(recs, 'WO', 'CF').flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
+    expect(move(recs, 'WO', 'WE').flags).toContainEqual({ kind: 'outside_scope', what: 'wider', name: 'folder' });
     // An empty folder the copy made may go to everybody; one holding the project's files may not, made or not.
     expect(move(recs, 'WX', 'WE').flags).toContainEqual({ kind: 'outside_scope', what: 'wider', name: 'folder' });
     expect(move(recs, 'WX', 'WE', new Set(['WX'])).flags).toEqual([]);
-    expect(move(recs, 'WF', 'WE', new Set(['WF'])).flags).toContainEqual({ kind: 'outside_scope', what: 'wider', name: 'folder' });
+    expect(move(recs, 'WO', 'WE', new Set(['WO'])).flags).toContainEqual({ kind: 'outside_scope', what: 'wider', name: 'folder' });
   });
 
   it('reads a copy’s move kept as a suggestion the same way, refused once the project made it a loop', async () => {
@@ -412,10 +412,10 @@ describe('a folder’s move, checked again at Apply against the project as it is
     const id = 'aa000000-0000-4000-8000-000000000001';
     const props: Record<string, JsonValue> = {
       kind: 'reorder',
-      target_id: 'WF',
+      target_id: 'WO',
       target_type: 'folder',
-      target_label: 'Fittings',
-      target_updated_at: recs.WF?.updatedAt ?? at,
+      target_label: 'Spare',
+      target_updated_at: recs.WO?.updatedAt ?? at,
       data: { parent_id: 'WX', after_id: null },
       status: 'pending',
       source: 'copy',
@@ -428,9 +428,59 @@ describe('a folder’s move, checked again at Apply against the project as it is
     };
     await apply(project.file, [{ kind: 'create', record: { id, type: 'suggestion', parentId: projectId, sortKey: 'zz', props } }]);
     expect((await reviewOf(id)).canApply).toBe(true);
-    await apply(project.file, moveFolder(await records(), projectId, 'WX', 'WF'));
+    await apply(project.file, moveFolder(await records(), projectId, 'WX', 'WO'));
     expect((await reviewOf(id)).flags).toContainEqual({ kind: 'cant_apply', why: 'into_itself' });
     expect((await applySuggestion(project.file, projectId, id)).applied).toBe(false);
+    expect((await records()).WO?.parentId).toBe('W');
+  });
+
+  it('refuses Fittings, which holds the kept script and a PDF in the Trash, with the Trash words winning (version 3)', async () => {
+    const recs = await records();
+    const TRASH_BELOW = 'Something in this folder is in the Trash, so this move from a copy can’t be applied.';
+    for (const to of ['WX', 'CF', 'WE']) {
+      const done = move(recs, 'WF', to);
+      expect(done.flags, to).toEqual([{ kind: 'outside_scope', what: 'trash_below', name: 'folder' }]);
+      expect(done.writes).toEqual([]);
+      expect(words(done.flags, 'folder')).toEqual([TRASH_BELOW]);
+    }
+    // Kept as suggestions, under the row and outside it: the same words, read again from the records.
+    const suggestion = (id: string, scope: string, n: number): Change => ({
+      kind: 'create',
+      record: {
+        id,
+        type: 'suggestion',
+        parentId: projectId,
+        sortKey: `zz${String(n)}`,
+        props: {
+          kind: 'reorder',
+          target_id: 'WF',
+          target_type: 'folder',
+          target_label: 'Fittings',
+          target_updated_at: recs.WF?.updatedAt ?? at,
+          data: { parent_id: 'WX', after_id: null },
+          status: 'pending',
+          source: 'copy',
+          scope,
+          copy_id: COPY,
+          copy_group: group(90 + n),
+          change_file_id: '9e0f3c52-5a0e-4c47-9a7e-0000000000fe',
+          author: { name: 'Robin Vale', role: '' },
+          suggested_at: at,
+        },
+      },
+    });
+    const inRow = 'aa000000-0000-4000-8000-000000000002';
+    const outside = 'aa000000-0000-4000-8000-000000000003';
+    await apply(project.file, [suggestion(inRow, 'department:wardrobe', 1), suggestion(outside, 'outside', 2)]);
+    for (const id of [inRow, outside]) {
+      const review = await reviewOf(id);
+      expect(review.canApply).toBe(false);
+      expect(words(review.flags, 'folder')).toEqual([TRASH_BELOW]);
+    }
+    // Once the PDF is restored, the script still keeps it outside: the general words for outside the scope.
+    await apply(project.file, [{ kind: 'restore', id: OLD_PDF }]);
+    expect((await reviewOf(outside)).flags).toEqual([{ kind: 'outside_scope', what: 'field', name: 'scope' }]);
+    expect((await reviewOf(inRow)).flags).toContainEqual({ kind: 'outside_scope', what: 'record', name: 'folder' });
     expect((await records()).WF?.parentId).toBe('W');
   });
 });
