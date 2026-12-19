@@ -426,14 +426,22 @@ enum Held {
     Absent,
     /// Another size, or bytes that don't check: replaced.
     Damaged,
-    /// A link, a folder, or a file that can't be read: never touched.
+    /// A link or a folder at the name, looked at without following it: never touched.
     Untouchable,
+    /// A file whose open or read was refused just now (a sharing violation, an antivirus holding it): never touched,
+    /// and counted as unwritten, so a conversion that stored nothing for it is tried again.
+    Refused,
 }
 
 fn held(files: &Path, sha: &str, size: u64) -> Held {
-    match open_regular(&files.join(sha)) {
+    let path = files.join(sha);
+    match open_store_file(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Held::Absent,
-        Err(_) => Held::Untouchable,
+        // Only an entry definitely not a plain file is Untouchable; any other refusal may go another way later.
+        Err(_) => match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_file() => Held::Untouchable,
+            _ => Held::Refused,
+        },
         Ok((file, meta)) => {
             if meta.len() != size {
                 return Held::Damaged;
@@ -442,10 +450,19 @@ fn held(files: &Path, sha: &str, size: u64) -> Held {
             match file.take(size + 1).read_to_end(&mut bytes) {
                 Ok(_) if sha256_hex(&bytes).as_deref() == Some(sha) => Held::Good,
                 Ok(_) => Held::Damaged,
-                Err(_) => Held::Untouchable,
+                Err(_) => Held::Refused,
             }
         }
     }
+}
+
+/// `open_regular` of a store file; under `OPEN_REFUSED` (tests only) a file there is refused, as a sharing violation is.
+fn open_store_file(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    #[cfg(test)]
+    if OPEN_REFUSED.with(std::cell::Cell::get) && path.exists() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    open_regular(path)
 }
 
 /// Sets a store file's modified time to now, so the sweep keeps it for ten minutes. Best effort, without following a
@@ -609,7 +626,8 @@ pub fn put_files(conn: &Connection, files: &Path, lock: &StoreLock) -> Result<Ve
 }
 
 /// `put_files`, also counting the rows that stayed inline only because their file couldn't be written to the store (a
-/// full disk, a refused write): a conversion that stored nothing for that reason is tried again.
+/// full disk, a refused write) or the file there couldn't be opened or read just now (`Held::Refused`): a conversion
+/// that stored nothing for that reason is tried again.
 fn put_files_counted(
     conn: &Connection,
     files: &Path,
@@ -651,7 +669,7 @@ fn put_files_counted(
             continue;
         }
         let state = held(files, &sha, size);
-        let writes = matches!(state, Held::Absent | Held::Damaged);
+        let writes = matches!(state, Held::Absent | Held::Damaged | Held::Refused);
         let stored = match state {
             Held::Good => {
                 touch(&files.join(&sha));
@@ -662,7 +680,7 @@ fn put_files_counted(
                     || held(files, &sha, size) == Held::Good
             }
             Held::Damaged => write_store_file(files, &sha, &bytes, true).is_ok(),
-            Held::Untouchable => false,
+            Held::Untouchable | Held::Refused => false,
         };
         if !stored {
             unwritten += usize::from(writes);
@@ -742,14 +760,17 @@ pub fn check_named(
 pub enum Converted {
     /// In the store's form under its own name, every file it names checked after the rename.
     Done,
-    /// The source has no row the store could keep (or none could go there): it stays complete, an ordinary backup.
+    /// Definitely nothing to store: the source has no row the store could keep, or every such row's name in `files/` is
+    /// held by a link or a folder. It stays complete, an ordinary backup. Rows left inline only because a write failed
+    /// or a store file was refused just now end `Failed` instead.
     Nothing,
     /// The fresh gate didn't hold: the newer copy no longer reads as complete and marked under its own name, or isn't
     /// newer by the shared order. The source stays complete and marked.
     Superseded,
     /// A Mac clone that still shares blocks with the project (`own_bytes` smaller than its length): never converted.
     Shared,
-    /// The store's lock stayed held (or its folder can't be used): tried again at a later prune.
+    /// The store's lock stayed held (or its folder can't be used), or `stop` was set between two steps before the
+    /// rename (the app quitting, or the project closing): tried again at a later prune.
     Held,
     /// A file the converted copy names wasn't in `files/` with its size before the rename.
     Missing,
@@ -833,6 +854,8 @@ thread_local! {
     pub(crate) static SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests only: set, a conversion's read of whether the source has rows to store fails, as a busy or refused read.
     pub(crate) static READ_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests only: set, every open of a store file that is there is refused, as a sharing violation (an antivirus).
+    pub(crate) static OPEN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests only: set, every write of a store file fails, as on a full disk.
     pub(crate) static WRITES_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -851,8 +874,9 @@ fn reached(step: Step, path: &Path) -> Result<(), Converted> {
     Ok(())
 }
 
-/// `reached`, then the app's stop: a quit or a close waiting for the project ends the conversion here as `Held` (a
-/// try). Only between steps before the rename, never after it.
+/// `reached`, then `stop`: in the app, the project's `stopping` flag, set when the app quits (`close_all`) or the project
+/// closes (`close`, a project switch among them). Set, the conversion ends here as `Held` (a try). Read only at the steps
+/// before the rename, never after it.
 fn between(step: Step, path: &Path, stop: &dyn Fn() -> bool) -> Result<(), Converted> {
     reached(step, path)?;
     if stop() {
@@ -928,8 +952,9 @@ impl Drop for Unnamed {
 /// (`Missing`); the lock made fresh; the fresh gate again; `replace_with` (`Refused`); then `check_named` with the
 /// project's `refill` (`CheckFailed`, the backup kept in the store's form). The partial is touched every `waits.touch`
 /// from a thread of its own until just before the rename, so the leftover cleanup never takes it; on every ending
-/// short of the rename it is deleted. `stop` (the app quitting, or the project closing) is read between the steps
-/// before the rename, and ends it as `Held`; the converted partial is read back (`quick_check`) before it replaces the
+/// short of the rename it is deleted. `stop` (in the app the project's `stopping`, set by a quit or by the project's
+/// close) is read at `Begin`, `Gated`, `Copied`, `Unmarked`, `FilesPut`, `FormTaken`, `Synced` and `BeforeRename`, and
+/// ends it as `Held`; never after the rename. The converted partial is read back (`quick_check`) before it replaces the
 /// backup.
 pub fn convert(
     backup: &Path,
@@ -1089,9 +1114,10 @@ fn write_converted(
     between(Step::Unmarked, partial, stop)?;
     let (named, unwritten) = put_files_counted(&dest, files, lock).map_err(failed)?;
     if named.is_empty() {
-        // Nothing stored because writes failed (a full disk) is tried again; nothing the store could keep is final.
+        // Nothing stored because writes failed (a full disk) or a file there was refused just now is tried again;
+        // nothing the store could keep is final.
         if unwritten > 0 {
-            return Err(failed("no store file could be written".into()));
+            return Err(failed("no store file could be written or read".into()));
         }
         return Err(Converted::Nothing);
     }

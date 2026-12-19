@@ -568,8 +568,9 @@ pub struct SbdFile {
     /// Where its lock file goes (`lock_place`): beside the resolved path, else the path as written, never the key's
     /// lowercased text.
     lock_place: PathBuf,
-    /// Set when the app quits (`OpenFiles::close_all`), read here without the outer lock: a backup copy stops at its next
-    /// step rather than take another on a share that may stall.
+    /// Set when the app quits (`OpenFiles::close_all`) or the file closes (`OpenFiles::close`), read here without the
+    /// outer lock: a backup copy stops at its next step rather than take another on a share that may stall, and a
+    /// conversion of its backups ends `Held` between its steps.
     stopping: Arc<AtomicBool>,
     /// Tests only: makes the next `BEGIN IMMEDIATE` of a compaction fail as SQLite does for a file renamed over.
     #[cfg(test)]
@@ -2899,7 +2900,7 @@ struct Entry {
     identity: Option<(u64, u64)>,
     /// The file's `unique_identity`: whether `identity` may be compared with a file's of another key.
     unique_identity: bool,
-    /// The file's `stopping`, set at quit.
+    /// The file's `stopping`, set at quit or as the file closes.
     stopping: Arc<AtomicBool>,
 }
 
@@ -3395,7 +3396,8 @@ impl OpenFiles {
         Ok(())
     }
 
-    /// Closes one project: its entry leaves the map under the outer lock, then the file is taken under its own lock,
+    /// Closes one project: its entry leaves the map under the outer lock and is marked stopping (as `close_all` marks each
+    /// file, so a conversion of its backups ends `Held` between its steps), then the file is taken under its own lock,
     /// which waits for a step in flight on this file alone (it finishes or fails on its own file), and dropped, which
     /// closes the connection and removes the lock file before this returns. Until then it's noted as closing, so
     /// `same_file` still knows its key, `add` refuses the same file, and quit waits for it.
@@ -3427,6 +3429,9 @@ impl OpenFiles {
             entry
         };
         if let Some(entry) = entry {
+            // Stopping first, as a quit does: a conversion or a backup's step under way on this file ends at its next
+            // step instead of holding the close (and the page's wait for the queued backup) until it is done.
+            entry.stopping.store(true, Ordering::SeqCst);
             // Dropped under its own lock, so a quit waiting on the same file finds it closed only once it is.
             drop_under_lock(&entry.file);
             if let Ok(mut files) = self.0.lock() {
@@ -11615,6 +11620,55 @@ mod whole_copy_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The claim's guard is disarmed once `remember_whole` has ended the claim, before `remember_to_convert` reads the
+    /// forms: a panic there (here a form's read, just after another attempt claimed the same day) never ends that other
+    /// attempt's claim.
+    #[test]
+    fn a_panic_after_the_claim_ended_never_ends_a_later_claim_on_the_same_day() {
+        let dir = temp_dir("panic-disarmed");
+        let files = Arc::new(OpenFiles::default());
+        let handle = open(&files, &write_project(&dir));
+        back_up_now(&files, handle, &name("2026-12-17 09-00"));
+        let (backups, stem) = files
+            .with(handle, |file| {
+                Ok((file.backups_dir()?, file.stem()?.to_owned()))
+            })
+            .unwrap();
+        let key = (backups.clone(), stem.clone());
+        let (claimer, claimed) = (Arc::clone(&files), key.clone());
+        // Only `remember_to_convert` reads a form in day two's backup: day one's, not yet cached.
+        backup::READ_FORM.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+                claimer
+                    .1
+                    .lock()
+                    .unwrap()
+                    .entry(claimed.clone())
+                    .or_default()
+                    .attempting
+                    .insert("2026-12-18".to_owned());
+                panic!("Harbor Lights test panic")
+            }))
+        });
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            back_up(
+                &files,
+                handle,
+                BackupKind::Scheduled,
+                &name("2026-12-18 09-00"),
+                false,
+            )
+        }));
+        unhook();
+        assert!(caught.is_err());
+        assert!(files
+            .whole_run(&backups, &stem)
+            .attempting
+            .contains("2026-12-18"));
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// After a restart the copy kept as it is still reads complete and unmarked, and is never the complete copy: the
     /// earlier marked one still is.
     #[test]
@@ -12934,6 +12988,97 @@ mod whole_copy_tests {
             files.close(handle).unwrap();
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A close (a project switch among them) stops a conversion under way between its steps, as a quit does: the close
+    /// never waits for the whole conversion.
+    #[test]
+    fn closing_the_project_stops_its_conversion_as_a_try() {
+        let dir = temp_dir("convert-close");
+        let files = Arc::new(OpenFiles::default());
+        let handle = open(&files, &write_project(&dir));
+        let (one, two) = two_days(&files, handle, &dir);
+        let backups = dir.join("Backups");
+        // The stop the app hands the conversion (`convert_backup`): the project's own flag.
+        let stopping = files
+            .with(handle, |file| Ok(Arc::clone(&file.stopping)))
+            .unwrap();
+        let (closer, steps) = (Arc::clone(&files), Rc::new(RefCell::new(Vec::new())));
+        let seen = Rc::clone(&steps);
+        on_steps(move |step, _| {
+            seen.borrow_mut().push(step);
+            if step == store::Step::Copied {
+                let closer = Arc::clone(&closer);
+                std::thread::spawn(move || closer.close(handle))
+                    .join()
+                    .unwrap()
+                    .unwrap();
+            }
+            false
+        });
+        let mut refill = |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(None) };
+        let converted = store::convert(
+            &backups.join(&one),
+            &backups.join(&two),
+            "Harbor Lights",
+            FAST,
+            &|| stopping.load(Ordering::SeqCst),
+            &mut refill,
+        );
+        unhook_conversion();
+        assert_eq!(converted, store::Converted::Held);
+        assert_eq!(steps.borrow().last(), Some(&store::Step::Copied));
+        assert!(files.with(handle, |_| Ok(())).is_err(), "closed");
+        assert_eq!(form(&dir, &one), Form::Marked);
+        assert_eq!(marks(&backups.join(&one)), 1);
+        assert!(partials(&dir).is_empty());
+        assert!(journals(&dir).is_empty());
+        opens_with_every_file(&dir, &one, false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A store file another project in the folder already wrote, refused just now (a sharing violation, an antivirus):
+    /// nothing is stored, and that is a try, never `Nothing`; once it can be read, the next call converts.
+    #[test]
+    fn a_store_file_refused_just_now_is_a_try() {
+        let dir = temp_dir("convert-refused");
+        let path = write_project(&dir);
+        // Another project in the same folder, holding the same files: its backups share `Backups/files/`.
+        let other = dir.join("Pier Nine.sbd");
+        fs::copy(&path, &other).unwrap();
+        let files = OpenFiles::default();
+        let handle = open(&files, &path);
+        let (one, _) = two_days(&files, handle, &dir);
+        let pier = open(&files, &other);
+        back_up_now(&files, pier, "Pier Nine 2026-12-18 09-00.sbd");
+        back_up_now(&files, pier, "Pier Nine 2026-12-18 09-05.sbd");
+        let stored = dir
+            .join("Backups")
+            .join("files")
+            .join(sha256_hex(CONTRACT).unwrap());
+        assert!(stored.is_file());
+        store::OPEN_REFUSED.with(|refused| refused.set(true));
+        let refused = convert_now(&files, handle);
+        store::OPEN_REFUSED.with(|refused| refused.set(false));
+        assert!(!refused);
+        assert_eq!(form(&dir, &one), Form::Marked);
+        assert!(partials(&dir).is_empty());
+        assert_eq!(to_convert(&files, handle), Some((one.clone(), 1)));
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&steps);
+        on_steps(move |step, _| {
+            seen.borrow_mut().push(step);
+            false
+        });
+        assert!(convert_now(&files, handle));
+        unhook_conversion();
+        assert_eq!(steps.borrow().last(), Some(&store::Step::Renamed));
+        assert_eq!(form(&dir, &one), Form::Store);
+        assert_eq!(to_convert(&files, handle), None);
+        opens_with_every_file(&dir, &one, true);
+        files.close(pier).unwrap();
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
