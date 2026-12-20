@@ -13081,6 +13081,63 @@ mod whole_copy_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_trigger_planted_after_the_check_never_reaches_a_converted_backup() {
+        // The source's check runs before the store's lock is taken: a trigger planted between it and the copy reaches
+        // only the partial, which is checked again and dropped before any write could run it.
+        let dir = temp_dir("convert-trigger-late");
+        let files = OpenFiles::default();
+        let handle = open(&files, &write_project(&dir));
+        let (one, two) = two_days(&files, handle, &dir);
+        let backups = dir.join("Backups");
+        let source = backups.join(&one);
+        let planted = Rc::new(RefCell::new(None::<Vec<u8>>));
+        let kept = Rc::clone(&planted);
+        on_steps(move |step, path| {
+            if step == store::Step::Gated {
+                let conn = Connection::open(path).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE fired (at TEXT);
+                     CREATE TRIGGER on_delete AFTER DELETE ON meta BEGIN INSERT INTO fired VALUES ('meta'); END;",
+                )
+                .unwrap();
+                drop(conn);
+                *kept.borrow_mut() = Some(fs::read(path).unwrap());
+            }
+            false
+        });
+        let mut refill = |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(None) };
+        let converted = store::convert(
+            &source,
+            &backups.join(&two),
+            "Harbor Lights",
+            FAST,
+            &|| false,
+            &mut refill,
+        );
+        unhook_conversion();
+        assert_eq!(
+            converted,
+            store::Converted::Failed("the backup holds a trigger or a view".into())
+        );
+        let planted = planted
+            .borrow_mut()
+            .take()
+            .expect("the trigger was planted at Gated");
+        assert_eq!(fs::read(&source).unwrap(), planted);
+        assert_eq!(form(&dir, &one), Form::Marked);
+        let conn = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let fired: i64 = conn
+            .query_row("SELECT count(*) FROM fired", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fired, 0);
+        drop(conn);
+        assert!(partials(&dir).is_empty());
+        assert!(!backup::partial_path(&source).exists());
+        files.close(handle).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Makes `READ_FORM` read the backup named `newer` as unknown (a read the system refused) while `when` is set.
     fn newer_unread_while(newer: &str, when: Rc<Cell<bool>>) {
         let newer = newer.to_owned();
