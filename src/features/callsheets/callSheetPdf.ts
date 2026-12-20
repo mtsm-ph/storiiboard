@@ -327,7 +327,7 @@ export async function callSheetPdf(input: CallSheetPdfInput): Promise<CallSheetP
     const [before = '', after = ''] = t(words, { time: MARK }).split(MARK);
     return [sans(before, s, color), mono(time, s, color), sans(after, s, color)].filter((p) => p.text !== '');
   };
-  const zoneLine = ({ zone, source }: SheetZone): string => (source === 'computer' ? t('callSheet.timesInComputer') : t('callSheet.timesIn', { zone }));
+  const zoneLine = ({ zone, source }: SheetZone): string => (source === 'computer' ? t('callSheet.timesInComputer', { zone }) : t('callSheet.timesIn', { zone }));
 
   // What the footer credits: set as the blocks are built, read once the pages are known.
   const printed = { met: false, osm: false, mapCredits: new Set<string>() };
