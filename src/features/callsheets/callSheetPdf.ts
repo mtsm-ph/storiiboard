@@ -14,11 +14,12 @@ import { dayDateLabel, isDayDate } from '../../core/model/shootDay';
 import { pageLabel, sceneLabel } from '../../core/model/storyboard';
 import type { SunBand, SunRange } from '../../core/model/sunTimes';
 import { distanceText } from '../../core/net/hospitals';
-import { momentIn, precipitationText, temperatureText, todayIn, windText, type DaySummary, type DayWeather, type WeatherUnits } from '../../core/net/weather';
+import { precipitationText, temperatureText, todayIn, windText, type DaySummary, type DayWeather, type WeatherUnits } from '../../core/net/weather';
 import type { DirectionsApp } from '../../core/storage/settings';
 import { INK, MUTED, printer, wrap, type PdfFonts } from '../export/pdfStoryboard';
 import { headingOf } from '../storyboard/ScenesView';
 import { MAP_HEIGHT, MAP_WIDTH, mapTilesFor, POINTS_PER_PIXEL, TILE_POINTS, type PdfMap } from './sheetMap';
+import { momentWords } from './momentWords';
 
 // A day's call sheet as a PDF (4.6): Letter or A4, portrait, drawn with pdf-lib in the app's look on paper (ink on
 // paper, 1.5 pt rules, mono labels, Inter Tight and JetBrains Mono from the bundled fonts). Pure: the sheet comes in
@@ -505,7 +506,8 @@ export async function callSheetPdf(input: CallSheetPdfInput): Promise<CallSheetP
     else if (day.state === 'beyond') b.line([sans(t('callSheet.weatherBeyond', { date: dayDateLabel(day.lastDate) }), 10)], 14);
     // The credit and when it was fetched, as the screen has them; MET's licence asks for the credit wherever it shows.
     printed.met = true;
-    b.line(timed('callSheet.weatherFetched', momentIn(held.fetchedAt, zone.zone, now), 8.5, MUTED), 12);
+    const fetched = momentWords('callSheet.weatherFetched', 'callSheet.weatherFetchedOn', held.fetchedAt, zone.zone, now);
+    b.line(fetched.map((part) => (part.mono ? mono(part.text, 8.5, MUTED) : sans(part.text, 8.5, MUTED))), 12);
     return b;
   };
 
