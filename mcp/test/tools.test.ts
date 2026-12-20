@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { TAKEN_OUT } from '../../src/core/model/assistantView';
+import { TAKEN_OUT, type DepartmentAccess } from '../../src/core/model/assistantView';
 import { callSheet } from '../../src/core/model/callsheet';
 import { DEPARTMENTS } from '../../src/core/model/department';
 import { computerTimeZone } from '../../src/core/model/location';
@@ -739,6 +739,35 @@ describe('a department marked no hides its folders and files (D.7 part 2a)', () 
     // No tool gives a file's sharing.
     for (const answer of [open, hidden]) expect(answer).not.toContain('sharing');
   });
+
+  it('hides sound’s suggestions on folders and files not in the file, keeps its others, and counts them alike', () => {
+    const newFolder = suggestion('30000000-0000-4000-8000-000000000031', { kind: 'create', target_id: '30000000-0000-4000-8000-000000000041', target_type: 'folder', data: { parent_id: 'harbor-sound-sub', props: { name: 'Room tone' } } });
+    const newLink = suggestion('30000000-0000-4000-8000-000000000032', { kind: 'create', target_id: '30000000-0000-4000-8000-000000000042', target_type: 'media', data: { props: { kind: 'link', folder_id: 'harbor-sound-sub' } } });
+    const erased = suggestion('30000000-0000-4000-8000-000000000033', { target_id: '30000000-0000-4000-8000-000000000043', target_type: 'media', source: 'copy', scope: 'department:sound', data: { props: { title: 'Boom plan' } } });
+    const onFrame = suggestion('30000000-0000-4000-8000-000000000034', { target_id: IDS.shotA, target_type: 'shot', source: 'copy', scope: 'department:sound', data: { props: { title: 'Wide' } } });
+    const onGear = suggestion('30000000-0000-4000-8000-000000000035', { target_id: IDS.boom, target_type: 'gear_item', source: 'copy', scope: 'department:sound', data: { props: { name: 'Boom kit 2' } } });
+    const project = changed(
+      made('harbor-sound-root', 'folder', data.projectId, { name: null, department: 'sound' }),
+      made('harbor-sound-sub', 'folder', 'harbor-sound-root', { name: 'Wild lines' }),
+      newFolder,
+      newLink,
+      erased,
+      onFrame,
+      onGear,
+    );
+    const none = new Set<never>();
+    const ids = (departments: DepartmentAccess) =>
+      (listSuggestions({ data: project, departments }, { status: 'all' }) as { suggestions: { id: string }[] }).suggestions.map((s) => s.id);
+    const pending = (departments: DepartmentAccess) =>
+      ((projectSummary({ data: project, departments }) as { counts: { suggestions_pending: number } }).counts.suggestions_pending);
+    const open = ids({ hidden: none, exempt: none });
+    expect(open).toEqual(expect.arrayContaining([newFolder.id, newLink.id, erased.id, onFrame.id, onGear.id]));
+    const hidden = ids({ hidden: new Set(['sound']), exempt: none });
+    for (const id of [newFolder.id, newLink.id, erased.id]) expect(hidden).not.toContain(id);
+    expect(hidden).toEqual(expect.arrayContaining([onFrame.id, onGear.id]));
+    // The summary's pending count agrees with the list: three fewer.
+    expect(pending({ hidden: new Set(['sound']), exempt: none })).toBe(pending({ hidden: none, exempt: none }) - 3);
+  });
 });
 
 // D.8 (Kevin, Dec 12): a department's notes on frames in list_shots, and a department's "may not read" over them, in
@@ -856,5 +885,112 @@ describe('a department’s notes on frames (D.8)', () => {
     short.records[id] = { ...s, props: { ...s.props, data: { props: { department_status: { sound: { note: 'Room tone.' } } }, before: { department_status: { sound: { note: 'HL-BEFORE-NOTE' } } } } } };
     expect(listed(short, id)?.data).toEqual({ props: { department_status: { sound: { note: 'Room tone.' } } }, before: { department_status: { sound: {} } } });
     expect(JSON.stringify(listSuggestions({ data: short }, { status: 'all', include_trashed: true }))).not.toContain('HL-BEFORE-NOTE');
+  });
+});
+
+// R2.1 (Dec 19): a department copy's suggestion on a folder or a file never gives the assistant its name, through the
+// label the copy wrote, the props it sent or the words of a flag. A frame's suggestion keeps its label.
+describe('a suggestion on a folder or a file names neither (R2.1)', () => {
+  const NAME = 'Contracts Mara Vale';
+  const root = 'harbor-r21-sound-root';
+  const contracts = 'harbor-r21-contracts';
+  const pdf = 'harbor-r21-pdf';
+  const made = (id: string, type: SbdRecord['type'], parentId: string, props: Props): SbdRecord => ({
+    id,
+    type,
+    parentId,
+    sortKey: id,
+    props,
+    trashedAt: null,
+    trashedBy: null,
+    createdAt: '2026-12-12T10:00:00.000Z',
+    updatedAt: '2026-12-12T10:00:00.000Z',
+  });
+  const fromCopy = (id: string, props: Props) => suggestion(id, { source: 'copy', scope: 'department:sound', target_label: NAME, ...props });
+  const project = (...suggestions: SbdRecord[]) =>
+    changed(
+      made(root, 'folder', data.projectId, { name: null, department: 'sound' }),
+      made(contracts, 'folder', root, { name: NAME }),
+      made(pdf, 'media', data.projectId, { kind: 'pdf', source_name: `${NAME}.pdf`, byte_size: 10, folder_id: contracts }),
+      ...suggestions,
+    );
+  const listedAll = (p: ProjectData) => listSuggestions({ data: p }, { status: 'all', include_trashed: true }) as { suggestions: Record<string, unknown>[] };
+
+  it('gives a folder’s create, update, trash and move only as “A folder”, with none of its props', () => {
+    const ids = ['30000000-0000-4000-8000-000000000031', '30000000-0000-4000-8000-000000000032', '30000000-0000-4000-8000-000000000033', '30000000-0000-4000-8000-000000000034'];
+    const p = project(
+      fromCopy(ids[0] ?? '', {
+        kind: 'create',
+        target_id: '30000000-0000-4000-8000-0000000000aa',
+        target_type: 'folder',
+        data: { type: 'folder', parent_id: root, after_id: null, props: { name: NAME } },
+      }),
+      fromCopy(ids[1] ?? '', { kind: 'update', target_id: contracts, target_type: 'folder', data: { props: { name: `${NAME} 2`, [NAME]: true }, before: { name: NAME } } }),
+      fromCopy(ids[2] ?? '', { kind: 'trash', target_id: contracts, target_type: 'folder' }),
+      fromCopy(ids[3] ?? '', { kind: 'reorder', target_id: contracts, target_type: 'folder', data: { parent_id: data.projectId, after_id: null } }),
+    );
+    const answer = listedAll(p);
+    const text = JSON.stringify(answer);
+    expect(text).not.toContain('Mara Vale');
+    const ours = answer.suggestions.filter((s) => ids.includes(s.id as string));
+    expect(ours).toHaveLength(4);
+    for (const s of ours) {
+      expect((s.target as { label: string }).label).toBe('A folder');
+      // The answer's shape stays: the same keys, the values made generic.
+      for (const key of ['id', 'kind', 'status', 'target', 'source', 'author', 'note', 'data', 'fields_left_out', 'flags', 'can_apply']) expect(Object.hasOwn(s, key)).toBe(true);
+    }
+  });
+
+  it('gives a file’s suggestion only as “A file”', () => {
+    const id = '30000000-0000-4000-8000-000000000035';
+    const created = '30000000-0000-4000-8000-000000000036';
+    const p = project(
+      fromCopy(id, { kind: 'trash', target_id: pdf, target_type: 'media' }),
+      fromCopy(created, { kind: 'create', target_id: '30000000-0000-4000-8000-0000000000ab', target_type: 'media', data: { type: NAME, parent_id: contracts, after_id: null, props: { kind: 'link', url: 'https://example.com/x', title: NAME } } }),
+    );
+    const answer = listedAll(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const labels = answer.suggestions.filter((s) => s.id === id || s.id === created).map((s) => (s.target as { label: string }).label);
+    expect(labels).toEqual(['A file', 'A file']);
+  });
+
+  // Round 3, F1: the label never rests on what the assistant may see; a target it can't find fails closed.
+  const listedLive = (p: ProjectData) => listSuggestions({ data: p }, { status: 'all' }) as { suggestions: Record<string, unknown>[] };
+
+  it('gives a copy’s trash of a file now in the Trash only as “A file”, read without the Trash', () => {
+    const id = '30000000-0000-4000-8000-000000000038';
+    const base = project(fromCopy(id, { kind: 'trash', target_id: pdf, target_type: 'media' }));
+    const file = base.records[pdf];
+    if (!file) throw new Error('The file is there.');
+    const p = { ...base, records: { ...base.records, [pdf]: { ...file, trashedAt: '2026-12-13T10:00:00.000Z', trashedBy: 'local' } } };
+    const answer = listedLive(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const s = answer.suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('A file');
+  });
+
+  it('gives a copy’s update of a file not yet in the project only as “A file”, its props naming no kind', () => {
+    const id = '30000000-0000-4000-8000-000000000039';
+    const p = project(fromCopy(id, { kind: 'update', target_id: '30000000-0000-4000-8000-0000000000ac', target_type: 'media', data: { props: { sharing: 'everybody' } } }));
+    const answer = listedLive(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const s = answer.suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('A file');
+  });
+
+  it('gives a copy’s suggestion on an item it can’t find, of a type with no label of its own, only as “An item”', () => {
+    const id = '30000000-0000-4000-8000-00000000003a';
+    const p = project(fromCopy(id, { kind: 'update', target_id: '30000000-0000-4000-8000-0000000000ad', target_type: 'plan_item', data: { props: { label: NAME } } }));
+    const answer = listedLive(p);
+    expect(JSON.stringify(answer)).not.toContain('Mara Vale');
+    const s = answer.suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('An item');
+  });
+
+  it('keeps a frame’s suggestion’s label', () => {
+    const id = '30000000-0000-4000-8000-000000000037';
+    const p = project(fromCopy(id, { kind: 'update', target_id: IDS.shotA, target_type: 'shot', target_label: 'SC 12 · 12A', data: { props: { description: 'Wider.' } } }));
+    const s = listedAll(p).suggestions.find((one) => one.id === id);
+    expect((s?.target as { label: string }).label).toBe('SC 12 · 12A');
   });
 });

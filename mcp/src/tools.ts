@@ -1,5 +1,7 @@
 import {
   assistantView,
+  folderOrFileFlagWord,
+  folderOrFileWord,
   knownProp,
   suggestionFieldsLeftOut,
   suggestionType,
@@ -42,7 +44,7 @@ import { sceneSetups, frameSetup, type Setup } from '../../src/core/model/setup'
 import { dayFrames, dayLabel, dayTotals, frameDayId, projectShootDays, setupMinutes, unscheduledFrames, type ShootDay } from '../../src/core/model/shootDay';
 import { lightReferenceOf } from '../../src/core/model/scoutPhoto';
 import { pagesText, pictureIsAi, projectStoryboard, sceneFields, sceneLabel, shotFields } from '../../src/core/model/storyboard';
-import { keptSuggestion, reviewFlagWords, reviewSuggestion } from '../../src/core/model/suggestion';
+import { keptSuggestion, reviewFlagWords, reviewSuggestion, type SuggestionFlag } from '../../src/core/model/suggestion';
 import { sunReadingOf, type SunReadingOf } from '../../src/core/model/sunSources';
 import { windowSunsOf } from '../../src/core/model/windowSun';
 import type { ProjectData, Records } from './project';
@@ -850,6 +852,69 @@ function suggestedFields(records: Records, record: SbdRecord): string[] {
   return [...names, ...(unknown.size === 0 ? [] : [`${String(unknown.size)} unknown field${unknown.size === 1 ? '' : 's'}`])];
 }
 
+/** The kinds of media a department's Assets rows hold as files (D.7): a stored file, a PDF, a link. */
+const FOLDER_FILE_KINDS: ReadonlySet<string> = new Set(['file', 'pdf', 'link']);
+
+/** What a suggestion on a folder, a file or an item a copy's suggestion names but the project doesn't hold reads as. */
+type AssetWord = 'folder' | 'file' | 'item';
+
+/** The types whose suggestions from a copy keep the label they came with when the target isn't found: frames, scenes. */
+const COPY_LABELLED_TYPES: ReadonlySet<string> = new Set(['shot', 'scene']);
+
+/**
+ * Whether a suggestion acts on a folder or a file in Assets (R2.1), by its target as the project holds it, else by what
+ * it says it makes: such a suggestion is named only as what it is, since a folder's or a file's name can name a person.
+ * The target is looked up among all the project's records, the Trash included (round 3, F1): it only decides the label,
+ * and a file trashed since must not read by the copy's own label. Not found, a copy's suggestion fails closed: a media
+ * one is a file, and one of any type but a frame or a scene is "an item".
+ */
+function folderOrFile(r: Read, record: SbdRecord, targetType: string, source: string): AssetWord | null {
+  const records = r.data.records;
+  const type = suggestionType(records, record);
+  if (type === 'folder' || targetType === 'folder') return 'folder';
+  const targetId = record.props.target_id;
+  const target = typeof targetId === 'string' && Object.hasOwn(records, targetId) ? records[targetId] : undefined;
+  const unfound = target === undefined && source === 'copy';
+  if (type !== 'media' && targetType !== 'media') return unfound && !COPY_LABELLED_TYPES.has(type) ? 'item' : null;
+  const data = record.props.data;
+  const sent = typeof data === 'object' && data !== null && !Array.isArray(data) ? [data.props, data.before] : [];
+  const fields = [target?.props, ...sent].filter((p): p is Props => typeof p === 'object' && p !== null && !Array.isArray(p));
+  const isFile = fields.some((p) => (typeof p.kind === 'string' && FOLDER_FILE_KINDS.has(p.kind)) || typeof p.folder_id === 'string');
+  return isFile || unfound ? 'file' : null;
+}
+
+/**
+ * A folder's, a file's or an unfound item's suggestion's data (R2.1): its props are read by the row's own type, and
+ * its `type` only as the one it is (an item's: the type it claims, already given as the target's); the ids stay. A type
+ * typed as anything else could be a name.
+ */
+function folderOrFileData(given: JsonValue | undefined, what: AssetWord, targetType: string): JsonValue {
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) return given ?? null;
+  const own = what === 'folder' ? 'folder' : what === 'file' ? 'media' : targetType;
+  const out: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(given)) {
+    if (key === 'type') {
+      if (value === own) out[key] = value;
+    } else if (key === 'props' || key === 'before' || key === 'parent_id' || key === 'after_id') out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * A flag on a folder's, a file's or an unfound item's suggestion in words (R2.1): by its kind, never with a name it
+ * carries (a field the copy typed, say). An item's type is said as the generic word; anything else named is left out
+ * of the words (round 3, F1: no "?").
+ */
+function folderOrFileFlagWords(flag: SuggestionFlag, targetType: string, label: string): string {
+  if (flag.kind === 'newer') return folderOrFileFlagWord(flag.what === 'kind' ? 'newerKind' : 'newerField');
+  if (flag.kind === 'outside_scope') {
+    if (flag.what === 'record' || flag.what === 'type') return reviewFlagWords({ ...flag, name: label.toLowerCase() }, targetType);
+    if (flag.what === 'kind') return folderOrFileFlagWord('outsideKind');
+    if (flag.what === 'field') return folderOrFileFlagWord('outsideField');
+  }
+  return reviewFlagWords(flag, targetType);
+}
+
 /**
  * list_suggestions (7.5). Round 3: a suggestion from an assistant's change file (`created_by: "mcp"`, its source `mcp`)
  * never comes back with its values or its note, only what it is: its kind and status, its target as the project's own
@@ -897,22 +962,25 @@ export function listSuggestions(context: ToolContext, args: { status?: 'pending'
       }
       const given = givenOf(r, record.id);
       const author = given.author;
+      // R2.1: a folder or a file is named only as what it is, its data and its flags' words without its name.
+      const asset = folderOrFile(r, record, s.targetType, s.source);
+      const assetLabel = asset === null ? '' : folderOrFileWord(asset);
       return [
         {
           id: s.id,
           // What the suggestion says of itself is typed by whoever sent it: scrubbed and bounded (round 2).
           kind: word(s.kind ?? s.kindName),
           status: s.status,
-          target: { id: s.targetId, type: word(s.targetType), label: text(given, 'target_label') },
+          target: { id: s.targetId, type: word(s.targetType), label: asset === null ? text(given, 'target_label') : assetLabel },
           source: word(s.source),
           author: typeof author === 'object' && author !== null && !Array.isArray(author) ? { name: typeof author.name === 'string' ? author.name : '', role: typeof author.role === 'string' ? author.role : '' } : null,
           note: text(given, 'note'),
           suggested_at: s.suggestedAt,
           decided_by: text(given, 'decided_by') || null,
           decided_at: s.decidedAt,
-          data: given.data ?? null,
+          data: asset === null ? (given.data ?? null) : folderOrFileData(given.data, asset, s.targetType),
           fields_left_out: suggestionFieldsLeftOut(r.data.records, record),
-          flags,
+          flags: asset === null ? flags : review.flags.map((flag) => ({ kind: flag.kind, words: folderOrFileFlagWords(flag, s.targetType, assetLabel) })),
           can_apply: review.canApply,
           ...trashed(record),
         },
