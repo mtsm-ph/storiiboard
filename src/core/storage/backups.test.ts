@@ -225,6 +225,47 @@ describe('the 5-minute schedule', () => {
     schedule.stop();
   });
 
+  it('converts the earlier complete copy after the deletes and before the sweep; a failed conversion stops nothing', async () => {
+    const errors: unknown[] = [];
+    const calls: string[] = [];
+    let fail = true;
+    const logged: ProjectFile = {
+      ...file,
+      deleteBackup: async (name) => {
+        calls.push(`delete ${name}`);
+        await file.deleteBackup(name);
+      },
+      convertBackup: () => {
+        calls.push('convert');
+        if (fail) return Promise.reject(new Error('The backup changed while it was being converted, so it was left as it was.'));
+        return Promise.resolve(true);
+      },
+      sweepBackupStore: () => {
+        calls.push('sweep');
+        return Promise.resolve();
+      },
+    };
+    const schedule = await startBackups(logged, { now: () => clock, keep: { recent: 1, days: 0 }, onError: (error) => errors.push(error) });
+    await edit('1A');
+    await fiveMinutes(schedule, 5);
+    expect(calls).toEqual(['convert', 'sweep']);
+    calls.length = 0;
+    await edit('1B');
+    clock = new Date(2026, 10, 2, 9, 10);
+    // The conversion fails: the backup, its pruning and the sweep still happen, and nothing is said.
+    await expect(schedule.runNow()).resolves.toEqual({ created: 'Bey 2026-11-02 09-10.sbd', deleted: ['Bey 2026-11-02 09-05.sbd'] });
+    expect(calls).toEqual(['delete Bey 2026-11-02 09-05.sbd', 'convert', 'sweep']);
+    fail = false;
+    calls.length = 0;
+    await edit('1C');
+    clock = new Date(2026, 10, 2, 9, 15);
+    await expect(schedule.runNow()).resolves.toEqual({ created: 'Bey 2026-11-02 09-15.sbd', deleted: ['Bey 2026-11-02 09-10.sbd'] });
+    expect(calls).toEqual(['delete Bey 2026-11-02 09-10.sbd', 'convert', 'sweep']);
+    expect(errors).toEqual([]);
+    expect(await names(file)).toEqual(['Bey 2026-11-02 09-15.sbd']);
+    schedule.stop();
+  });
+
   it('backs up only when the project changed since the last backup', async () => {
     const schedule = await startBackups(file, { now: () => clock });
     await fiveMinutes(schedule, 5);

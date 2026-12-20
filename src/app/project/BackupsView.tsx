@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { BackupKeep } from '../../core/storage/backups';
 import { KEEP_LIMITS } from '../../core/storage/settings';
 import { Button } from '../../ui/Button';
@@ -105,7 +105,53 @@ function KeepField({ label, field, keep, onKeepChange, helpId }: KeepFieldProps)
  * line says "Today’s", so it shows only on that day.
  */
 function failedToday(day: string | null | undefined): boolean {
-  return typeof day === 'string' && day === localDateTime(new Date()).slice(0, 10);
+  return typeof day === 'string' && day === localDay(new Date());
+}
+
+/** This computer's date for `at`, `YYYY-MM-DD`. */
+function localDay(at: Date): string {
+  return localDateTime(at).slice(0, 10);
+}
+
+/**
+ * Calls `onNewDay` once this computer's clock has passed the next local midnight: one timeout, set once more if it
+ * fires while the clock still says the same day. No interval and no polling. Returns what clears it.
+ */
+export function whenTheDayChanges(onNewDay: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    const now = new Date();
+    const day = localDay(now);
+    // Built from the calendar date, so a daylight-saving change that day still lands on midnight.
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        if (localDay(new Date()) === day) arm();
+        else onNewDay();
+      },
+      Math.max(0, midnight.getTime() - now.getTime()),
+    );
+  };
+  arm();
+  return () => {
+    if (timer !== undefined) clearTimeout(timer);
+  };
+}
+
+/**
+ * While `showing`, draws the tile again at the next local midnight, so a line that says "Today’s" goes with the day
+ * even when nothing else happens. The timeout goes when the tile closes or the line does.
+ */
+function useNewDayWhile(showing: boolean): void {
+  const [days, setDays] = useState(0);
+  useEffect(() => {
+    if (!showing) return undefined;
+    return whenTheDayChanges(() => {
+      setDays((count) => count + 1);
+    });
+    // `days`: once a new day is drawn, a line still showing (a failed attempt that new day) waits for the next one.
+  }, [showing, days]);
 }
 
 /**
@@ -134,6 +180,8 @@ export function BackupsView({
   onOpen,
 }: BackupsViewProps) {
   const helpId = useId();
+  const wholeFailed = failedToday(project?.store?.wholeFailedDay);
+  useNewDayWhile(wholeFailed);
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="grid max-w-[420px] grid-cols-2 gap-3">
@@ -219,7 +267,7 @@ export function BackupsView({
               {t('backups.completeNote')}
             </p>
           )}
-          {failedToday(project.store?.wholeFailedDay) && <WholeFailed backups={project.backups} />}
+          {wholeFailed && <WholeFailed backups={project.backups} />}
         </>
       )}
     </div>

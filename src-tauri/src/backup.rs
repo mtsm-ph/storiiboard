@@ -139,8 +139,9 @@ pub fn mark(conn: &Connection, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes the mark from a copy, where it has a `meta` table: after a check that didn't pass.
-fn remove_mark(conn: &Connection) -> Result<(), String> {
+/// Deletes the mark from a copy, where it has a `meta` table: after a check that didn't pass, and on a conversion's
+/// partial before its store step (store.rs, `convert`).
+pub(crate) fn remove_mark(conn: &Connection) -> Result<(), String> {
     if store::has_table(conn, "meta").map_err(text)? {
         conn.execute("DELETE FROM meta WHERE key = ?1", [MARK_KEY])
             .map_err(text)?;
@@ -173,14 +174,18 @@ fn open_partial(path: &Path) -> Result<Connection, String> {
 
 /// What the read-back of a whole copy found (docs/SBD_FORMAT.md, "Backups: the one complete copy", The check). The text
 /// is a short code (`schema_version`, `media_files: hash`) or SQLite's own words, for tests and diagnosis: never shown,
-/// since Settings → Backups says only that the check didn't pass.
+/// since Settings → Backups says only, of a failed check, that it didn't pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked {
     /// Every test passed: the copy may be named with its mark.
     Passed,
-    /// Damage found (quick_check, a length, a hash, the schema version, a table, the mark): remembered for the day.
+    /// Damage found: `quick_check` not `ok`, a length or a hash that doesn't match, another `schema_version`, a missing
+    /// table, a mark that isn't this file's (docs/SBD_FORMAT.md, "A check that couldn't read is not a failed check"):
+    /// remembered for the day as soon as it is found; the copy, its mark removed, is named as it is.
     Failed(String),
-    /// It couldn't be read just now (the open or a read refused, busy or locked): never a failed check.
+    /// It couldn't be read just now (the open refused, or a read busy, locked, refused, read-only, an I/O failure, out
+    /// of memory or interrupted: `read_error`): never a failed check and never remembered; the copy, its mark removed,
+    /// goes on as an ordinary backup.
     Unread(String),
 }
 
@@ -220,7 +225,8 @@ const CHECK_BUSY_WAIT: Duration = Duration::from_secs(1);
 /// first: it reads as complete; its `schema_version` is `schema_version`; it has every table of `tables` (both read
 /// from the project under its lock as the backup started); it is marked for `own_name`, the name it will be given. Then
 /// `PRAGMA quick_check` is `ok`. Then every `media_files` row's bytes are its `byte_size` long and hash to its
-/// `sha256`, and every `luts` row's `cube` the same way (its UTF-8 bytes). An open or a read refused, busy or locked is
+/// `sha256`, and every `luts` row's `cube` the same way (its UTF-8 bytes). An open refused, or a read that couldn't be
+/// made just now (`read_error`: busy, locked, refused, read-only, an I/O failure, out of memory, interrupted), is
 /// `Unread`; anything else that doesn't hold is `Failed`.
 pub fn check_whole(
     path: &Path,
@@ -424,9 +430,11 @@ pub enum Saved {
     Plain(PathBuf),
     /// The whole copy passed its check and is named with its mark.
     Marked(PathBuf),
-    /// The whole copy failed its check: the mark removed, named as an ordinary backup.
+    /// The whole copy's check found damage: the mark removed, named as it is (a complete backup's form, never the
+    /// store's), an ordinary backup.
     WholeFailed(PathBuf, String),
-    /// The check couldn't read the copy just now: the mark removed, named as an ordinary backup.
+    /// The check couldn't read the copy just now: the mark removed, then an ordinary backup (the store step, or as it
+    /// is).
     WholeUnread(PathBuf, String),
 }
 
@@ -442,9 +450,13 @@ impl Saved {
     }
 }
 
-/// Opens a backup copy at `path` (not yet under its name) and gives it its own file id, then closes it.
+/// Opens a backup copy at `path` (not yet under its name) and gives it its own file id, then closes it. Never creates
+/// one, as `open_partial`: a clone gone meanwhile fails the open, so no empty file is ever named as a backup.
 pub fn give_file_own_id(path: &Path) -> Result<(), String> {
-    let conn = Connection::open(path).map_err(text)?;
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).map_err(text)?;
     // Nothing reads the copy until it's named, so it needs no journal (as Copying::start's copy).
     conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
         .map_err(text)?;
@@ -1050,11 +1062,13 @@ impl Partial {
     /// the copy's own connection (no journal, so not atomic: safe only because a partial is never named unchecked), the
     /// connection closed, the partial synced and touched (the leftover cleanup deletes one untouched for 10 minutes, and
     /// a large copy's check takes a while), then the check on a new read-only connection, closed before the rename. Only
-    /// a copy that passed is named with its mark. One that failed, or couldn't be read just now, has the mark deleted on
-    /// a new connection to the partial and goes on as an ordinary backup (the store step, or as it is), so there are
-    /// never fewer backups than without it. A failure to write, sync or delete the mark fails the backup, and the copy
-    /// is deleted, as a cut-off copy is; a touch refused never does. `failed` runs as soon as the check finds damage,
-    /// before anything after it, so the caller remembers a failed check even when the backup then fails.
+    /// a copy that passed is named with its mark. Either other way the mark is deleted on a new connection to the
+    /// partial. One whose check found damage is then named as it is, in a complete backup's form, with no store step,
+    /// so a store step that fails on the same damage can't lose it (Kevin, Dec 18); one that couldn't be read just now
+    /// goes on as an ordinary backup (the store step, or as it is). So there are never fewer backups than without it. A
+    /// failure to write, sync or delete the mark fails the backup, and the copy is deleted, as a cut-off copy is; a
+    /// touch refused never does. `failed` runs as soon as the check finds damage, before anything after it, so the
+    /// caller remembers a failed check even when the backup then fails.
     pub fn save_as(
         mut self,
         whole: Option<Whole>,
@@ -1112,6 +1126,11 @@ impl Partial {
             }
             Checked::Unread(why) => (false, why),
         };
+        // A copy with damage found is kept as it is (Kevin, Dec 18): no store step, so a store step that fails on the
+        // same damage can't lose it. One that couldn't be read goes on as any ordinary backup.
+        if failed {
+            self.store = None;
+        }
         let conn = open_partial(&self.path)?;
         remove_mark(&conn)?;
         self.dest = Some(conn);
@@ -1296,6 +1315,132 @@ fn link_then_remove(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
+/// Said when `replace_with` refuses: the backup it would replace is gone, isn't a plain file, or changed since the
+/// conversion started. Never shown: a conversion that ends this way leaves the backup as it was.
+pub const NOT_CONVERTED: &str =
+    "The backup changed while it was being converted, so it was left as it was.";
+
+/// The one rename that replaces a backup (docs/SBD_FORMAT.md, "Backups: the one complete copy", the conversion): the
+/// converted `partial` takes the name `named`, only while `named` is still the file the conversion started from. Just
+/// before the rename `named` is looked at without following a link: missing, not a plain file (a link, a folder), or of
+/// another `size` or `modified` time than were read as the conversion started, it is refused, and the partial is left
+/// for its caller to delete. It never makes `named`: a target gone is refused, never recreated. Between the look and the
+/// rename the target can still change (no system offers a rename that replaces only a file it names by identity); the
+/// window is the length of one system call. Only `store::convert` calls it.
+pub fn replace_with(
+    partial: &Path,
+    named: &Path,
+    size: u64,
+    modified: std::time::SystemTime,
+) -> Result<(), String> {
+    let meta = fs::symlink_metadata(named).map_err(|_| NOT_CONVERTED.to_string())?;
+    if !meta.file_type().is_file() || meta.len() != size || meta.modified().ok() != Some(modified) {
+        return Err(NOT_CONVERTED.into());
+    }
+    // A partial gone meanwhile fails here, and nothing is made at `named`: a rename moves a file, it never creates one.
+    if !fs::symlink_metadata(partial).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Err(NOT_CONVERTED.into());
+    }
+    // Replaces on every system (Windows' MoveFileEx with replace, rename(2) elsewhere): atomic where the drive's renames
+    // are (APFS, NTFS, ext4), not on exFAT or FAT, where a power cut here can lose the earlier copy (no longer the
+    // complete one).
+    fs::rename(partial, named).map_err(text)
+}
+
+/// Copies the whole of `source` into `dest` with SQLite's backup API, a few pages at a time (as `Copying` does): a
+/// conversion's copy of an earlier backup (store.rs, `convert`). Nothing writes a backup, so a busy step only waits; one
+/// busy for longer than `BUSY_LIMIT` fails. `dest` must already run with no journal.
+pub(crate) fn copy_all(source: &Connection, dest: &Connection) -> Result<(), String> {
+    // SAFETY: both connections are open and outlive the handle, which is finished below on every path; the names are
+    // NUL-terminated.
+    let handle = unsafe {
+        ffi::sqlite3_backup_init(
+            dest.handle(),
+            c"main".as_ptr(),
+            source.handle(),
+            c"main".as_ptr(),
+        )
+    };
+    let Some(handle) = NonNull::new(handle) else {
+        // SAFETY: the connection is open; SQLite owns the message, which is copied at once.
+        return Err(
+            unsafe { CStr::from_ptr(ffi::sqlite3_errmsg(dest.handle())) }
+                .to_string_lossy()
+                .into_owned(),
+        );
+    };
+    let mut busy_since: Option<Instant> = None;
+    let stepped = loop {
+        // SAFETY: the handle is live until it is finished below.
+        match unsafe { ffi::sqlite3_backup_step(handle.as_ptr(), STEP_PAGES) } {
+            ffi::SQLITE_DONE => break Ok(()),
+            ffi::SQLITE_OK => busy_since = None,
+            ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED => {
+                if busy_since.get_or_insert_with(Instant::now).elapsed() > BUSY_LIMIT {
+                    break Err(error_text(ffi::SQLITE_BUSY));
+                }
+                std::thread::sleep(STEP_PAUSE);
+            }
+            code => break Err(error_text(code)),
+        }
+    };
+    // SAFETY: finished exactly once, here; it reports any error a step met.
+    let finished = match unsafe { ffi::sqlite3_backup_finish(handle.as_ptr()) } {
+        ffi::SQLITE_OK => Ok(()),
+        code => Err(error_text(code)),
+    };
+    stepped.and(finished)
+}
+
+/// How often a conversion's partial is touched while it is written: far inside the leftover cleanup's ten minutes
+/// (`IN_USE`), so a long conversion never loses its partial to another backup's cleanup.
+pub const KEEP_FRESH: Duration = Duration::from_secs(60);
+
+/// Keeps a partial's modified time recent from a thread of its own, every `every`, until it is stopped (or dropped):
+/// the leftover cleanup deletes a partial untouched for ten minutes, and a conversion's copy, store step and VACUUM of
+/// a large backup can take longer than that with no write to the file in between. Best effort: a touch refused (a share
+/// that won't set a file's time, the partial gone) is skipped. It opens the partial for writing only to set its time,
+/// never creates one, and is stopped before the partial is renamed (Windows won't rename a file that's open).
+pub struct KeepFresh {
+    stop: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+}
+
+impl KeepFresh {
+    pub fn start(path: &Path, every: Duration) -> Self {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let path = path.to_path_buf();
+        // A thread the system won't start is no reason to stop a conversion: it goes on without touches.
+        let thread = std::thread::Builder::new()
+            .name("backup-keep-fresh".into())
+            .spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(every)
+                {
+                    if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+                        let _ = touch(&file);
+                    }
+                }
+            });
+        Self {
+            stop: thread.ok().map(|thread| (stop, thread)),
+        }
+    }
+
+    /// Stops the thread and waits for it, so no touch holds the partial open after this returns.
+    pub fn stop(&mut self) {
+        if let Some((stop, thread)) = self.stop.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for KeepFresh {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 fn error_text(code: i32) -> String {
     // SAFETY: SQLite returns a static, NUL-terminated message for every code.
     let message = unsafe { CStr::from_ptr(ffi::sqlite3_errstr(code)) };
@@ -1337,6 +1482,16 @@ mod tests {
         }
         let corrupt = rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), None);
         assert!(matches!(read_error(corrupt), Checked::Failed(_)));
+    }
+
+    /// A clone gone before it is given its own file id fails the call, and no empty file is made in its place.
+    #[test]
+    fn giving_a_file_id_to_a_clone_gone_meanwhile_makes_no_file() {
+        let dir = form_dir("gone-clone");
+        let clone = dir.join("Harbor Lights 2026-12-18 09-00.sbd.partial");
+        assert!(give_file_own_id(&clone).is_err());
+        assert!(!clone.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A backup written by hand, its `meta` as a project's (file id `id-harbor`, app version 0.9.0), with `mark` as the
@@ -1848,6 +2003,83 @@ mod tests {
         rename_new(&from, &to).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
         assert!(!from.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The one rename that replaces a backup: only over the very file the conversion started from.
+    #[test]
+    fn replaces_a_backup_only_while_it_is_the_file_it_was() {
+        let dir = form_dir("replace");
+        let (partial, named) = (
+            dir.join("Harbor Lights 2026-12-17 09-00.sbd.partial"),
+            dir.join("Harbor Lights 2026-12-17 09-00.sbd"),
+        );
+        let seen = |path: &Path| {
+            let meta = fs::metadata(path).unwrap();
+            (meta.len(), meta.modified().unwrap())
+        };
+        // Gone: refused, never recreated, the partial left for its caller.
+        fs::write(&partial, "converted").unwrap();
+        fs::write(&named, "whole").unwrap();
+        let (size, modified) = seen(&named);
+        fs::remove_file(&named).unwrap();
+        assert_eq!(
+            replace_with(&partial, &named, size, modified),
+            Err(NOT_CONVERTED.to_string())
+        );
+        assert!(!named.exists());
+        assert!(partial.is_file());
+        // Of another size.
+        fs::write(&named, "whole").unwrap();
+        let (size, modified) = seen(&named);
+        fs::write(&named, "whole, and more").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&named)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(replace_with(&partial, &named, size, modified).is_err());
+        assert_eq!(fs::read_to_string(&named).unwrap(), "whole, and more");
+        assert!(partial.is_file());
+        // Of another modified time, the same size.
+        fs::write(&named, "whole").unwrap();
+        let (size, modified) = seen(&named);
+        fs::File::options()
+            .write(true)
+            .open(&named)
+            .unwrap()
+            .set_modified(modified - Duration::from_secs(3600))
+            .unwrap();
+        assert!(replace_with(&partial, &named, size, modified).is_err());
+        assert_eq!(fs::read_to_string(&named).unwrap(), "whole");
+        assert!(partial.is_file());
+        // A link at the backup's name, though the file it points to is the one seen: never followed.
+        #[cfg(unix)]
+        {
+            let target = dir.join("elsewhere.sbd");
+            fs::rename(&named, &target).unwrap();
+            let (size, modified) = seen(&target);
+            std::os::unix::fs::symlink(&target, &named).unwrap();
+            assert!(replace_with(&partial, &named, size, modified).is_err());
+            assert!(fs::symlink_metadata(&named)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "whole");
+            assert!(partial.is_file());
+            fs::remove_file(&named).unwrap();
+            fs::rename(&target, &named).unwrap();
+        }
+        // The very file: replaced, the partial's name gone.
+        let (size, modified) = seen(&named);
+        replace_with(&partial, &named, size, modified).unwrap();
+        assert_eq!(fs::read_to_string(&named).unwrap(), "converted");
+        assert!(!partial.exists());
+        // A partial gone meanwhile: refused, and the backup left as it was.
+        let (size, modified) = seen(&named);
+        assert!(replace_with(&partial, &named, size, modified).is_err());
+        assert_eq!(fs::read_to_string(&named).unwrap(), "converted");
         fs::remove_dir_all(&dir).unwrap();
     }
 

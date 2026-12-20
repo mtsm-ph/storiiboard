@@ -430,6 +430,13 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
         // pruning, which chooses it again. Never a notice: the backup just made is on disk either way.
       }
     }
+    // Then the earlier complete copy into the store's form, once a newer one is named (Rust decides whether, and which).
+    // A conversion that fails never fails the backup or its pruning, and never shows a notice.
+    try {
+      await file.convertBackup?.();
+    } catch {
+      // Left complete: an ordinary backup that ages out like any other.
+    }
     // Then the sweep: stored files no backup in the folder names any more go.
     await file.sweepBackupStore?.();
     return deleted;
