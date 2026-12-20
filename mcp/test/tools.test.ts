@@ -3,6 +3,7 @@ import { copyFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TAKEN_OUT } from '../../src/core/model/assistantView';
+import { callSheet } from '../../src/core/model/callsheet';
 import { DEPARTMENTS } from '../../src/core/model/department';
 import { computerTimeZone } from '../../src/core/model/location';
 import { cameraCone } from '../../src/core/model/planCamera';
@@ -132,6 +133,17 @@ describe('the readers’ own counts and words', () => {
     expect((projectSummary({ data: odd }).project as { state: string }).state).toBe('active');
     const archived = changed(withProps(data.projectId, { state: 'archived' }));
     expect((projectSummary({ data: archived }).project as { state: string }).state).toBe('archived');
+  });
+
+  it('titles the call sheet as the app does: a project with a name and no title takes its name, not the file’s', () => {
+    const project = data.records[data.projectId];
+    if (!project) throw new Error('The fixture has its project.');
+    const props: Props = { ...project.props, name: 'Harbor Lights Feature' };
+    delete props.title;
+    const odd = { ...changed({ ...project, props }), name: 'HL' };
+    const sheet = getCallSheet({ data: odd }, { day: '1' }) as { title: string };
+    expect(sheet.title).toBe('Harbor Lights Feature');
+    expect(sheet.title).toBe(callSheet(odd.records, odd.projectId, IDS.day1)?.title);
   });
 
   it('scrubs every string the readers hand back: a cast member’s character name with a phone in it', () => {
