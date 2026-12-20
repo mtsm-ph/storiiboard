@@ -158,6 +158,9 @@ fn open_partial(path: &Path) -> Result<Connection, String> {
         | rusqlite::OpenFlags::SQLITE_OPEN_URI
         | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+    // Untrusted, as every connection to a project-shaped file (S1.2): no schema object may call an unsafe function.
+    conn.pragma_update(None, "trusted_schema", "OFF")
+        .map_err(text)?;
     conn.busy_timeout(CHECK_BUSY_WAIT).map_err(text)?;
     conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
         .map_err(text)?;
@@ -246,8 +249,10 @@ pub fn check_whole(
         Ok(conn) => conn,
         Err(error) => return Checked::Unread(text(error)),
     };
+    // Untrusted before the first read (S1.2): no schema object may call a function SQLite doesn't mark safe.
     if let Err(error) = conn
-        .busy_timeout(CHECK_BUSY_WAIT)
+        .pragma_update(None, "trusted_schema", "OFF")
+        .and_then(|()| conn.busy_timeout(CHECK_BUSY_WAIT))
         .and_then(|()| conn.execute_batch("BEGIN"))
     {
         return Checked::Unread(text(error));
@@ -457,6 +462,10 @@ pub fn give_file_own_id(path: &Path) -> Result<(), String> {
         | rusqlite::OpenFlags::SQLITE_OPEN_URI
         | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+    // A copy of the open project, which was refused at open had it held a trigger or a view (S1.2); untrusted all the
+    // same, as every connection to a project-shaped file.
+    conn.pragma_update(None, "trusted_schema", "OFF")
+        .map_err(text)?;
     // Nothing reads the copy until it's named, so it needs no journal (as Copying::start's copy).
     conn.pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
         .map_err(text)?;
@@ -516,8 +525,12 @@ pub fn read_form(path: &Path, own_name: &str) -> Form {
         return Form::Unknown;
     };
     // One read transaction for every statement: its first read takes the shared lock and holds it to the end, so no
-    // writer slips in between the form's read and the mark's.
-    if conn.busy_timeout(FORM_BUSY_WAIT).is_err() || conn.execute_batch("BEGIN").is_err() {
+    // writer slips in between the form's read and the mark's. Untrusted first (S1.2): a backup folder can hold a file
+    // the app didn't make, and no schema object in it may call a function SQLite doesn't mark safe while it's read.
+    if conn.pragma_update(None, "trusted_schema", "OFF").is_err()
+        || conn.busy_timeout(FORM_BUSY_WAIT).is_err()
+        || conn.execute_batch("BEGIN").is_err()
+    {
         return Form::Unknown;
     }
     let read = form_in(&conn, own_name);

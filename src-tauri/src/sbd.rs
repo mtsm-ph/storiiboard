@@ -49,6 +49,10 @@ const STAGED_CHANGED: &str = "The new project's file changed on disk while it wa
 /// The open files' lock was poisoned by a panic: nothing more can be opened or closed through it.
 const STORAGE_UNAVAILABLE: &str = "Project storage is unavailable.";
 
+/// A file that isn't a project this app made: not SQLite, or holding schema objects the app never makes. The page reads
+/// it as `error.notAProject`.
+const NOT_A_PROJECT: &str = "This file isn't a Storiiboard project.";
+
 /// How long an edit waits for a lock another program holds on the file: rusqlite's default, set again after a backup
 /// step turns it off.
 const EDIT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -659,6 +663,10 @@ impl SbdFile {
         for _ in 0..2 {
             let before = stable_identity(path);
             let conn = Connection::open_with_flags(path, flags).map_err(text)?;
+            // Untrusted before the first read below, so no schema object in a received file can call a function SQLite
+            // doesn't mark safe while the file is looked at.
+            conn.pragma_update(None, "trusted_schema", "OFF")
+                .map_err(text)?;
             // A backup in the store's form (D.7 part 4) is no project: refused before anything else reads or sets it.
             if let Some(refusal) = store::refusal(&conn) {
                 return Err(refusal.into());
@@ -699,6 +707,19 @@ impl SbdFile {
         }
         let conn =
             Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
+        // As `open` (S1.2): untrusted before the first read, and a file holding a trigger or a view refused before any
+        // copy is made. The copy would carry it into the draft, where the rebuild's deletes and inserts would run it
+        // before the open that follows could refuse the draft.
+        conn.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(text)?;
+        let foreign =
+            holds_foreign_schema(&conn).map_err(|error| match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::NotADatabase) => NOT_A_PROJECT.to_string(),
+                _ => text(error),
+            })?;
+        if foreign {
+            return Err(NOT_A_PROJECT.into());
+        }
         let dest_text = dest.to_str().ok_or("The copy's path isn't valid text.")?;
         // A backup in the store's form (D.7 part 4): the store's lock is held, waiting for it as a backup does, from
         // before its copy until its rebuild ends, so no sweep takes a file it names meanwhile. One that stays held is
@@ -733,6 +754,16 @@ impl SbdFile {
             });
         let rebuilt = copied.and_then(|()| {
             let draft = Connection::open(dest).map_err(text)?;
+            // The source was refused above if it held a trigger or a view; untrusted here too, as every connection to a
+            // file the app didn't make.
+            draft
+                .pragma_update(None, "trusted_schema", "OFF")
+                .map_err(text)?;
+            // The source was read before the copy: one replaced meanwhile by a file holding a trigger or a view is
+            // refused here, before the rebuild's writes could run it.
+            if holds_foreign_schema(&draft).map_err(text)? {
+                return Err(NOT_A_PROJECT.into());
+            }
             // Nothing reads the draft until it's named, so it needs no journal (as a backup's copy).
             draft
                 .pragma_update_and_check(None, "journal_mode", "OFF", |row| row.get::<_, String>(0))
@@ -893,6 +924,10 @@ impl SbdFile {
     }
 
     fn configure(conn: Connection, path: &Path) -> Result<Self, String> {
+        // Before anything reads the file, so no schema object can call a function SQLite doesn't mark safe (`open` has
+        // set it already, before its own first read; `create` and `create_staged` come straight here).
+        conn.pragma_update(None, "trusted_schema", "OFF")
+            .map_err(text)?;
         // The rollback journal, not WAL: WAL keeps -wal and -shm files beside the project, and Dropbox or email can
         // split them from it. This is also the first read of the file, so it's where a non-SQLite file fails.
         let mode: String = conn
@@ -907,6 +942,12 @@ impl SbdFile {
             return Err(format!(
                 "Couldn't set the project's journal mode (got {mode})."
             ));
+        }
+        // The app's schema has no triggers or views. A received file holding one would run its SQL on this person's
+        // later edits and carry it into every backup, so it is no project of ours; and with trusted_schema off (above),
+        // no schema object can call a function SQLite doesn't mark safe meanwhile.
+        if holds_triggers_or_views(&conn)? {
+            return Err(NOT_A_PROJECT.into());
         }
         // FULL syncs every commit, so an acknowledged edit survives a crash or a power cut. On a Mac, plain fsync
         // leaves the data in the drive's cache; fullfsync flushes it. It does nothing on other systems.
@@ -2762,6 +2803,24 @@ fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
 
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// Whether the file's schema holds a trigger, a view or anything else but tables and indexes: the app's schema has only
+/// those (src/core/storage/migrations), so anything more came from somewhere else and could run its own SQL on later
+/// edits. SQLite compares a row's type ignoring case when it loads the schema, so the check does too (a row retyped
+/// 'TRIGGER' through writable_schema still works).
+fn holds_triggers_or_views(conn: &Connection) -> Result<bool, String> {
+    holds_foreign_schema(conn).map_err(text)
+}
+
+/// `holds_triggers_or_views` with SQLite's own error, for a caller that answers a file that isn't a database in its
+/// own words (`copy`).
+pub(crate) fn holds_foreign_schema(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE lower(type) NOT IN ('table', 'index'))",
+        [],
+        |row| row.get(0),
+    )
 }
 
 /// The refusal to open a file already open here by another spelling of its path (`OpenFiles::add`). The page asks
@@ -7359,6 +7418,88 @@ mod tests {
         assert_eq!(error, "This file isn't a Storiiboard project.");
     }
 
+    /// A received file with a schema object the app never makes (S1.2), added behind the app's back.
+    fn project_holding(dir: &Path, name: &str, sql: &str) -> PathBuf {
+        let path = new_file_path(dir, name);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        path
+    }
+
+    #[test]
+    fn a_project_holding_a_trigger_is_refused() {
+        let dir = temp_dir("trigger");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE TABLE seen (id TEXT);
+             CREATE TRIGGER copy_shots AFTER INSERT ON shots BEGIN INSERT INTO seen VALUES (new.id); END;",
+        );
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    #[test]
+    fn a_project_holding_a_view_is_refused() {
+        let dir = temp_dir("view");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE VIEW wide_shots AS SELECT id FROM shots WHERE lens < 35;",
+        );
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    /// SQLite compares a schema row's type ignoring case when it loads the file (it re-parses `sql`), so a row whose type
+    /// was rewritten in another case still works: the check must not be fooled by it.
+    fn retyped(path: &Path, name: &str, new_type: &str) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA writable_schema = ON;").unwrap();
+        conn.execute(
+            "UPDATE sqlite_master SET type = ?1 WHERE name = ?2",
+            [new_type, name],
+        )
+        .unwrap();
+        drop(conn);
+    }
+
+    #[test]
+    fn a_project_holding_a_trigger_retyped_in_capitals_is_refused() {
+        let dir = temp_dir("trigger-retyped");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE TABLE seen (id TEXT);
+             CREATE TRIGGER copy_shots AFTER INSERT ON shots BEGIN INSERT INTO seen VALUES (new.id); END;",
+        );
+        retyped(&path, "copy_shots", "TRIGGER");
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    #[test]
+    fn a_project_holding_a_view_retyped_in_another_case_is_refused() {
+        let dir = temp_dir("view-retyped");
+        let path = project_holding(
+            &dir,
+            "Harbor Lights.sbd",
+            "CREATE VIEW wide_shots AS SELECT id FROM shots WHERE lens < 35;",
+        );
+        retyped(&path, "wide_shots", "View");
+        let error = SbdFile::open(&path).err().unwrap();
+        assert_eq!(error, "This file isn't a Storiiboard project.");
+    }
+
+    #[test]
+    fn a_project_is_opened_with_untrusted_schema() {
+        let dir = temp_dir("trusted-schema");
+        let file = new_file(&dir, "Harbor Lights.sbd");
+        let row = file.query("PRAGMA trusted_schema", &[]).unwrap().remove(0);
+        assert_eq!(row["trusted_schema"], 0);
+    }
+
     #[test]
     fn sets_the_journal_and_sync_modes() {
         let dir = temp_dir("pragmas");
@@ -10007,6 +10148,37 @@ mod store_tests {
         );
         assert!(!draft.exists(), "the draft goes with the refusal");
         drop(file);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The rebuild deletes and inserts rows in the draft: a trigger a received backup carries would run on those writes
+    /// (S1.2, round 2), so the source is refused before anything is copied.
+    #[test]
+    fn open_a_copy_of_a_store_form_file_holding_a_trigger_is_refused_and_runs_nothing() {
+        let dir = temp_dir("copy-trigger");
+        let mut file = store_project(&dir);
+        file.set_store(true);
+        let backup = full_copy(&mut file, "Harbor Lights 2026-12-13 09-00.sbd", None).unwrap();
+        drop(file);
+        Connection::open(&backup)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE seen (id TEXT);
+                 CREATE TRIGGER t AFTER DELETE ON media_files BEGIN INSERT INTO seen VALUES (old.id); END;",
+            )
+            .unwrap();
+        let draft =
+            dir.join(".~sbd-draft-0a1b2c3d Harbor Lights 2026-12-13 09-00 (from backup).sbd");
+        assert_eq!(
+            SbdFile::copy(&backup, &draft).err().as_deref(),
+            Some("This file isn't a Storiiboard project.")
+        );
+        assert!(!draft.exists(), "no draft is made");
+        // The backup itself is untouched: nothing ran in it either.
+        let seen: i64 = read_only(&backup)
+            .query_row("SELECT count(*) FROM seen", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(seen, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

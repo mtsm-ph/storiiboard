@@ -1125,6 +1125,11 @@ fn write_converted(
     // The source is closed as soon as it is copied, long before the rename.
     drop(source);
     copied.map_err(failed)?;
+    // The source was checked before the copy; the partial is checked too, so a backup replaced meanwhile by a file
+    // holding a trigger or a view never becomes the converted backup.
+    if crate::sbd::holds_foreign_schema(&dest).map_err(|error| failed(text(error)))? {
+        return Err(failed("the backup holds a trigger or a view".into()));
+    }
     between(Step::Copied, partial, stop)?;
     backup::remove_mark(&dest).map_err(failed)?;
     between(Step::Unmarked, partial, stop)?;
@@ -1170,6 +1175,9 @@ fn quick_check(path: &Path) -> Result<(), String> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(text)?;
+    // Untrusted before its first read, as every connection to a project-shaped file.
+    conn.pragma_update(None, "trusted_schema", "OFF")
+        .map_err(text)?;
     let found: Vec<String> = conn
         .prepare("PRAGMA quick_check")
         .and_then(|mut statement| {
@@ -1398,6 +1406,10 @@ pub fn named_by(path: &Path) -> Result<Vec<Named>, String> {
         return Err("not a plain file".into());
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
+    // Untrusted before the first read (S1.2): read only, so no trigger runs, and no schema object may call a function
+    // SQLite doesn't mark safe.
+    conn.pragma_update(None, "trusted_schema", "OFF")
+        .map_err(text)?;
     match form(&conn).map_err(text)? {
         Form::Complete => Ok(Vec::new()),
         Form::Newer => Err(NEWER_BACKUP.into()),
