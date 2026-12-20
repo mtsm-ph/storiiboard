@@ -89,7 +89,7 @@ export function parseHeading(text: string): Pick<ScriptScene, 'heading' | 'intEx
   // A full stop after the time ("NOCHE.") is the writer's, not part of it. `exact`: the whole part is the time word,
   // not a part starting with one (`DÍA DE LA INDEPENDENCIA` is a place).
   const timeOf = (part: string, exact = false) => {
-    const said = part.toUpperCase().replace(/\.+$/, '');
+    const said = withoutEndingDots(part.toUpperCase());
     return Object.entries(TIMES).find(([word]) => said === word || (!exact && said.startsWith(`${word} `)))?.[1] ?? null;
   };
   // The place, then the time of day, then anything after it, split at dashes with spaces round them:
@@ -122,7 +122,7 @@ export function parseHeading(text: string): Pick<ScriptScene, 'heading' | 'intEx
         location = [...parts.slice(0, i), pieces.slice(0, j).join('. ')].join(' - ');
         dayNight = time;
         const after = [pieces.slice(j + 1).join('. '), ...parts.slice(i + 1)].filter((bit) => bit !== '');
-        otherTime = after.join(' - ').replace(/\.+$/, '') || null;
+        otherTime = withoutEndingDots(after.join(' - ')) || null;
         break;
       }
     }
@@ -136,13 +136,40 @@ export function parseHeading(text: string): Pick<ScriptScene, 'heading' | 'intEx
   return { heading, intExt, location, dayNight, otherTime };
 }
 
+/**
+ * The text with each ( to the first ) after it taken out, with the spaces just before it when `withSpaces`: as
+ * `/\s*\([^)]*\)/g` (or without `\s*`) replaced with '' reads it, in one pass (S1.3). The pattern went back over the
+ * rest of the text from every ( or space it couldn't close, so a hostile script hung the window. With no ) after a (,
+ * no later ( has one either: the scan stops there.
+ */
+export function withoutParentheses(text: string, withSpaces: boolean): string {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = text.indexOf('(', from);
+    if (open === -1) break;
+    const close = text.indexOf(')', open + 1);
+    if (close === -1) break;
+    // The pattern's leftmost match starts at the first of the spaces right before the (, never before `from`.
+    let start = open;
+    while (withSpaces && start > from && /\s/.test(text[start - 1] ?? '')) start -= 1;
+    out += text.slice(from, start);
+    from = close + 1;
+  }
+  return out + text.slice(from);
+}
+
+/** The text without the full stops at its end, as `.replace(/\.+$/, '')` reads it, in one pass (S1.3). */
+export function withoutEndingDots(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '.') end -= 1;
+  return text.slice(0, end);
+}
+
 /** A character cue without its extensions: `MARY (V.O.)` and `MARY (CONT'D)` are MARY; dual dialogue's ^ goes too. */
 export function characterName(cue: string): string {
   // Composed, as headings are, so MARÍA typed two ways is one character.
-  return cue
-    .normalize('NFC')
-    .replace(/\^\s*$/, '')
-    .replace(/\s*\([^)]*\)/g, '')
+  return withoutParentheses(cue.normalize('NFC').replace(/\^\s*$/, ''), true)
     .trim()
     .replace(/\s+/g, ' ');
 }

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { parseFdx } from './fdx';
-import { parseFountain } from './fountain';
-import { characterName, eighthsFromLength, looksLikeHeading, parseHeading } from './script';
+import { fdxScriptBody, fdxTokens, parseFdx } from './fdx';
+import { boneyards, fountainBodyStart, headingNumberAt, noteLines, notes, parseFountain } from './fountain';
+import { keptScriptScenes } from './keptText';
+import {
+  characterName,
+  eighthsFromLength,
+  looksLikeHeading,
+  parseHeading,
+  withoutEndingDots,
+  withoutParentheses,
+} from './script';
 
 const FOUNTAIN = `Title: Bey County
 Credit: written by
@@ -262,5 +270,139 @@ describe('a Final Draft script', () => {
     expect(read.scenes.map((s) => [s.number, s.location, s.dayNight])).toEqual([['3', 'BARN', 'DAWN']]);
     expect(read.scenes[0]?.characters).toEqual(['JO&#99999999;']);
     expect(read.title).toBeNull();
+  });
+});
+
+// A hostile or broken script (S1.3): an unclosed boneyard or tag once sent the parser's patterns back over the rest of
+// the text from every place it could start, so the window hung. Each scan is now one pass over the text.
+describe('a script that never closes what it opens', () => {
+  const timed = (read: () => unknown): number => {
+    const start = performance.now();
+    read();
+    return performance.now() - start;
+  };
+
+  it('reads a Fountain text of unclosed boneyards in one pass', () => {
+    const source = '/* '.repeat(100_000);
+    expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+    expect(parseFountain(source).scenes).toEqual([]);
+    expect(timed(() => fountainBodyStart(source))).toBeLessThan(1000);
+  });
+
+  it('reads a Final Draft file of unclosed tags in one pass', () => {
+    const xml = '<FinalDraft><Content>' + '<a'.repeat(150_000);
+    expect(timed(() => parseFdx(xml))).toBeLessThan(1000);
+    expect(parseFdx(xml).scenes).toEqual([]);
+    expect(timed(() => fdxScriptBody(xml))).toBeLessThan(1000);
+  });
+
+  // The patterns the scans replaced, kept here as the reference: every text below reads the same both ways.
+  const OLD_BONEYARD = /\/\*[\s\S]*?\*\//g;
+  const OLD_TAGS =
+    /<(\/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*?)(\/?)>|([^<]+)|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>/g;
+  // Short texts from the characters the patterns turn on, from a fixed seed so a failure can be read again.
+  const texts = (alphabet: readonly string[], count: number): string[] => {
+    let seed = 7;
+    const next = () => {
+      // Math.imul keeps every bit of the product, which a plain * past 2^53 rounds away.
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return seed / 2147483648;
+    };
+    return Array.from({ length: count }, () =>
+      Array.from({ length: Math.floor(next() * 24) }, () => alphabet[Math.floor(next() * alphabet.length)]).join(''),
+    );
+  };
+
+  it('cuts the same boneyard the old pattern did', () => {
+    for (const text of [...texts(['/', '*', ' ', 'a', '\n', '/*', '*/'], 3000), FOUNTAIN, '/*/', '/**/', '*/ /*']) {
+      const old = Array.from(text.matchAll(OLD_BONEYARD), (m) => ({ index: m.index, length: m[0].length }));
+      expect([...boneyards(text)], JSON.stringify(text)).toEqual(old);
+    }
+  });
+
+  it('reads the same tags, text and CDATA the old pattern did', () => {
+    const alphabet = ['<', '>', '/', '"', "'", 'a', 'B', '1', ':', '-', ' ', '!', '?', '<!--', '-->', '<?', '?>', '<![CDATA[', ']]>'];
+    for (const xml of [...texts(alphabet, 5000), FDX, '<a "x>" />', "<a b='>'>", '</>', '<1>', '<a/b>']) {
+      const old = Array.from(xml.matchAll(OLD_TAGS), (m) => {
+        const [whole, closing, name, attributes, selfClosing, text, cdata] = m;
+        return { index: m.index, end: m.index + whole.length, closing, name, attributes, selfClosing, text, cdata };
+      }).filter((token) => token.name !== undefined || token.text !== undefined || token.cdata !== undefined);
+      const read = [...fdxTokens(xml)].map((token) => ({
+        index: token.index,
+        end: token.end,
+        closing: token.closing,
+        name: token.name,
+        attributes: token.attributes,
+        selfClosing: token.selfClosing,
+        text: token.text,
+        cdata: token.cdata,
+      }));
+      expect(read, JSON.stringify(xml)).toEqual(old);
+    }
+  });
+
+  it('reads a Fountain text of unclosed notes in one pass', () => {
+    for (const source of ['[[ '.repeat(100_000), '[[\n'.repeat(100_000)]) {
+      expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+      expect(timed(() => fountainBodyStart(source))).toBeLessThan(1000);
+      expect(timed(() => keptScriptScenes(source, 'fountain'))).toBeLessThan(1000);
+    }
+  });
+
+  it('reads a run of ( in a Fountain cue and a Final Draft character in one pass', () => {
+    const source = '('.repeat(100_000) + '\nHELLO';
+    expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+    const xml =
+      '<FinalDraft><Content><Paragraph Type="Scene Heading"><Text>INT. HOUSE - DAY</Text></Paragraph>' +
+      `<Paragraph Type="Character"><Text>${'('.repeat(100_000)}</Text></Paragraph></Content></FinalDraft>`;
+    expect(timed(() => parseFdx(xml))).toBeLessThan(1000);
+    expect(parseFdx(xml).scenes).toHaveLength(1);
+    expect(timed(() => characterName('A' + ' '.repeat(100_000) + 'B'))).toBeLessThan(1000);
+  });
+
+  it('reads a heading with a long run of spaces or full stops in one pass', () => {
+    const source = '.A' + ' '.repeat(100_000) + 'B';
+    expect(timed(() => parseFountain(source))).toBeLessThan(1000);
+    expect(parseFountain(source).scenes).toHaveLength(1);
+    expect(timed(() => keptScriptScenes(source, 'fountain'))).toBeLessThan(1000);
+    expect(timed(() => parseHeading('INT. HOUSE - ' + '.'.repeat(100_000) + 'X'))).toBeLessThan(1000);
+  });
+
+  const OLD_NOTES = /\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\]/g;
+  const OLD_NOTE_LINES = /^[ \t]*(?:\[\[(?:(?!\]\]|\n[ \t]*\n)[\s\S])*\]\][ \t]*)+\n/gm;
+  const OLD_LINE_NOTES = /\[\[(?:(?!\]\]).)*\]\]/g;
+  const cutsOf = (text: string, pattern: RegExp) =>
+    Array.from(text.matchAll(pattern), (m) => ({ index: m.index, length: m[0].length }));
+
+  it('finds the same notes the old patterns did', () => {
+    const alphabet = ['[', ']', '[[', ']]', '\n', ' ', '\t', 'a', '\r', '\u2028', '\n\n', '\n \n'];
+    const extra = [FOUNTAIN, '[[a]]\n', '  [[a]] [[b]]\t\n', '[[a\n]][[b]]\nx', '[[[a]]]', '[[a\n\nb]]', 'x\u2028[[a]]\n'];
+    for (const text of [...texts(alphabet, 5000), ...extra]) {
+      expect([...notes(text)], JSON.stringify(text)).toEqual(cutsOf(text, OLD_NOTES));
+      expect([...notes(text, true)], JSON.stringify(text)).toEqual(cutsOf(text, OLD_LINE_NOTES));
+      expect([...noteLines(text)], JSON.stringify(text)).toEqual(cutsOf(text, OLD_NOTE_LINES));
+    }
+  });
+
+  it('takes out the same parentheses, scene numbers and full stops the old patterns did', () => {
+    for (const text of [...texts(['(', ')', ' ', '\t', '\n', 'a', 'B', '\u00a0'], 3000), "MARY (V.O.) (CONT'D)", ' ( a ) ']) {
+      expect(withoutParentheses(text, true), JSON.stringify(text)).toBe(text.replace(/\s*\([^)]*\)/g, ''));
+      expect(withoutParentheses(text, false), JSON.stringify(text)).toBe(text.replace(/\([^)]*\)/g, ''));
+    }
+    for (const line of [...texts(['#', ' ', '\t', 'a', '1', '.'], 3000), 'INT. HOUSE - DAY #4A#', '#1#', '# 1#', '##', ' #1# ']) {
+      const old = /\s*#([^#\s][^#]*)#\s*$/.exec(line);
+      const read = headingNumberAt(line);
+      expect(read, JSON.stringify(line)).toEqual(old ? { index: old.index, number: old[1] } : null);
+    }
+    for (const text of [...texts(['.', 'a', ' ', '\n'], 2000), '...', 'NOCHE.']) {
+      expect(withoutEndingDots(text), JSON.stringify(text)).toBe(text.replace(/\.+$/, ''));
+    }
+  });
+
+  it('reads unclosed comments, instructions, CDATA and quotes in one pass', () => {
+    for (const open of ['<!--', '<?', '<![CDATA[', '<a "', "<a '"]) {
+      const xml = '<FinalDraft><Content>' + open.repeat(Math.floor(300_000 / open.length));
+      expect(timed(() => parseFdx(xml))).toBeLessThan(1000);
+    }
   });
 });

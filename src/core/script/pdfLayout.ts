@@ -1,4 +1,4 @@
-import { characterName, eighthsFromLines, looksLikeHeading, parseHeading, type Script, type ScriptScene } from './script';
+import { characterName, eighthsFromLines, looksLikeHeading, parseHeading, withoutParentheses, type Script, type ScriptScene } from './script';
 
 // A screenplay PDF read by its layout (1.18): a PDF has no "scene heading" or "character" marks, only text at places
 // on the page. Screenplays are set to fixed rules (Courier 12 on a 1.5-inch left margin, character cues about two
@@ -125,7 +125,7 @@ function linesOf(row: Row, margin: number): Line[] {
 }
 
 const isUpper = (text: string) => {
-  const bare = text.replace(/\([^)]*\)/g, '').trim();
+  const bare = withoutParentheses(text, false).trim();
   return /[A-Z]/.test(bare) && bare === bare.toUpperCase();
 };
 

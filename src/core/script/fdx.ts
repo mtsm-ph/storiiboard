@@ -54,6 +54,117 @@ interface Scanned {
   titlePages: Span[];
 }
 
+/** One piece the tag scanner reads: a tag (its name and parts), text, or CDATA; `end` is just after it. */
+export interface FdxToken {
+  index: number;
+  end: number;
+  closing?: '' | '/';
+  name?: string;
+  attributes?: string;
+  selfClosing?: '' | '/';
+  text?: string;
+  cdata?: string;
+}
+
+const NAME_START = /[A-Za-z]/;
+const NAME_PART = /[\w:-]/;
+
+/**
+ * The file's tags, text and CDATA in order, in one pass (S1.3), read as this pattern reads them with matchAll:
+ * `<(\/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*?)(\/?)>|([^<]+)|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>`
+ * (comments and processing instructions, which carry nothing, aren't given). The pattern went back over the rest of
+ * the file from every < it couldn't close, so a hostile script hung the window. Here a tag's search for its > walks
+ * places outside quotes one by one (a quote jumps to its closing quote), and the walk from a place always ends the same
+ * way, so the places of a walk that found no > are marked and a later walk stops at the first marked one. A comment's,
+ * an instruction's or a CDATA's end is looked for once: with none after a place, there is none after any later one.
+ */
+export function* fdxTokens(xml: string): Generator<FdxToken> {
+  // Places where a tag's walk to its > is known to find none (made on the first such walk).
+  let noEnd: Uint8Array | null = null;
+  // Per closing mark, the place from which none follows (xml.length + 1 while not known).
+  const noneFrom = new Map<string, number>();
+  const find = (mark: string, from: number): number => {
+    if (from >= (noneFrom.get(mark) ?? xml.length + 1)) return -1;
+    const at = xml.indexOf(mark, from);
+    if (at === -1) noneFrom.set(mark, from);
+    return at;
+  };
+  // A tag at `at` (a <), or null when it doesn't close.
+  const tag = (at: number): FdxToken | null => {
+    let i = at + 1;
+    const closing = xml[i] === '/' ? '/' : '';
+    if (closing === '/') i += 1;
+    if (!NAME_START.test(xml[i] ?? '')) return null;
+    const nameFrom = i;
+    i += 1;
+    while (i < xml.length && NAME_PART.test(xml[i] ?? '')) i += 1;
+    const name = xml.slice(nameFrom, i);
+    const attributesFrom = i;
+    const walked: number[] = [];
+    for (;;) {
+      if (i >= xml.length || noEnd?.[i] === 1) break;
+      const char = xml[i];
+      if (char === '>') {
+        return { index: at, end: i + 1, closing, name, attributes: xml.slice(attributesFrom, i), selfClosing: '' };
+      }
+      if (char === '/' && xml[i + 1] === '>') {
+        return { index: at, end: i + 2, closing, name, attributes: xml.slice(attributesFrom, i), selfClosing: '/' };
+      }
+      walked.push(i);
+      if (char === '"' || char === "'") {
+        const close = find(char, i + 1);
+        if (close === -1) break;
+        i = close + 1;
+      } else {
+        i += 1;
+      }
+    }
+    noEnd ??= new Uint8Array(xml.length);
+    for (const place of walked) noEnd[place] = 1;
+    return null;
+  };
+  let at = 0;
+  while (at < xml.length) {
+    if (xml[at] !== '<') {
+      const next = xml.indexOf('<', at);
+      const end = next === -1 ? xml.length : next;
+      yield { index: at, end, text: xml.slice(at, end) };
+      at = end;
+      continue;
+    }
+    const read = tag(at);
+    if (read) {
+      yield read;
+      at = read.end;
+      continue;
+    }
+    if (xml.startsWith('<!--', at)) {
+      const close = find('-->', at + 4);
+      if (close !== -1) {
+        at = close + 3;
+        continue;
+      }
+    }
+    if (xml.startsWith('<?', at)) {
+      const close = find('?>', at + 2);
+      if (close !== -1) {
+        at = close + 2;
+        continue;
+      }
+    }
+    if (xml.startsWith('<![CDATA[', at)) {
+      const close = find(']]>', at + 9);
+      if (close !== -1) {
+        yield { index: at, end: close + 3, cdata: xml.slice(at + 9, close) };
+        at = close + 3;
+        continue;
+      }
+    }
+    // A < that starts nothing is passed over, as the pattern's search does.
+    at += 1;
+  }
+}
+
 /** The file read with the tag scanner: the paragraphs, and where the script's content and the title pages sit (7.7). */
 function scan(xml: string, titlePage: boolean): Scanned {
   const out: Paragraph[] = [];
@@ -65,10 +176,8 @@ function scan(xml: string, titlePage: boolean): Scanned {
   // another ends only where the outer one closes, so nothing between the two closing tags reads as the script.
   let titleDepth = 0;
   let inText = 0;
-  // A tag's attributes may hold a quoted > (`Title="A > B"`).
-  const tags = /<(\/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*?)(\/?)>|([^<]+)|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>/g;
-  for (const match of xml.matchAll(tags)) {
-    const [, closing, name, attributes = '', selfClosing, text, cdata] = match;
+  for (const match of fdxTokens(xml)) {
+    const { closing, name, attributes = '', selfClosing, text, cdata } = match;
     const paragraph = open.at(-1);
     const inTitlePage = titleDepth > 0;
     if (text !== undefined || cdata !== undefined) {
@@ -76,7 +185,7 @@ function scan(xml: string, titlePage: boolean): Scanned {
       continue;
     }
     if (name === 'TitlePage') {
-      const end = match.index + match[0].length;
+      const end = match.end;
       if (closing === '/') {
         const last = titlePages.at(-1);
         if (titleDepth > 0) titleDepth -= 1;
@@ -93,7 +202,7 @@ function scan(xml: string, titlePage: boolean): Scanned {
     if (inTitlePage !== titlePage) continue;
     if (name === 'Content') {
       const opens = closing !== '/' && selfClosing !== '/';
-      if (opens && !inContent) contents.push({ from: match.index + match[0].length, to: xml.length });
+      if (opens && !inContent) contents.push({ from: match.end, to: xml.length });
       else if (!opens && inContent) {
         const last = contents.at(-1);
         if (last) last.to = match.index;
