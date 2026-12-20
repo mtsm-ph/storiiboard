@@ -13,7 +13,7 @@ import type { ProjectFile, SqlDriver, Statement } from './driver';
 import { copyFileRows, importProjectJson, PROJECT_JSON_FORMAT, PROJECT_JSON_VERSION, ProjectJsonChangedError, schemaOf, type ImportReport, type JsonTable, type JsonValue, type ProjectJson } from './projectJson';
 import { ENTRY_PATH, MAX, readable, REVOKE_ROOM, UNREVOKED, withFileIds } from './copiesSql';
 import { ensureFileId, entryNamesThisFile } from './fileIdentity';
-import { pendingGroupsFor, pendingSources, PENDING_GROUPS_META_KEY, type PendingGroups } from './pendingGroups';
+import { folderMovesStaying, pendingGroupsFor, pendingSources, PENDING_GROUPS_META_KEY, type PendingGroups } from './pendingGroups';
 import { isTwin } from './settings';
 import { SLATE_NUMBERS_UNKNOWN } from './slateNumbers';
 
@@ -137,8 +137,11 @@ export interface CopyRun {
 export interface CopyWritten {
   meta: CopyMeta;
   contents: CopyContents;
-  /** An update's waiting changes (D.6b's additions): how many groups went with it, and how many couldn't. */
-  pending?: { carried: number; leftOut: number };
+  /**
+   * An update's waiting changes (D.6b's additions): how many groups went with it, and how many couldn't; and (version 3)
+   * how many folder moves waiting here stay behind in groups that went with their other ops (absent for none).
+   */
+  pending?: { carried: number; leftOut: number; moves?: number };
 }
 
 /** What was written, and what the import's door left out (a stored file whose bytes aren't the ones its name says). */
@@ -247,9 +250,12 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
   // An update carries the changes the project took in from this copy but hasn't decided (D.6b's additions), rebuilt field
   // by field against the update's own records, read in the same pass as them.
   let pending: PendingGroups | null = null;
+  let moves = 0;
   if (identity) {
     const held: Record<string, SbdRecord> = Object.fromEntries(contents.records.map((r) => [r.id, r]));
-    pending = pendingGroupsFor(await pendingSources(file, projectId, identity.copyId), held, run.choice.departments, run.choice);
+    const sources = await pendingSources(file, projectId, identity.copyId);
+    pending = pendingGroupsFor(sources, held, run.choice.departments, run.choice);
+    moves = folderMovesStaying(sources, pending);
     metaRows.push([PENDING_GROUPS_META_KEY, JSON.stringify(pending)]);
   }
   tables.meta = rowsFor(columnsOf('meta'), metaRows.map(([key, value]) => ({ id: crypto.randomUUID(), key, value, created_at: at, updated_at: at })));
@@ -307,7 +313,7 @@ async function readCopy(file: ProjectFile, run: CopyRun, identity: CopyIdentity 
   };
   // Read in the same pass as the records: where each beside file that goes is, on this computer (never in the copy).
   const beside = copyBesideFiles(contents.records, records);
-  return { data, key, meta, contents, beside, ...(pending ? { pending: { carried: pending.groups.length, leftOut: pending.left_out.length } } : {}) };
+  return { data, key, meta, contents, beside, ...(pending ? { pending: { carried: pending.groups.length, leftOut: pending.left_out.length, ...(moves > 0 ? { moves } : {}) } } : {}) };
 }
 
 /**
