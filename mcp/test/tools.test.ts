@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { copyFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { TAKEN_OUT } from '../../src/core/model/assistantView';
+import { TAKEN_OUT, type DepartmentAccess } from '../../src/core/model/assistantView';
 import { DEPARTMENTS } from '../../src/core/model/department';
 import { computerTimeZone } from '../../src/core/model/location';
 import { cameraCone } from '../../src/core/model/planCamera';
@@ -726,6 +726,35 @@ describe('a department marked no hides its folders and files (D.7 part 2a)', () 
     expect(hidden).toContain(onCamera.id);
     // No tool gives a file's sharing.
     for (const answer of [open, hidden]) expect(answer).not.toContain('sharing');
+  });
+
+  it('hides sound’s suggestions on folders and files not in the file, keeps its others, and counts them alike', () => {
+    const newFolder = suggestion('30000000-0000-4000-8000-000000000031', { kind: 'create', target_id: '30000000-0000-4000-8000-000000000041', target_type: 'folder', data: { parent_id: 'harbor-sound-sub', props: { name: 'Room tone' } } });
+    const newLink = suggestion('30000000-0000-4000-8000-000000000032', { kind: 'create', target_id: '30000000-0000-4000-8000-000000000042', target_type: 'media', data: { props: { kind: 'link', folder_id: 'harbor-sound-sub' } } });
+    const erased = suggestion('30000000-0000-4000-8000-000000000033', { target_id: '30000000-0000-4000-8000-000000000043', target_type: 'media', source: 'copy', scope: 'department:sound', data: { props: { title: 'Boom plan' } } });
+    const onFrame = suggestion('30000000-0000-4000-8000-000000000034', { target_id: IDS.shotA, target_type: 'shot', source: 'copy', scope: 'department:sound', data: { props: { title: 'Wide' } } });
+    const onGear = suggestion('30000000-0000-4000-8000-000000000035', { target_id: IDS.boom, target_type: 'gear_item', source: 'copy', scope: 'department:sound', data: { props: { name: 'Boom kit 2' } } });
+    const project = changed(
+      made('harbor-sound-root', 'folder', data.projectId, { name: null, department: 'sound' }),
+      made('harbor-sound-sub', 'folder', 'harbor-sound-root', { name: 'Wild lines' }),
+      newFolder,
+      newLink,
+      erased,
+      onFrame,
+      onGear,
+    );
+    const none = new Set<never>();
+    const ids = (departments: DepartmentAccess) =>
+      (listSuggestions({ data: project, departments }, { status: 'all' }) as { suggestions: { id: string }[] }).suggestions.map((s) => s.id);
+    const pending = (departments: DepartmentAccess) =>
+      ((projectSummary({ data: project, departments }) as { counts: { suggestions_pending: number } }).counts.suggestions_pending);
+    const open = ids({ hidden: none, exempt: none });
+    expect(open).toEqual(expect.arrayContaining([newFolder.id, newLink.id, erased.id, onFrame.id, onGear.id]));
+    const hidden = ids({ hidden: new Set(['sound']), exempt: none });
+    for (const id of [newFolder.id, newLink.id, erased.id]) expect(hidden).not.toContain(id);
+    expect(hidden).toEqual(expect.arrayContaining([onFrame.id, onGear.id]));
+    // The summary's pending count agrees with the list: three fewer.
+    expect(pending({ hidden: new Set(['sound']), exempt: none })).toBe(pending({ hidden: none, exempt: none }) - 3);
   });
 });
 

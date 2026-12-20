@@ -1189,13 +1189,37 @@ export function assistantView(records: Records, options: AssistantViewOptions = 
 
 /**
  * A suggestion about a hidden department's file or folder: its target is one, or sits under one. A suggestion that only
- * names a department in its data is given (Kevin, Dec 6: files and folders only).
+ * names a department in its data is given (Kevin, Dec 6: files and folders only). A target not in the file (a new
+ * folder or link a hidden department's copy sends, or an edit to a file Empty Trash has since erased) can't be walked,
+ * so its data's folder decides, and failing that the copy's own scope for a folder or a file (Kevin's item 11, Dec 19):
+ * otherwise its author, note and folder ids would be listed while an edit to an existing folder is hidden whole.
  */
 function hiddenSuggestion(records: Records, record: SbdRecord, hidden: HiddenFiles): boolean {
   if (hidden.hidden.size === 0) return false;
   const targetId = record.props.target_id;
-  const target = typeof targetId === 'string' ? records[targetId] : undefined;
-  return target !== undefined && hiddenByDepartment(records, target, hidden);
+  const target = typeof targetId === 'string' && Object.hasOwn(records, targetId) ? records[targetId] : undefined;
+  if (target !== undefined && hiddenByDepartment(records, target, hidden)) return true;
+  const under = folderIdsIn(record.props.data).flatMap((id) => (Object.hasOwn(records, id) && records[id] ? [records[id]] : []));
+  if (under.some((folder) => hiddenByDepartment(records, folder, hidden))) return true;
+  if (target !== undefined) return false;
+  const type = record.props.target_type;
+  const scope = record.props.scope;
+  if (type !== 'folder' && type !== 'media') return false;
+  if (typeof scope !== 'string' || !scope.startsWith('department:')) return false;
+  return hidden.hidden.has(scope.slice('department:'.length));
+}
+
+/** The folders a suggestion's data puts its record under: `parent_id`, `props.folder_id` and `before.folder_id`. */
+function folderIdsIn(data: JsonValue | undefined): string[] {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return [];
+  const ids: string[] = [];
+  if (typeof data.parent_id === 'string') ids.push(data.parent_id);
+  for (const key of ['props', 'before']) {
+    const fields = data[key];
+    if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) continue;
+    if (typeof fields.folder_id === 'string') ids.push(fields.folder_id);
+  }
+  return ids;
 }
 
 // ---- The server's last check -------------------------------------------------------------------------------------

@@ -1312,6 +1312,23 @@ describe('a department’s folders and files (D.7 part 2a)', () => {
     expect(all.sfile?.props.sharing).toBeUndefined();
     expect(all.ssub?.props).toEqual({});
   });
+
+  it('hides a hidden department’s suggestion on a folder or file not in the file: by its data’s folder, or its scope', () => {
+    const own = {
+      p: made('p', 'project', null, { title: 'Harbor Lights' }),
+      sound: made('sound', 'department', 'p', { department: 'sound', assistant_may_read: false }),
+      sroot: made('sroot', 'folder', 'p', { name: null, department: 'sound' }),
+      ssub: made('ssub', 'folder', 'sroot', { name: 'Wild lines' }),
+      newFolder: made('newFolder', 'suggestion', 'p', { kind: 'create', target_id: 'gone1', target_type: 'folder', data: { parent_id: 'ssub', props: { name: 'Room tone' } } }),
+      newLink: made('newLink', 'suggestion', 'p', { kind: 'create', target_id: 'gone2', target_type: 'media', data: { props: { kind: 'link', folder_id: 'ssub' } } }),
+      erased: made('erased', 'suggestion', 'p', { kind: 'update', target_id: 'gone3', target_type: 'media', scope: 'department:sound', data: { props: { title: 'Boom plan' } } }),
+    };
+    const view = assistantView(own, { departments: departmentFlagsOf(own, 'p'), projectId: 'p' });
+    expect(Object.keys(view.given).sort()).toEqual(['p', 'sound']);
+    expect(Object.keys(view.scoped).sort()).toEqual(['p', 'sound']);
+    // Nothing hidden: all three are given.
+    expect(Object.keys(assistantView(own, { projectId: 'p' }).given)).toEqual(expect.arrayContaining(['newFolder', 'newLink', 'erased']));
+  });
 });
 
 describe('a hidden department’s folders and files in the Trash (D.7 part 2a, review L4)', () => {
