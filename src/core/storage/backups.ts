@@ -148,9 +148,22 @@ export function newestComplete(
   return newest === undefined ? null : { name: newest, forWhole: false };
 }
 
+/** A name's time may run this far past now before it counts as ahead of the clock: names are to the minute. */
+const AHEAD_MS = 60 * 1000;
+
+/**
+ * Whether a backup was named by a clock later than `now` (set back since: a flight west, a fix, a reset): it is never
+ * pruned, nor counted among the newest, until the clock passes it. Otherwise each backup made after the change would sort
+ * below the copies named before it and the next run would prune it (alpha sweep S2.2, Dec 19).
+ */
+function aheadOfClock(at: Date, now: Date | undefined): boolean {
+  return now !== undefined && at.getTime() > now.getTime() + AHEAD_MS;
+}
+
 /**
  * Which of this project's backups pruning deletes. Names that aren't its backups are never in the result, nor is
- * `protect`, the complete copy (newestComplete), whatever its age.
+ * `protect`, the complete copy (newestComplete), whatever its age, nor a backup ahead of the clock (aheadOfClock): the
+ * newest `keep.recent` and each day's newest are picked from the others.
  */
 export function backupsToDelete(
   names: readonly string[],
@@ -163,13 +176,15 @@ export function backupsToDelete(
     .map((name) => ({ name, parsed: parseBackup(projectStem, name) }))
     .flatMap(({ name, parsed }) => (parsed ? [{ name, ...parsed }] : []))
     .sort(newestFirst);
+  const ordinary = dated.filter((backup) => !aheadOfClock(backup.at, now));
 
-  const kept = new Set(dated.slice(0, keep.recent).map((backup) => backup.name));
+  const kept = new Set(dated.filter((backup) => aheadOfClock(backup.at, now)).map((backup) => backup.name));
+  for (const backup of ordinary.slice(0, keep.recent)) kept.add(backup.name);
   // Local midnight at the start of the oldest day kept. Built from the calendar date, so a daylight-saving change
   // can't shift it by an hour.
   const firstDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (keep.days - 1));
   const daysSeen = new Set<string>();
-  for (const backup of dated) {
+  for (const backup of ordinary) {
     if (backup.at < firstDay) continue;
     const day = stamp(backup.at).slice(0, 10);
     if (daysSeen.has(day)) continue;
@@ -198,6 +213,9 @@ export function backupsToDelete(
  * never chosen: when the pass reaches it, what deleting it would free (its own size and the stored files only it still
  * names) comes off the total and its files are no longer counted as named by it, as for a delete. So the pass makes
  * the same choice for every other backup as it would with that one readable, and deletes the same, less the unknown.
+ *
+ * With `now`, a backup ahead of the clock (aheadOfClock) is never deleted and isn't one of the newest three, which are
+ * the newest of the others; it counts at its own size, and what it names stays, as for the newest three.
  */
 export function backupsOverCap(
   backups: readonly BackupFile[],
@@ -205,6 +223,7 @@ export function backupsOverCap(
   cap = BACKUP_CAP_BYTES,
   store?: BackupStoreUse,
   protect: string | null = null,
+  now?: Date,
 ): string[] {
   const oldestFirst = backups
     .flatMap((backup) => {
@@ -214,11 +233,15 @@ export function backupsOverCap(
     .sort((a, b) => newestFirst(b, a));
   const named = (name: string): readonly number[] => store?.named[name] ?? [];
   const size = (file: number) => store?.files[file]?.bytes ?? 0;
-  const weighed = oldestFirst.slice(0, Math.max(0, oldestFirst.length - ALWAYS_KEPT));
+  const ordinary = oldestFirst.filter((backup) => !aheadOfClock(backup.at, now));
+  const weighed = ordinary.slice(0, Math.max(0, ordinary.length - ALWAYS_KEPT));
   const stays = (backup: BackupFile) => backup.name === protect;
-  // What the newest three (and the complete copy) name stays whatever goes, so it's never counted or freed.
+  // What the newest three (and the complete copy, and any backup ahead of the clock) name stays whatever goes, so it's
+  // never counted or freed.
   const newest = new Set(
-    [...oldestFirst.slice(weighed.length), ...weighed.filter(stays)].flatMap((backup) => named(backup.name)),
+    [...oldestFirst.filter((backup) => !weighed.includes(backup)), ...weighed.filter(stays)].flatMap((backup) =>
+      named(backup.name),
+    ),
   );
   // How many kept backups name each other stored file. An unknown backup counts here as any weighed backup does.
   const namedBy = new Map<number, number>();
@@ -419,7 +442,7 @@ export async function startBackups(file: ProjectFile, options: BackupOptions = {
     // The store's files, each counted once (D.7 part 4); the desktop app's alone.
     const store = await file.backupStore?.();
     // Never the copy just made: after the clock goes back (a time zone, a fix), it can sort as the oldest.
-    const chosen = [...byAge, ...backupsOverCap(left, stem, capBytes, store, complete)].filter((old) => old !== name);
+    const chosen = [...byAge, ...backupsOverCap(left, stem, capBytes, store, complete, at)].filter((old) => old !== name);
     const deleted: string[] = [];
     for (const old of chosen) {
       try {
