@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { t, type MessageKey } from '../../core/i18n';
 import type { SheetLocation } from '../../core/model/callsheet';
 import { dayDateLabel, isDayDate } from '../../core/model/shootDay';
-import { dayWeather, momentIn, precipitationText, temperatureText, todayIn, windText, type DaySummary } from '../../core/net/weather';
+import { dayWeather, precipitationText, temperatureText, todayIn, windText, type DaySummary } from '../../core/net/weather';
 import { useWeatherUnits } from '../../app/weatherUnits';
 import { Button } from '../../ui/Button';
 import { issueWords } from './forecast';
+import { momentWords } from './momentWords';
 import { useForecast } from './useForecast';
 
 // One location's forecast on the call sheet (4.4), beside its Sun block: the day's high and low, the most wind, the
@@ -33,6 +34,18 @@ function Timed({ words, time, ...rest }: { words: MessageKey; time: string } & R
       {before}
       <span className="font-mono">{time}</span>
       {after}
+    </span>
+  );
+}
+
+/**
+ * A sentence saying when (fetched, up to date until): `today`'s words for a time today, `otherDay`'s with the day for
+ * any other, the date and time in mono.
+ */
+function Moment({ today, otherDay, iso, zone, now, ...rest }: { today: MessageKey; otherDay: MessageKey; iso: string; zone: string; now: Date } & Record<`data-${string}`, string>) {
+  return (
+    <span {...rest}>
+      {momentWords(today, otherDay, iso, zone, now).map((part, i) => (part.mono ? <span key={i} className="font-mono">{part.text}</span> : part.text))}
     </span>
   );
 }
@@ -108,7 +121,7 @@ export function WeatherBlock({ location, date, callTime }: { location: SheetLoca
       {day?.state === 'beyond' && <p data-weather-beyond="">{t('callSheet.weatherBeyond', { date: dayDateLabel(day.lastDate) })}</p>}
       {loaded && (day?.state === 'summary' || day?.state === 'beyond') && (
         <p data-weather-fetched="" className="text-[12px] text-text-muted">
-          <Timed words="callSheet.weatherFetched" time={momentIn(loaded.fetchedAt, zone.zone, now)} />
+          <Moment today="callSheet.weatherFetched" otherDay="callSheet.weatherFetchedOn" iso={loaded.fetchedAt} zone={zone.zone} now={now} />
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3">
@@ -126,7 +139,7 @@ export function WeatherBlock({ location, date, callTime }: { location: SheetLoca
               {issueWords(issue)}
             </span>
           )}
-          {upToDate && <Timed data-weather-up-to-date="" words="callSheet.weatherUpToDate" time={momentIn(upToDate, zone.zone, now)} />}
+          {upToDate && <Moment data-weather-up-to-date="" today="callSheet.weatherUpToDate" otherDay="callSheet.weatherUpToDateOn" iso={upToDate} zone={zone.zone} now={now} />}
         </span>
       </div>
     </div>

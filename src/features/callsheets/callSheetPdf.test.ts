@@ -543,6 +543,22 @@ describe('the forecast, as the tile shows it', () => {
     expect(nothing).not.toContain('WEATHER');
     expect(nothing).not.toContain('MET Norway');
   });
+
+  it('says when the forecast was fetched: the time alone today, the day too otherwise, in English and Spanish', async () => {
+    // Fetched at 09:00 in Lima today (the sheet's now is 10:00 there), and at 14:05 the day before.
+    const today = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', forecast]]) }))).bytes);
+    expect(today).toContain('Forecast fetched 09:00 · Data from MET Norway');
+    const yesterday: PdfForecast = { ...forecast, fetchedAt: '2026-11-15T19:05:00Z' };
+    const old = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', yesterday]]) }))).bytes);
+    expect(old).toContain('Forecast fetched on Sun, Nov 15 at 14:05 · Data from MET Norway');
+    expect(old).not.toContain('at Sun');
+    setLocale('es');
+    const hoy = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', forecast]]) }))).bytes);
+    expect(hoy).toContain('Pronóstico obtenido a las 09:00 · Datos de MET Norway');
+    const ayer = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', yesterday]]) }))).bytes);
+    expect(ayer).toMatch(/Pronóstico obtenido el dom, 15 nov\.? a las 14:05 · Datos de MET Norway/);
+    expect(ayer).not.toContain('a las dom');
+  });
 });
 
 describe('tappable links', () => {
