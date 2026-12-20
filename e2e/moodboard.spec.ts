@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { skipOnboarding } from './onboarding';
 import { trackpadModeOn } from './trackpad';
@@ -414,6 +416,89 @@ test('works from the keyboard alone: Tab in, R, Enter, arrows, Tab between items
   await expect.poll(async () => (await items(page)).length).toBe(0);
   await page.keyboard.press(`${key}+z`);
   await expect.poll(async () => (await items(page)).length).toBe(2);
+});
+
+test('resizes and rotates a rectangle and a picture from the keyboard alone', async ({ page }) => {
+  await openCamera(page);
+  const key = await mod(page);
+  const width = tile(page).getByRole('textbox', { name: 'Width', exact: true });
+  const rotation = tile(page).getByRole('textbox', { name: 'Rotation', exact: true });
+  /** F6 on the canvas, the standard next-pane key: the properties strip's first field, Width (S5.1). */
+  const toWidth = async () => {
+    await expect(canvas(page)).toBeFocused();
+    await page.keyboard.press('F6');
+    await expect(width).toBeFocused();
+  };
+  const typeIn = async (value: string) => {
+    await page.keyboard.press(`${key}+a`);
+    await page.keyboard.type(value);
+    await page.keyboard.press('Enter');
+  };
+
+  // The rectangle: R and Enter on the canvas place it, selected.
+  await canvas(page).focus();
+  await page.keyboard.press('r');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await items(page)).length).toBe(1);
+  expect((await items(page))[0]).toMatchObject({ width: 200, height: 120, rotation: 0 });
+  await toWidth();
+  await expect(width).toHaveValue('200');
+  await typeIn('300');
+  // Its middle stays where it was.
+  await expect.poll(async () => (await items(page))[0]).toMatchObject({ x: -150, y: -60, width: 300, height: 120, rotation: 0 });
+  // Enter keeps the focus in the field; Tab goes on to Height, then Rotation.
+  await expect(width).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(rotation).toBeFocused();
+  await typeIn('90');
+  await expect.poll(async () => (await items(page))[0]?.rotation).toBe(90);
+  await expect(rotation).toHaveValue('90°');
+  // Shift+F6 comes back to the canvas, the rectangle still selected.
+  const [rectangle] = await ids(page);
+  await page.keyboard.press('Shift+F6');
+  await expect(canvas(page)).toBeFocused();
+  expect(await selection(page)).toEqual([rectangle]);
+  // Each field was one step: ⌘Z twice brings back the rotation, then the width.
+  await page.keyboard.press(`${key}+z`);
+  await expect.poll(async () => (await items(page))[0]).toMatchObject({ width: 300, rotation: 0 });
+  await page.keyboard.press(`${key}+z`);
+  await expect.poll(async () => (await items(page))[0]).toMatchObject({ x: -100, y: -60, width: 200, height: 120, rotation: 0 });
+  await expect(width).toHaveValue('200');
+
+  // A picture keeps its shape: its height follows the width typed.
+  await page.keyboard.press(`${key}+a`);
+  await page.keyboard.press('Delete');
+  await expect.poll(async () => (await items(page)).length).toBe(0);
+  const transfer = await page.evaluateHandle((data) => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(data)], 'srgb.jpg', { type: 'image/jpeg' }));
+    return files;
+  }, [...readFileSync(fileURLToPath(new URL('./fixtures/images/srgb.jpg', import.meta.url)))]);
+  const at = await origin(page);
+  await tile(page).locator('[data-board-data]').dispatchEvent('drop', { dataTransfer: transfer, clientX: at.x, clientY: at.y });
+  await expect.poll(async () => (await items(page)).length).toBe(1);
+  const [picture] = await items(page);
+  if (!picture) throw new Error('no picture');
+  expect(picture.width).toBe(400);
+  // Selected once made; F6 from the canvas reaches its fields.
+  await expect.poll(() => selection(page)).toEqual([picture.id]);
+  await toWidth();
+  await typeIn('300');
+  await expect.poll(async () => (await items(page))[0]?.width).toBe(300);
+  expect((await items(page))[0]?.height).toBeCloseTo((picture.height * 300) / 400, 1);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(rotation).toBeFocused();
+  await typeIn('90');
+  await expect.poll(async () => (await items(page))[0]?.rotation).toBe(90);
+  await page.keyboard.press('Shift+F6');
+  await expect(canvas(page)).toBeFocused();
+  expect(await selection(page)).toEqual([picture.id]);
+  await page.keyboard.press(`${key}+z`);
+  await expect.poll(async () => (await items(page))[0]).toMatchObject({ width: 300, rotation: 0 });
+  await page.keyboard.press(`${key}+z`);
+  await expect.poll(async () => (await items(page))[0]).toMatchObject({ x: picture.x, y: picture.y, width: 400, height: picture.height, rotation: 0 });
 });
 
 test('opens a context menu with the edit and z-order commands', async ({ page }) => {

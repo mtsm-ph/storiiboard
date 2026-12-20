@@ -141,3 +141,13 @@ export function arrangeForKey(event: KeyLike, mac: boolean): CanvasCommand | nul
   const mode = ALIGN_KEY[letter];
   return mode ? { kind: 'align', mode } : null;
 }
+
+/**
+ * F6 and Shift+F6 (S5.1): the standard keys for the next and previous pane, as browsers and desktop apps use them. Tab
+ * inside the canvas walks the items, so without these a keyboard user with a selection can't reach the fields that edit
+ * it. 'next' from the canvas goes to the host's properties; 'previous' from there comes back. Null for any other key.
+ */
+export function paneKey(event: KeyLike): 'next' | 'previous' | null {
+  if (event.key !== 'F6' || event.metaKey || event.ctrlKey || event.altKey) return null;
+  return event.shiftKey ? 'previous' : 'next';
+}

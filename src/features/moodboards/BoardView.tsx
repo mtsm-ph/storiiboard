@@ -53,6 +53,7 @@ import {
   resetCrop,
   deleteSelection,
   changeStyle,
+  changeTypedGeometry,
   duplicateSelection,
   editItem,
   finishEditing,
@@ -75,7 +76,7 @@ import { LinkDialog } from './LinkDialog';
 import { useDrawnLevels, useGonePictures } from './PictureNode';
 import { ensureFont, loadSystemFonts, newlyMissing, unreadableFamilies, unreported, useFonts } from './fonts';
 import { BOARD_MUTED, canvasItems, isMediaKind, pageNumbers, isTextKind, itemFields, itemsOf, KIND_LABEL, propsFor, SECTION_NAME_SIZE, STICKY_COLOURS, type ItemFields } from './items';
-import { PropertiesStrip } from './PropertiesStrip';
+import { focusFirstControl, PropertiesStrip } from './PropertiesStrip';
 import { TextEditor } from './TextEditor';
 import { moodboardStore, useMoodboard, viewportOf } from './moodboardStore';
 import { useLocale } from '../../ui/useLocale';
@@ -102,6 +103,8 @@ export function BoardView({ board }: { board: SbdRecord }) {
   const missingVideos = useMissingVideos();
   const levels = useDrawnLevels();
   const wrapper = useRef<HTMLDivElement>(null);
+  // The properties strip, for F6 from the canvas (S5.1).
+  const properties = useRef<HTMLDivElement>(null);
   const fontsVersion = useFonts((s) => s.version);
   const fontsStatus = useFonts((s) => s.status);
   const systemFonts = useFonts((s) => s.system);
@@ -522,6 +525,13 @@ export function BoardView({ board }: { board: SbdRecord }) {
           void changeStyle(board.id, patch);
         }}
         onArrange={run}
+        // Width, height and rotation from the keyboard (S5.1): one item, and nothing else selected with it.
+        single={selection.length === 1 && selectedFields.length === 1 ? selection[0] : undefined}
+        onGeometry={changeTypedGeometry}
+        ref={properties}
+        onPreviousPane={() => {
+          wrapper.current?.querySelector<HTMLElement>('[role="application"]')?.focus();
+        }}
       >
         {strip}
       </PropertiesStrip>
@@ -570,6 +580,7 @@ export function BoardView({ board }: { board: SbdRecord }) {
           // Fits beside the tools' strip. A board's first view and keyboard placing stay at the canvas's middle, as its
           // 100% view always had them. An even inset (6.28), so a fit moves the view by whole pixels.
           insetLeft={evenInset(STRIP_INSET)}
+          onNextPane={() => focusFirstControl(properties.current)}
           items={drawn}
           selection={selection}
           onSelectionChange={(ids) => {

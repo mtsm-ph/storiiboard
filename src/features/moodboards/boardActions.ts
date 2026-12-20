@@ -22,7 +22,7 @@ import { isConnector } from './connectorFields';
 import { clipConnectorsOf, connectChanges, connectorStyleChanges, createConnectors, foldMoves, grownQuickSeed, labelChanges, madeWithJoined, OPPOSITE, pasteConnectorChanges, pasteDelta, quickCreateChanges, quickSeedOf, type ClipConnector, type ConnectorPatch } from './connectors';
 import { boardFileChanges, type PlacedBoardFiles } from './boardFiles';
 import { boardsOf, boardTitle, newBoard, openDepartmentBoard, renameBoard, trashBoardChanges } from './boards';
-import { borderChanges, clipOf, type ClipItem, createItems, cropChanges, cropEdgeChanges, DEFAULT_FONT_FAMILY, isTextKind, itemFields, linkChanges, pasteChanges, reorderChanges, resetCropChanges, seedWithText, styleChanges, textEditChanges, trashItemsChanges, type CropEdges, type StylePatch } from './items';
+import { borderChanges, clipOf, type ClipItem, createItems, cropChanges, cropEdgeChanges, DEFAULT_FONT_FAMILY, isTextKind, itemFields, linkChanges, pasteChanges, reorderChanges, resetCropChanges, seedWithText, styleChanges, textEditChanges, trashItemsChanges, typedGeometry, type CropEdges, type StylePatch, type TypedGeometry } from './items';
 import type { CropRect } from '../../ui/canvas/cropping';
 import { fontReady } from './fonts';
 import { mediaChildOf, shaOfClip } from './itemMedia';
@@ -217,6 +217,20 @@ export async function changeStyle(boardId: string, patch: StylePatch): Promise<v
 export async function changeGeometry(changes: readonly GeometryChange[]): Promise<void> {
   // A section that moved takes what it holds along, and the free ends of connectors inside it (5.3).
   await projectStore.getState().applyWith((records) => ({ changes: moveChanges(records, changes, measureText) }));
+}
+
+/**
+ * A width, height or rotation typed in the properties strip (S5.1): written as a finished resize or turn is, one op group,
+ * so ⌘Z takes it back. False when it is refused (a size under the least), and nothing is written.
+ */
+export function changeTypedGeometry(id: string, patch: TypedGeometry): boolean {
+  if (!typedGeometry(projectStore.getState().records, id, patch)) return false;
+  // Worked out again when the write's turn comes, from the records as they are then.
+  void projectStore.getState().applyWith((records) => {
+    const change = typedGeometry(records, id, patch);
+    return { changes: change ? moveChanges(records, [change], measureText) : [] };
+  });
+  return true;
 }
 
 /** A crop drag released (6.5.7b): the picture's box and kept part, one op group. */
