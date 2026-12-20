@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKUP_INTERVAL_MS,
   backupFileName,
@@ -16,9 +16,18 @@ import {
   type HandBackup,
 } from './backups';
 import type { ProjectFile } from './driver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject } from './project';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 describe('backup names', () => {
   it('stamps local time, with a dash in the time because Windows file names allow no colon', () => {

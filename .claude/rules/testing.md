@@ -22,3 +22,6 @@ paths:
   Every worker runs under its own, stricter policy (src-tauri/worker-csp.txt, 6.27i: no network, no eval), which the
   app sends on every JavaScript response (src-tauri/src/worker_csp.rs) and the test server likewise; Tauri puts the
   page's policy only on .html, and a worker never inherits it.
+- The unit suite's node driver doesn't sync each commit (src/core/storage/testNoSync.ts). A test about what reaches
+  the disk (journals, lock files, staged renames, backups' copy and check, migration backups, a file's raw bytes) opts
+  back in with `setSyncForTests(true)` in `beforeAll` and `false` in `afterAll` (Kevin, Dec 18).

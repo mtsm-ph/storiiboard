@@ -1,17 +1,26 @@
 import { readdirSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { SbdRecord } from '../../model/record';
 import { lightReferenceOf, photoTakenOf } from '../../model/scoutPhoto';
 import { sunAtPhoto } from '../../model/sunSources';
 import { apply, loadRecords, log } from '../../ops/ops';
 import type { ProjectFile } from '../driver';
 import { migrate } from '../migrate';
-import { nodeDriver } from '../nodeDriver';
+import { nodeDriver, setSyncForTests } from '../nodeDriver';
 import { createProject, openProject } from '../project';
 import { importProjectJson, projectJsonBytes, readProjectJson } from '../projectJson';
 import { makeTestFolder, type TestFolder } from '../testFolder';
 import { MIGRATIONS, SCHEMA_VERSION } from '.';
 import { scoutPhotos } from './016_scout_photos';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Schema 16 (6.27 scout photos, and the 6.6 build-mode milestones after it: one version): it changes no table and
 // rewrites nothing. A file of schema 15 opens backed up, with every row as it was, and reads 16; then it takes what a
