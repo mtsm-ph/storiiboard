@@ -76,7 +76,9 @@ export function sendWords(read: SendRead, entry: Pick<CopyEntry, 'departments'>)
 /** The line once the file is saved. */
 export function sentWords(read: Extract<SendRead, { kind: 'ready' }>, entry: Pick<CopyEntry, 'departments'>, file: string): string {
   const undone = read.undone > 0 ? ` ${tn('sendChanges.withdrawn', read.undone)}` : '';
-  return `${tn('sendChanges.sent', read.changes, { file })}${undone}${keptWords(read, entry)}`;
+  // A version 3 file (a folder's move): an older Storiiboard refuses it whole, so the person is told before it goes.
+  const newer = read.needsNewer === true ? ` ${t('sendChanges.needsNewer')}` : '';
+  return `${tn('sendChanges.sent', read.changes, { file })}${undone}${newer}${keptWords(read, entry)}`;
 }
 
 /** One send at a time: a second press while the Save dialog is up does nothing. */

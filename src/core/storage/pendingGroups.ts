@@ -209,6 +209,20 @@ export function pendingGroupsFor(sources: readonly PendingSource[], update: Reco
   return out;
 }
 
+/**
+ * How many of the copy's folder moves waiting here (version 3) stay behind in a group that goes with the update by its
+ * other ops (docs/SBD_FORMAT.md, the copy-update section, "a step that both moved and edited a folder"): a move's op never
+ * rides, so Update copy… counts it in words of its own. A group with nothing else left is in `left_out`, counted there.
+ */
+export function folderMovesStaying(sources: readonly PendingSource[], written: PendingGroups): number {
+  const going = new Set(written.groups.map((group) => group.group));
+  return sources.filter(({ props }) => {
+    if (props.status !== 'pending' || props.source !== 'copy' || props.kind !== 'reorder' || props.target_type !== 'folder') return false;
+    if (props.withdrawn_at !== undefined && props.withdrawn_at !== null) return false;
+    return typeof props.copy_group === 'string' && going.has(props.copy_group);
+  }).length;
+}
+
 /** The project's suggestions from a copy, in the copy's own order (as taken_through reads them): each by its first op. */
 export async function pendingSources(file: ProjectFile, projectId: string, copyId: string): Promise<PendingSource[]> {
   const rows = await file.query(

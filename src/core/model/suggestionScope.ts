@@ -159,10 +159,12 @@ export interface ScopeType {
   /** For a department's row: what its line says the type is limited to ("only its own gear"), with `{department}`. */
   limit?: MessageKey;
   /**
-   * Kinds the row reads but its line doesn't offer (D.7 part 2b): a folder's move, which no copy can send yet (version 2
-   * of the change file carries no `reorder`), so the words never say a copy can move one.
+   * Kinds the row reads but its line doesn't offer, so the words never say a suggestion can make one. None now: D.7 part
+   * 2b's folder move, unsaid while version 2 of the change file carried no `reorder`, is sent in version 3.
    */
   unsaid?: readonly SuggestionKind[];
+  /** A kind's own word for this type where the row's line says it otherwise: a folder's `reorder` is a move. */
+  kindWords?: Readonly<Partial<Record<SuggestionKind, MessageKey>>>;
 }
 
 /** What `owns` reads of a record: its id (null for one a create would make), its parent and its props. */
@@ -1151,7 +1153,8 @@ const FOLDER_ENTRY: ScopeType = {
   parents: ['folder'],
   owns: ownFolder,
   limit: 'suggestionScope.limit.ownFolders',
-  unsaid: ['reorder'],
+  // A copy moves its folders within its folders (version 3), as the Assets tile's Move does.
+  kindWords: { reorder: 'suggestionScope.kind.moveFolder' },
   fields: { name: folderNameField, sharing: sharingField, sharing_departments: sharingDepartmentsField },
 };
 
@@ -1281,7 +1284,7 @@ export function scopeWords(row: ScopeRow): { title: string; lines: string[] } {
   const lines = Object.values(row.types).map((entry) => {
     const parts = {
       type: t(entry.label),
-      kinds: list(entry.kinds.filter((kind) => !(entry.unsaid ?? []).includes(kind)).map((kind) => t(KIND_WORD[kind]))),
+      kinds: list(entry.kinds.filter((kind) => !(entry.unsaid ?? []).includes(kind)).map((kind) => t(entry.kindWords?.[kind] ?? KIND_WORD[kind]))),
       // Each name once (D.3b review, L4): a plan item's x and y are both its position, a wall's and an opening's width both width.
       fields: list([...new Set(Object.values(entry.fields).map((field) => t(field.label)))]),
     };

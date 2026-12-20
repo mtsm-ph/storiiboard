@@ -27,7 +27,7 @@ import type { FolderHistory } from '../ops/copyHistory';
 import { canMoveFolder, moveFolder, newFolder, trashFolder } from '../ops/folderEdits';
 import { addStretch, isStretch, removeStretch, stretchOf } from './availability';
 import { DEPARTMENTS, type Department } from './department';
-import { folderDepartment, folderDepth, isInSubtree, isRootFolder, MAX_FOLDER_DEPTH } from './folder';
+import { folderDepartment, folderDepth, isInSubtree, isRootFolder, MAX_FOLDER_DEPTH, movedSubtree } from './folder';
 import { keptFor, recordsOfType } from './recordIndex';
 import { subtreeReachRead } from './sharing';
 import { breakdownListOf, sameLine, withLines } from './breakdown';
@@ -203,15 +203,31 @@ export type SuggestionFlag =
  * words stay for a record or a reader that still names it. A copy's create (D.4d) whose id the project holds already:
  * live (`already_there`), or as another kind of item (`id_taken`).
  */
-export type CantApply = 'scene_first' | 'not_need' | 'no_edit' | 'already_there' | 'id_taken' | 'other_setup' | 'order_taken' | 'trashed_with' | 'into_itself' | 'too_deep';
+export type CantApply =
+  | 'scene_first'
+  | 'not_need'
+  | 'no_edit'
+  | 'already_there'
+  | 'id_taken'
+  | 'other_setup'
+  | 'order_taken'
+  | 'trashed_with'
+  | 'into_itself'
+  | 'too_deep'
+  /** A copy's folder move whose folder, or either parent, is in the Trash: never applied, never Restore and apply. */
+  | 'move_trashed'
+  /** A copy's folder move after which a later move of the same folder from the same copy has been applied. */
+  | 'superseded';
 
 /**
  * Why a change to a department's folder is outside the scope beyond its row's own reach (D.7 part 2b, docs/SBD_FORMAT.md
  * "What a department may change in its folder"): a stored or beside file made in the copy (`file`: its bytes can't come
  * back in a change file yet), a change that shares more widely (`wider`), and a folder's trash while it holds what the
- * copy never held (`unseen`). Each is listed as refused, never applied, trusted or not.
+ * copy never held (`unseen`). A copy's folder move (docs/SBD_FORMAT.md, "A move"): something in the Trash in the moved
+ * subtree (`trash_below`), and the folder, its subtree or either parent written since the move came in (`moved_since`).
+ * Each is listed as refused, never applied, trusted or not.
  */
-export type FolderRefusal = 'file' | 'wider' | 'unseen';
+export type FolderRefusal = 'file' | 'wider' | 'unseen' | 'trash_below' | 'moved_since';
 
 export interface ChangedField {
   field: string;
@@ -1023,6 +1039,13 @@ const receives = (records: Records, projectId: string, item: SbdRecord, departme
   return !read.odd && read.reach.get(department)?.has(item.id) === true;
 };
 
+/**
+ * Whether a department's copy carries this folder itself now, by name or as a path. A copy's move reads its parents so
+ * (version 3): what else hangs below a parent, an odd holder chain included, is no part of the move; the moved subtree
+ * is read whole, odd chains refused.
+ */
+const goesItself = (records: Records, projectId: string, folder: SbdRecord, department: Department): boolean => subtreeReachRead(records, projectId, folder).reach.get(department)?.has(folder.id) === true;
+
 /** Whether a file or a folder, or anything below it, hangs from a holder chain the reading can't tell (holderGoes). */
 const oddBelow = (records: Records, projectId: string, ...items: SbdRecord[]): boolean => items.some((item) => subtreeReachRead(records, projectId, item).odd);
 
@@ -1064,14 +1087,64 @@ function heldBackTrash(records: Records, projectId: string, suggestion: Suggesti
 }
 
 /**
- * Whether a suggestion is a copy's folder trash (D.7 part 2b review round 3, M-a), which is read with the project's
- * History since it came in (FolderHistory): its copy and that time. Null for any other.
+ * Whether anything in a copy's folder move's set is in the Trash (docs/SBD_FORMAT.md, "A move", "The Trash"): a folder
+ * or a media record of the moved subtree trashed itself, or a file whose holder is in the Trash.
+ */
+function trashBelow(records: Records, projectId: string, folderId: string): boolean {
+  const { folders, media } = movedSubtree(records, folderId);
+  return folders.some((f) => f.trashedAt !== null) || media.some((m) => m.trashedAt !== null || holderTrashed(records, projectId, m));
+}
+
+/** Whether a record above a file, up to the project, is in the Trash (or gone): Assets doesn't list such a file either. */
+function holderTrashed(records: Records, projectId: string, file: SbdRecord): boolean {
+  let at = file.parentId;
+  for (let depth = 0; at !== null && at !== projectId && depth < 256; depth += 1) {
+    const holder = recordOf(records, at);
+    if (holder === null || holder.trashedAt !== null) return true;
+    at = holder.parentId;
+  }
+  return false;
+}
+
+/**
+ * A copy's folder move the bring-in kept outside the scope, read again from the records, as heldBackTrash reads a folder
+ * trash: its folder or its new parent in the Trash says the Trash words of a move ("At Apply"), and something in the Trash
+ * in its moved subtree (trashBelow) says its own; each wins over every other outside words. Once that thing is restored
+ * the records no longer show it, and the move says the general words. Null for none of these.
+ */
+function heldBackMove(records: Records, projectId: string, suggestion: Suggestion): SuggestionFlag | null {
+  if (suggestion.scope !== 'outside' || suggestion.kind !== 'reorder' || suggestion.targetType !== 'folder') return null;
+  const target = recordOf(records, suggestion.targetId);
+  if (target?.type !== 'folder') return null;
+  const parentId = suggestion.data?.kind === 'reorder' ? suggestion.data.parentId : null;
+  const parent = parentId === null ? null : recordOf(records, parentId);
+  const trashed = target.trashedAt !== null || (parent?.type === 'folder' && parent.trashedAt !== null);
+  // A folder in the Trash has no department of its own as the tree reads it: read from the nearest live folder above it.
+  const department = trashed ? departmentAbove(records, projectId, target) : folderDepartment(records, projectId, target.id);
+  if (department === null || !copyDepartments(records, suggestion.copyId).has(department)) return null;
+  if (trashed) return MOVE_TRASHED;
+  return trashBelow(records, projectId, target.id) ? { kind: 'outside_scope', what: 'trash_below', name: 'folder' } : null;
+}
+
+/** The department of the nearest live folder at or above a folder, walking up through folders in the Trash. */
+function departmentAbove(records: Records, projectId: string, folder: SbdRecord): Department | null {
+  let at: SbdRecord | null = folder;
+  for (let depth = 0; at !== null && at.type === 'folder' && depth <= MAX_FOLDER_DEPTH + 1; depth += 1) {
+    if (at.trashedAt === null) return folderDepartment(records, projectId, at.id);
+    at = at.parentId === null ? null : recordOf(records, at.parentId);
+  }
+  return null;
+}
+
+/**
+ * Whether a suggestion is a copy's folder trash (D.7 part 2b review round 3, M-a) or folder move (version 3), which is
+ * read with the project's History since it came in (FolderHistory): its copy and that time. Null for any other.
  */
 export function folderHistoryAsk(records: Records, suggestionId: string): { copyId: string; since: string } | null {
   const record = recordOf(records, suggestionId);
   if (record?.type !== 'suggestion') return null;
   const suggestion = keptSuggestion(record);
-  if (suggestion.source !== COPY_SOURCE || suggestion.kind !== 'trash' || suggestion.targetType !== 'folder' || suggestion.copyId === null) return null;
+  if (suggestion.source !== COPY_SOURCE || (suggestion.kind !== 'trash' && suggestion.kind !== 'reorder') || suggestion.targetType !== 'folder' || suggestion.copyId === null) return null;
   return { copyId: suggestion.copyId, since: record.createdAt };
 }
 
@@ -1190,9 +1263,14 @@ function folderTrash(records: Records, projectId: string, target: SbdRecord, dep
 }
 
 /**
- * A folder's move from a department's copy (D.7 part 2b), checked again against the project as it is now: never a root,
- * under a live folder of its own tree, never into itself or below itself, the whole subtree within 32 deep, and sharing no
- * more widely (but what the copy made itself). Made as the Assets tile's Move makes it: to the end of that folder.
+ * A folder's move from a department's copy (D.7 part 2b; version 3, docs/SBD_FORMAT.md "A move", "To build, at Apply"),
+ * checked again against the project as it is now: never a root; the folder, its parent now and its new parent out of the
+ * Trash (else *in the Trash*, never Restore and apply), and nothing in the Trash in the moved subtree; under a live folder
+ * of its own tree; the folder, both parents and every record of the moved subtree still going to the department's copy
+ * (`receives`); never into itself or below itself, the whole subtree within 32 deep, and sharing no more widely (but what
+ * the copy made itself); and nothing of it written since the move came in but by this copy's own applied changes
+ * (`history`, else `heldUntil`). Made as the Assets tile's Move makes it: to the end of that folder, its key only by the
+ * guarded helpers (moveFolder's keyAfterKeys), never from the file.
  */
 function folderMove(
   records: Records,
@@ -1201,26 +1279,46 @@ function folderMove(
   entry: ScopeType,
   target: SbdRecord,
   data: Extract<SuggestionData, { kind: 'reorder' }>,
-  copyMade: ReadonlySet<string>,
+  proposal: Pick<Proposal, 'copyMade' | 'heldUntil' | 'folderHistory'>,
   flags: SuggestionFlag[],
   mode: ReviewMode,
 ): ProposedChange {
   const none = (): ProposedChange => ({ flags, writes: [], createdId: null });
+  const copyMade = proposal.copyMade ?? NONE_MADE;
   if (isRootFolder(target, projectId)) {
     flags.push(outsideRecord('folder'));
     return none();
   }
   const parent = recordOf(records, data.parentId);
+  const oldParent = recordOf(records, target.parentId);
   if (!parent) flags.push({ kind: 'gone', what: 'parent' });
   else if (parent.type !== 'folder') flags.push({ kind: 'invalid', field: 'parent_id', problem: 'type' });
-  else if (parent.trashedAt !== null) flags.push({ kind: 'trashed', what: 'parent' });
+  else if (parent.trashedAt !== null || (oldParent !== null && oldParent.trashedAt !== null)) flags.push(MOVE_TRASHED);
   if (!parent || !open(flags)) return none();
+  if (trashBelow(records, projectId, target.id)) {
+    flags.push({ kind: 'outside_scope', what: 'trash_below', name: 'folder' });
+    return none();
+  }
+  const department = row.department;
   const after: SbdRecord = { ...target, parentId: parent.id };
-  if (!rowOwns(row, entry, records, after)) flags.push(outsideRecord('folder'));
+  const { folders, media } = movedSubtree(records, target.id);
+  const reach = department === undefined ? undefined : subtreeReachRead(records, projectId, target);
+  const goes =
+    department !== undefined &&
+    reach !== undefined &&
+    !reach.odd &&
+    [target, ...folders, ...media].every((r) => reach.reach.get(department)?.has(r.id) === true) &&
+    oldParent !== null &&
+    goesItself(records, projectId, oldParent, department) &&
+    goesItself(records, projectId, parent, department);
+  if (!rowOwns(row, entry, records, after) || !goes) flags.push(outsideRecord('folder'));
   else if (parent.id === target.id || isInSubtree(records, projectId, target.id, parent.id)) flags.push({ kind: 'cant_apply', why: 'into_itself' });
   else if (parent.id !== target.parentId && !canMoveFolder(records, projectId, target.id, parent.id)) flags.push({ kind: 'cant_apply', why: 'too_deep' });
   if (open(flags) && oddBelow(records, projectId, target, after)) flags.push(outsideRecord('folder'));
   else if (open(flags) && parent.id !== target.parentId && sharesWider(records, projectId, target, after, copyMade)) flags.push({ kind: 'outside_scope', what: 'wider', name: 'folder' });
+  if (open(flags) && writtenSince([target, ...folders, ...media, ...(oldParent ? [oldParent] : []), parent], proposal.heldUntil, proposal.folderHistory)) {
+    flags.push({ kind: 'outside_scope', what: 'moved_since', name: 'folder' });
+  }
   if (!open(flags) || mode === 'flags') return none();
   if (parent.id === target.parentId) {
     flags.push({ kind: 'no_change' });
@@ -1229,6 +1327,21 @@ function folderMove(
   const writes = moveFolder(records, projectId, target.id, parent.id);
   if (writes.length === 0) flags.push({ kind: 'cant_apply', why: 'too_deep' });
   return { flags, writes, createdId: null };
+}
+
+/** A copy's folder move whose folder or either parent is in the Trash. */
+const MOVE_TRASHED: SuggestionFlag = { kind: 'cant_apply', why: 'move_trashed' };
+
+/**
+ * Whether any of these records was written since the change came in, as a folder's trash reads what it sweeps
+ * (sweepsUnseen): with the project's History, by a step other than this copy's own applied changes, or after the newest
+ * step the read saw; without it, written since at all (failing closed).
+ */
+function writtenSince(read: readonly SbdRecord[], heldUntil: string | undefined, history: FolderHistory | undefined): boolean {
+  return read.some((record) => {
+    if (history !== undefined) return history.foreignSince.has(record.id) || (history.through !== undefined && Date.parse(record.updatedAt) > Date.parse(history.through));
+    return heldUntil !== undefined && !(Date.parse(record.updatedAt) < Date.parse(heldUntil));
+  });
 }
 
 /**
@@ -1450,6 +1563,12 @@ export function proposedChange(
   const target = recordOf(records, proposal.targetId);
   if (!target) flags.push({ kind: 'gone', what: 'target' });
   else if (target.type !== (isSheet ? 'shoot_day' : proposal.targetType)) flags.push({ kind: 'invalid', field: 'target_type', problem: 'type' });
+  // A copy's folder move whose folder, or the folder it is in now, is in the Trash: its own words, which win, never
+  // Restore and apply (version 3, "At Apply").
+  else if (target.type === 'folder' && data.kind === 'reorder' && row.department !== undefined && (target.trashedAt !== null || recordOf(records, target.parentId)?.trashedAt != null)) {
+    flags.push(MOVE_TRASHED);
+    return none();
+  }
   // A stretch the project has removed already (D.3c review, M2): removing it again changes nothing, said as no change.
   else if (target.trashedAt !== null && !(target.type === 'availability' && data.kind === 'trash')) flags.push({ kind: 'trashed', what: 'target' });
   // A department's own record (D.3), as it is and as an update would leave it.
@@ -1548,7 +1667,7 @@ export function proposedChange(
   }
 
   // A department's folder moved (D.7 part 2b), as the Assets tile's Move makes it.
-  if (target.type === 'folder' && row.department !== undefined) return folderMove(records, projectId, row, entry, target, data, proposal.copyMade ?? NONE_MADE, flags, mode);
+  if (target.type === 'folder' && row.department !== undefined) return folderMove(records, projectId, row, entry, target, data, proposal, flags, mode);
   // reorder: a frame or a note, as a drag on the board moves it (scenes don't move by hand, so the row has no reorder for them).
   const parent = recordOf(records, data.parentId);
   if (!parent) flags.push({ kind: 'gone', what: 'parent' });
@@ -1655,6 +1774,37 @@ function copyCreate(records: Records, id: string, copyId: string | null): Sugges
   if (record?.type !== 'suggestion' || copyId === null) return undefined;
   const other = keptSuggestion(record);
   return other.source === COPY_SOURCE && other.copyId === copyId && other.kind === 'create' ? other : undefined;
+}
+
+/** A pending create of this copy (D.4d) that makes `id`, by its suggestion's id; null for none. */
+function pendingCopyCreate(records: Records, id: string | null, copyId: string | null): string | null {
+  if (id === null || copyId === null) return null;
+  for (const r of recordsOfType(records, 'suggestion')) {
+    const { props } = r;
+    if (props.source === COPY_SOURCE && props.copy_id === copyId && props.kind === 'create' && props.status === 'pending' && props.target_id === id) return r.id;
+  }
+  return null;
+}
+
+/**
+ * Whether a move of the same folder from the same copy that comes later in the copy's order (the order the bring-in
+ * placed them: later sort key) has been applied: the later one wins, so this one is refused as superseded.
+ */
+function laterMoveApplied(records: Records, record: SbdRecord, suggestion: Suggestion): boolean {
+  if (suggestion.copyId === null || suggestion.targetId === null) return false;
+  return recordsOfType(records, 'suggestion').some((r) => {
+    const { props } = r;
+    return (
+      r.id !== record.id &&
+      r.parentId === record.parentId &&
+      props.source === COPY_SOURCE &&
+      props.copy_id === suggestion.copyId &&
+      props.kind === 'reorder' &&
+      props.target_id === suggestion.targetId &&
+      props.status === 'approved' &&
+      r.sortKey > record.sortKey
+    );
+  });
 }
 
 /**
@@ -1841,11 +1991,29 @@ export function reviewSuggestion(
   let proposed: ProposedChange = { flags: [], writes: [], createdId: null };
   let { data } = suggestion;
   const row = scopeRowFor(suggestion);
-  if (row === null) flags.push(fromCopy && heldBackTrash(records, projectId, suggestion, record.createdAt, history) ? { kind: 'outside_scope', what: 'unseen', name: 'folder' } : { kind: 'outside_scope', what: 'field', name: 'scope' });
-  if (row !== null && fromCopy && suggestion.afterSuggestion !== null && (data?.kind === 'update' || data?.kind === 'trash')) {
-    // Its target is made by a create of the same copy (D.4d): it waits while that one is pending.
+  if (row === null) {
+    const heldMove = fromCopy ? heldBackMove(records, projectId, suggestion) : null;
+    flags.push(
+      heldMove !== null
+        ? heldMove
+        : fromCopy && heldBackTrash(records, projectId, suggestion, record.createdAt, history)
+          ? { kind: 'outside_scope', what: 'unseen', name: 'folder' }
+          : { kind: 'outside_scope', what: 'field', name: 'scope' },
+    );
+  }
+  if (row !== null && fromCopy && suggestion.afterSuggestion !== null && (data?.kind === 'update' || data?.kind === 'trash' || data?.kind === 'reorder')) {
+    // Its target is made by a create of the same copy (D.4d): it waits while that one is pending. A folder move (S7) may
+    // name the create of its new parent instead.
     const by = copyCreate(records, suggestion.afterSuggestion, suggestion.copyId);
     if (by?.status === 'pending') flags.push({ kind: 'waiting_create', on: by.id });
+  }
+  if (row !== null && fromCopy && data?.kind === 'reorder' && suggestion.targetType === 'folder') {
+    // Both the moved folder and its new parent made by pending creates of this copy (S7): once the folder's applies, the
+    // move still waits for the new parent's, read from the copy's pending suggestions, nothing stored.
+    const parentBy = pendingCopyCreate(records, data.parentId, suggestion.copyId);
+    if (parentBy !== null && parentBy !== suggestion.afterSuggestion) flags.push({ kind: 'waiting_create', on: parentBy });
+    // A later move of the same folder from the same copy applied already: this earlier one is superseded.
+    if (laterMoveApplied(records, record, suggestion)) flags.push({ kind: 'cant_apply', why: 'superseded' });
   }
   if (row !== null && suggestion.kind !== null && data !== null) {
     if (data.kind === 'create') {
@@ -1926,6 +2094,8 @@ const CANT_APPLY_WORDS: Readonly<Record<CantApply, MessageKey>> = {
   trashed_with: 'suggestion.flag.trashedWith',
   into_itself: 'suggestion.flag.intoItself',
   too_deep: 'suggestion.flag.tooDeep',
+  move_trashed: 'suggestion.flag.moveTrashed',
+  superseded: 'suggestion.flag.superseded',
 };
 
 /** The words of a department's folder's refusals (D.7 part 2b), the draft's own. */
@@ -1933,6 +2103,8 @@ const FOLDER_REFUSAL_WORDS: Readonly<Record<FolderRefusal, MessageKey>> = {
   file: 'suggestion.flag.storedFile',
   wider: 'suggestion.flag.wider',
   unseen: 'suggestion.flag.unseen',
+  trash_below: 'suggestion.flag.trashBelow',
+  moved_since: 'suggestion.flag.movedSince',
 };
 
 /**
@@ -1991,7 +2163,7 @@ export function reviewFlagWords(flag: SuggestionFlag, targetType = ''): string {
     case 'newer':
       return t(flag.what === 'kind' ? 'suggestion.flag.newerKind' : 'suggestion.flag.newerField', { name: flag.name });
     case 'outside_scope':
-      if (flag.what === 'file' || flag.what === 'wider' || flag.what === 'unseen') return t(FOLDER_REFUSAL_WORDS[flag.what]);
+      if (flag.what === 'file' || flag.what === 'wider' || flag.what === 'unseen' || flag.what === 'trash_below' || flag.what === 'moved_since') return t(FOLDER_REFUSAL_WORDS[flag.what]);
       return t(
         flag.what === 'kind'
           ? 'suggestion.flag.outsideKind'
