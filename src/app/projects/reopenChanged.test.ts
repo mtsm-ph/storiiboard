@@ -1,12 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CHANGED_ON_DISK, type LockHolder, type SqlDriver } from '../../core/storage/driver';
-import { nodeDriver } from '../../core/storage/nodeDriver';
+import { nodeDriver, setSyncForTests } from '../../core/storage/nodeDriver';
 import { createProject, type Project } from '../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { noticeStore } from '../notice';
 import { openProjectFile, type LockedChoice } from '../openFiles';
 import { projectStore } from '../projectStore';
 import { files, recentStore, reopenChangedProject } from './actions';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // reopenChangedProject itself (file-swapped-words round 2), on the app's own store and options, with the Node driver in
 // place of the desktop one: what it says when nothing was counted, when the newer version isn't opened, when the reopen

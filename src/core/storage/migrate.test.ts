@@ -1,12 +1,21 @@
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ProjectFile } from './driver';
 import { migrate, NewerProjectError, NotAProjectError, type Migration } from './migrate';
 import { MIGRATIONS, SCHEMA_VERSION } from './migrations';
 import { initial } from './migrations/001_initial';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 let folder: TestFolder;
 beforeEach(() => {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { COPIES_META_KEY } from '../model/copyKeys';
 import { trustRecordId } from '../model/copyTrust';
 import type { CopyChoice } from '../model/departmentCopy';
@@ -9,12 +9,21 @@ import { apply, loadRecords, redo, setCopyTrust, undo, type Change } from '../op
 import { canTrustHere, copyTrustOf, trustedCopies } from './copyTrust';
 import { copiesOf, readCopyMeta, writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
 import type { ProjectFile } from './driver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { importProjectJson, projectJsonBytes, readProjectJson } from './projectJson';
 import { copyChangeFile } from './sendChanges';
 import { takeUpdate } from './takeUpdate';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // A trusted copy's files (D.5b): trust lives only in the complete project's `copies` row and its log. A new copy for the
 // same department starts untrusted; Update copy… of a trusted copy works and keeps its trust; no copy, update, change
