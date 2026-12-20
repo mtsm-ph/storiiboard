@@ -296,13 +296,15 @@ building in that area. A new line about one area goes in its rule file, never he
   `blockWritesOutsideWorkingDirectories` is on: a change to them goes to Kevin as exact text.
 - A hook that refuses something the work needs is never changed to get through: the exact command goes to Kevin.
 
-## Compact instructions (Kevin, Dec 18)
+## Compact instructions (Kevin, Dec 18 and 19)
+- Write the summary as bullet points, under 200 lines.
 - A summary keeps:
-  - the full path of Kevin's current note and the item in hand;
-  - every open PR and branch with its state;
+  - the full path of Kevin's current note and the item in hand, with its next step;
+  - the current branch and head;
+  - every open PR and pushed branch with its state, and the PR-to-open list in order;
   - the checkpoint names used today and what each held;
   - runs still going, with their ids;
   - every failed or flaky test and every refused command so far;
   - the session's mistakes so far;
-  - what waits for Kevin under Only Kevin.
+  - what waits for Kevin under Only Kevin, and the Decided-for-you items.
 - After a compaction: read Kevin's note again, and the rule file of the area in hand before the next brief.
