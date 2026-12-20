@@ -250,6 +250,8 @@ interface PushContext {
   cd: string | null | undefined;
   /** GH_HOST was set to something other than github.com (its value as written, or `?` when it can't be read). */
   ghHost?: string;
+  /** The call defines a shell function: where a later command runs can't be read (Dec 18). */
+  defines?: boolean;
 }
 
 function branchName(ref: string): string {
@@ -595,24 +597,64 @@ function ghApiSendsBody(args: readonly string[]): boolean {
 const GH_GRAPHQL = /deleteRef|updateRefs?|mergeBranch|deleteRepository/i;
 
 /**
- * The only `gh api` writes this hook lets through (Kevin, Dec 13: every other write is refused), each a POST, matched
- * against the endpoint with a leading `/` or `https://api.github.com/`, a trailing `/` and a query string taken off.
- * `OWNER` and `REPO` are one path segment each, gh's `{owner}`/`{repo}` and `:owner`/`:repo` included; `ID` is digits.
+ * The fields an entry reads (Kevin, Dec 18). The hook must see what the write does, so: each `required` field exactly
+ * once, by `-f`/`--raw-field` (gh types nothing), its value matching; every other field one of `others`, once. `-F`
+ * only for a `typed` value listed (`draft=true`) or, for a name in `files`, `@<path>` under test-results/.
  */
-export const GH_API_WRITES: readonly string[] = [
-  'repos/OWNER/REPO/actions/runs/ID/rerun', // rerun a checkpoint run
-  'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs', // rerun a checkpoint run's failed jobs
-  'repos/OWNER/REPO/actions/jobs/ID/rerun', // rerun one job
-  'repos/OWNER/REPO/actions/runs/ID/cancel', // cancel an outdated run
-  'repos/OWNER/REPO/issues/ID/comments', // a PR comment (a baseline change says what changed)
+export interface GhApiFields {
+  required: Readonly<Record<string, RegExp>>;
+  others: readonly string[];
+  files: readonly string[];
+  typed: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * One write the allow list lets through: its endpoint, matched with a leading `/` or `https://api.github.com/`, a
+ * trailing `/` and a query string taken off (`OWNER` and `REPO` one path segment each, gh's `{owner}`/`{repo}` and
+ * `:owner`/`:repo` included; `ID` is digits); the one method it may use; and, for the two that change what lands on
+ * GitHub's branches (Dec 18), the fields it must carry and the main session alone.
+ */
+export interface GhApiWrite {
+  path: string;
+  method: 'POST' | 'PUT';
+  fields?: GhApiFields;
+  mainOnly?: boolean;
+}
+
+/**
+ * The only `gh api` writes this hook lets through (Kevin, Dec 13: every other write is refused). Dec 18: a cloud
+ * session's `gh pr` fails (its proxy refuses GraphQL), so opening a PR against v2 and merging one, as a merge commit at
+ * the head whose checks were read, come through REST too. Never a squash, a rebase or a branch deletion.
+ */
+export const GH_API_WRITES: readonly GhApiWrite[] = [
+  { path: 'repos/OWNER/REPO/actions/runs/ID/rerun', method: 'POST' }, // rerun a checkpoint run
+  { path: 'repos/OWNER/REPO/actions/runs/ID/rerun-failed-jobs', method: 'POST' }, // rerun a checkpoint run's failed jobs
+  { path: 'repos/OWNER/REPO/actions/jobs/ID/rerun', method: 'POST' }, // rerun one job
+  { path: 'repos/OWNER/REPO/actions/runs/ID/cancel', method: 'POST' }, // cancel an outdated run
+  { path: 'repos/OWNER/REPO/issues/ID/comments', method: 'POST' }, // a PR comment (a baseline change says what changed)
+  {
+    // open a PR, only against v2
+    path: 'repos/OWNER/REPO/pulls',
+    method: 'POST',
+    fields: { required: { base: /^v2$/ }, others: ['title', 'body', 'head', 'draft'], files: ['title', 'body'], typed: { draft: ['true', 'false'] } },
+    mainOnly: true,
+  },
+  {
+    // merge a PR as a merge commit, only at the full commit id whose checks were read (GitHub refuses a moved head)
+    path: 'repos/OWNER/REPO/pulls/ID/merge',
+    method: 'PUT',
+    fields: { required: { merge_method: /^merge$/, sha: /^[0-9a-fA-F]{40}$/ }, others: ['commit_title', 'commit_message'], files: ['commit_title', 'commit_message'], typed: {} },
+    mainOnly: true,
+  },
 ];
 
 /** One owner or repo segment: a name GitHub allows (never `.` or `..`), or gh's placeholder for it. */
 const GH_SEGMENT = (placeholder: string): string => `(?:(?!\\.\\.?/)[A-Za-z0-9_.-]+|\\{${placeholder}\\}|:${placeholder})`;
 
-const GH_API_WRITE_PATTERNS: readonly RegExp[] = GH_API_WRITES.map(
-  (entry) => new RegExp(`^${entry.replace('OWNER', GH_SEGMENT('owner')).replace('REPO', GH_SEGMENT('repo')).replace('ID', '[0-9]+')}$`),
-);
+const GH_API_WRITE_PATTERNS: readonly { pattern: RegExp; entry: GhApiWrite }[] = GH_API_WRITES.map((entry) => ({
+  pattern: new RegExp(`^${entry.path.replace('OWNER', GH_SEGMENT('owner')).replace('REPO', GH_SEGMENT('repo')).replace('ID', '[0-9]+')}$`),
+  entry,
+}));
 
 /** gh api's long options that take the next word as their value (`--repo` is gh's own, read as ghWords reads it). */
 const GH_API_LONG_VALUES = new Set(['--method', '--field', '--raw-field', '--header', '--input', '--jq', '--template', '--preview', '--hostname', '--cache', '--repo']);
@@ -623,14 +665,28 @@ interface GhField {
   value: string;
 }
 
+interface GhApiParts {
+  positional: string[];
+  /** Where each positional word sits in the call's arguments (the endpoint's placeholders are read there, Dec 18). */
+  positionalAt: number[];
+  methods: string[];
+  fields: GhField[];
+  headers: string[];
+  hosts: string[];
+  /** Every option gh reads, by name (`--jq`, `-q`; a cluster's letters one by one), never an option's value. */
+  options: string[];
+}
+
 /**
  * `gh api`'s words as gh reads them, each option's value skipped: the positional ones but the `api` that names the
  * subcommand (the endpoint among them; an option before `api` may put it there), its methods (`-X`, `--method`), its
  * fields (`-f`, `-F`, `--field`, `--raw-field`, clusters and `=` forms included), headers (`-H`, `--header`) and hosts
  * (`--hostname`). `--template --method=GET` is a template, not a method (T6).
  */
-function ghApiParts(args: readonly string[]): { positional: string[]; methods: string[]; fields: GhField[]; headers: string[]; hosts: string[] } {
+function ghApiParts(args: readonly string[]): GhApiParts {
   const positional: string[] = [];
+  const positionalAt: number[] = [];
+  const options: string[] = [];
   const methods: string[] = [];
   const fields: GhField[] = [];
   const headers: string[] = [];
@@ -639,11 +695,13 @@ function ghApiParts(args: readonly string[]): { positional: string[]; methods: s
     const arg = args[k] ?? '';
     if (arg === '--') {
       positional.push(...args.slice(k + 1));
+      positionalAt.push(...args.slice(k + 1).map((_word, j) => k + 1 + j));
       break;
     }
     if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       const name = eq < 0 ? arg : arg.slice(0, eq);
+      options.push(name);
       const takes = eq < 0 && GH_API_LONG_VALUES.has(name);
       const value = eq < 0 ? (takes ? (args[k + 1] ?? '') : null) : arg.slice(eq + 1);
       if (takes) k++;
@@ -655,12 +713,14 @@ function ghApiParts(args: readonly string[]): { positional: string[]; methods: s
     }
     if (!/^-./.test(arg)) {
       positional.push(arg);
+      positionalAt.push(k);
       continue;
     }
     const head = arg.slice(1);
     for (let j = 0; j < head.length; j++) {
       const c = head.charAt(j);
       if (c === '=') break;
+      options.push(`-${c}`);
       if (c === 'X' || c === 'R' || GH_API_VALUES.includes(c)) {
         const { value, takesNext } = shortValue(head.slice(j + 1), args[k + 1]);
         if (takesNext) k++;
@@ -672,9 +732,15 @@ function ghApiParts(args: readonly string[]): { positional: string[]; methods: s
     }
   }
   const api = positional.findIndex((word) => word.toLowerCase() === 'api');
-  if (api >= 0) positional.splice(api, 1);
-  return { positional, methods, fields, headers, hosts };
+  if (api >= 0) {
+    positional.splice(api, 1);
+    positionalAt.splice(api, 1);
+  }
+  return { positional, positionalAt, methods, fields, headers, hosts, options };
 }
+
+/** gh api's options for its output, whose values ghApiParts skips unread (Dec 18): never on the two entries with fields. */
+const GH_API_OUTPUT: ReadonlySet<string> = new Set(['--jq', '-q', '--template', '-t', '--preview', '-p', '--cache']);
 
 /** Headers that ask a server to read the request as another method: a POST that GitHub could take as a DELETE. */
 const METHOD_OVERRIDE = /^\s*x-(http-)?method-override\s*(:|$)/i;
@@ -731,6 +797,315 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
   return null;
 }
 
+/** Where a `gh api` call runs, for the two entries that read it (Dec 18). */
+interface GhApiWhere {
+  subagent: boolean;
+  /** The repo's root, or undefined when no repo folder is known. */
+  root: string | undefined;
+  /** The folder the call runs in after its cds, or null when that can't be read. */
+  folder: string | null | undefined;
+  /** The whole tool call as the hook received it: opening or merging must be all of it (Dec 18). */
+  raw: string;
+  /** The hook input's own `cwd`: the folder a call that stands alone runs in. */
+  cwd: string | undefined;
+  /** The hook input's project folder (CLAUDE_PROJECT_DIR) alone, never the cwd in its place (Dec 19). */
+  projectDir: string | undefined;
+  /** True when the tool call is PowerShell's. */
+  pwsh: boolean;
+}
+
+/**
+ * Why `-F name=@<path>` can't be a PR's text, or null. Only a file under test-results/, by a relative path from the
+ * repo's root, so a private file (`.env`, private/, .claude/settings.local.json) can't become a PR's title or body
+ * (Kevin, Dec 18). The hook reads words, never the disk: a link inside test-results/ that points out of it is its known
+ * gap (test-results/ holds only what the sessions write there).
+ */
+function ghApiFileRefusal(path: string, where: GhApiWhere): string | null {
+  if (path === '-' || path === '') return 'standard input';
+  if (UNREADABLE.test(path)) return 'a path that can\'t be read before it runs';
+  if (isAbsolute(path) || /^[a-zA-Z]:/.test(path) || path.startsWith('~')) return 'a path that isn\'t relative to the repo\'s root';
+  if (path.includes('..')) return 'a path with ".."';
+  if (!path.startsWith('test-results/')) return 'a path outside test-results/';
+  // A relative path names another folder's file after a cd: only from the repo's root does it mean test-results/.
+  if (where.root === undefined || where.folder === null || where.folder === undefined || !sameFolder(where.folder, where.root)) {
+    return 'a relative path read from a folder other than the repo\'s root';
+  }
+  // Second break-it review (Dec 18): the call stands alone, so gh runs in the hook input's own cwd, whatever the cd
+  // tracking above made of it. Only that cwd being the root makes `test-results/` the repo's.
+  if (where.cwd === undefined || !sameFolder(where.cwd, where.root)) return 'a relative path read from a folder other than the repo\'s root';
+  // Third round (Dec 19): fail closed. The root must be the project folder the hook was given, never the cwd standing
+  // in for it, and the cwd that folder exactly.
+  if (where.projectDir === undefined || where.projectDir === '') return 'a relative path read with no project folder (CLAUDE_PROJECT_DIR) to check it against';
+  if (!exactFolder(where.cwd, where.projectDir)) return 'a relative path read from a folder other than the repo\'s root';
+  return null;
+}
+
+/**
+ * True when two folders are the same (Dec 19): case-sensitive, as on macOS and Linux a folder's case may tell two
+ * apart, except a Windows path (a drive letter or a backslash), where case never does.
+ */
+function exactFolder(a: string, b: string): boolean {
+  const windows = [a, b].some((path) => /^[a-zA-Z]:/.test(path) || path.includes('\\'));
+  const fold = (path: string): string => {
+    const full = resolvePath(path, '/').replace(/\/+$/, '');
+    return windows ? full.toLowerCase() : full;
+  };
+  return fold(a) === fold(b);
+}
+
+/** gh api's options allowed on opening or merging (Dec 18, second review): `true` for one that takes a value. */
+const GH_API_ALONE_LONG: Readonly<Record<string, boolean>> = {
+  '--method': true,
+  '--raw-field': true,
+  '--field': true,
+  '--header': true,
+  '--hostname': true,
+  '--silent': false,
+  '--include': false,
+  '--verbose': false,
+};
+const GH_API_ALONE_SHORT: Readonly<Record<string, boolean>> = { '-X': true, '-f': true, '-F': true, '-H': true, '-i': false };
+
+/**
+ * The call's words read straight from the raw text, independent of the shared reader (Dec 18, second review), or why
+ * the text isn't one plain `gh api` call. Outside single quotes it may hold no shell syntax at all: no other command,
+ * redirection, subshell, substitution, comment or line break, so a word is spaces apart and a single-quoted span is
+ * its text. Third round (Dec 19): quoted or not, only printable ASCII, a space and a tab, so nothing some shell reads
+ * as a quote, a space or a line break gets through (a curly quote, U+0085, U+200B, a no-break space). A single-quoted
+ * span opens only at a word's start or right after its field's `name=`, closes only before a space, a tab or the end,
+ * and is never empty; and no `~`, which Bash may read as a home folder.
+ */
+function ghApiAloneWords(raw: string): string[] | string {
+  const words: string[] = [];
+  let word: string | null = null;
+  let single = false;
+  let empty = false;
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw.charAt(k);
+    if (c === '\n' || c === '\r') return single ? 'a line break' : `"${c === '\n' ? '\\n' : '\\r'}" outside single quotes`;
+    if (c !== ' ' && c !== '\t' && (c < '!' || c > '~')) return 'a character other than printable ASCII, a space or a tab';
+    if (c === '~') return 'a "~"';
+    if (single) {
+      if (c === "'") {
+        if (empty) return 'an empty single-quoted span';
+        single = false;
+        const next = raw.charAt(k + 1);
+        if (next !== '' && next !== ' ' && next !== '\t') return 'a single quote that closes inside a word';
+      } else {
+        word = (word ?? '') + c;
+        empty = false;
+      }
+      continue;
+    }
+    if (c === ' ' || c === '\t') {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    if (/[;&|<>()`#]/.test(c)) return `"${c}" outside single quotes`;
+    if (c === "'") {
+      // A shell joins quoted and plain text into one word; only `name='...'` is read here as gh reads it.
+      if (word !== null && !/^[A-Za-z_]+=$/.test(word)) return 'a single quote that opens inside a word, other than right after a field\'s name=';
+      word ??= '';
+      single = true;
+      empty = true;
+      continue;
+    }
+    word = (word ?? '') + c;
+  }
+  if (single) return 'an unclosed single quote';
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * Why opening or merging a PR isn't one plain call the hook reads whole, or null (Dec 18, second break-it review). The
+ * shared reader splits some lines where the shells don't, so these two writes, unlike every other gh call, must be the
+ * whole tool call (rule 1), its words plain in both shells (rule 3) and its options gh api's known few (rule 4). Third
+ * round (Dec 19): never in PowerShell, which splits words where this reading can't follow (`'title=x'-fbase=main`) and
+ * which this project's sessions don't run.
+ */
+function ghApiAloneRefusal(raw: string, pwsh: boolean): string | null {
+  if (pwsh) return 'opening or merging a PR through gh api runs in Bash only';
+  const alone = 'opening or merging a PR through gh api runs alone on its line:';
+  const words = ghApiAloneWords(raw);
+  if (typeof words === 'string') return `${alone} it holds ${words}`;
+  if (words[0] !== 'gh' || words[1] !== 'api') return `${alone} it must start "gh api", with nothing in front`;
+  const args = words.slice(2);
+  let endpointSeen = false;
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    let value: string | undefined;
+    let option: string | undefined;
+    let isEndpoint = false;
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      option = eq < 0 ? arg : arg.slice(0, eq);
+      const takes = GH_API_ALONE_LONG[option];
+      if (!Object.hasOwn(GH_API_ALONE_LONG, option) || takes === undefined) return `${alone} "${option}" isn't one of the options it may carry`;
+      if (eq >= 0 && !takes) return `${alone} "${arg}" gives a value to an option that takes none`;
+      value = takes ? (eq >= 0 ? arg.slice(eq + 1) : args[++k]) : '';
+    } else if (arg.startsWith('-')) {
+      option = arg.slice(0, 2);
+      const takes = GH_API_ALONE_SHORT[option];
+      if (!Object.hasOwn(GH_API_ALONE_SHORT, option) || takes === undefined) return `${alone} "${arg}" isn't one of the options it may carry`;
+      if (!takes && arg.length > 2) return `${alone} "${arg}" isn't one of the options it may carry`;
+      value = takes ? (arg.length > 2 ? arg.slice(2) : args[++k]) : '';
+    } else {
+      if (endpointSeen) return `${alone} "${arg}" is a second endpoint`;
+      endpointSeen = true;
+      isEndpoint = true;
+      value = arg;
+    }
+    if (value === undefined) return `${alone} "${arg}" has no value`;
+    // The option's own name is one of the lists' above, so its value is all there is to read. gh reads `-F=x` as `x`.
+    const read = option !== undefined && !option.startsWith('--') && value.length > 1 && value.startsWith('=') ? value.slice(1) : value;
+    const field = option === '-F' || option === '--field';
+    // The one `@` allowed: a title or body file under test-results/ (the field checks above name which fields may).
+    const text = isEndpoint ? read.replace(/\{(owner|repo)\}/g, '') : field && /^[A-Za-z_]+=@test-results\/[^@]*$/.test(read) ? read.replace('=@', '=') : read;
+    const bad = /[$%{}@*?[\]"\\]/.exec(text);
+    if (bad !== null) return `${alone} "${value}" holds "${bad[0]}", which a shell or gh may read as more than its text`;
+  }
+  return null;
+}
+
+/**
+ * Why a write on an entry with fields (opening or merging a PR, Dec 18) is refused, or null. Its method is the entry's
+ * by every reading (gh's own and the wider one), no query string or `--input` (a body or a field the hook can't read),
+ * and every field as `GhApiFields` says.
+ */
+function ghApiFieldsRefusal(cmd: Cmd, args: readonly string[], endpoint: string, entry: GhApiWrite, parts: GhApiParts, wider: readonly string[], where: GhApiWhere): string | null {
+  const spec = entry.fields;
+  if (spec === undefined) return null;
+  const said = `it runs "gh api ${endpoint}" with ${entry.method}`;
+  if (entry.mainOnly === true && where.subagent) return `${said} from a subagent: only the main session opens or merges a PR`;
+  // xargs and find -exec add words of their own (`echo -Fbody=@.env | xargs gh api ...`): the call isn't all it shows.
+  if (cmd.fed === true) return `${said} through xargs or find -exec, which add arguments the hook can't read`;
+  // cmd splits and unquotes its words again on Windows (`cmd /c`, Start-Process): what gh gets isn't what the hook read.
+  if (cmd.mode === 'cmd') return `${said} under cmd, which splits its words again as it runs`;
+  if (!wider.every((method) => method.toUpperCase() === entry.method)) return `${said} and another method by a second reading (${wider.join(' then ')})`;
+  if (endpoint.includes('?')) return `${said} and a query string, which may carry fields the hook doesn't read`;
+  if (args.some((arg) => arg === '--input' || arg.startsWith('--input='))) return `${said} and --input, a body the hook can't read`;
+  // ghApiParts skips these options' values, so a value the shell splits or expands into flags would go unread; and the
+  // main session reads the reply without them.
+  const output = parts.options.find((option) => GH_API_OUTPUT.has(option));
+  if (output !== undefined) return `${said} and ${output}, an option whose value the hook doesn't read`;
+  const quoted = argsQuoted(cmd, args);
+  for (let k = 0; k < args.length; k++) {
+    // gh fills the endpoint's own placeholders in; anywhere else a `{...}` is a word the hook can't read.
+    const arg = parts.positionalAt[0] === k ? (args[k] ?? '').replace(/\{(owner|repo)\}/g, '') : (args[k] ?? '');
+    const plain = quoted[k] ?? false;
+    // Every word, an option's value included: Bash's word splitting, `{a,b}` and PowerShell's arrays turn one into flags.
+    if (opaque(arg, cmd.mode, plain)) return `${said} and "${args[k] ?? ''}", a word that can't be read before it runs`;
+    if (cmd.mode === 'bash' && !plain && /[*?[]/.test(arg)) return `${said} and "${arg}", a word Bash may expand to file names`;
+  }
+  const seen = new Set<string>();
+  for (const field of parts.fields) {
+    const eq = field.value.indexOf('=');
+    const name = eq < 0 ? field.value : field.value.slice(0, eq);
+    const value = eq < 0 ? '' : field.value.slice(eq + 1);
+    const flag = field.typed ? '-F' : '-f';
+    if (eq < 0 || opaque(name, cmd.mode, false)) return `${said} and the field "${field.value}", whose name the hook can't read`;
+    // Own names only: `in` also finds what every object inherits (`constructor`, `__proto__`).
+    if (!Object.hasOwn(spec.required, name) && !spec.others.includes(name)) return `${said} and the field "${name}", which isn't one this write may carry`;
+    if (seen.has(name)) return `${said} and the field "${name}" twice`;
+    seen.add(name);
+    // Windows hands gh one command line that gh splits again: a `"` in a value can end it and start new flags.
+    if (field.value.includes('"')) return `${said} and ${flag} ${name}=${value}, a value with a double quote, which Windows may split into more flags`;
+    const required = Object.hasOwn(spec.required, name) ? spec.required[name] : undefined;
+    if (field.typed) {
+      if (Object.hasOwn(spec.typed, name) && spec.typed[name]?.includes(value) === true) continue;
+      if (spec.files.includes(name) && value.startsWith('@')) {
+        const file = ghApiFileRefusal(value.slice(1), where);
+        if (file !== null) return `${said} and -F ${name}=${value}, ${file}: a PR's text comes only from a file under test-results/`;
+        continue;
+      }
+      // -F types a value or reads a file: what GitHub gets isn't the text the hook sees.
+      return `${said} and -F ${name}=${value}, which gh types or reads from a file: give it as -f ${name}=<value>`;
+    }
+    if (required !== undefined) {
+      const wanted = name === 'sha' ? 'a full commit id (40 hex digits)' : required.source.replace(/^\^|\$$/g, '');
+      if (opaque(value, cmd.mode, false) || !required.test(value)) return `${said} and ${flag} ${name}=${value}, where ${name} must be ${wanted}`;
+      continue;
+    }
+    // Free text, but never one the shell fills in as it runs: a substitution could put a private file in a PR's text.
+    if (/[`%]/.test(value) || (value.includes('$') && dollarExpands(cmd.raw, cmd.mode))) {
+      return `${said} and ${flag} ${name}=${value}, text that can't be read before it runs: put it in a file under test-results/`;
+    }
+  }
+  const missing = Object.keys(spec.required).find((name) => !seen.has(name));
+  if (missing !== undefined) return `${said} and no ${missing} field the hook can read (-f ${missing}=...), which this write requires`;
+  // Last, so every refusal above keeps its own words: what passed them must still be one plain call (Dec 18).
+  return ghApiAloneRefusal(where.raw, where.pwsh || cmd.mode === 'pwsh');
+}
+
+/**
+ * True when a word may name opening or merging a PR, read loosely (Dec 19, third round): `pulls` or `pulls/<n>/merge` in
+ * any case, behind any segments (`repos/$R/`, `repos/{owner}/{repo}/`), a query (`?`) or a fragment (`#`) cut off.
+ */
+function loosePulls(word: string): boolean {
+  const path = (word.replace(/^[a-z]+:\/\/[^/]*\//i, '').split(/[?#]/)[0] ?? '').replace(/\/+$/, '');
+  return /(^|\/)pulls(\/[^/]*\/merge)?$/i.test(path);
+}
+
+/**
+ * True when the raw text is one plain `gh api` call whose endpoint the hook reads for sure and which isn't a pulls one
+ * (Dec 19, third round): a comment whose text names a pulls endpoint (`-f 'body=see repos/{owner}/{repo}/pulls'`) stays
+ * as it was. Plain means ghApiAloneWords reads it, only known options come before the endpoint, and nothing outside
+ * single quotes that a shell may split, expand or glob into more words.
+ */
+function plainNotPulls(raw: string): boolean {
+  const words = ghApiAloneWords(raw);
+  if (typeof words === 'string' || words[0] !== 'gh' || words[1] !== 'api') return false;
+  if (/[$,@{}"\\*?[\]%]/.test(raw.replace(/'[^']*'/g, '').replace(/\{(owner|repo)\}/g, ''))) return false;
+  const args = words.slice(2);
+  for (let k = 0; k < args.length; k++) {
+    const arg = args[k] ?? '';
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const option = eq < 0 ? arg : arg.slice(0, eq);
+      if (!Object.hasOwn(GH_API_ALONE_LONG, option)) return false;
+      if (eq < 0 && GH_API_ALONE_LONG[option] === true) k++;
+    } else if (arg.startsWith('-')) {
+      const option = arg.slice(0, 2);
+      const takes = Object.hasOwn(GH_API_ALONE_SHORT, option) ? GH_API_ALONE_SHORT[option] : undefined;
+      // `-iX PUT` hides a method behind a flag that takes none: not read here.
+      if (takes === undefined || (!takes && arg.length > 2)) return false;
+      if (takes && arg.length === 2) k++;
+    } else {
+      return !loosePulls(arg);
+    }
+  }
+  return false;
+}
+
+/**
+ * True when the raw text may open or merge a PR through gh api, read loosely and on the safe side (Dec 18, second
+ * review): the words `gh` and `api`, a pulls endpoint, and a method other than GET or HEAD, or no method and a field or
+ * `--input`. The shared reader doesn't see gh behind every runner (`stdbuf -oL gh api ...`), so this reads the text
+ * itself, quotes and all: a commit message that spells out such a call is refused too. Third round (Dec 19): quotes and
+ * backslashes are taken out first (`"g"h`, `pul''ls`, `--met''hod`), a backslash read as a folder's too
+ * (`C:\tools\gh.exe`), a PowerShell backtick both ways, and a `$`, backtick or `%` anywhere counts as a possible write.
+ */
+function looseGhApiWrite(raw: string): boolean {
+  if (plainNotPulls(raw)) return false;
+  const split = (text: string): string[] => text.split(/[\s;&|<>()`]+/).filter((word) => word !== '');
+  const unquoted = raw.replace(/['"]/g, '');
+  const words = split(unquoted.replace(/\\/g, ''));
+  const all = [unquoted.replace(/\\/g, ''), unquoted.replace(/\\/g, '/')].flatMap((text) => [...split(text), ...split(text.replace(/`/g, ''))]);
+  if (!all.some((word) => /^(.*\/)?gh(\.exe)?$/i.test(word)) || !all.some((word) => word.toLowerCase() === 'api')) return false;
+  if (!all.some(loosePulls)) return false;
+  if (/[$`%]/.test(raw)) return true;
+  const methods: string[] = [];
+  for (let k = 0; k < words.length; k++) {
+    const method = /^(?:-[A-Za-z]*X|--method)(=?)(.*)$/.exec(words[k] ?? '');
+    if (method === null) continue;
+    methods.push(method[1] === '' && method[2] === '' ? (words[k + 1] ?? '') : (method[2] ?? ''));
+  }
+  if (methods.length > 0) return methods.some((method) => !['GET', 'HEAD'].includes(method.toUpperCase()));
+  return words.some((word) => /^--(field|raw-field|input)(=|$)/.test(word) || /^-[A-Za-z]*[fF]/.test(word));
+}
+
 /**
  * A `gh api` write that isn't on `GH_API_WRITES`, named, or null (Kevin, Dec 13). A read is every given method GET or
  * HEAD, or no method and no body (`-X GET -f x=1` stays a read: the fields become a query). GraphQL is a read unless it
@@ -738,8 +1113,9 @@ function ghGraphqlRefusal(cmd: Cmd, args: readonly string[], fields: readonly Gh
  * wider one the DELETE checks use: a method that is another option's value doesn't make a read. `envHost` is GH_HOST's
  * value when the command set it to another host.
  */
-function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined, wider: readonly string[]): string | null {
-  const { positional, methods, fields, headers, hosts } = ghApiParts(args);
+function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | undefined, wider: readonly string[], where: GhApiWhere): string | null {
+  const parts = ghApiParts(args);
+  const { positional, methods, fields, headers, hosts } = parts;
   // On every call, read or write: an override header turns a GET or an allowed POST into another method, and one that
   // can't be read may be one.
   for (const header of headers) {
@@ -770,12 +1146,14 @@ function ghApiWriteRefusal(cmd: Cmd, args: readonly string[], envHost: string | 
   if (host !== undefined) return `it runs "gh api ${endpoint}" with ${said} on --hostname ${host}, a write the allow list (GH_API_WRITES) is not for`;
   if (envHost !== undefined) return `it runs "gh api ${endpoint}" with ${said} after GH_HOST=${envHost}, a write the allow list (GH_API_WRITES) is not for`;
   if (endpoint.includes('#')) return `it runs "gh api ${endpoint}" with ${said} and a fragment (#), a write that isn't on this hook's short allow list (GH_API_WRITES)`;
-  const post = methods.every((method) => method.toUpperCase() === 'POST');
-  if (post && !hidden && GH_API_WRITE_PATTERNS.some((pattern) => pattern.test(ghApiPath(endpoint)))) return null;
+  const entry = hidden ? undefined : GH_API_WRITE_PATTERNS.find(({ pattern }) => pattern.test(ghApiPath(endpoint)))?.entry;
+  // No method given is a POST (it sends a body): only a POST entry takes it. The merge is the one PUT.
+  const asked = entry !== undefined && methods.every((method) => method.toUpperCase() === entry.method) && (methods.length > 0 || entry.method === 'POST');
+  if (entry !== undefined && asked) return ghApiFieldsRefusal(cmd, args, endpoint, entry, parts, wider, where);
   return `it runs "gh api ${endpoint}" with ${said}, a write on GitHub that isn't on this hook's short allow list (GH_API_WRITES)`;
 }
 
-function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean, envHost: string | undefined): string | null {
+function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[], isApi: boolean, envHost: string | undefined, where: GhApiWhere): string | null {
   const methods = ghMethods(args);
   for (const method of methods) {
     if (opaque(method, 'bash', false)) return `it runs "gh api" with a method that can't be read before it runs (${method})`;
@@ -791,7 +1169,7 @@ function ghApiRefusal(cmd: Cmd, args: readonly string[], all: readonly string[],
     if (mutation !== null) return `it runs "gh api graphql" with ${mutation[0]}`;
   }
   // The write rule (Dec 13) reads only a call whose subcommand is api: `gh pr comment --body api` is no api call.
-  return isApi ? ghApiWriteRefusal(cmd, args, envHost, methods) : null;
+  return isApi ? ghApiWriteRefusal(cmd, args, envHost, methods, where) : null;
 }
 
 /**
@@ -809,12 +1187,15 @@ function ghRootSubcommand(args: readonly string[]): string | undefined {
   return undefined;
 }
 
-function ghRefusal(cmd: Cmd, words: readonly string[], envHost?: string): string | null {
+function ghRefusal(cmd: Cmd, words: readonly string[], envHost: string | undefined, where: GhApiWhere): string | null {
   if (baseName(words[0]) !== 'gh') return null;
   const args = words.slice(1);
   const quoted = argsQuoted(cmd, args);
   const split = args.find((arg, k) => pwshSplits(arg, cmd.mode, quoted[k] ?? false));
   if (split !== undefined) return `it runs gh with "${split}", which PowerShell reads as more than its text`;
+  // PowerShell's stop-parsing token hands the rest of the line to gh as raw text, quotes and all, which Windows splits
+  // again: the hook's words aren't gh's. Nothing legitimate needs it (Dec 18).
+  if (args.includes('--%')) return 'it runs gh with "--%", after which PowerShell passes the line on unread';
   const { all, heads } = ghWords(args);
   const said = `gh ${heads.join(' ')}`;
   if (heads.slice(0, 3).some((word) => word.startsWith('delete') || word.endsWith('-delete'))) return `it runs "${said}"`;
@@ -822,7 +1203,7 @@ function ghRefusal(cmd: Cmd, words: readonly string[], envHost?: string): string
   if (has('api')) {
     // Either reading may be gh's: ghWords skips the values of gh's known options, the root's own skips one word per option.
     const isApi = heads[0] === 'api' || ghRootSubcommand(args) === 'api';
-    const api = ghApiRefusal(cmd, args, all, isApi, envHost);
+    const api = ghApiRefusal(cmd, args, all, isApi, envHost, where);
     if (api !== null) return api;
   }
   if (has('pr') && (has('merge') || has('close'))) {
@@ -864,9 +1245,28 @@ function ghHostValues(cmd: Cmd): string[] {
   return out.length > 0 ? out : ['?'];
 }
 
+/**
+ * True when a runner in front of the command moves its folder (`sudo -D docs`, `sudo --chdir=docs`, `env -C`): read on
+ * the safe side, any such option on any runner (Dec 18).
+ */
+function runnerChdir(cmd: Cmd, words: readonly string[]): boolean {
+  const front = cmd.words.slice(0, cmd.words.length - words.length);
+  return front.some((word) => /^--chdir(=|$)/.test(word) || /^-[a-zA-Z]*[CD]/.test(word));
+}
+
+/**
+ * A shell function's definition (Bash `f() {`, `function f`; PowerShell `function f {`, `filter f {`): a cd in its body
+ * is tracked where it is defined, not where it is called, so after one no folder is known (Dec 18).
+ */
+const FUNCTION_DEF = /(^|[\s;&|({])[\w.:-]+\s*\(\s*\)\s*[{(]/;
+
 /** A push or a gh call that changes GitHub's branches, history or settings, named, or null. */
 function githubRefusal(cmd: Cmd, words: readonly string[], input: HookInput, ctx: PushContext): string | null {
-  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words, ctx.ghHost);
+  const root = input.projectDir ?? input.cwd;
+  const lost = ctx.cd === null || ctx.defines === true || runnerChdir(cmd, words);
+  const folder = lost ? null : (ctx.cd ?? input.cwd ?? root);
+  const where: GhApiWhere = { subagent: input.subagent, root, folder, raw: input.command, cwd: input.cwd, projectDir: input.projectDir, pwsh: input.tool === 'PowerShell' };
+  return gitGithubRefusal(cmd, words, input, ctx) ?? ghRefusal(cmd, words, ctx.ghHost, where);
 }
 
 /** True when a path, read from `base` (or as written when no folder is known), runs through a `.git` folder. */
@@ -961,8 +1361,14 @@ export function check(input: HookInput): string | null {
   const ctx: PushContext = { gitEnv: false, configEnv: false, cd: undefined };
   const cds = new CdTracker();
   for (const cmd of parse(input.command, input.tool)) {
-    if (cmd.kind === 'source') continue;
+    if (cmd.kind === 'source') {
+      // The whole text before its commands: a definition anywhere in it leaves every folder unknown.
+      if (FUNCTION_DEF.test(cmd.raw)) ctx.defines = true;
+      continue;
+    }
     if (cmd.kind === 'command') {
+      const first = (cmd.words[0] ?? '').toLowerCase();
+      if (first === 'function' || (cmd.mode === 'pwsh' && first === 'filter')) ctx.defines = true;
       // Only real assignments count (`A=1 cmd`, export, env, `$env:`, Set-Item Env:), never a word that names one.
       const words = commandWords(cmd.words);
       const vars = assignedVars(cmd, words);
@@ -992,6 +1398,12 @@ export function check(input: HookInput): string | null {
         if (pattern.test(text)) return refusal(HOOK, `its code holds "${word}"`, WHY);
       }
     }
+  }
+  // After every other check, so their words stand: opening or merging a PR the reader didn't find as gh still stands
+  // alone (Dec 18, second break-it review).
+  if (looseGhApiWrite(input.command)) {
+    const alone = ghApiAloneRefusal(input.command, input.tool === 'PowerShell');
+    if (alone !== null) return refusal(HOOK, alone, GITHUB_WHY);
   }
   return null;
 }
