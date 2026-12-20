@@ -2475,7 +2475,7 @@ export const es: Messages = {
   'callSheet.sunDown': 'Sol abajo todo el día',
   'callSheet.noSunPlace': 'Elige la dirección en el mapa para ver las horas del sol',
   'callSheet.timesIn': 'Horas en {zone}',
-  'callSheet.timesInComputer': 'Horas en la zona horaria de esta computadora',
+  'callSheet.timesInComputer': 'Horas en {zone} (la zona de esta computadora)',
   'callSheet.allDay': 'Todo el día',
   'callSheet.nextDay': '+1 día',
   'callSheet.previousDay': '−1 día',
