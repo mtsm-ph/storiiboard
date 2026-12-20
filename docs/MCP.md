@@ -472,7 +472,10 @@ decided before an assistant can read it.
 - **Files**: no picture, video, PDF or link, and no file path. A frame says only whether it has a picture, and whether
   that picture is marked AI-generated (`picture_ai`, 7.9). The one
   exception is the kept script's text (7.7), and only through `read_script`, scrubbed as any text (below).
-- **The Trash**, unless a call asks with `include_trashed: true`; each trashed item is then marked `trashed`.
+- **The Trash**, unless a call asks with `include_trashed: true` (`list_scenes`, `list_shots`, `list_people`,
+  `list_gear`, `list_locations`, `list_suggestions` and `read_script` take it; the other tools always leave the Trash
+  out); each trashed item is then marked `trashed: true` with `trashed_at`, when it went to the Trash, as the record
+  holds it.
 - **Board items, sketches, settings presets and availability**: no tool returns them (run_checks reads availability
   for its own check, and says only who is called while away).
 - **Department flags** (Kevin, Nov 21 and Dec 6): each department can say whether the assistant may read its files
@@ -491,7 +494,11 @@ decided before an assistant can read it.
   - **Files and folders only** (Kevin, Dec 6). A department marked no hides only its files and folders, what sits
     under them, and a suggestion whose target is one of them. One function says which records those are
     (`departmentFileOf` in assistantView.ts). A gear item, a frame, a note or a call sheet that carries a department,
-    and a suggestion that names one, are given whatever the flag.
+    and a suggestion that names one, are given whatever the flag. A suggestion is also kept out (`hiddenSuggestion` in
+    assistantView.ts) when a folder its data puts its record under (`parent_id`, or `folder_id` in its `props` or
+    `before`) is one of them; and when its target isn't in the project (a new folder or file a copy sends, or one
+    Empty Trash has since erased), a folder or `media` suggestion whose copy's scope is `department:<id>` of a
+    department marked no. Kept out of the view, it is in no answer: not listed, not counted.
   - **A department's notes on a frame** (D.8, Kevin, Dec 12). The one exception: a department's own note on a frame
     (D.3d, in the frame's `department_status`) is its words, so a department marked no keeps its notes out of every
     answer, on the frame (`list_shots`) and in a suggestion's data (`list_suggestions`), with the same exemptions as its
@@ -503,10 +510,11 @@ decided before an assistant can read it.
     bound (2,000 characters), and none in its `before` while the frame, or its scene, is in the Trash.
   - **A department's folders and files** (D.7, part 2a). `departmentFileOf` names a folder in Assets as its
     department's (its root's) and a file as its folder's department's; in no department's folder, none. So a department
-    marked no hides its folders and the files in them, and a suggestion on one. No tool returns a folder or a file yet;
-    `read_script` refuses a kept script in one (D.7 part 2b). On a project with no department notes the flag changes no
-    other answer (mcp/test/server.test.ts proves the flag is read and every answer is the same); with notes, only those
-    notes go (D.8, above).
+    marked no hides its folders and the files in them, and a suggestion on one. No tool returns a folder or a file
+    record: `list_suggestions` lists a suggestion on one only as "A folder" or "A file", without its name or props
+    (below), and `read_script` refuses a kept script in one (D.7 part 2b). On a project with no department notes the
+    flag changes no other answer (mcp/test/server.test.ts proves the flag is read and every answer is the same); with
+    notes, only those notes go (D.8, above).
 - **The project's contact switch** (Kevin, Dec 6; decision 14): "Let the assistant read contact details", in Settings →
   AI assistant, stored as `assistant_contact_details: true` on the project, off (absent) by default, a project edit
   with History. Turning it on asks first, naming what is sent (Kevin, Dec 7); turning it off asks nothing. ⌘Z, ⌘⇧Z
@@ -574,6 +582,8 @@ Every tool takes `project`: the project's file name without `.sbd` ("Harbor Ligh
 server was started with; leave it out when it reads one project. Every answer is one JSON text. A refusal (a scene
 that isn't there, a file of another format, a bad argument) is a tool error in words, saying what there is instead;
 a wrong argument says which and what it takes (`list_scenes: include_trashed is true or false.`), never zod's list.
+An argument a tool doesn't define is not refused: its rules drop it unread (zod's default for an object) and the call
+runs on the rest.
 A refusal's words go through the free-text rule too, since they can repeat what the assistant asked for.
 Lengths are metres, angles degrees, times `HH:mm` on a 24-hour clock in the place's zone, dates `YYYY-MM-DD`.
 
@@ -598,7 +608,7 @@ contacts taken out as from any text; `""` for none.
 
 `{ project, include_trashed? }` → `{ scenes: [{ id, number, label, name, int_ext, day_night, location: { id, name } |
 null, pages, page_eighths, numbers_locked, characters: [{ id, name }], frames, setups: [{ id, number, name }],
-breakdown: { props, wardrobe, vehicles, stunts, vfx }, trashed? }] }`, in board order. `number` is the slate's ("12",
+breakdown: { props, wardrobe, vehicles, stunts, vfx }, trashed?, trashed_at? }] }`, in board order. `number` is the slate's ("12",
 "4A"); `label` is the board's ("SC 12"). Each breakdown list (7.7) is its lines in order, as typed, with contacts taken
 out as from any text; an empty list is `[]`.
 
@@ -608,7 +618,7 @@ out as from any text; an empty list is `[]`.
 number. → `{ shoot_day?, shots: [{ id, number, scene: { id, number, label }, title, size, lens_mm, lens: { id, name,
 squeeze } | null, t_stop, support, height, move, status, action, dialogue, location, shoot_day: { id, number, date } |
 null, setup: { id, number, name } | null, gear: [{ id, name }], departments: [{ department, states }], notes: [{
-department, text }], has_picture, picture_ai, trashed?, scene_trashed? }] }`. `status` is `have`, `need` or `source`;
+department, text }], has_picture, picture_ai, trashed?, trashed_at?, scene_trashed? }] }`. `status` is `have`, `need` or `source`;
 `states` are `priority`, `seen`, `working`, `done`. `notes` (D.8, Kevin, Dec 12) are each department's own note on the
 frame (D.3d), in call-sheet order and only of the departments this version knows, filtered and scrubbed as any typed text (contacts taken out, then the server's last
 check), and left out for a department the assistant may not read (see "Department flags"); its ticks stay in
@@ -644,13 +654,14 @@ Days in the app's order and numbering; totals are the app's (frames in one setup
   notes: { general, safety }, issued: [{ version, issued_at }], left_out }
 ```
 
+`title` is the sheet's own, as the app titles it: the project's title, else its name, else the project's file name.
 No phone or email, even for people whose contact prints on the sheet; no address, parking, map or forecast. A
 location with no zone typed has `{ zone: null, missing: "noZone" }` and `sun: null`; `distance_km` is whole.
 
 ### list_people
 
 `{ project, include_trashed? }` → `{ people: [{ id, name, role, departments, title, full_view, plays, phone?, email?,
-trashed? }], characters: [{ id, name, cast: { id, name } | null, trashed? }], left_out }`. `phone` and `email` (each
+trashed?, trashed_at? }], characters: [{ id, name, cast: { id, name } | null, trashed?, trashed_at? }], left_out }`. `phone` and `email` (each
 text or null) only with the project's contact switch on.
 
 `project_summary`'s `contact_details` too, only with it on: `client` and `company`, each `{ name, company, address,
@@ -660,13 +671,13 @@ phone, email, website }` (text or null) or null.
 
 `{ project, include_trashed? }` → `{ currency, gear: [{ id, name, kind, department, quantity, source, owner, day_rate,
 notes, watts, body?: { letter, sensor_mode, sensor_width_mm, sensor_height_mm, focal_lengths_full_frame_equivalent },
-lens?: { focal_min_mm, focal_max_mm, squeeze }, trashed? }] }`. `kind` is `gear`, `camera_body` or `lens`.
+lens?: { focal_min_mm, focal_max_mm, squeeze }, trashed?, trashed_at? }] }`. `kind` is `gear`, `camera_body` or `lens`.
 
 ### list_locations
 
 `{ project, include_trashed? }` → `{ locations: [{ id, name, status, power, notes, time_zone, country_code, has_place,
 pin_placed_by_hand, hospital: { name, emergency_department } | null, scenes, frames_shot_here, photos,
-light_reference, contact_details?, trashed? }], left_out }`. `contact_details`, only with the project's contact switch
+light_reference, contact_details?, trashed?, trashed_at? }], left_out }`. `contact_details`, only with the project's contact switch
 on: `{ address, contact: { name, phone, email }, parking, latitude, longitude, hospital: { address, phone, latitude,
 longitude } }`, each text, a number or null.
 
@@ -681,9 +692,11 @@ blocking. → a setup's plan in real units, as the plan draws it (Kevin's Nov 16
   north: { plan_rotation_deg, meaning } | null,
   walls: [{ id, level, name, start: { x_m, y_m }, end: { x_m, y_m }, length_m, thickness_m, height_m }],
   openings: [{ id, kind, level, name, wall_id, along_m, width_m, hinge?, swing?, height_m, sill_m?, top_m? }],
-  cameras: [{ id, name, icon, x_m, y_m, width_m, depth_m, rotation_deg, letter, body, sensor_mode: { name, width_mm,
-              height_mm }, lens: { from, focal_mm, squeeze, lens }, on_side,
-              field_of_view: { horizontal_deg, frame_width_mm, focal_mm } | { missing }, height, frames,
+  cameras: [{ id, name, icon, x_m, y_m, width_m, depth_m, rotation_deg, letter,
+              body: { id, name, is_project_default } | null, sensor_mode: { name, width_mm, height_mm } | null,
+              lens: { from, focal_mm, squeeze, lens: { id, name } | null } | null, on_side,
+              field_of_view: { horizontal_deg, frame_width_mm, focal_mm } | { missing } | null,
+              height: { from: "frame", frame_height } | { from: "camera", metres } | null, frames: [{ id, number }],
               stops_at_walls }],
   lights: [{ id, name, icon, x_m, y_m, width_m, depth_m, rotation_deg, height_m, watts, watts_from, beam_deg,
              beam_direction_deg, gear }],
@@ -691,7 +704,7 @@ blocking. → a setup's plan in real units, as the plan draws it (Kevin's Nov 16
   items: [{ id, kind, level, layer, name, x_m, y_m, width_m, depth_m, rotation_deg, icon?, height_m?,
             time?, sun?, character?, camera_id? }],
   windows: [{ id, wall_id, wall, facing: { bearing_deg, point } | null, missing, zone, hours: [{ from, to,
-              altitude_deg?: { min, max } }] | null }],
+              altitude_deg?: { min, max } }] | null, left_out? }],
   windows_note, left_out }
 ```
 
@@ -700,32 +713,52 @@ blocking. → a setup's plan in real units, as the plan draws it (Kevin's Nov 16
   is clockwise from north.
 - A camera's field of view is the app's (src/core/model/fieldOfView.ts): the lens of its shown frame (else its own),
   the body's mode de-squeezed and turned when on its side, the project's frame shape fitted inside. `missing` says what
-  it lacks (`noBody`, `noSensor`, `noFocal`).
-- A sun path's `sun` is the app's reading (src/core/model/sunSources.ts): `place` and `date` with their `source`
-  (`location`, `own`, `photo`; `shootDay`, `own`, `photo`), the `zone`, the sun `at` the item's time (`bearing_deg`,
-  `altitude_deg`, `up`), at `solar_noon`, `sunrise`, `sunset`, golden and blue hour; or `missing` (`noFrames`, `noDay`,
-  `noDate`, `noLocation`, `noPlace`, `noNorth`, `noZone`). No coordinates; bearings and altitudes (the sun's, a
-  window's facing and its hours') are whole degrees.
+  it lacks (`noBody`, `noSensor`, `noFocal`). `field_of_view` is `null` only when the camera can't be read as a live
+  camera of the plan, so the app draws no cone for it.
+- A sun path's `sun` is the app's reading (src/core/model/sunSources.ts): `{ place, date, zone, at, solar_noon,
+  sunrise, sunset, day, golden_hour, blue_hour }`. `place` and `date` say where each comes from (`source`: `location`,
+  `own`, `photo`; `shootDay`, `own`, `photo`), with the location (`{ id, name }`, not for an own place), the date and
+  the shoot day; the `zone` is `{ zone, from }`; the sun `at` the item's time and at `solar_noon` are `{ time,
+  bearing_deg, altitude_deg, up }`. `day` is the day's sun state: `normal` (it rises and sets), `up` (it doesn't set
+  that day), `down` (it doesn't rise), or null when there is no path; `sunrise` and `sunset` are `HH:mm` only when
+  `normal`, else null. Golden and blue hour are the app's bands (`{ allDay, morning, evening, whole }`, each stretch
+  `{ start, end, … }`). When something is lacking: `{ missing, place, date }`, `missing` one of `noFrames`, `noDay`,
+  `noDate`, `noLocation`, `noPlace`, `noNorth`, `noZone`. A reading drawn at a scout photo's place or time gives
+  only `place`, `date` (its source, without the date itself) and `left_out`, never the sun's numbers, since they
+  would say where and when the photo was taken. No coordinates; bearings and altitudes (the sun's, a window's facing
+  and its hours') are whole degrees.
 - A window's hours are the app's (src/core/model/windowSun.ts): for a window in an outside wall, its facing and the
-  stretches of direct sun on that date. Buildings and trees outside aren't known.
+  stretches of direct sun on that date. Buildings and trees outside aren't known. A window whose sun would be worked
+  out at a scout photo's place or time has `zone` and `hours` null and a `left_out` saying why.
+- `left_out` says what the plan never gives and why: the place's coordinates and a scout photo's place and time
+  (contact details, question 20), the sun's and windows' bearings and altitudes only to a whole degree (finer would
+  narrow down the place), and that no zone is looked up from the map, so a location needs its time zone typed for the
+  sun to be worked out.
 
 ### list_suggestions
 
 `{ project, status?, include_trashed? }`: `pending` (the default), `approved`, `rejected` or `all`. → `{ status,
 suggestions: [{ id, kind, status, target: { id, type, label }, source, author: { name, role }, note, suggested_at,
-decided_by, decided_at, data, fields_left_out, flags: [{ kind, words }], can_apply, trashed? }], note }`. Each is read
+decided_by, decided_at, data, fields_left_out, flags: [{ kind, words }], can_apply, trashed?, trashed_at? }], note }`. Each is read
 by the app's own reader (`reviewSuggestion`); `data`'s fields are given or left out by the target's type (its real
 type when the target is in the project), every value scrubbed, and `fields_left_out` names those left out that are
 known props (a suggested phone number, say) and counts the rest (`"2 unknown fields"`). A suggestion on a folder or a
-file in Assets (a department copy's create, update, trash or move) is labelled only "A folder" or "A file", never with
-the label it came with, its `data` holds none of the folder's or file's props and only its own type and ids, and its
-flags' words name no field or item it carries. Whether it is one is read from the project's records, the Trash
-included; when its target isn't in the project, a department copy's suggestion on a `media` target reads "A file" and
-one on any type but a frame or a scene reads "An item", the same way. A person applies each one in the app.
+file in Assets (a department copy's create, update, trash or move) is labelled only "A folder" or "A file" (the
+locale's `assistant.suggestionFolder` and `assistant.suggestionFile`), never with the label it came with, since a
+folder's or a file's name can name a person. Its `data` keeps only `props` and `before`, each given by its type's row
+in the table (a folder's row gives none of its props, a file's none), `parent_id` and `after_id`, and its `type` only
+when it is the one it is (`folder`, `media`); and its flags' words name no field or item it carries ("Needs a newer
+Storiiboard: a field this version doesn’t know.", "Outside what suggestions may change: a field of this item.", and
+the like). Whether it is one is read from the project's records, the Trash included (a folder by its type; a file as a
+`media` record of kind `file`, `pdf` or `link`, or one with a `folder_id`, in the target or in what the suggestion
+carries); when its target isn't in the project, a department copy's suggestion on a `media` target reads "A file" and
+one on any type but a frame or a scene reads "An item" (`assistant.suggestionItem`), its `data` given by the table's
+row for the type it claims. A suggestion on a folder or a file of a department the assistant may not read isn't
+listed at all ("Department flags", above). A person applies each one in the app.
 
 Round 3: a suggestion from an assistant's change file (`created_by: "mcp"`, its `source` `mcp`) comes back without its
 values, its note or its author: `{ id, kind, status, target: { id, type, label }, source, suggested_at, decided_at,
-fields, flags: [{ kind, words }], can_apply, trashed? }`, its `label` made from the project's records ("SC 12 · 12B",
+fields, flags: [{ kind, words }], can_apply, trashed?, trashed_at? }`, its `label` made from the project's records ("SC 12 · 12B",
 "Call sheet, Day 1 · …", "New frame in SC 12") through the view and the guard, never the label the file gave, and
 `fields` the names of its fields that are known props of the target's type, the rest counted. What the assistant sent
 it holds already; a value read back after the app stored it could say which of its guesses the project holds. For
@@ -776,10 +809,13 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
   the same two rules. Parts are cut on code points: an `offset` inside a character written as two code units (an
   emoji) moves back to it, an end inside one moves back before it, or past it when that would give nothing, so
   `next_offset` always moves forward. An offset past the end gives `text: ""`.
-- A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed`, when no live one is
-  there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error; so too when the project
-  names a script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say):
-  the type and the stored length are asked of the file before any byte is read.
+- A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed` with its `trashed_at`,
+  when no live one is there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error, the
+  note reading "No script is kept in this project. Storiiboard keeps the script a person imports (Import script…:
+  Fountain, Final Draft or PDF), and this tool reads it."; so too when the project names a script whose text the file
+  doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say), the note then reading "The project
+  names a script, but its text isn't in the project file (or is larger than 5 MB), so there is nothing to read.": the
+  type and the stored length are asked of the file before any byte is read.
 - From D.7 part 2b: the script read is the project's newest kept script over every record, never only those the
   assistant's view gives, so a script filed where the assistant can't read is never answered by an older one or one in
   the Trash in its place. It is refused, as an error answer, "The script isn't shared with this assistant.", when
