@@ -428,7 +428,8 @@ export function getCallSheet(context: ToolContext, args: { day: string }): Obj {
     zone === null ? null : zone.source === 'computer' ? { zone: null, missing: 'noZone' } : { zone: zone.zone, from: zone.source };
   return out(r, {
     day: { ...dayBrief(sheet.day), of: sheet.dayCount, call_time: sheet.day.fields.callTime || null, wrap_time: sheet.day.fields.wrapTime || null },
-    title: text(givenOf(r, r.projectId), 'title') || r.data.name,
+    // As the app's sheet titles it (callSheet): the project's title, else its name, else the file's.
+    title: text(givenOf(r, r.projectId), 'title') || text(givenOf(r, r.projectId), 'name') || r.data.name,
     times_in: zoneOut(sheet.timesIn),
     nothing_left_to_shoot: sheet.nothingLeft,
     scenes: sheet.scenes.map((s) => ({
