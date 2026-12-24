@@ -41,7 +41,7 @@
 - Web companion: same React code, Supabase backend, Vercel hosting.
 - CI (Kevin, Nov 4): every PR runs quick checks on Linux (lint, types, unit tests, Rust tests); a newer push cancels
   the outdated run. A checkpoint run (.github/workflows/checkpoint.yml) adds the end-to-end smoke set
-  (e2e/smoke.spec.ts) on Linux, the whole end-to-end suite in WebKit on a Mac (Kevin, Nov 14) and in Chromium on
+  (e2e/smoke.spec.ts) on Linux, the whole end-to-end suite in WebKit on 3 Macs (shards; Dec 18) and in Chromium on
   Linux at one worker per core (`--workers=100%`, Kevin, Nov 18: 4 cores while the repo is public, 2 once private;
   if timeouts still show, the default, never a longer timeout), and the Mac and Windows installers, each listing what
   its bundle carries and then starting the app it just built in its launch check (below). A job red only because of
@@ -236,7 +236,7 @@ building in that area. A new line about one area goes in its rule file, never he
     briefs. One builder at a time, in this checkout, never two in parallel.
 - Every report lists the name of every test that failed, flaky ones included (3.19, Kevin Nov 9): `npm run
   failed-tests` reads the last local run's reports (test-results/unit.json, test-results/e2e.json); CI keeps them as
-  artifacts (unit-test-report, e2e-test-report-linux and -macos) and lists them in the log. Each run rewrites its
+  artifacts (unit-test-report, e2e-test-report-linux and -macos-N) and lists them in the log. Each run rewrites its
   report, so list them right after the full run, before any rerun; a red `npm test` with nothing listed is an error
   outside every test file (in the log). If the Player's grab-a-still test fails again, its cause is found before
   going on.
