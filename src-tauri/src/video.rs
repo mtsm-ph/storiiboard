@@ -782,7 +782,7 @@ fn read_facts(json: &Value) -> Facts {
     let mastering = side_data.iter().find_map(|d| {
         let (num, den) = d["max_luminance"].as_str()?.split_once('/')?;
         let (num, den) = (num.parse::<f64>().ok()?, den.parse::<f64>().ok()?);
-        (num > 0.0 && den > 0.0).then(|| num / den)
+        (num > 0.0 && den > 0.0).then_some(num / den)
     });
     Facts {
         stream_start: number(&stream["start_time"]).unwrap_or(file_start),
