@@ -1,3 +1,4 @@
+import type { ScriptFormat } from '../model/keptScript';
 import { fdxHeadingOffsets, fdxScriptBody, parseFdx } from './fdx';
 import { boneyards, fountainBodyStart, headingNumberAt, notes, parseFountain } from './fountain';
 import { withoutBom } from './parse';
@@ -7,7 +8,8 @@ import { pdfItemsOfText, screenplayPdfScenes } from './pdfLayout';
 // the import's own parser finds in it, by rule, each with the character offset of its heading. Free of the UI and the
 // file system, as the parsers are, so the MCP server reads a kept script with the app's own rules.
 
-export type KeptFormat = 'fountain' | 'fdx' | 'pdf';
+/** The kept script's format: every one but `fdx` and `pdf` (`txt`, `docx`, `md`) is a text Fountain's rules read. */
+export type KeptFormat = ScriptFormat;
 
 export interface SceneAt {
   /** The number the script prints, or null. */
@@ -101,8 +103,8 @@ export function keptScriptBody(whole: string, format: KeptFormat): { text: strin
 }
 
 /** A Fountain or PDF text's scenes, and where the parser's body starts in it (after a title page or cover; else 0). */
-function scenesAndBody(text: string, format: 'fountain' | 'pdf'): { found: SceneAt[]; bodyStart: number } {
-  if (format === 'fountain') {
+function scenesAndBody(text: string, format: Exclude<KeptFormat, 'fdx'>): { found: SceneAt[]; bodyStart: number } {
+  if (format !== 'pdf') {
     const bodyStart = fountainBodyStart(text);
     return { found: fountainScenes(text, bodyStart), bodyStart };
   }

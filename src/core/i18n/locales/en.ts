@@ -1644,6 +1644,10 @@ export const en = {
   'script.noteNumbered': '{note}; numbered {number}.',
   'script.rules': 'Headings are read by rule: INT or EXT, the place, then the time of day. Lengths are estimated in eighths of a page.',
   'script.rulesFdx': 'Headings are read by rule: INT or EXT, the place, then the time of day. Lengths are estimated in eighths of a page, or taken from Final Draft where it has them.',
+  'script.windows1252': 'Its text isn’t UTF-8, so it was read as Windows-1252. Check the accents and quotes before you import.',
+  'script.windows1252Notice': '“{name}” isn’t UTF-8, so it was read as Windows-1252.',
+  'script.googleDoc': 'From Google Docs: File, Download, Microsoft Word (.docx), then import that file.',
+  'script.wordDesktopOnly': 'Word documents are read only in the desktop app.',
   'script.nothingToImport': 'Nothing to import',
   'script.importCount': 'Import {scenes}',
   // src/features/script/readPdf.ts

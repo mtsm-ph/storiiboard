@@ -179,5 +179,6 @@ test('in Spanish: the revision’s preview', async ({ page }) => {
   await expect(preview.locator('[data-testid="script-revision"]')).toContainText('Con cambios: 1, nuevas: 1, quitadas: 1');
   await expect(preview).toContainText('Van a Sugerencias para revisarlas: nada cambia en el storyboard hasta que las apliques.');
   await expect(preview).toContainText('Para ver el storyboard como estaba, restaura el Historial al punto justo antes de este paso.');
+  await expect(preview).toContainText('Desde Google Docs: Archivo, Descargar, Microsoft Word (.docx), y luego importa ese archivo.');
   await expect(preview.getByRole('button', { name: 'Enviar a Sugerencias', exact: true })).toBeVisible();
 });

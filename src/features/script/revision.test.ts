@@ -17,6 +17,7 @@ import { applyOne, rejectOne } from '../suggestions/decide';
 import { keptText } from '../suggestions/suggestCoverage';
 import { scriptScenesOf } from '../../core/model/coverage';
 import { restoreChanges } from '../trash/trash';
+import { readWordScript } from './chooseAndRead';
 import { writeImport, type ScriptToImport } from './keepScript';
 import { planRevision, revisionCounts, revisionNotice } from './revision';
 
@@ -628,5 +629,38 @@ describe('a revision, as one event', () => {
     expect(suggestions()).toEqual([]);
     expect(Object.values(records()).filter((r) => r.type === 'character' && r.trashedAt === null).map((r) => r.props.name)).toEqual(['MARA']);
     expect(Object.values(records()).filter((r) => r.type === 'location' && r.trashedAt === null).map((r) => r.props.name).sort()).toEqual(['DECK', 'ENGINE ROOM', 'TICKET OFFICE']);
+  });
+});
+
+// More script formats (Kevin, Dec 12): a Word document is kept as a text Fountain's rules read, so a revision from or to
+// one counts what its Fountain twin counts.
+describe('a revision by a Word document', () => {
+  /** The draft and the revision as Word writes them: a paragraph each, spacing for blank lines. */
+  const paragraphs = (text: string): string[] => text.replace(/^Title: Harbor Lights\n\n/, '').split('\n').filter((line) => line !== '');
+  const word = (text: string, fileName: string): ScriptToImport => ({ ...readWordScript(paragraphs(text)), fileName });
+  const countsOf = async (first: ScriptToImport, second: ScriptToImport, name: string) => {
+    await projectStore.getState().close();
+    project = await createProject(folder.path(name), { driver: nodeDriver, backups: false });
+    await projectStore.getState().open(project);
+    await writeImport(projectStore, p(), first);
+    const done = await writeImport(projectStore, p(), second);
+    return { changed: done.revision?.changed, new: done.revision?.new, dropped: done.revision?.dropped };
+  };
+
+  it('reads the Word draft as its Fountain twin', () => {
+    expect(word(DRAFT, 'Harbor Lights.docx').format).toBe('docx');
+    expect(word(DRAFT, 'Harbor Lights.docx').script.scenes).toEqual(parseFountain(DRAFT).scenes);
+    expect(word(REVISED, 'Harbor Lights.docx').script.scenes).toEqual(parseFountain(REVISED).scenes);
+  });
+
+  it('counts a Fountain draft revised by a .docx as by its Fountain twin', async () => {
+    const twin = await countsOf(fountain(DRAFT), fountain(REVISED, 'v2.fountain'), 'Twin.sbd');
+    expect(twin).toEqual({ changed: 1, new: 1, dropped: 1 });
+    expect(await countsOf(fountain(DRAFT), word(REVISED, 'v2.docx'), 'Word.sbd')).toEqual(twin);
+  });
+
+  it('counts a .docx revised by a .docx as their Fountain twins', async () => {
+    const twin = await countsOf(fountain(DRAFT), fountain(REVISED, 'v2.fountain'), 'Twin.sbd');
+    expect(await countsOf(word(DRAFT, 'Harbor Lights.docx'), word(REVISED, 'v2.docx'), 'Word.sbd')).toEqual(twin);
   });
 });

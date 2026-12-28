@@ -22,8 +22,9 @@ pub(crate) const MAX_BYTES: u64 = 200 * 1024 * 1024;
 const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "heic", "heif", "tif", "tiff", "gif", "bmp",
 ];
-/// What the Open dialog offers for a script: Fountain (and its older .spmd and plain .txt), Final Draft and PDF.
-const SCRIPT_EXTENSIONS: &[&str] = &["fountain", "spmd", "txt", "fdx", "pdf"];
+/// What the Open dialog offers for a script: Fountain (and its older .spmd), plain text, Final Draft, PDF, Markdown and
+/// Word (a .docx is read through `script_docx_read`, src/docx.rs, never as bytes here).
+const SCRIPT_EXTENSIONS: &[&str] = &["fountain", "spmd", "txt", "fdx", "pdf", "md", "docx"];
 /// The largest text script read: a feature script is well under 1 MB, and the page parses all of it at once.
 const MAX_SCRIPT_BYTES: u64 = 10 * 1024 * 1024;
 /// A script PDF may carry pictures (a title page, storyboards), so it may be larger.
@@ -432,6 +433,10 @@ mod tests {
         );
         assert_eq!(
             max_bytes(Path::new("/Films/Bey County.FDX")),
+            MAX_SCRIPT_BYTES
+        );
+        assert_eq!(
+            max_bytes(Path::new("/Films/Harbor Lights.MD")),
             MAX_SCRIPT_BYTES
         );
         assert_eq!(

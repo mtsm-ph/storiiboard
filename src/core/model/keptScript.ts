@@ -5,7 +5,11 @@ import type { JsonValue, Props, SbdRecord } from './record';
 // PDF's bytes are. Replaced in place by the next import, so History keeps the text it replaced. An assistant reads it
 // through `read_script` (mcp/src/tools.ts); the Assets tile lists it with Save a copy.
 
-export const SCRIPT_FORMATS = ['fountain', 'fdx', 'pdf'] as const;
+// What each value says the text is (docs/SBD_FORMAT.md, "The kept script"): `fountain` a Fountain file's text (.fountain,
+// .spmd, and a .txt imported before `txt` existed); `fdx` Final Draft's XML; `pdf` the text a PDF's layout gave; `txt` a
+// plain text file as decoded; `docx` a Word document's paragraphs as lines; `md` a Markdown file with its marks taken
+// off. Every one but `fdx` and `pdf` is read by Fountain's rules, as a value this version doesn't know is.
+export const SCRIPT_FORMATS = ['fountain', 'fdx', 'pdf', 'txt', 'docx', 'md'] as const;
 export type ScriptFormat = (typeof SCRIPT_FORMATS)[number];
 
 /** The most text a project keeps, in UTF-8 bytes: a longer script imports its scenes and isn't kept. */
@@ -65,7 +69,9 @@ export function projectScript(records: Readonly<Record<string, SbdRecord>>, proj
 
 /**
  * The name Save a copy suggests: a Fountain file keeps its own name (.fountain, .spmd or .txt), a Final Draft file its
- * .fdx (the text is its XML), a PDF's extracted text the PDF's name with .txt. A name a file can't have on every
+ * .fdx (the text is its XML), a PDF's extracted text the PDF's name with .txt. A plain text file, a Word document and a
+ * Markdown file (`txt`, `docx`, `md`) and a format this version doesn't know give .txt too: what is kept is plain text
+ * read as Fountain, never the .docx's bytes or the Markdown as written. A name a file can't have on every
  * computer (a folder in it, a dot first, a device name, a character Windows refuses) is `script` with that extension.
  */
 export function scriptCopyName(sourceName: string, format: ScriptFormat | null): string {

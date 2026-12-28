@@ -1640,6 +1640,10 @@ export const es: Messages = {
   'script.noteNumbered': '{note}; numerada {number}.',
   'script.rules': 'Los encabezados se leen por regla: INT o EXT, el lugar y luego el momento del día. Las duraciones se estiman en octavos de página.',
   'script.rulesFdx': 'Los encabezados se leen por regla: INT o EXT, el lugar y luego el momento del día. Las duraciones se estiman en octavos de página, o se toman de Final Draft cuando las tiene.',
+  'script.windows1252': 'Su texto no está en UTF-8, así que se leyó como Windows-1252. Revisa los acentos y las comillas antes de importar.',
+  'script.windows1252Notice': '“{name}” no está en UTF-8, así que se leyó como Windows-1252.',
+  'script.googleDoc': 'Desde Google Docs: Archivo, Descargar, Microsoft Word (.docx), y luego importa ese archivo.',
+  'script.wordDesktopOnly': 'Los documentos de Word solo se leen en la app de escritorio.',
   'script.nothingToImport': 'Nada que importar',
   'script.importCount': 'Importar {scenes}',
   // src/features/script/readPdf.ts

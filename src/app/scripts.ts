@@ -14,7 +14,10 @@ export interface ScriptFile {
 }
 
 /** What the Open dialog offers; src-tauri/src/pictures.rs lists the same for the desktop app. */
-export const SCRIPT_EXTENSIONS = ['fountain', 'spmd', 'txt', 'fdx', 'pdf'] as const;
+export const SCRIPT_EXTENSIONS = ['fountain', 'spmd', 'txt', 'fdx', 'pdf', 'md', 'docx'] as const;
+
+/** What the browser build's file input offers: no .docx, since only Rust reads a Word document. */
+export const BROWSER_SCRIPT_EXTENSIONS = SCRIPT_EXTENSIONS.filter((e) => e !== 'docx');
 
 /** The Open dialog for a script; null when it's cancelled. */
 export async function chooseScript(): Promise<ScriptFile | null> {
@@ -30,7 +33,7 @@ export async function chooseScript(): Promise<ScriptFile | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = SCRIPT_EXTENSIONS.map((e) => `.${e}`).join(',');
+    input.accept = BROWSER_SCRIPT_EXTENSIONS.map((e) => `.${e}`).join(',');
     input.hidden = true;
     const done = (file: File | null) => {
       input.remove();
