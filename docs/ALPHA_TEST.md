@@ -378,6 +378,11 @@ marked "(CI: …)" needs only a glance on the real app; the name after it is the
 - [ ] Crop a picture with Ctrl (⌘) + a handle; a single selected picture shows 8 handles and a plain drag of a middle
   one keeps proportions; Reset crop; a border on and off; the PDF holds only the kept part. (6.5.7b) (CI:
   e2e/boardCrop.spec.ts)
+- [ ] Type a credit on a picture ("Photo by … on Unsplash"): it shows at the picture's lower right on the board, in
+  Present, in the PDF and in the PNG, smaller on a small picture. (Dec 12) (CI: e2e/boardCredit.spec.ts)
+- [ ] [Kevin] Print a deck page with a credit: is it readable on paper, and does it bother you on the board? (Dec 12)
+- [ ] [Mac] [Windows] Find on Unsplash…, beside Picture: type two words; your browser opens Unsplash's search with them.
+  Download a picture, drop it on the board, type its credit. (Dec 12)
 - [ ] [Mac] [Windows] Board fields by keyboard: select an item and press F6 (fn F6 on a Mac keyboard): Width has the
   focus; type 300, Enter. Tab to Rotation, type 90, Enter. Shift+F6 goes back to the board with the item still
   selected. ⌘Z twice undoes both. (Dec 19)
