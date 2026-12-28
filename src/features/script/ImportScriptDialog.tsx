@@ -171,6 +171,7 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
             ? t('script.revisionTitle', { name: pending.script.title ?? pending.fileName })
             : t('script.importTitle', { name: pending.script.title ?? pending.fileName })}
         </h2>
+        {pending.windows1252 && <p className="text-[13px]">{t('script.windows1252')}</p>}
         {!revising && <p className="text-[13px]">{counts.join(' · ')}</p>}
         {(revising ? revision !== null && !suggests : fresh.length === 0) && <p className="text-[13px]">{t('importScriptDialog.everySceneInThisScript')}</p>}
         {revising && revision === null && <p className="text-[13px]">{t('script.revisionReading')}</p>}
@@ -242,6 +243,7 @@ function ImportScriptDialog({ pending, projectId }: { pending: PendingImport; pr
         <p className="text-[12px] text-text-muted">
           {pending.fileName.toLowerCase().endsWith('.fdx') ? t('script.rulesFdx') : t('script.rules')}
         </p>
+        <p className="text-[12px] text-text-muted">{t('script.googleDoc')}</p>
         {suggests && <p className="text-[12px]">{t('script.revisionRestore')}</p>}
         <div className="flex justify-end gap-2">
           <Button disabled={importing} onClick={closeImport}>

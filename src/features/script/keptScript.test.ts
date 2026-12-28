@@ -16,7 +16,8 @@ import { importProjectJson, projectJsonBytes, readProjectJson } from '../../core
 import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { board } from '../storyboard/board';
 import { saveScriptCopy, trashAttachment } from '../assets/attachmentEdits';
-import { readScript } from './chooseAndRead';
+import { readScript, readWordScript, type ReadScript } from './chooseAndRead';
+import { scriptScenesOf } from '../../core/model/coverage';
 import { writeImport, type ScriptToImport } from './keepScript';
 
 // The imported script kept in the project (7.7, Phase 7 decision 8; docs/SBD_FORMAT.md "The kept script"): written with
@@ -334,6 +335,95 @@ describe('an imported script, kept', () => {
       } finally {
         await opened.close();
       }
+    }
+  });
+});
+
+// More script formats (Kevin, Dec 12): plain text, Word and Markdown are kept as the text the import read, each with its
+// own format value; a value this version doesn't know is kept as it is and read as Fountain.
+describe('a kept script from plain text, Word or Markdown', () => {
+  const encode = (text: string) => new TextEncoder().encode(text).buffer;
+  const MARKDOWN = DRAFT.replace('Title: Harbor Lights\n\n', '# Harbor Lights\n\n').replace('INT. TICKET OFFICE - DAWN', '**INT. TICKET OFFICE - DAWN**').replace('MARA\n', '**MARA**\n');
+  const WORD = ['Harbor Lights', 'INT. TICKET OFFICE - DAWN', 'Mara counts the till.', 'MARA', 'Last run tonight.', 'EXT. DECK - NIGHT', 'Wind.'];
+  const reads = async (): Promise<{ name: string; read: ReadScript; copy: string }[]> => [
+    { name: 'Harbor Lights.txt', read: await readScript('Harbor Lights.txt', encode(DRAFT)), copy: 'Harbor Lights.txt' },
+    { name: 'Harbor Lights.md', read: await readScript('Harbor Lights.md', encode(MARKDOWN)), copy: 'Harbor Lights.txt' },
+    { name: 'Harbor Lights.docx', read: readWordScript(WORD), copy: 'Harbor Lights.txt' },
+  ];
+
+  it('keeps each with its format, its text by hash, and Save a copy as .txt', async () => {
+    for (const [i, { name, read, copy }] of (await reads()).entries()) {
+      if (i > 0) {
+        await projectStore.getState().close();
+        project = await createProject(folder.path(`Format ${String(i)}.sbd`), { driver: nodeDriver, backups: false });
+        await projectStore.getState().open(project);
+      }
+      const format = { 'Harbor Lights.txt': 'txt', 'Harbor Lights.md': 'md', 'Harbor Lights.docx': 'docx' }[name];
+      expect(read.format).toBe(format);
+      expect(read.script.scenes.map((s) => s.heading)).toEqual(['INT. TICKET OFFICE - DAWN', 'EXT. DECK - NIGHT']);
+      await writeImport(projectStore, project.projectId, { ...read, fileName: name });
+      const fields = keptScriptFields(script()?.props ?? {});
+      expect(fields).toMatchObject({ format, sourceName: name, file: await sha256(read.text), byteSize: new TextEncoder().encode(read.text).length });
+      expect(await textOf(fields?.file ?? '')).toEqual({ text: read.text, mime: 'text/plain' });
+      expect(scriptCopyName(name, fields?.format ?? null)).toBe(copy);
+      written.length = 0;
+      await saveScriptCopy(fields?.file ?? '', name, fields?.format ?? null);
+      expect(written.map((w) => [w.name, new TextDecoder().decode(w.bytes)])).toEqual([[copy, read.text]]);
+    }
+    // The Word document's text is its paragraphs, a blank line put where Fountain needs one: never its bytes.
+    expect((await reads())[2]?.read.text).toBe('Harbor Lights\n\nINT. TICKET OFFICE - DAWN\n\nMara counts the till.\n\nMARA\nLast run tonight.\n\nEXT. DECK - NIGHT\n\nWind.');
+  });
+
+  it('carries each exactly through the JSON export and import', async () => {
+    for (const [i, { name, read }] of (await reads()).entries()) {
+      if (i > 0) {
+        await projectStore.getState().close();
+        project = await createProject(folder.path(`Carried ${String(i)}.sbd`), { driver: nodeDriver, backups: false });
+        await projectStore.getState().open(project);
+      }
+      await writeImport(projectStore, project.projectId, { ...read, fileName: name });
+      const kept = script();
+      const data = readProjectJson(new TextDecoder().decode(await projectJsonBytes(project.file, new Date(), undefined, undefined, 'full_archive')));
+      const copy = folder.path(`Copy ${String(i)}.sbd`);
+      await importProjectJson(nodeDriver, copy, data);
+      const opened = await openProject(copy, { driver: nodeDriver, backups: false });
+      try {
+        const [row] = await opened.file.query('SELECT props FROM records WHERE id = ?', [kept?.id ?? '']);
+        expect(JSON.parse(String(row?.props))).toEqual(kept?.props);
+        const stored = await readOriginal(opened.file, fileOf(kept));
+        expect(stored && new TextDecoder().decode(stored.bytes)).toBe(read.text);
+      } finally {
+        await opened.close();
+      }
+    }
+  });
+
+  it('keeps a format this version doesn’t know through close and open and the JSON export, reads it as Fountain, copies it as .txt', async () => {
+    await writeImport(projectStore, project.projectId, { ...(await readScript('Harbor Lights.txt', encode(DRAFT))), fileName: 'Harbor Lights.rtf' });
+    const id = script()?.id ?? '';
+    await projectStore.getState().apply([{ kind: 'update', id, set: { format: 'rtf', ruler: 'twips' } }]);
+    const props = script()?.props;
+    expect(props).toMatchObject({ format: 'rtf', ruler: 'twips', source_name: 'Harbor Lights.rtf' });
+    const path = project.file.path;
+    await projectStore.getState().close();
+    project = await openProject(path, { driver: nodeDriver, backups: false });
+    await projectStore.getState().open(project);
+    expect(script()?.props).toEqual(props);
+    const fields = keptScriptFields(script()?.props ?? {});
+    expect(fields?.format).toBeNull();
+    const text = (await textOf(fields?.file ?? ''))?.text ?? '';
+    expect(scriptScenesOf({ text, format: fields?.format ?? null }).map((s) => s.heading)).toEqual(['INT. TICKET OFFICE - DAWN', 'EXT. DECK - NIGHT']);
+    expect(scriptCopyName(fields?.sourceName ?? '', fields?.format ?? null)).toBe('Harbor Lights.txt');
+
+    const data = readProjectJson(new TextDecoder().decode(await projectJsonBytes(project.file, new Date(), undefined, undefined, 'full_archive')));
+    const copy = folder.path('Unknown format.sbd');
+    await importProjectJson(nodeDriver, copy, data);
+    const opened = await openProject(copy, { driver: nodeDriver, backups: false });
+    try {
+      const [row] = await opened.file.query('SELECT props FROM records WHERE id = ?', [id]);
+      expect(JSON.parse(String(row?.props))).toEqual(props);
+    } finally {
+      await opened.close();
     }
   });
 });

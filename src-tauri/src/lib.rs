@@ -13,6 +13,7 @@ mod beside;
 mod changes;
 #[cfg(test)]
 mod command_tests;
+mod docx;
 mod exif;
 mod export;
 mod fonts;
@@ -119,6 +120,7 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             playback::playback_move_back,
             licences::licence_text,
             pictures::script_choose,
+            docx::script_docx_read,
             pictures::lut_choose,
             pictures::project_json_choose,
             pictures::pdf_choose,

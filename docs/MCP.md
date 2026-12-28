@@ -797,6 +797,11 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
   no earlier than its first blank line as written, so a line holding only a note or the boneyard doesn't end it.
   `source_name` is the imported file's name, `imported_at` when (ISO), `byte_size` the UTF-8 bytes of the text
   returned (whole, scrubbed and guarded, not only this part).
+- `format` is `fountain`, `fdx`, `pdf`, `txt`, `docx` or `md` (the last three Kevin, Dec 12; docs/SBD_FORMAT.md
+  "The kept script"). The text kept from a plain text file, a Word document or a Markdown file is one Fountain's own
+  rules read, so what is said here of a Fountain file (its title block, its headings, `scenes` and `at`) holds for
+  the three: a Word document's text is its paragraphs as lines, a Markdown file's is without its marks. A value this
+  version doesn't know is given as `fdx` when the text is Final Draft's XML, else as `fountain`.
 - `scenes` is every scene heading the app's own import parser finds in the whole text, by rule (src/core/script/
   keptText.ts), in order: `number` the scene number the script prints (null when it prints none), `heading` as
   written, `at` the offset where it starts in the text returned (null when it can't be placed), so a part can start at
@@ -812,10 +817,10 @@ as JavaScript counts them): `offset` 0 when left out, `limit` 100,000 when left 
 - A script in the Trash is left out unless `include_trashed`; it is then read, marked `trashed` with its `trashed_at`,
   when no live one is there. With none kept (or none outside the Trash): `{ kept: false, note }`, never an error, the
   note reading "No script is kept in this project. Storiiboard keeps the script a person imports (Import script…:
-  Fountain, Final Draft or PDF), and this tool reads it."; so too when the project names a script whose text the file
-  doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say), the note then reading "The project
-  names a script, but its text isn't in the project file (or is larger than 5 MB), so there is nothing to read.": the
-  type and the stored length are asked of the file before any byte is read.
+  Fountain, Final Draft, PDF, Word, plain text or Markdown), and this tool reads it."; so too when the project names a
+  script whose text the file doesn't hold as `text/plain` within 5 MB (a hash naming a PDF or a picture, say), the note
+  then reading "The project names a script, but its text isn't in the project file (or is larger than 5 MB), so there is
+  nothing to read.": the type and the stored length are asked of the file before any byte is read.
 - From D.7 part 2b: the script read is the project's newest kept script over every record, never only those the
   assistant's view gives, so a script filed where the assistant can't read is never answered by an older one or one in
   the Trash in its place. It is refused, as an error answer, "The script isn't shared with this assistant.", when

@@ -3,8 +3,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { screenplayPdf } from './fixtures/screenplayPdf';
 import { skipOnboarding } from './onboarding';
 
-// Script import (1.17, 1.18) in the memory build: a Fountain, Final Draft or PDF file, previewed, then imported as scene shells
-// in one step that one undo takes back.
+// Script import (1.17, 1.18) in the memory build: a Fountain, Final Draft, PDF, Markdown or plain text file, previewed,
+// then imported as scene shells in one step that one undo takes back.
 
 test.beforeEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -235,6 +235,92 @@ test('a file with no scene headings says what a heading looks like', async ({ pa
   await expect(page.getByRole('alert')).toContainText('No scene headings in “notes.txt”');
   await expect(preview(page)).toHaveCount(0);
 });
+
+test('a .txt whose INT. lines have no blank lines round them says what else a heading needs', async ({ page }) => {
+  const chooser = page.waitForEvent('filechooser');
+  await scenesTile(page).getByRole('button', { name: 'Import script…' }).click();
+  const crammed = 'INT. DOCK - NIGHT\nRain.\nEXT. PIER - DAY\nFog.\n';
+  await (await chooser).setFiles({ name: 'crammed.txt', mimeType: 'text/plain', buffer: Buffer.from(crammed) });
+  await expect(page.getByRole('alert')).toContainText(
+    'No scene headings in “crammed.txt”. A scene starts with INT. or EXT., as in “INT. DINER - NIGHT”, on a line of its own with a blank line before and after it.',
+  );
+  await expect(preview(page)).toHaveCount(0);
+});
+
+test('a .docx picked in the browser build says Word is read only in the desktop app, and opens no window', async ({ page }) => {
+  const chooser = page.waitForEvent('filechooser');
+  await scenesTile(page).getByRole('button', { name: 'Import script…' }).click();
+  // Its bytes don't matter: the browser build has nothing to read a Word document with, so they are never read.
+  const docx = { name: 'Harbor Lights.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  await (await chooser).setFiles({ ...docx, buffer: Buffer.from('PK\u0003\u0004') });
+  await expect(page.getByRole('alert')).toContainText('Word documents are read only in the desktop app.');
+  await expect(preview(page)).toHaveCount(0);
+});
+
+// More script formats (Kevin, Dec 12): Markdown with its marks taken off, and a plain text file that isn't UTF-8 read as
+// Windows-1252, which the window and the status line say.
+const MARKDOWN = `# Harbor Lights
+
+**INT. HARBOR OFFICE - NIGHT**
+
+Rain on the glass.
+
+**MARA**
+*(quietly)*
+Six out. Five back.
+
+## EXT. DOCK - DAWN
+**TOM**
+Then we wait.
+`;
+
+/** A Spanish script as an older Windows editor saves it: every character here is Latin-1, the same in Windows-1252. */
+const WINDOWS_1252 = Buffer.from('INT. CAFETERÍA - NOCHE\n\nMARÍA\n¿Quién es?\n\nEXT. MUELLE - DÍA\n\nNiebla.\n', 'latin1');
+
+async function chooseBytes(page: Page, name: string, buffer: Buffer) {
+  const chooser = page.waitForEvent('filechooser');
+  await scenesTile(page).getByRole('button', { name: 'Import script…' }).click();
+  await (await chooser).setFiles({ name, mimeType: 'text/plain', buffer });
+  await expect(preview(page)).toBeVisible();
+}
+
+test('imports a Markdown script, its marks taken off', async ({ page }) => {
+  await choose(page, 'Harbor Lights.md', MARKDOWN);
+  const rows = preview(page).getByRole('table', { name: 'Scenes in the script' }).locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('INT. HARBOR OFFICE — NIGHT');
+  await expect(rows.nth(0)).toContainText('MARA');
+  await expect(rows.nth(1)).toContainText('EXT. DOCK — DAWN');
+  await expect(rows.nth(1)).toContainText('TOM');
+  await expect(preview(page).getByText('From Google Docs: File, Download, Microsoft Word (.docx), then import that file.')).toBeVisible();
+  await expect(preview(page).getByText('read as Windows-1252')).toHaveCount(0);
+  await preview(page).getByRole('button', { name: 'Import 2 scenes' }).click();
+  await expect(scenesTile(page).getByText('INT. HARBOR OFFICE — NIGHT')).toBeVisible();
+  await expect(scenesTile(page).getByText('EXT. DOCK — DAWN')).toBeVisible();
+});
+
+test('reads a .txt that isn’t UTF-8 as Windows-1252, its accents right, and says so', async ({ page }) => {
+  await chooseBytes(page, 'cafeteria.txt', WINDOWS_1252);
+  await expect(
+    preview(page).getByText('Its text isn’t UTF-8, so it was read as Windows-1252. Check the accents and quotes before you import.'),
+  ).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '“cafeteria.txt” isn’t UTF-8, so it was read as Windows-1252.' })).toBeVisible();
+  const rows = preview(page).getByRole('table', { name: 'Scenes in the script' }).locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('CAFETERÍA');
+  await expect(rows.nth(0)).toContainText('MARÍA');
+  await expect(rows.nth(1)).toContainText('MUELLE');
+});
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the import preview with its Windows-1252 line passes axe (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    await chooseBytes(page, 'cafeteria.txt', WINDOWS_1252);
+    await expect(preview(page).getByText('so it was read as Windows-1252. Check the accents')).toBeVisible();
+    const tags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+    expect((await new AxeBuilder({ page }).include('dialog').withTags(tags).analyze()).violations).toEqual([]);
+  });
+}
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`the import preview passes axe (${scheme})`, async ({ page }) => {

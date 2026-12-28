@@ -1366,6 +1366,42 @@ mod files_and_media {
     }
 
     #[test]
+    fn reads_a_word_documents_paragraphs_only_when_offered_and_within_fifty_mb() {
+        let h = Harness::new("docx");
+        let script = h.path("Harbor Lights.docx");
+        fs::write(
+            &script,
+            crate::docx::sample_docx(&["INT. HARBOR - NIGHT", "", "MARA"]),
+        )
+        .unwrap();
+        // Not offered: refused in pictures.rs's words, before the file is opened.
+        assert_eq!(
+            refused(h.call("script_docx_read", json!({ "path": script }))),
+            "Storiiboard reads only the files you drop on it or choose."
+        );
+        let large = h.path("Harbor Lights pictures.docx");
+        fs::File::create(&large)
+            .unwrap()
+            .set_len(crate::docx::MAX_DOCX_BYTES + 1)
+            .unwrap();
+        h.app
+            .state::<crate::pictures::Offered>()
+            .offer(&[PathBuf::from(&script), PathBuf::from(&large)]);
+        assert_eq!(
+            h.call("script_docx_read", json!({ "path": script })),
+            Ok(json!(["INT. HARBOR - NIGHT", "", "MARA"]))
+        );
+        assert_eq!(
+            refused(h.call("script_docx_read", json!({ "path": large }))),
+            crate::docx::TOO_LARGE
+        );
+        assert_eq!(
+            crate::docx::TOO_LARGE,
+            "That Word document is over 50 MB, the most Storiiboard reads. Save a copy without its pictures and import that."
+        );
+    }
+
+    #[test]
     fn a_pictures_original_by_its_record_and_by_its_hash() {
         let h = Harness::new("originals");
         let handle = h.project(

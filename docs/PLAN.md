@@ -1551,7 +1551,7 @@ the scene in Blender on their own computer, so heavy 3D work never runs on a ser
 
 | Tool | What it does | Main users | Can we build it |
 |---|---|---|---|
-| Script import | Read a Fountain, Final Draft (.fdx) or PDF script and create a shell for every scene: number, INT/EXT, location, DAY/NIGHT, speaking characters, estimated page length. Locations and cast roles are created along the way | Director, AD, producer | Yes. Scene headings follow fixed rules (Fountain syntax), so this works without AI |
+| Script import | Read a Fountain, Final Draft (.fdx), PDF, Word (.docx), plain text or Markdown script and create a shell for every scene: number, INT/EXT, location, DAY/NIGHT, speaking characters, estimated page length. Locations and cast roles are created along the way | Director, AD, producer | Yes. Scene headings follow fixed rules (Fountain syntax), so this works without AI |
 | Script breakdown | The AI assistant reads each scene and tags props, wardrobe, vehicles, stunts and VFX, as suggestions to approve | AD, producer, departments | Yes, through MCP |
 | 3D set preview | Turns the bird's-eye plan into simple 3D: walls raised to height, cast as plain figures, lights as icons with beam cones. Look through any camera at its real field of view | Director, DP, gaffer | Yes. A light blockout runs on an ordinary laptop |
 | Open in Blender | Export the set as glTF (an open 3D format with cameras and lights), then build a .blend with a camera per setup, real light types and a collection per department, using the Blender already on that person's computer | DP, gaffer, art department | Yes |
@@ -1582,6 +1582,28 @@ the scene in Blender on their own computer, so heavy 3D work never runs on a ser
     a person applies them.
   - Scenes are added after the board's last scene, in script order, rather than slotted between existing ones.
   - Character records hold only `name` until Phase 3.
+
+**As built: more script formats (Kevin, Dec 12)** (src-tauri/src/docx.rs; src/core/script/decodeText.ts,
+markdownText.ts, docxText.ts):
+- Import script… also opens a Word document (.docx, only in the desktop app), a plain text file (.txt) and a Markdown
+  file (.md). Each becomes a text Fountain's own rules read, and that text is the script the project keeps
+  (docs/SBD_FORMAT.md, "The kept script": `format` `docx`, `txt`, `md`). A Google Doc comes in as .docx; the import
+  window says how.
+- The Word reader is strict, since the file can come from anyone: it reads word/document.xml and nothing else, in memory,
+  and refuses with a line saying why a password, an old .doc, ZIP64, any compression but stored and deflate, two entries
+  of that name, a size or checksum that doesn't match, more than 5,000 entries, a file over 50 MB, XML over 20 MB
+  unpacked, a text over 10 MB or 200,000 paragraphs, and XML Word never writes. No entity is expanded, nothing is
+  fetched, nothing goes to disk. Left out: tracked deletions, comments, notes, headers and footers, field codes, text
+  hidden by its own formatting, text boxes and drawings.
+- Text that isn't UTF-8, or UTF-16 with its mark, is read as Windows-1252, and the window and the status line say so.
+- Decided while building, to review: the headings are Fountain's to the letter, so a scene number typed before the
+  heading ("12 INT. KITCHEN - DAY 12") isn't found in the three; capitals that only a style shows (the file's own
+  letters are small) still make a heading but not a speaker's name; Word's automatic list numbers aren't in the file's
+  text, so they don't come in as scene numbers. In Word, a line in capitals followed by an ordinary one is a speaker,
+  unless it holds a colon ("SUPER: 1987") or names a shot, a cut or a jump in time (CLOSE ON, INSERT, LATER; MÁS TARDE),
+  and where the script sets its speakers apart with blank lines, only those are. In a .txt or .md, a heading needs its
+  blank line before and after, as in a Fountain file, and the notice for a file with none says so.
+- Not read: .rtf, Celtx, WriterDuet, Fade In (Kevin, Dec 12: not now).
 
 **As built in 1.25 (Nov 3): the PDF storyboard** (src/features/export/pdfStoryboard.ts, pdfStoryboardFormat.ts):
 - Storyboard (PDF), the format Export starts on: US Letter landscape, three frames a row, each scene under its heading

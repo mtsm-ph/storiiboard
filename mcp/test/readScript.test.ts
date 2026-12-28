@@ -5,6 +5,8 @@ import { SCRIPT_MIME } from '../../src/core/model/keptScript';
 import type { Props } from '../../src/core/model/record';
 import { textFileStatement } from '../../src/core/media/store';
 import { apply } from '../../src/core/ops/ops';
+import { docxText } from '../../src/core/script/docxText';
+import { markdownText } from '../../src/core/script/markdownText';
 import { pdfLayoutText, type PdfText } from '../../src/core/script/pdfLayout';
 import { nodeDriver } from '../../src/core/storage/nodeDriver';
 import { createProject } from '../../src/core/storage/project';
@@ -199,5 +201,36 @@ describe('read_script', () => {
       expect(part.scenes).toEqual(answer(data).scenes);
       expect(part.total_chars).toBe(whole.length);
     }
+  });
+});
+
+// More script formats (Kevin, Dec 12): a kept script from plain text, Word or Markdown is the text the import read, read
+// by Fountain's rules; what comes before its first heading (a title block, the writer's contact) is never given.
+describe('read_script of a plain text, Word or Markdown script', () => {
+  const COVER = ['Harbor Lights', 'Written by Robin Vale', 'robin.vale@example.com', '12 Quay Lane, Port Avon'] as const;
+  const BODY = ['INT. TICKET OFFICE - DAWN #12#', 'Mara counts the till.', 'MARA', 'Last run tonight.', 'EXT. DECK - NIGHT #13#', 'Wind.'] as const;
+  const kept: [string, string, string][] = [
+    ['txt', 'Harbor Lights.txt', `${COVER.join('\n')}\n\n${BODY[0]}\n\n${BODY[1]}\n\n${BODY[2]}\n${BODY[3]}\n\n${BODY[4]}\n\n${BODY[5]}\n`],
+    [
+      'md',
+      'Harbor Lights.md',
+      markdownText(`# ${COVER[0]}\n\n*${COVER[1]}*\n[${COVER[2]}](mailto:${COVER[2]})\n${COVER[3]}\n\n## ${BODY[0]}\n\n${BODY[1]}\n\n**${BODY[2]}**\n${BODY[3]}\n\n**${BODY[4]}**\n\n${BODY[5]}\n`),
+    ],
+    ['docx', 'Harbor Lights.docx', docxText([...COVER, ...BODY])],
+  ];
+
+  it.each(kept)('reads a kept %s script with its format and its scenes’ places, never what comes before the first heading', async (format, name, text) => {
+    const d = await projectWith(`Kept ${format}`, text, { format, source_name: name, byte_size: new TextEncoder().encode(text).length });
+    const read = answer(d);
+    expect(read).toMatchObject({ kept: true, format, source_name: name });
+    const scenes = read.scenes as { number: string | null; heading: string; at: number }[];
+    expect(scenes.map((s) => [s.number, s.heading])).toEqual([
+      ['12', 'INT. TICKET OFFICE - DAWN'],
+      ['13', 'EXT. DECK - NIGHT'],
+    ]);
+    const given = String(read.text);
+    expect(scenes.map((s) => given.slice(s.at, s.at + 9))).toEqual(['INT. TICK', 'EXT. DECK']);
+    expect(given.startsWith('INT. TICKET OFFICE - DAWN')).toBe(true);
+    for (const line of ['Harbor Lights', 'Robin Vale', 'robin.vale', 'example.com', 'Quay Lane']) expect(given).not.toContain(line);
   });
 });

@@ -37,7 +37,7 @@ export const DEFAULT_SCRIPT_CHARS = 100_000;
 export const SCRIPT_GUARDED_WHOLE: readonly string[] = ['text'];
 
 const NO_SCRIPT =
-  'No script is kept in this project. Storiiboard keeps the script a person imports (Import script…: Fountain, Final Draft or PDF), and this tool reads it.';
+  'No script is kept in this project. Storiiboard keeps the script a person imports (Import script…: Fountain, Final Draft, PDF, Word, plain text or Markdown), and this tool reads it.';
 const NO_TEXT = "The project names a script, but its text isn't in the project file (or is larger than 5 MB), so there is nothing to read.";
 
 /** The text with every contact the free-text rule finds, and every stored one the guard holds, taken out. */

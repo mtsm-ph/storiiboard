@@ -11,6 +11,8 @@ export interface PendingImport {
   /** Its text as the project keeps it (7.7): the file's own, or a PDF's laid out. */
   text: string;
   format: ScriptFormat;
+  /** Its text was read as Windows-1252 (a .txt or .md that isn't UTF-8): the window says so under its title. */
+  windows1252: boolean;
   /** The project's file it was opened for: if another opens meanwhile, the preview closes rather than move to it. */
   projectId: string;
   path: string;

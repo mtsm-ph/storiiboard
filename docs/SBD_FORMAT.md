@@ -1227,19 +1227,38 @@ picture is. Additive (approved Nov 7 and 9): no schema number.
 
 ## The kept script (7.7)
 
-The script a person imports (Fountain, Final Draft or PDF) is kept in the project as a `media` record of kind `script`
-under the project record (Phase 7 decision 8), so an assistant can read it (`read_script`, docs/MCP.md) and a revision
-can be compared with the last. Additive (no table change, no schema number): `media` was already a record type, and an
-older version keeps the record as it is (its Assets tile lists only PDFs and links).
+The script a person imports (Fountain, Final Draft or PDF; Word, plain text and Markdown too, see the three formats
+below) is kept in the project as a `media` record of kind `script` under the project record (Phase 7 decision 8), so an
+assistant can read it (`read_script`, docs/MCP.md) and a revision can be compared with the last. Additive (no table
+change, no schema number): `media` was already a record type, and an older version keeps the record as it is (its Assets
+tile lists only PDFs and links).
 
 - Props: `kind: "script"`; `file` (the SHA-256, hex, of the text's UTF-8 bytes, which are in `media_files` with `mime`
   `text/plain`, `width` and `height` 0, `color_space` ''); `source_name` (the imported file's name, as picked);
-  `format` (`fountain`, `fdx` or `pdf`); `byte_size` (the text's UTF-8 bytes); `imported_at` (ISO time of the import).
-- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML, each decoded as
-  UTF-8; for a PDF, the text the import extracted, laid out as the page sets it (each line at its column in Courier
-  12's 7.2-point characters, a blank line for each empty line, a line holding only a form feed between pages), so the
-  import's own layout reader finds the same scenes in it. At most 5 MB of UTF-8; a script with more imports its scenes
-  and isn't kept (an earlier kept script stays), and the import says so.
+  `format` (`fountain`, `fdx`, `pdf`, `txt`, `docx` or `md`); `byte_size` (the text's UTF-8 bytes); `imported_at` (ISO
+  time of the import).
+- The text is the script as the import read it: a Fountain file's text, a Final Draft file's XML, each decoded as UTF-8
+  (Final Draft's XML in a `.txt` or `.md` file as those are, below); for a PDF, the text the import extracted, laid out
+  as the page sets it (each line at its column in Courier 12's 7.2-point characters, a blank line for each empty line, a
+  line holding only a form feed between pages), so the import's own layout reader finds the same scenes in it. At most 5
+  MB of UTF-8; a script with more imports its scenes and isn't kept (an earlier kept script stays), and the import says
+  so.
+- Three formats more, `txt`, `docx` and `md` (Kevin, Dec 12): a value each, and nothing else changes in the file. In
+  each the text kept is one that Fountain's own rules read as it stands, so every reader (the import, a revision's
+  comparison, `read_script`) treats it as a Fountain file's and finds the scenes the import found:
+  - `txt`: a `.txt` file's text as decoded: UTF-8, or UTF-16 when the file starts with its mark, else Windows-1252, with
+    no U+FEFF left in it. One holding Final Draft's XML is `fdx`, as before. A `.txt` imported before this value existed
+    is `fountain`, and stays so.
+  - `md`: a Markdown file's text, decoded the same way, with Markdown's marks taken off by rule: headings, emphasis,
+    quotes, rules, a link's brackets and address, a code fence's own lines, and the backslash before a mark. HTML in it
+    stays as text; lists, tables, inline code and Fountain's own `/*` and `*/` stay as written.
+  - `docx`: the text of a Word document's paragraphs, in order: a line for each paragraph, a tab as a tab, a line break
+    as a line end, and a blank line put where Fountain's rules need one and the document has none (either side of a
+    scene heading, before a character's cue). Never the file's bytes, its properties or its author's name. Left out:
+    tracked deletions and the place moved text came from (tracked insertions are in), comments, footnotes and endnotes,
+    headers and footers, field codes, text hidden by its own formatting, drawings and text boxes.
+  - A version that doesn't know one of the three keeps the record as it is, reads its text as Fountain and so finds the
+    same scenes, and names a saved copy `.txt`, as this one does for `docx` and `md`.
 - A revision under the same headings (other words, no new scene) is still kept as the latest revision: the import
   writes only the script's update, in an op group of its own, and the dialog says so before Import.
 - At most one live: an import writes it in the same op group as the scenes it makes, creating the record when the
@@ -4429,3 +4448,5 @@ change, no migration and no schema_version change.
 7.9 adds the project's `look` (Project record props) and the frame's `picture_ai` (Storyboard props), which goes with
 its picture: additive, no table change, no migration and no schema_version change; an older version keeps both and
 shows neither.
+The kept script's `format` gains `txt`, `docx` and `md` (Kevin, Dec 12; The kept script): additive, no table change, no
+migration and no schema_version change; an older version keeps the record as it is and reads its text as Fountain.

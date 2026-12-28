@@ -36,8 +36,9 @@
 - Network (Kevin, Nov 9): one HTTP client for every need, reqwest with rustls (ring, as Tauri's updater uses it), only
   in src-tauri/src/net.rs.
 - PDFs: pdf-lib; QR codes: qrcode-generator. Sun times: SunCalc. A place's time zone: tzf-rs in Rust,
-  offline (Kevin, Nov 10; src-tauri/src/timezone.rs). This computer's fonts for boards: font-kit in Rust (Kevin, Nov 10). Maps: react-konva, tiles fetched through Rust and cached on disk. 3D (Phase 10): three.js
-  through react-three-fiber.
+  offline (Kevin, Nov 10; src-tauri/src/timezone.rs). This computer's fonts for boards: font-kit in Rust (Kevin, Nov 10).
+  A Word script's text: flate2 and quick-xml in Rust (Kevin, Dec 12; src-tauri/src/docx.rs). Maps: react-konva, tiles
+  fetched through Rust and cached on disk. 3D (Phase 10): three.js through react-three-fiber.
 - Web companion: same React code, Supabase backend, Vercel hosting.
 - CI (Kevin, Nov 4): every PR runs quick checks on Linux (lint, types, unit tests, Rust tests); a newer push cancels
   the outdated run. A checkpoint run (.github/workflows/checkpoint.yml) adds the end-to-end smoke set

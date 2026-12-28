@@ -280,7 +280,8 @@ function headingNumber(line: string): { text: string; number: string | null } {
   return { text: line.slice(0, match.index), number: match.number.trim() };
 }
 
-const isUpperCue = (line: string) => {
+/** Whether a line is written in capitals as a character's cue is (its extension may not be): MARY (cont'd). */
+export const isUpperCue = (line: string): boolean => {
   // The cue without its extension, which may be lowercase: MARY (cont'd).
   const bare = withoutParentheses(line, false).replace(/\^\s*$/, '').trim();
   return /[A-Z]/.test(bare) && bare === bare.toUpperCase() && !/^[\d\W]+$/.test(bare);

@@ -54,6 +54,14 @@ kamadak-exif = "=0.6.2"
 # adds no package; pinned to the version in Cargo.lock, it moves when rustls moves (Apache-2.0 and ISC).
 ring = "=0.17.14"
 
+# A Word document's text for script import (Kevin, Dec 12), through src/docx.rs only: flate2 unpacks the one part read
+# (word/document.xml) in memory, and quick-xml reads its XML, no entity expanded. Both pinned to the versions Cargo.lock
+# already holds, so they add no package: quick-xml is in the build through plist (Windows and Mac); flate2 through png
+# (in the Mac app, and on Windows only while compiling, so it ships in the Windows app for the first time). flate2 with
+# only its pure-Rust backend (MIT or Apache-2.0); quick-xml with no default features (MIT).
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+quick-xml = { version = "=0.42.0", default-features = false }
+
 # Tests only (6.16, Kevin Nov 14): Tauri's own mock runtime (tauri::test), so the command tests (src/command_tests.rs)
 # call each command by name with JSON, through the permissions, as the page does. The same tauri as above with its
 # `test` feature, so no crate is added; release builds never get the feature (dev-dependency features stay out of
