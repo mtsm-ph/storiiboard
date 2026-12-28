@@ -1249,7 +1249,8 @@ tile lists only PDFs and links).
     holding Final Draft's XML is `fdx`, as before. A `.txt` imported before this value existed is `fountain`, and stays
     so.
   - `md`: a Markdown file's text, decoded the same way, with Markdown's marks taken off by rule: headings, emphasis,
-    quotes, rules, a link's brackets and address, and the backslash before a mark. HTML in it stays as text.
+    quotes, rules, a link's brackets and address, a code fence's own lines, and the backslash before a mark. HTML in
+    it stays as text; lists, tables and inline code stay as written.
   - `docx`: the text of a Word document's paragraphs, in order: a line for each paragraph, a tab as a tab, a line break
     as a line end, and a blank line put where Fountain's rules need one and the document leaves only paragraph spacing
     (either side of a scene heading, before a character's cue). Never the file's bytes, its properties or its author's
