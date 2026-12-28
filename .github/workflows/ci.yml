@@ -47,6 +47,9 @@ jobs:
       - run: npm ci
       # The MCP server's own two packages (7.5): its tests drive it with the SDK's client.
       - run: npm ci --prefix mcp
+      # The server's one file and its licences (Connect Claude Code): they are among the app's resources, and Tauri's
+      # build script copies every resource and fails on one that isn't there, so clippy and the Rust tests need them too.
+      - run: npm run build --prefix mcp
       # The server's own checks (7.5 round 2): the app's lint and tests leave mcp/ out, so it runs its own. Each step
       # from here runs even when one before it is red (round 3), so a red server check never hides the app's, nor
       # one of the app's another.

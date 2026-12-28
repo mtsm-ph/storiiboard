@@ -1163,6 +1163,19 @@ mod this_computer {
     }
 
     #[test]
+    fn mcp_server_path_says_the_server_is_missing_from_a_test_build() {
+        let h = Harness::new("mcp-server");
+        // The mock app's resources folder is the test program's own (beside it in target's deps on Windows, a
+        // system folder elsewhere) and no config sets another (Tauri's directory overrides leave `$RESOURCE` out), so
+        // no server is there: the answer is the error line, as text, and nothing else. mcp_server.rs's own tests
+        // give the found path over a folder of their own.
+        assert_eq!(
+            refused(h.call("mcp_server_path", json!({}))),
+            "The assistant's server isn't in this copy of Storiiboard. Reinstalling Storiiboard puts it back."
+        );
+    }
+
+    #[test]
     fn lists_every_online_service_unchecked_before_the_switch_is_read() {
         let h = Harness::new("services");
         let services = h.call("services_status", json!({})).unwrap();

@@ -1,6 +1,7 @@
 //! The licences of what ships beside the app (2.3b; the six fonts' OFL from 5.1a): FFmpeg's LGPL and its notes, zimg's and dav1d's, and where the
-//! exact sources are. The build puts them among the app's resources (tauri.conf.json); the page asks for one by its
-//! name, from a fixed list, so it can never name any other file.
+//! exact sources are; and those of the packages inside the MCP server's one file (Connect Claude Code), which its build
+//! writes. The build puts them among the app's resources (tauri.conf.json); the page asks for one by its name, from a
+//! fixed list, so it can never name any other file.
 
 use std::fs;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::path::Path;
 use tauri::{AppHandle, Manager, Runtime};
 
 /// The files, as `bundle.resources` names them.
-pub const NAMES: [&str; 11] = [
+pub const NAMES: [&str; 12] = [
     "ffmpeg-LICENSE.txt",
     "ffmpeg-LICENSE.md",
     "zimg-LICENSE.txt",
@@ -20,6 +21,7 @@ pub const NAMES: [&str; 11] = [
     "fonts-jetbrainsmono-OFL.txt",
     "fonts-jost-OFL.txt",
     "fonts-outfit-OFL.txt",
+    "mcp-server-LICENSES.txt",
 ];
 
 const MISSING: &str =
@@ -74,6 +76,9 @@ mod tests {
             .unwrap()
             .values()
             .filter_map(|name| name.as_str())
+            // The MCP server itself (mcp_server.rs) is the one resource that isn't a licence; any other resource not on
+            // the list still fails here.
+            .filter(|name| *name != "mcp/server.mjs")
             .collect();
         shipped.sort_unstable();
         let mut listed = NAMES.to_vec();

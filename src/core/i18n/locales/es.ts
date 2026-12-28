@@ -2830,6 +2830,7 @@ export const es: Messages = {
   'licences.fontJetbrainsMono': 'JetBrains Mono (Licencia de Fuente Abierta SIL)',
   'licences.fontJost': 'Jost (Licencia de Fuente Abierta SIL)',
   'licences.fontOutfit': 'Outfit (Licencia de Fuente Abierta SIL)',
+  'licences.mcpServer': 'El servidor del asistente (MCP): sus paquetes',
   'moodboard.fontUnreadable': 'No se pudo leer {name}; se muestra Inter Tight.',
   // 5.1a: text, sticky notes, shapes in any colour, and fonts (src/features/moodboards)
   'canvas.tool.text': 'Texto',
@@ -4505,6 +4506,8 @@ export const es: Messages = {
   'error.mcpHttpPort': 'El puerto debe ser de {low} a 65535.',
   'error.mcpHttpShape': 'HTTP local necesita un puerto y el SHA-256 del token en hexadecimal.',
   'error.mcpHttpOff': 'Desactivado no lleva puerto ni token.',
+  // src-tauri/src/mcp_server.rs (Connect Claude Code)
+  'error.mcpServerMissing': 'El servidor del asistente no está en esta copia de Storiiboard. Volver a instalar Storiiboard lo repone.',
   'error.copyProjectId': 'El id de este proyecto no se puede escribir en una copia.',
   'error.copyEntryCheck': 'La descripción de la copia no pasó su propia revisión, así que no se escribió nada.',
   'error.copiesUnreadable': 'La lista de copias de este proyecto no se puede leer, así que no se hizo ninguna copia.',

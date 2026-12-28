@@ -5,5 +5,5 @@
   "compilerOptions": {
     "tsBuildInfoFile": "../node_modules/.cache/tsc/mcp.tsbuildinfo"
   },
-  "include": ["src", "test", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "vite.config.ts", "vitest.config.ts", "licences.ts"]
 }

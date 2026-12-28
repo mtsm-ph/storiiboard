@@ -135,6 +135,8 @@ export const NOT_A_SETTING: Readonly<Record<string, string>> = {
   [SETTINGS_KEY]: 'The settings object itself: its keys are walked one by one.',
   'storiiboard.app-data': 'The browser build’s stand-in for app data files: recent projects, never in a preset.',
   'storiiboard.memory-files': 'Projects kept in the page by the dev-only memory build.',
+  'storiiboard.app-data.mcp-server-path':
+    'Where the app’s MCP server is (Connect Claude Code, src/app/mcpServer.ts): only what a test of the memory build puts there; the desktop app asks Rust.',
   [CLOSE_BACKUP_FAILED_KEY]: 'A failed backup at a project’s close, said once when that project next opens: a note.',
   'storiiboard.changes': 'A change file’s format name (7.1, src/core/storage/changeFile.ts), not a storage key: nothing is kept under it.',
   'storiiboard.changes.body': 'A version 2 change file’s body format (D.4, src/core/storage/signedChangeFile.ts), not a storage key: nothing is kept under it.',

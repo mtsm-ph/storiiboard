@@ -25,6 +25,7 @@ mod licences;
 mod lock;
 mod mark;
 mod mcp_http;
+mod mcp_server;
 mod net;
 mod open;
 mod opened;
@@ -97,6 +98,7 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             app_data::app_data_write,
             mcp_http::mcp_http_read,
             mcp_http::mcp_http_write,
+            mcp_server::mcp_server_path,
             opened::opened_files_take,
             synced::sync_service,
             synced::projects_folder_for_new,
