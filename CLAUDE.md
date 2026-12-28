@@ -41,7 +41,7 @@
 - Web companion: same React code, Supabase backend, Vercel hosting.
 - CI (Kevin, Nov 4): every PR runs quick checks on Linux (lint, types, unit tests, Rust tests); a newer push cancels
   the outdated run. A checkpoint run (.github/workflows/checkpoint.yml) adds the end-to-end smoke set
-  (e2e/smoke.spec.ts) on Linux, the whole end-to-end suite in WebKit on a Mac (Kevin, Nov 14) and in Chromium on
+  (e2e/smoke.spec.ts) on Linux, the whole end-to-end suite in WebKit on 3 Macs (shards; Dec 18) and in Chromium on
   Linux at one worker per core (`--workers=100%`, Kevin, Nov 18: 4 cores while the repo is public, 2 once private;
   if timeouts still show, the default, never a longer timeout), and the Mac and Windows installers, each listing what
   its bundle carries and then starting the app it just built in its launch check (below). A job red only because of
@@ -236,7 +236,7 @@ building in that area. A new line about one area goes in its rule file, never he
     briefs. One builder at a time, in this checkout, never two in parallel.
 - Every report lists the name of every test that failed, flaky ones included (3.19, Kevin Nov 9): `npm run
   failed-tests` reads the last local run's reports (test-results/unit.json, test-results/e2e.json); CI keeps them as
-  artifacts (unit-test-report, e2e-test-report-linux and -macos) and lists them in the log. Each run rewrites its
+  artifacts (unit-test-report, e2e-test-report-linux and -macos-N) and lists them in the log. Each run rewrites its
   report, so list them right after the full run, before any rerun; a red `npm test` with nothing listed is an error
   outside every test file (in the log). If the Player's grab-a-still test fails again, its cause is found before
   going on.
@@ -285,8 +285,9 @@ building in that area. A new line about one area goes in its rule file, never he
   and GitHub's side: a push that deletes, forces (`-f`, `--force-with-lease`, `+ref`), mirrors, prunes or pushes all,
   a push to v2 or main (a bare push reads `.git/HEAD`), any gh `delete…`, `gh api -X DELETE`, `gh pr merge|close -d`,
   `gh pr merge --admin`, `gh repo edit|archive|rename`. A push of v2 to a checkpoint branch passes.
-  Any write through `gh api` is refused but five, each a POST: rerun a run, its failed jobs or a job, cancel a run,
-  comment on a PR (`GH_API_WRITES`; Kevin, Dec 13). GraphQL is a read unless it holds a mutation or can't be read first.
+  Any write through `gh api` is refused but seven (`GH_API_WRITES`): five POSTs, rerun a run, its failed jobs or a job,
+  cancel a run, comment on a PR (Kevin, Dec 13); and, main session only, opening a PR against v2 and merging one as a
+  merge commit at a full sha (Kevin, Dec 18). GraphQL is a read unless it holds a mutation or can't be read first.
 - scripts/hooks/installs.ts: npx of a tool not in node_modules/.bin, `npx vitest`, downloads run as scripts, installs
   without an exact version; npm, pnpm and yarn update, upgrade and audit fix; `cargo update` unless it names one crate
   with `--precise <exact version>`. scripts/hooks/merge.ts: a subagent's merge, push or rebase. The shared reader:
@@ -295,13 +296,15 @@ building in that area. A new line about one area goes in its rule file, never he
   `blockWritesOutsideWorkingDirectories` is on: a change to them goes to Kevin as exact text.
 - A hook that refuses something the work needs is never changed to get through: the exact command goes to Kevin.
 
-## Compact instructions (Kevin, Dec 18)
+## Compact instructions (Kevin, Dec 18 and 19)
+- Write the summary as bullet points, under 200 lines.
 - A summary keeps:
-  - the full path of Kevin's current note and the item in hand;
-  - every open PR and branch with its state;
+  - the full path of Kevin's current note and the item in hand, with its next step;
+  - the current branch and head;
+  - every open PR and pushed branch with its state, and the PR-to-open list in order;
   - the checkpoint names used today and what each held;
   - runs still going, with their ids;
   - every failed or flaky test and every refused command so far;
   - the session's mistakes so far;
-  - what waits for Kevin under Only Kevin.
+  - what waits for Kevin under Only Kevin, and the Decided-for-you items.
 - After a compaction: read Kevin's note again, and the rule file of the area in hand before the next brief.

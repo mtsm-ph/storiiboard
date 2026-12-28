@@ -1,13 +1,22 @@
 import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../core/i18n';
 import { migrate } from '../core/storage/migrate';
 import { MIGRATIONS } from '../core/storage/migrations';
-import { nodeDriver } from '../core/storage/nodeDriver';
+import { nodeDriver, setSyncForTests } from '../core/storage/nodeDriver';
 import { createProject } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
 import { OpenFileError, openProjectFile } from './openFiles';
 import { createProjectStore } from './projectStore';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // What a person is told when an old file can't be upgraded (6.25, Kevin: "Tell me what a person sees if migration 012
 // throws on an old file"): the notice Open shows is this error's words. Only what must hold whatever the notice comes

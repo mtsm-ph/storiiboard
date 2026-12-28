@@ -1,12 +1,14 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, type ReactNode, type Ref } from 'react';
 import { t } from '../../core/i18n';
 import { cx } from '../../ui/cx';
 import { Select } from '../../ui/fields';
 import { ColourControl } from './ColourControl';
 import { DEFAULT_PAGE_BACKGROUND } from './pageFormats';
 import { availability, familiesOf, useFonts, type FontFamilyEntry } from './fonts';
+import { paneKey } from '../../ui/canvas/keys';
 import type { AlignMode, CanvasCommand, TidyMode } from '../../ui/canvas/types';
-import { ALIGNS, BOARD_INK, BOARD_RAISED, hasTextStyle, isShapeKind, SECTION_COLOURS, sectionColourName, STICKY_COLOURS, stickyColourName, type Align, type ItemFields, type StylePatch } from './items';
+import { ALIGNS, BOARD_INK, BOARD_RAISED, hasTextStyle, isShapeKind, SECTION_COLOURS, sectionColourName, STICKY_COLOURS, stickyColourName, type Align, type ItemFields, type StylePatch, type TypedGeometry } from './items';
+import { SizeFields } from './SizeFields';
 
 // What the selected items share, under the tools (5.1a): fill and stroke for shapes, colour for text, the sticky colours,
 // and font family, style, size and alignment for text boxes and sticky notes. A change applies to every selected item it
@@ -63,6 +65,23 @@ interface PropertiesStripProps {
   children?: ReactNode;
   /** Align, distribute and tidy the selected items (5.3); the Arrange group shows with two or more. */
   onArrange?: (command: CanvasCommand) => void;
+  /** The one item selected, nothing else with it (no connector): its width, height and rotation show first (S5.1). */
+  single?: string | undefined;
+  /** Writes a typed size or rotation; false when it is refused. */
+  onGeometry?: (id: string, patch: TypedGeometry) => boolean;
+  ref?: Ref<HTMLDivElement>;
+  /** Shift+F6 in the strip (S5.1): back to the canvas, the selection kept. */
+  onPreviousPane?: () => void;
+}
+
+const CONTROLS = 'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** F6 from the canvas (S5.1): the strip's first control takes the focus. Whether there was one. */
+export function focusFirstControl(strip: HTMLElement | null): boolean {
+  const first = strip?.querySelector<HTMLElement>(CONTROLS);
+  if (!first) return false;
+  first.focus();
+  return true;
 }
 
 const ALIGN_BUTTONS: readonly { mode: AlignMode; label: () => string; name: () => string }[] = [
@@ -122,7 +141,7 @@ function Arrange({ count, onArrange }: { count: number; onArrange: (command: Can
   );
 }
 
-export function PropertiesStrip({ fields, selectionKey, onChange, children, onArrange }: PropertiesStripProps) {
+export function PropertiesStrip({ fields, selectionKey, onChange, children, onArrange, single, onGeometry, ref, onPreviousPane }: PropertiesStripProps) {
   const system = useFonts((s) => s.system);
   const status = useFonts((s) => s.status);
   const shapes = fields.filter((f) => isShapeKind(f.kind));
@@ -134,7 +153,7 @@ export function PropertiesStrip({ fields, selectionKey, onChange, children, onAr
   const first = lettered[0];
   const families = useMemo(() => familiesOf(system), [system]);
   // The band is always there at one height, empty with nothing selected, so the canvas below never changes size.
-  if (fields.length === 0 && !children) return <div className={BAND} />;
+  if (fields.length === 0 && !children) return <div ref={ref} className={BAND} />;
 
   const missing = first && availability(first.fontFamily, { status, system }) === 'missing';
   const entry = first ? families.find((f) => f.name === first.fontFamily) : undefined;
@@ -145,7 +164,21 @@ export function PropertiesStrip({ fields, selectionKey, onChange, children, onAr
   const mixedAlign = !same(lettered, (f) => f.align);
 
   return (
-    <div role="group" aria-label={t('moodboard.properties')} data-board-properties="" className={BAND}>
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Shift+F6 from the controls inside, which are the controls
+    <div
+      ref={ref}
+      role="group"
+      aria-label={t('moodboard.properties')}
+      data-board-properties=""
+      className={BAND}
+      // Shift+F6, the standard key for the previous pane, from any control in the strip: back to the canvas (S5.1).
+      onKeyDown={(event) => {
+        if (paneKey(event) !== 'previous' || !onPreviousPane) return;
+        event.preventDefault();
+        onPreviousPane();
+      }}
+    >
+      {single !== undefined && onGeometry && fields.length === 1 && fields[0] && <SizeFields id={single} fields={fields[0]} onChange={onGeometry} />}
       {children}
       {shapes[0] && (
         <>

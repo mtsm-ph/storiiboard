@@ -2,7 +2,7 @@ import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import type { BackupStoreStatus } from '../../core/storage/driver';
-import { BackupsView, type BackupEntry } from './BackupsView';
+import { BackupsView, whenTheDayChanges, type BackupEntry } from './BackupsView';
 
 // Settings → Backups and the one complete copy (docs/SBD_FORMAT.md, "Backups: the one complete copy"): the label after
 // its time and the note under the list, wherever this project has one (never keyed on whether `files/` is there), and
@@ -122,6 +122,38 @@ describe('the line after a whole copy failed its check', () => {
     expect(view([entry(17, true)], failed)).not.toContain('data-backups-whole-failed');
     vi.setSystemTime(new Date(2026, 11, 18, 0, 0));
     expect(view([entry(18), entry(17, true)], failed)).toContain('data-backups-whole-failed');
+  });
+
+  it('whenTheDayChanges, driven by hand, draws once at the next local midnight, sets itself again on a clock set back, and leaves no timer once cleared', () => {
+    // The page's unit tests have no DOM, so the tile's timeout is the one its hook sets (`whenTheDayChanges`), and each
+    // render reads the clock as the tile does when that timeout draws it again.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval'] });
+    vi.setSystemTime(new Date(2026, 11, 18, 23, 59));
+    expect(view([entry(18), entry(17, true)], failed)).toContain('data-backups-whole-failed');
+    const drawn = vi.fn();
+    const clear = whenTheDayChanges(drawn);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(59_000);
+    expect(drawn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(drawn).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(view([entry(18), entry(17, true)], failed)).not.toContain('data-backups-whole-failed');
+    clear();
+    // A timeout that fires while the clock still says the same day (set back meanwhile) is set once more.
+    vi.setSystemTime(new Date(2026, 11, 18, 23, 59));
+    const again = vi.fn();
+    const clearAgain = whenTheDayChanges(again);
+    vi.setSystemTime(new Date(2026, 11, 18, 23, 0));
+    vi.advanceTimersByTime(60_000);
+    expect(again).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    // The tile closed, or the line gone: nothing left running.
+    clearAgain();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(24 * 60 * 60_000);
+    expect(again).not.toHaveBeenCalled();
   });
 
   it('says it in Spanish', () => {

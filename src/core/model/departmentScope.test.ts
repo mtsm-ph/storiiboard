@@ -434,7 +434,7 @@ describe('What a department can change, in words', () => {
         'Gear (only Wardrobe’s own gear): add, change and move to the Trash. Fields: department, name, quantity, owned or rented, owner, day rate, notes and watts.',
         'Shoot days (only lines of Wardrobe’s own gear): change. Fields: gear list lines.',
         'Unavailable dates (only those of Wardrobe’s own people): add, change and move to the Trash. Fields: from, to, state and note (only on dates added in the copy).',
-        'Folders (only those in Wardrobe’s folder): add, change and move to the Trash. Fields: name, sharing and sensitive for.',
+        'Folders (only those in Wardrobe’s folder): add, change, move to the Trash and move. Fields: name, sharing and sensitive for.',
         'Files (only those in Wardrobe’s folder): add, change and move to the Trash. Fields: kind, file name, folder, sharing, sensitive for, address and title.',
       ],
     },

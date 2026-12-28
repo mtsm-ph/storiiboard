@@ -1,16 +1,25 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { besideState, keepCopyBesidePaths } from '../model/besideFile';
 import type { Props, SbdRecord } from '../model/record';
 import { apply, loadRecords } from '../ops/ops';
 import type { BesideCopied, BesideCopier } from './besideFiles';
 import type { ProjectFile } from './driver';
 import { writeCopyUpdate, writeDepartmentCopy } from './departmentCopy';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { takeUpdate } from './takeUpdate';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // A department's copy and its beside files (D.7 part 3b; docs/SBD_FORMAT.md, Files kept beside the project): a ticked
 // file is copied beside the copy (here by a stand-in for Rust's beside.rs, which has its own tests of the folder, the

@@ -1,9 +1,18 @@
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NOT_BYTES, QUERY_RETURNED_BYTES, type ProjectFile, type SqlDriver } from './driver';
 import { createMemoryDriver } from './memoryDriver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // B3 (6.14, docs/DESKTOP_GAPS.md): the drivers the tests use refuse what src-tauri/src/sbd.rs refuses, in its words,
 // so code that queried bytes or read text as a blob fails here and not only on the desktop. The cases are sbd.rs's own

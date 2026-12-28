@@ -87,9 +87,9 @@ export function DaySection({ sheet, projectName, company, logoUrl }: { sheet: Ca
   );
 }
 
-/** "Times in America/New_York", or that they are in this computer's zone when nothing better is known. */
+/** "Times in America/New_York"; when nothing better is known, this computer's zone, named so the paper says which (S4.1). */
 function zoneLine({ zone, source }: SheetZone): string {
-  return source === 'computer' ? t('callSheet.timesInComputer') : t('callSheet.timesIn', { zone });
+  return source === 'computer' ? t('callSheet.timesInComputer', { zone }) : t('callSheet.timesIn', { zone });
 }
 
 /** A time in mono; one on the day after the sheet's carries "+1", the day before "−1" (a screen reader says "+1 day"). */

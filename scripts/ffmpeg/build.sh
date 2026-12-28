@@ -2,7 +2,7 @@
 # Builds ffmpeg and ffprobe for Storiiboard's sidecars (Phase 2.1): one pinned FFmpeg release, LGPL only (no --enable-gpl,
 # no GPL or non-free libraries), static, with nothing picked up from the build machine by chance (--disable-autodetect):
 # what's in is named below. Two libraries are built in from pinned releases too (D1, approved Nov 5): zimg, for HDR
-# tone-mapping (the zscale filter), and dav1d, for AV1. Runs on Linux, macOS and Windows (in MSYS2's MINGW64 shell).
+# tone-mapping (the zscale filter), and dav1d, for AV1. Runs on Linux, macOS and Windows (in MSYS2's UCRT64 shell).
 #
 #   scripts/ffmpeg/build.sh <target-triple> <out-dir>
 #
@@ -21,6 +21,21 @@ triple=${1:?target triple, e.g. aarch64-apple-darwin}
 out=${2:?output folder}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+
+# On Windows, only MSYS2's UCRT64 shell: MSYS2 retired MINGW64 in March and is dropping its packages (Kevin, Dec 13),
+# so it still builds there, with a warning; any other shell (MSYS, CLANG64) would build against the wrong toolchain.
+case "$triple" in
+  *windows*)
+    case "${MSYSTEM:-}" in
+      UCRT64) ;;
+      MINGW64) echo 'warning: MSYS2 has retired MINGW64; build in the UCRT64 shell' >&2 ;;
+      *)
+        echo "the Windows build runs in MSYS2's UCRT64 shell (MSYSTEM is '${MSYSTEM:-unset}')" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+esac
 
 # FFmpeg's configure finds zimg and dav1d only through pkg-config: said now, not after both are built.
 command -v pkg-config >/dev/null || { echo 'pkg-config is needed (zimg and dav1d are found through it)' >&2; exit 1; }
@@ -205,7 +220,7 @@ case "$triple" in
     # Failing that, the runtime packages by name.
     if [ -z "$packages" ]; then
       packages=$( (pacman -Q 2>/dev/null || true) |
-        grep -E '^mingw-w64-x86_64-(gcc|gcc-libs|zlib|crt|crt-git|winpthreads|winpthreads-git|libwinpthread|libwinpthread-git) ' |
+        grep -E '^mingw-w64-(ucrt-)?x86_64-(gcc|gcc-libs|zlib|crt|crt-git|winpthreads|winpthreads-git|libwinpthread|libwinpthread-git) ' |
         sed 's/^/  /' || true)
     fi
     {
@@ -213,9 +228,14 @@ case "$triple" in
       echo "The Windows build also links zlib (https://zlib.net, zlib license), GCC's C++ runtime for zimg (GPL 3 with"
       echo "the GCC Runtime Library Exception), and MinGW-w64's runtime and winpthreads, from these MSYS2 packages"
       echo "(sources at https://github.com/msys2/MINGW-packages):"
-      if [ -n "$packages" ]; then echo "$packages"; else echo "  (MSYS2 couldn't say which packages; the build's own MINGW64 toolchain)"; fi
+      if [ -n "$packages" ]; then echo "$packages"; else echo "  (MSYS2 couldn't say which packages; the build's own MSYS2 toolchain)"; fi
+      # The shell's own prefix (/ucrt64 in UCRT64), else UCRT64's, else MINGW64's.
+      licences=/mingw64/share/licenses
+      for dir in ${MINGW_PREFIX:+"$MINGW_PREFIX/share/licenses"} /ucrt64/share/licenses; do
+        if [ -d "$dir" ]; then licences=$dir; break; fi
+      done
       for licence in pthread crt; do
-        found=$(find /mingw64/share/licenses -ipath "*${licence}*" -type f 2>/dev/null | head -n 1 || true)
+        found=$(find "$licences" -ipath "*${licence}*" -type f 2>/dev/null | head -n 1 || true)
         echo
         if [ -n "$found" ]; then
           echo "The license of MinGW-w64's ${licence} ($(basename "$(dirname "$found")")):"
