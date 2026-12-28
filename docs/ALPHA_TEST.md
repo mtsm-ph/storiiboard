@@ -1,7 +1,7 @@
 # Alpha test (by hand)
 
-What to try by hand in the installed app, by feature, in the order a production uses it: one pass, when the alpha is
-fully built. It starts from the by-hand checklists of Phases 1 to 6 (docs/handoff-archive.md, docs/PLAN.md,
+What to try by hand in the installed app, by feature, in the order a production uses it: one pass, now that the alpha
+is fully built (Dec 28). It starts from the by-hand checklists of Phases 1 to 6 (docs/handoff-archive.md, docs/PLAN.md,
 docs/DESKTOP_GAPS.md); every milestone adds its own items here. Each item is an action and what should happen, with
 its milestone in parentheses. Items the docs record as already checked and closed are left out.
 
@@ -18,8 +18,14 @@ marked "(CI: …)" needs only a glance on the real app; the name after it is the
 
 ## Install and first open
 
+The installers are at the foot of the last checkpoint's page on GitHub (Actions, `checkpoint/dec28-f`, run
+52329831733): `storiiboard-Windows` and `storiiboard-macOS`. GitHub deletes them a week after the run. Neither is
+signed yet (Phase 8), so the first start asks: on Windows, More info, then Run anyway; on the Mac, right-click, Open, or
+from macOS 15 on, Open Anyway in System Settings, Privacy & Security.
+
 - [ ] [Windows] Install on Windows 11: the app opens and its window, title bar and scaling look right. (Phase 8)
-- [ ] [Mac] Install on macOS 13 or later on Apple silicon: the app opens. (Phase 8)
+- [ ] [Mac] Install on macOS 13.3 or later on Apple silicon: the app opens. On 13.0 to 13.2 it can't start yet
+  (docs/HANDOFF.md, "Only Kevin"). (Phase 8)
 - [ ] [Mac] [Windows] Double-click a .sbd with the app closed, then with it running: the project opens; on Windows a
   second launch hands its file to the window already open. (0.6)
 - [ ] [Kevin] Double-click a .sbd: the window can show a flash of the wrong background before the page loads; say if

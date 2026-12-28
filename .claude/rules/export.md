@@ -34,9 +34,11 @@ paths:
   - The window's list is worked out by the page's own parts (webPage/contents.ts): each text by itself, by the app's
     free-text rule (`holdsPhoneOrEmail`), read as the page shows it (`seenText`; one printed with its line breaks is on
     `KEEPS_LINES`). Tests hold it to the page both ways, the words drawn on a plan included: a text in which that rule
-    finds a phone is named whenever the page shows it, and nothing the page doesn't hold is. The hospital's and the
-    emergency numbers are named as the exception when contacts are left out or none go, as the department copy's window
-    names them.
+    finds a phone is named whenever the page shows it. It can name one the page doesn't show, never the other way round:
+    it reads every text the page's records carry, and those no section prints are listed with their reasons
+    (`NAMED_UNPRINTED` in webPage/everyMix.test.ts); a value out of its prop's shape in a hand-edited file is another.
+    The hospital's and the emergency numbers are named as the exception when contacts are left out or none go, as the
+    department copy's window names them.
   - The page holds no script and makes no request, by its own policy, first in its head. The export makes none either:
     the forecasts and the map tiles are the ones this computer already holds.
   - Rust writes `.html` only for this export, and only a page that is the app's own (`is_own_page` in
