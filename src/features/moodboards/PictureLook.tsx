@@ -197,6 +197,10 @@ export function CreditField({ id, fields }: { id: string; fields: ItemFields }) 
           if (kept !== saved) void changeCredit(id, kept);
         }}
         onKeyDown={(event) => {
+          // Escape or Enter while an input method is composing (Japanese, Chinese) belongs to the composition, as in
+          // TextEditor.tsx; keyCode 229 is what some browsers send for a key during composition, without isComposing.
+          // eslint-disable-next-line @typescript-eslint/no-deprecated
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === 'Enter') event.currentTarget.blur();
           else if (event.key === 'Escape') event.currentTarget.value = saved;
         }}

@@ -234,6 +234,12 @@ export function BoardView({ board }: { board: SbdRecord }) {
     // The faces the cards are set in: mono regular for the length, mono bold for the file name, Inter Tight bold for a link.
     if (hasCards) for (const [family, weight] of [['JetBrains Mono', 400], ['JetBrains Mono', 700], ['Inter Tight', 700]] as const) void ensureFont(family, weight, false);
   }, [hasCards]);
+  // A picture's credit is set in Inter Tight regular: asked for once a board has one, so a credit measured in the browser's
+  // stand-in before the face arrived is measured and drawn again when it has (the fonts' version is in its layout's key).
+  const hasCredit = useMemo(() => itemsOf(records, board.id).some((r) => r.props.kind === 'picture' && typeof r.props.credit === 'string' && r.props.credit.trim() !== ''), [records, board.id]);
+  useEffect(() => {
+    if (hasCredit) void ensureFont('Inter Tight', 400, false);
+  }, [hasCredit]);
 
   // Files dropped on the canvas. In the browser build the page's own drag events carry them; in the desktop app Tauri
   // catches the drop and Rust reports the point (src/app/pictures.ts). Either way they land from the drop point.
