@@ -543,6 +543,15 @@ Added to this version by later 6.5 milestones:
     border is drawn on the box's edge, inside it (at most half the box's short side), so the item's size never changes.
   - Copies (Paste, Duplicate, a duplicated page) keep all four. No action replaces a board picture's file with another,
     so nothing here is dropped by one.
+- A board picture's credit (Kevin, Dec 12), an optional prop on a `board_item` of `kind` `picture` (read through
+  src/features/moodboards/items.ts, `cleanCredit`): `credit`, the words a person types or pastes to say whose picture it
+  is ("Photo by Robin Vale on Unsplash"). Plain text on one line, at most 200 characters (code points): line ends, tabs
+  and other control characters are written as spaces, runs of spaces as one, none at the ends. Absent means none, and an
+  emptied credit is taken off the record. It reads by the same rules (a longer one is cut at 200; anything but a string is
+  none), is never read as a link or as markup, and is drawn small inside the picture's box, at its lower right, on the
+  board, in Present and in a deck's PDF and PNG. A crop, a border and a resize leave it as it is. Copies (Paste,
+  Duplicate, a duplicated page) keep it, and a department's copy carries it as any typed text (its contacts left out where
+  the copy leaves them out). A build before it keeps the prop and doesn't show it.
 - Settings presets (6.5.8): `settings_preset` records, each directly under the project (`parent_id` the project's id),
   in the order made (`sort_key`). Made from Settings (the header's Save preset…, the Presets tab), never by anything
   else; created, renamed, replaced and deleted through ops, so each is a step in History and ⌘Z takes it back. Applying
@@ -4449,3 +4458,5 @@ its picture: additive, no table change, no migration and no schema_version chang
 shows neither.
 The kept script's `format` gains `txt`, `docx` and `md` (Kevin, Dec 12; The kept script): additive, no table change, no
 migration and no schema_version change; an older version keeps the record as it is and reads its text as Fountain.
+A board picture's `credit` (Kevin, Dec 12; Boards, "A board picture's credit"): additive, no table change, no migration
+and no schema_version change; an older version keeps the prop and doesn't show it.
