@@ -148,6 +148,8 @@ mid Windows laptop, a managed PC): those are set apart at the end, so the main p
 
 ## Video and the Player
 
+- [ ] [Windows] On Windows 10 22H2 and on Windows 11, with the UCRT64 sidecars: the Player plays a clip, grabs a still
+  and makes a playback copy (UCRT is part of Windows 10 and later, so nothing ships beside ffmpeg). (Kevin, Dec 13)
 - [ ] [Windows] A real FX3 clip on a PC with a GPU: the playback copy starts on its own, and Task Manager's GPU "Video
   Encode" graph rises while it is made. (2.3a)
 - [ ] [Mac] A real clip's playback copy on Kevin's Mac is H.264 and plays: GitHub's Mac tests make their copies with
