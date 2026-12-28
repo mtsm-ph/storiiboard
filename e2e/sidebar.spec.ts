@@ -292,3 +292,30 @@ test('the sidebar’s foot holds the web version to come, Hide sidebar, the Sett
   await strip.getByRole('button', { name: /^Settings \(/ }).click();
   await expect(settingsWindow(page)).toBeVisible();
 });
+
+test('the sidebar’s foot has Connect Claude Code above Web version, on the arrow keys, and not in the folded strip', async ({ page }) => {
+  const connect = sidebar(page).getByRole('button', { name: 'Connect Claude Code', exact: true });
+  const web = sidebar(page).getByRole('button', { name: /^Web version/ });
+  await expect(connect).toBeEnabled();
+  await expect(connect).toHaveAttribute('tabindex', '-1');
+  const [connectBox, webBox] = [await connect.boundingBox(), await web.boundingBox()];
+  expect(connectBox !== null && webBox !== null && connectBox.y + connectBox.height <= webBox.y + 1).toBe(true);
+  // Web version stays the last entry; Connect Claude Code is the one before it.
+  await connect.focus();
+  await page.keyboard.press('End');
+  await expect(web).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(connect).toBeFocused();
+  await page.keyboard.press('Enter');
+  // This browser build has no server to connect: the window says the desktop app has it.
+  const dialog = page.getByRole('dialog', { name: 'Connect Claude Code' });
+  await expect(dialog).toContainText('Claude Code connects through the desktop app.');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(connect).toBeFocused();
+
+  await page.getByRole('button', { name: /^Hide sidebar/ }).click();
+  const strip = page.getByRole('complementary', { name: 'Sidebar, folded' });
+  await expect(strip).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Connect Claude Code', exact: true })).toHaveCount(0);
+});

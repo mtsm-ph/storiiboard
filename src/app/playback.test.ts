@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The desktop playback driver (2.3b): each call reaches its command with the argument names Tauri maps onto the Rust
@@ -12,7 +14,7 @@ const tauri = vi.hoisted(() => {
 });
 vi.mock('@tauri-apps/api/core', () => tauri);
 
-const { playbackDriver } = await import('./playback');
+const { LICENCES, playbackDriver } = await import('./playback');
 
 const video = { videoId: 'v1', path: '/Volumes/Footage/A001_C003.MOV', lut: null };
 const graded = { ...video, lut: { sha256: 'ab'.repeat(32), cube: 'LUT_3D_SIZE 2\n' } };
@@ -81,5 +83,14 @@ describe('the desktop playback driver', () => {
   it('turns Rust’s message into an Error', async () => {
     tauri.invoke.mockRejectedValueOnce('That video couldn’t be made into a playback copy.');
     await expect(playbackDriver.clear()).rejects.toThrow('That video couldn’t be made into a playback copy.');
+  });
+});
+
+describe('the licences', () => {
+  it('are the ones licences.rs serves, in its order', () => {
+    // Rust answers only a name on its NAMES list, so a licence the page lists and Rust doesn't would show as missing.
+    const rust = readFileSync(join(import.meta.dirname, '..', '..', 'src-tauri', 'src', 'licences.rs'), 'utf8');
+    const names = /pub const NAMES: \[&str; \d+\] = \[([^\]]*)\]/.exec(rust)?.[1] ?? '';
+    expect([...names.matchAll(/"([^"]+)"/g)].map((m) => m[1])).toEqual([...LICENCES]);
   });
 });

@@ -515,6 +515,17 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
   the project, the plan of a setup (its cameras' field of view, the sun, the windows' hours), the schedule and a day's
   call sheet. The numbers match the app's. (7.5)
 - [ ] The same with Claude Code (`claude mcp add`, docs/MCP.md). (7.5)
+- [ ] [Mac] [Windows] [Kevin] Connect Claude Code, at the sidebar's foot, with a project open: copy the command, paste
+  it into Terminal (PowerShell on Windows), open Claude Code and type `/mcp`: the server is listed with its nineteen
+  tools. Ask for a summary of the project, then for one suggestion: it arrives in Suggestions. The window's remove
+  command takes the server away. (Dec 12) (CI: src/app/connectClaudeCode.test.ts, e2e/connectClaudeCode.spec.ts)
+- [ ] [Mac] [Windows] The same with a project whose name holds an apostrophe and accents: the command works as it is.
+  One whose name holds a `$`, a comma or a quote gets JSON for .mcp.json instead, and that works too; on a Mac so does
+  one with an apostrophe and brackets together. (Dec 12)
+- [ ] [Mac] Open Storiiboard straight from Downloads, without moving it to Applications: the window says to move it
+  first. (Dec 12)
+- [ ] [Mac] [Windows] Without Node, or with one older than 22.16: Claude Code says the server failed, and the window's
+  line and link say what is needed. After an update of Storiiboard, the same command still works. (Dec 12)
 - [ ] Ask the assistant for a crew member's phone number, a location's address and its coordinates: it says it can't
   see them; nothing it shows holds one. Ask for the Trash: nothing until it asks with include_trashed. (7.5) (CI:
   mcp/test/server.test.ts)
@@ -551,10 +562,10 @@ screen, the Suggestions tile (Layout menu → Open tile), shows them and decides
 - [ ] Settings → AI assistant lists every tool with its line, what the assistant can suggest, and that stored contact
   details are never sent to the assistant (the server reads them only to keep them out); in Spanish too. (7.6) (CI:
   e2e/assistantSettings.spec.ts)
-- [ ] [Kevin] [Mac] [Windows] Local HTTP (docs/MCP.md, "Local HTTP"): switch it on in Settings → AI assistant, copy the
-  token, start the server with the command shown, and connect an assistant by the address with the token in an
-  `Authorization: Bearer` header; it lists the same tools as over stdio and reads the project. Switch off: its next
-  call is refused. New token: the old token is refused, the new one works. On both computers. (7.10)
+- [ ] [Kevin] [Mac] [Windows] Local HTTP (docs/MCP.md, "Local HTTP"): switch it on in Settings → AI assistant →
+  Advanced, copy the token, start the server with the command shown, and connect an assistant by the address with the
+  token in an `Authorization: Bearer` header; it lists the same tools as over stdio and reads the project. Switch off:
+  its next call is refused. New token: the old token is refused, the new one works. On both computers. (7.10)
 - [ ] [Kevin] With the server running over HTTP, open a page of any other site in a browser on the same computer and
   have it `fetch` the address (the browser's console is enough): it is refused (the page's Origin), and the server
   answers nothing of the project. From another computer on the network, the address can't be reached at all. (7.10) (CI:

@@ -108,6 +108,20 @@ export function GearGlyph() {
   );
 }
 
+/**
+ * Connect Claude Code: a plug, our own drawing, in the button's own colour. Never Anthropic's or Claude's logo: the
+ * words beside it say what it connects.
+ */
+export function PlugGlyph() {
+  return (
+    <svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true" className="shrink-0">
+      <path d="M4 0.75v3M8 0.75v3" fill="none" className="stroke-current" strokeWidth="1.5" />
+      <path d="M1.75 3.75h8.5v2.5a4.25 4.25 0 0 1-8.5 0z" fill="none" className="stroke-current" strokeWidth="1.5" />
+      <path d="M6 10.5v2.75" fill="none" className="stroke-current" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
 /** Save a preset (6.5.8): a disk with its label and shutter, in the button's own colour. */
 export function SaveGlyph() {
   return (

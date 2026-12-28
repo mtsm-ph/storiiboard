@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run build --prefix mcp",
     "frontendDist": "../dist"
   },
   "app": {
@@ -42,7 +42,9 @@
       "../src/ui/fonts/intertight/OFL.txt": "fonts-intertight-OFL.txt",
       "../src/ui/fonts/jetbrainsmono/OFL.txt": "fonts-jetbrainsmono-OFL.txt",
       "../src/ui/fonts/jost/OFL.txt": "fonts-jost-OFL.txt",
-      "../src/ui/fonts/outfit/OFL.txt": "fonts-outfit-OFL.txt"
+      "../src/ui/fonts/outfit/OFL.txt": "fonts-outfit-OFL.txt",
+      "../mcp/dist/server.js": "mcp/server.mjs",
+      "../mcp/dist/server-LICENSES.txt": "mcp-server-LICENSES.txt"
     },
     "shortDescription": "Free pre-production for filmmakers",
     "icon": [

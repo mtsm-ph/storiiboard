@@ -284,6 +284,7 @@ test('Local HTTP: on shows a new token once and stores only its hash; New token 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await fresh(page);
   const panel = await openSettings(page, 'AI assistant');
+  await panel.getByRole('button', { name: 'Advanced' }).click();
   const http = panel.locator('[data-local-http]');
   const toggle = http.getByRole('switch', { name: 'Local HTTP' });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
@@ -358,11 +359,35 @@ test('Local HTTP in Spanish: HTTP local, its token and its words', async ({ page
   await applySettings(page);
   const window = page.getByRole('dialog', { name: 'Configuración' });
   await window.getByRole('tab', { name: 'Asistente de IA', exact: true }).click();
+  await window.getByRole('tabpanel', { name: 'Asistente de IA', exact: true }).getByRole('button', { name: 'Avanzado' }).click();
   const http = window.getByRole('tabpanel', { name: 'Asistente de IA', exact: true }).locator('[data-local-http]');
   await expect(http).toContainText('Solo para asistentes en esta computadora');
   await http.getByRole('switch', { name: 'HTTP local' }).click();
   await expect(http).toContainText('Cópialo ahora: no se volverá a mostrar.');
   await expect(http.getByRole('button', { name: 'Nuevo token' })).toBeVisible();
+  await closeSettings(page);
+});
+
+test('Local HTTP sits under Advanced: closed at first while off, open at first once it is on (Kevin, Dec 12)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await fresh(page);
+  let panel = await openSettings(page, 'AI assistant');
+  const advanced = panel.getByRole('button', { name: 'Advanced' });
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel.getByRole('switch', { name: 'Local HTTP' })).toBeHidden();
+  await advanced.click();
+  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+  await panel.getByRole('switch', { name: 'Local HTTP' }).click();
+  await expect(panel.getByRole('switch', { name: 'Local HTTP' })).toHaveAttribute('aria-checked', 'true');
+  // Folded away and back, the token just shown is still there.
+  await advanced.click();
+  await expect(panel.locator('[data-local-http-token]')).toBeHidden();
+  await advanced.click();
+  await expect(panel.locator('[data-local-http-token]')).toBeVisible();
+  await closeSettings(page);
+  panel = await openSettings(page, 'AI assistant');
+  await expect(panel.getByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel.getByRole('switch', { name: 'Local HTTP' })).toBeVisible();
   await closeSettings(page);
 });
 
@@ -372,6 +397,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await fresh(page);
     await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
     const panel = await openSettings(page, 'AI assistant');
+    await panel.getByRole('button', { name: 'Advanced' }).click();
     await panel.getByRole('switch', { name: 'Local HTTP' }).click();
     await expect(panel.locator('[data-local-http-token]')).toBeVisible();
     const tags = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];

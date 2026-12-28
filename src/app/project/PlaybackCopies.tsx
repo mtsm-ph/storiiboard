@@ -271,6 +271,7 @@ const LICENCE_LABEL = labels<LicenceName>({
   'fonts-jetbrainsmono-OFL.txt': 'licences.fontJetbrainsMono',
   'fonts-jost-OFL.txt': 'licences.fontJost',
   'fonts-outfit-OFL.txt': 'licences.fontOutfit',
+  'mcp-server-LICENSES.txt': 'licences.mcpServer',
 });
 
 /** The licences, one at a time, as they ship: plain text, scrollable, in mono. */

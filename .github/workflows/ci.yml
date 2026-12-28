@@ -47,6 +47,9 @@ jobs:
       - run: npm ci
       # The MCP server's own two packages (7.5): its tests drive it with the SDK's client.
       - run: npm ci --prefix mcp
+      # The server's one file and its licences (Connect Claude Code): they are among the app's resources, and Tauri's
+      # build script copies every resource and fails on one that isn't there, so clippy and the Rust tests need them too.
+      - run: npm run build --prefix mcp
       # The server's own checks (7.5 round 2): the app's lint and tests leave mcp/ out, so it runs its own. Each step
       # from here runs even when one before it is red (round 3), so a red server check never hides the app's, nor
       # one of the app's another.
@@ -89,6 +92,16 @@ jobs:
           name: mcp-unit-test-report
           path: test-results/mcp-unit.json
           retention-days: 14
+      # Connect Claude Code's window asks for Node 22.16 or later, as mcp/package.json does: the server's whole suite, the
+      # file the app ships included, on exactly that one. Last, since this job's own scripts need a newer Node.
+      - name: The oldest Node the MCP server runs on
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.16.0
+      - name: The MCP server's tests on it
+        if: ${{ !cancelled() }}
+        run: node --version && npm test --prefix mcp
       # The forbidden-name check runs in names.yml, on every pull request, docs included.
 
   # Red for a known vulnerability or malware in what Storiiboard ships, and only for that (Kevin, Nov 18): an npm

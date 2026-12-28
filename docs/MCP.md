@@ -13,14 +13,17 @@ read contact details, allows it, never returns a stored file, and reads only the
 ## What it is
 
 - A Node program in `mcp/` that shares the app's own code in `src/core` (the records, the readers, the sun, the field
-  of view, the schedule's totals): nothing is worked out a second way. Phase 8 packs it as a Claude Desktop bundle
-  (.mcpb); until then it runs from the repo with your own Node, 22.16 or later (`node:sqlite` needs no flag from
-  22.13, and the statement's `setReturnArrays` and `columns`, which the server reads with, came in 22.16).
+  of view, the schedule's totals): nothing is worked out a second way. The desktop app carries it, built, as one file
+  (Kevin, Dec 12), and never starts it: Claude Code does, with your own Node, 22.16 or later (`node:sqlite` needs no
+  flag from 22.13, and the statement's `setReturnArrays` and `columns`, which the server reads with, came in 22.16).
+  Phase 8 packs it as a Claude Desktop bundle (.mcpb) too.
 - Its two packages, `@modelcontextprotocol/sdk` 1.32.2 and `zod` 4.6.7, are in `mcp/package.json` and
-  `mcp/package-lock.json` only, never in the app (a test fails if anything under `src/` imports them).
-- The app never depends on `mcp/`: the app's TypeScript project, its lint and its tests leave `mcp/` out, and pass
-  without `mcp/node_modules`. The server has its own (`mcp/tsconfig.json`, `mcp/eslint.config.js`,
-  `mcp/vitest.config.ts`), run with the repo's own TypeScript, eslint and Vitest:
+  `mcp/package-lock.json` only, never in the app's own code (a test fails if anything under `src/` imports them). The
+  built server holds them and what they bring.
+- The app's code never depends on `mcp/`: the app's TypeScript project, its lint and its tests leave `mcp/` out, and
+  pass without `mcp/node_modules`. The app's build does, since the installed app carries the server ("Build and start",
+  below). The server has its own checks (`mcp/tsconfig.json`, `mcp/eslint.config.js`, `mcp/vitest.config.ts`), run with
+  the repo's own TypeScript, eslint and Vitest:
 
   ```sh
   npm run typecheck --prefix mcp
@@ -40,13 +43,21 @@ From the repo folder:
 ```sh
 npm ci                       # the repo's own tools first: the build uses its Vite (Node 22.18, as the README says)
 npm ci --prefix mcp          # the server's two packages
-npm run build --prefix mcp   # bundles mcp/src and src/core into mcp/dist/server.js
+npm run build --prefix mcp   # bundles mcp/src, src/core and the packages into mcp/dist/server.js
 ```
 
-The build uses the Vite the repo already has (no other tool): `src/core` imports without file extensions, as the
-app's bundler reads it, so the server is bundled into one ES module for Node, with the SDK and zod read from
-`mcp/node_modules` when it runs. `mcp/dist/` is build output and never committed. After updating Storiiboard, build
-the server again: a project saved by a newer version is refused until you do ("Rebuild the server").
+The build uses the Vite the repo already has (no other tool): `src/core` imports without file extensions, as the app's
+bundler reads it, so the server is bundled into one ES module for Node, with the SDK, zod and what they bring inside:
+the file runs by itself, from any folder. Beside it the build writes `server-LICENSES.txt`, those packages' licences and
+the bundler's own for the few lines it adds, and it stops at a package with no name, no licence file or a licence it
+doesn't know. `mcp/dist/` is build output and never committed. After updating the repo, build the server again: a
+project saved by a newer version is refused until you do ("Rebuild the server").
+
+**In the installed app** (Kevin, Dec 12) the two files are among its resources, as `mcp/server.mjs` and
+`mcp-server-LICENSES.txt` (src-tauri/tauri.conf.json). It is `.mjs` there because a `package.json` in a folder above the
+app could make Node read a `.js` file as CommonJS. `tauri build` builds the server first; every other cargo command and
+`tauri dev` need the two files to be there, so build it once before the first of them. The installer jobs check that
+both are in the bundle, then start the bundled server and list its tools (scripts/mcpServerCheck.ts).
 
 To start it by hand (an assistant's app does this for you):
 
@@ -62,6 +73,8 @@ Settings → Developer → Edit Config opens `claude_desktop_config.json`. Add t
 to the built file and to each project (paths here are made up). Claude Desktop doesn't start a server from your
 shell, so a bare `node` may not be found, or may be another Node: give the full path that `which node` prints in
 Terminal (Mac) or `where node` in PowerShell or Command Prompt (Windows), and check `node --version` is 22.16 or later.
+With the app installed, its own copy of the server does as well as the repo's: its path is in the command the app shows
+("Connect Claude Code", below).
 
 ```json
 {
@@ -96,6 +109,52 @@ tells the assistant a folder's name, which can name a person or a client.
 Quit Claude Desktop and open it again; the nineteen Storiiboard tools are listed under the tools button.
 
 ## Connect Claude Code
+
+In the app (Kevin, Dec 12): **Connect Claude Code**, at the foot of the sidebar and in Settings → AI assistant, shows one
+command for the open project, to paste once into PowerShell on Windows or Terminal on a Mac:
+
+```sh
+claude mcp add --scope user storiiboard-harbor-light-1a2b3c4d -- node '/Applications/Storiiboard.app/Contents/Resources/mcp/server.mjs' '/Users/robin/Shoots/Harbor Lights.sbd'
+```
+
+From then on Claude Code starts the server itself; `/mcp` lists it. One command is for one project: for another, open it
+in the app and come back. The window also gives the command that takes the server away, and what the assistant can read
+and suggest, from the list Settings uses. The app runs nothing and checks nothing: it shows text and copies it. When the
+copy is refused, the command is selected, ready to copy by hand.
+
+The project's name stands on a line of its own, at most 60 characters, without the characters that hide or reorder text,
+so a name can't pass for something the window says.
+
+On Windows the command is for Claude Code on Windows itself. Inside WSL the same files have other paths (`/mnt/c/…`), so
+there it does no harm, but the server never starts.
+
+**A project's name can come from someone else, and the command goes into a shell, so a name must never run anything**
+(src/app/connectClaudeCode.ts):
+
+- A command is offered only when both paths, the server's and the project's, are plain: letters, their marks and digits
+  of any language, spaces, `.` `_` `-` `(` `)`, the path's own separators, and an apostrophe. The list says what may be
+  there, never what may not.
+- Each path is in single quotes, an apostrophe escaped the shell's way (`''` in PowerShell, `'\''` in zsh and bash).
+  Never double quotes, and no command for Command Prompt.
+- Nothing runs in the wrong shell either. Brackets are the one plain character that means something outside quotes
+  (PowerShell and fish run what they hold), and an apostrophe escaped for one shell can end the quotes in another. So on
+  a Mac no command holds both, and on Windows none holds brackets with an apostrophe right after a `\`.
+- Any other path gets no command. The window gives the same server as JSON instead, for a `.mcp.json` file in the folder
+  where Claude Code is opened. In it the apostrophe and every character that isn't plain are written as `\uXXXX`, so the
+  text does nothing even when it is pasted into a shell.
+- A path holding `${` gets neither: Claude Code would put an environment variable's value there.
+- A Mac can run a downloaded app from a temporary place, gone when it quits. The window then says to move the app to
+  Applications first.
+- The server's name is `storiiboard-`, a little of the project's name, and eight digits that differ for each project:
+  letters, digits and hyphens only, 33 characters at most, so each tool's full name (`mcp__<server>__<tool>`) stays
+  within 64.
+- Real shells try it (src/app/connectClaudeCode.shells.test.ts), with ordinary names and with names that would make a
+  file if anything ran: bash and PowerShell 7 on every PR; at a checkpoint also the Mac's own bash and zsh, zsh with
+  `RC_QUOTES` too, and Windows PowerShell 5.1, Command Prompt and Git Bash on Windows. None of those machines has fish:
+  how it reads quotes is worked out by its rules instead (connectClaudeCode.test.ts).
+- The server's own tests run on every PR a second time on Node 22.16.0, the oldest the window asks for.
+
+From the repo, by hand:
 
 ```sh
 claude mcp add storiiboard -- node /Users/robin/Code/storiiboard/mcp/dist/server.js "/Users/robin/Shoots/Harbor Lights.sbd"
@@ -966,8 +1025,9 @@ joiners alone is an empty line; and lines are the same (on the list or twice in 
 - The in-app chat (later) knows who is asking (This is me), so it can honour a person's `assistant_all_departments`
   and the director's exemption; the MCP server never can. So the chat, unlike the server, would give the director and a
   person given permission a marked department's notes on a frame (D.8).
-- Phase 8: the Claude Desktop bundle; with it, the command Settings shows for local HTTP can name the bundled server
-  instead of the repo's `mcp/dist/server.js`.
+- Phase 8: the Claude Desktop bundle.
+- The command Settings shows for local HTTP still names the repo's `mcp/dist/server.js`. It can name the app's own copy
+  now, by the rules above.
 
 ## The probe
 

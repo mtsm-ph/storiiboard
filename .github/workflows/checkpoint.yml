@@ -382,6 +382,16 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
+      # The command Connect Claude Code gives, in the shells people paste it into: zsh and bash on the Mac, Windows
+      # PowerShell 5.1 and PowerShell 7 on Windows, with Command Prompt and Git Bash as the wrong ones. A PR's own checks
+      # try Linux's only.
+      - name: The Connect Claude Code command in this system's shells
+        shell: bash
+        run: npm run test:unit -- src/app/connectClaudeCode.shells.test.ts
+      # The MCP server's one file and its licences (Connect Claude Code), among the app's resources: Tauri's build script
+      # copies every resource and fails on one that isn't there, so the Rust tests need them as the installers do.
+      - run: npm ci --prefix mcp
+      - run: npm run build --prefix mcp
       # The sources the job above fetched; the build still checks each against its checksum, and downloads any that
       # isn't there.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -455,9 +465,10 @@ jobs:
           done
           for f in ffmpeg-LICENSE.txt ffmpeg-LICENSE.md zimg-LICENSE.txt dav1d-LICENSE.txt ffmpeg-SOURCE.txt \
                    fonts-archivo-OFL.txt fonts-bodonimoda-OFL.txt fonts-intertight-OFL.txt \
-                   fonts-jetbrainsmono-OFL.txt fonts-jost-OFL.txt fonts-outfit-OFL.txt; do
+                   fonts-jetbrainsmono-OFL.txt fonts-jost-OFL.txt fonts-outfit-OFL.txt mcp-server-LICENSES.txt; do
             test -n "$(find "$app/Resources" -name "$f" -type f -size +0)" || { echo "Missing from Resources: $f"; exit 1; }
           done
+          { test -f "$app/Resources/mcp/server.mjs" && test -s "$app/Resources/mcp/server.mjs"; } || { echo 'Missing from Resources: mcp/server.mjs'; exit 1; }
           test "$(find dist -name '*.ttf' | wc -l)" -gt 0 || { echo 'No fonts in the page build.'; exit 1; }
       - name: List the bundle and check what must be in it (Windows)
         if: matrix.name == 'Windows'
@@ -465,16 +476,26 @@ jobs:
         run: |
           $names = 'ffmpeg.exe', 'ffprobe.exe', 'ffmpeg-LICENSE.txt', 'ffmpeg-LICENSE.md', 'zimg-LICENSE.txt',
             'dav1d-LICENSE.txt', 'ffmpeg-SOURCE.txt', 'fonts-archivo-OFL.txt', 'fonts-bodonimoda-OFL.txt',
-            'fonts-intertight-OFL.txt', 'fonts-jetbrainsmono-OFL.txt', 'fonts-jost-OFL.txt', 'fonts-outfit-OFL.txt'
+            'fonts-intertight-OFL.txt', 'fonts-jetbrainsmono-OFL.txt', 'fonts-jost-OFL.txt', 'fonts-outfit-OFL.txt',
+            'server.mjs', 'mcp-server-LICENSES.txt'
           $scripts = @(Get-ChildItem src-tauri/target/release/wix/*/main.wxs) + @(Get-ChildItem src-tauri/target/release/nsis/*/installer.nsi)
           if ($scripts.Count -lt 2) { throw 'Expected the scripts of both installers.' }
           foreach ($script in $scripts) {
-            Select-String -Path $script -Pattern 'ffmpeg|ffprobe|LICENSE|OFL|SOURCE' | ForEach-Object { "$($script.Name): $($_.Line.Trim())" }
+            Select-String -Path $script -Pattern 'ffmpeg|ffprobe|LICENSE|OFL|SOURCE|server\.mjs' | ForEach-Object { "$($script.Name): $($_.Line.Trim())" }
             foreach ($name in $names) {
               if (-not (Select-String -Path $script -SimpleMatch $name -Quiet)) { throw "$($script.Name) doesn't carry $name" }
             }
           }
           if (-not (Get-ChildItem dist -Recurse -Filter *.ttf)) { throw 'No fonts in the page build.' }
+      # The MCP server the installers carry starts with this runner's Node and lists exactly the assistant's tools
+      # (scripts/mcpServerCheck.ts). On Windows, Tauri's build copies the resources beside the executable, as the
+      # installers then lay them out (tauri-build's copy_resources into target/release; the app's resource_dir is the
+      # executable's folder on Windows). It runs whenever the build succeeded, whatever the steps between did.
+      - name: The bundled MCP server starts and lists its tools
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 2
+        run: node scripts/mcpServerCheck.ts "${{ matrix.name == 'macOS' && 'src-tauri/target/release/bundle/macos/Storiiboard.app/Contents/Resources/mcp/server.mjs' || 'src-tauri/target/release/mcp/server.mjs' }}"
       # The launch check (6.27l, docs/briefs/launch-check.md): starts the executable the installers carry in its
       # self-check mode, which makes the main window, loads the page under the installed policy, checks the policy is
       # enforced, starts both workers and reads each one's policy, then quits with 0. Last, after the upload and the

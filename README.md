@@ -8,7 +8,8 @@ gear lists and bird's-eye plans come out of the storyboard.
   project is one `.sbd` file you keep.
 - **Web companion** (planned): cast, crew and clients view the boards and call sheets, comment, suggest and mark
   availability.
-- **MCP server** (planned): AI assistants read a project and propose changes, which a person approves.
+- **MCP server**: AI assistants read a project and suggest changes, which a person applies or rejects. It comes with the
+  desktop app and runs on Node 22.16 or later ([docs/MCP.md](docs/MCP.md)).
 
 ## Status
 
@@ -29,9 +30,11 @@ You need Node 22.18 or later and Rust (stable).
 
 ```sh
 npm install
-npm run tauri dev   # the desktop app
-npm test            # unit tests (TypeScript and Rust)
-npm run e2e         # end-to-end tests in Chromium and WebKit
+npm ci --prefix mcp          # the MCP server's packages: the app carries the server
+npm run build --prefix mcp   # the server itself, again after a change to it
+npm run tauri dev            # the desktop app
+npm test                     # unit tests (TypeScript and Rust)
+npm run e2e                  # end-to-end tests in Chromium and WebKit
 ```
 
 ## For service operators

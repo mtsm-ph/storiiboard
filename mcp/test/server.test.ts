@@ -4,9 +4,9 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withoutContacts } from '../../src/core/model/assistantView';
 import { SCRIPT_MIME } from '../../src/core/model/keptScript';
@@ -30,9 +30,11 @@ import { CONTACTS, DEPARTMENT_NOTES, IDS, setSchemaVersion, SOUND_SUGGESTED_NOTE
 const mcp = join(import.meta.dirname, '..');
 // Round 2: the test's build goes to test-results/7.5/dist-test/, never over mcp/dist (a build of the person's own).
 const out = join(mcp, '..', 'test-results', '7.5', 'dist-test');
+// The server is one file with its packages inside (Connect Claude Code), so it starts from there as it is.
 const server = join(out, 'server.js');
-// From there, the server's two packages are found in mcp/node_modules by this hook (fromMcp.mjs); nothing else moves.
-const fromMcp = pathToFileURL(join(import.meta.dirname, 'fromMcp.mjs')).href;
+// The same build with the SDK and zod left outside, for the one test that reads our own code after bundling: their code
+// inside the shipped file is held to its own list in bundle.test.ts.
+const outside = join(mcp, '..', 'test-results', '7.5', 'dist-outside');
 const folder = makeTestFolder();
 const project = folder.path('Harbor Lights.sbd');
 
@@ -71,7 +73,7 @@ let client: Client;
 
 async function connect(args: string[]): Promise<Client> {
   const c = new Client({ name: 'storiiboard-test', version: '0.0.0' });
-  await c.connect(new StdioClientTransport({ command: process.execPath, args: ['--import', fromMcp, server, ...args], stderr: 'ignore' }));
+  await c.connect(new StdioClientTransport({ command: process.execPath, args: [server, ...args], stderr: 'ignore' }));
   return c;
 }
 
@@ -110,6 +112,12 @@ beforeAll(async () => {
     encoding: 'utf8',
   });
   expect(built.status, built.stderr).toBe(0);
+  await build({
+    configFile: join(mcp, 'vite.config.ts'),
+    logLevel: 'warn',
+    ssr: { external: ['@modelcontextprotocol/sdk', 'zod'] },
+    build: { outDir: outside, emptyOutDir: true },
+  });
   await writeHarborLights(project);
   client = await connect([project]);
 }, 120_000);
@@ -733,8 +741,8 @@ describe('the MCP server over stdio', () => {
     }
   });
 
-  it('is built into one file that imports only Node’s crypto, fs, http, path and sqlite, the SDK’s stdio and web-standard HTTP servers and zod', () => {
-    const bundle = readFileSync(server, 'utf8');
+  it('is built into one file that imports only Node’s crypto, fs, http, path and sqlite, the SDK’s stdio and web-standard HTTP servers and zod, with its packages left outside', () => {
+    const bundle = readFileSync(join(outside, 'server.js'), 'utf8');
     const imports = [...bundle.matchAll(/^import\b.*?from\s*"([^"]+)";?$/gm)].map((m) => m[1]);
     expect([...new Set(imports)].sort()).toEqual([
       '@modelcontextprotocol/sdk/server/mcp.js',

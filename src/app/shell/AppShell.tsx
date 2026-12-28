@@ -37,6 +37,7 @@ import { ChangeFilesHost } from '../ChangeFilesHost';
 import { CopyHost } from '../../features/department/CopySheet';
 import { UpdateReviewHost } from '../../features/department/UpdateReview';
 import { ManageWorkspacesHost } from './ManageWorkspaces';
+import { ConnectClaudeCodeHost } from '../connect/ConnectClaudeCode';
 import { NotificationSync } from '../../features/notifications/notificationsStore';
 import { NoticeBar } from '../NoticeBar';
 import { t } from '../../core/i18n';
@@ -282,6 +283,7 @@ export function AppShell() {
       {/* Save preset… and Apply… (6.5.8), opened from Settings and drawn over it as windows of their own. */}
       <PresetWindows />
       <ManageWorkspacesHost />
+      <ConnectClaudeCodeHost />
       <AskHost />
     </div>
   );

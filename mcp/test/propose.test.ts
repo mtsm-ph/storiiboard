@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -65,7 +64,6 @@ vi.mock('node:fs', async (original) => {
 const mcp = join(import.meta.dirname, '..');
 const out = join(mcp, '..', 'test-results', '7.6', 'dist-test');
 const server = join(out, 'server.js');
-const fromMcp = pathToFileURL(join(import.meta.dirname, 'fromMcp.mjs')).href;
 const base = makeTestFolder();
 const original = base.path('Harbor Lights.sbd');
 const NOTE = '30000000-0000-4000-8000-000000000001';
@@ -85,7 +83,7 @@ function freshProject(): { dir: string; path: string } {
 
 async function connect(path: string, name = CLIENT): Promise<Client> {
   const c = new Client({ name, version: '1.0.0' });
-  await c.connect(new StdioClientTransport({ command: process.execPath, args: ['--import', fromMcp, server, path], stderr: 'ignore' }));
+  await c.connect(new StdioClientTransport({ command: process.execPath, args: [server, path], stderr: 'ignore' }));
   return c;
 }
 
