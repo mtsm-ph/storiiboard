@@ -33,8 +33,13 @@ export type AlsoPurge = (records: readonly SbdRecord[], purgedIds: readonly stri
  * kind this version doesn't know (a later one's): undo and redo read only ops and the stack pointers, so they work on
  * any kind, and History words it "a step". `copy_made` (D.1) is a department's copy's first step: it has no ops and is on
  * neither stack, so ⌘Z never reaches past it; its records were written with the file (src/core/storage/departmentCopy.ts).
+ * `copy_root` (docs/SBD_FORMAT.md, Sharing, "its History step"): a department's root folder the project makes or brings
+ * back from the Trash for a copy or an update. On the stacks it is an edit; only its line in History is its own.
  */
-export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made' | 'update_taken' | 'file_adopted';
+export type GroupKind = 'edit' | 'undo' | 'redo' | 'restore' | 'empty_trash' | 'bring_back' | 'copy_made' | 'update_taken' | 'file_adopted' | 'copy_root';
+
+/** The group kinds that are an edit on the stacks and to every reader of an edit's ops: an edit, and a copy's root. */
+export const EDIT_KINDS: ReadonlySet<string> = new Set<GroupKind>(['edit', 'copy_root']);
 
 /**
  * A department's copy taking an update (D.6b, src/core/storage/takeUpdate.ts): a new starting point, as `copy_made` is. It
@@ -104,6 +109,8 @@ export interface OpOptions {
    * they're never part of the History themselves; the media record that points at them is.
    */
   alsoWrite?: readonly Statement[];
+  /** An edit's group kind: `copy_root` for a department's root made for a copy (makeCopyRoots); `edit` when absent. */
+  groupKind?: 'edit' | 'copy_root';
 }
 
 /** Each record an apply, undo or redo touched, as it is now; null where it no longer exists. */
@@ -505,8 +512,9 @@ function groupStatements(
         group.targetGroupId ?? null,
         group.restoreTo ?? null,
         group.stackBelow,
-        // An edit, restore or bring_back becomes the top of the undo stack itself; its id only exists here.
-        group.kind === 'edit' || group.kind === 'restore' || group.kind === 'bring_back' ? groupId : group.undoTop,
+        // An edit (a copy's root included), restore or bring_back becomes the top of the undo stack itself; its id only
+        // exists here.
+        EDIT_KINDS.has(group.kind) || group.kind === 'restore' || group.kind === 'bring_back' ? groupId : group.undoTop,
         group.redoTop,
         author,
         at,
@@ -608,7 +616,7 @@ export async function apply(file: ProjectFile, changes: readonly Change[], optio
   const { state, ops } = changeOps((id) => stored.get(id) ?? null, changes, at, author);
 
   const { undoTop } = await tops(file);
-  await commit(file, { kind: 'edit', stackBelow: undoTop, undoTop: null, redoTop: null }, ops, author, at, options.alsoWrite);
+  await commit(file, { kind: options.groupKind ?? 'edit', stackBelow: undoTop, undoTop: null, redoTop: null }, ops, author, at, options.alsoWrite);
   return state;
 }
 
@@ -2455,7 +2463,7 @@ export async function placesBefore(
     id: String(row.id),
     first: Number(row.first),
     last: Number(row.last),
-    made: row.kind === 'create' && (row.group_kind === 'edit' || row.group_kind === 'redo' || row.group_kind === 'bring_back'),
+    made: row.kind === 'create' && (EDIT_KINDS.has(String(row.group_kind)) || row.group_kind === 'redo' || row.group_kind === 'bring_back'),
   }));
   return { children, gone };
 }
