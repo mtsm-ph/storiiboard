@@ -327,6 +327,35 @@ export function whereNow(records: Records, target: SbdRecord): Line {
   return before ? line('review.where.after', { item: itemName(before), scene: name }) : line('review.where.start', { scene: name });
 }
 
+/**
+ * A folder by its own record's name as the project holds it (a root by its department); one a pending create of the same
+ * copy makes, by the name that create gives it; else as "a folder", or the label the copy saw. Shown as text.
+ */
+function folderNamed(records: Records, id: string | null, copyId: string | null, label = ''): string {
+  const folder = recordOf(records, id);
+  if (folder?.type === 'folder') {
+    const name = folder.props.name;
+    if (typeof name === 'string' && name.trim() !== '') return cleanText(name, 200);
+    if (isDepartment(folder.props.department)) return DEPARTMENT_LABELS[folder.props.department];
+    return t('history.aFolder');
+  }
+  if (folder === null && id !== null && copyId !== null) {
+    for (const r of recordsOfType(records, 'suggestion')) {
+      if (r.props.source !== COPY_SOURCE || r.props.copy_id !== copyId || r.props.kind !== 'create' || r.props.target_id !== id) continue;
+      const data = keptSuggestion(r).data;
+      const name = data?.kind === 'create' ? cleanText(data.props.get('name'), 200) : '';
+      if (name !== '') return name;
+    }
+  }
+  return label || t('history.aFolder');
+}
+
+/** A copy's folder move in words: the folder and the folder it goes into, each by its name. */
+function folderMoveLine(records: Records, suggestion: Suggestion, key: 'review.what.moveFolder'): Line {
+  const to = suggestion.data?.kind === 'reorder' ? suggestion.data.parentId : null;
+  return line(key, {}, { name: folderNamed(records, suggestion.targetId, suggestion.copyId, suggestion.targetLabel), to: folderNamed(records, to, suggestion.copyId) });
+}
+
 const CREATE_WORD: Readonly<Record<string, 'review.what.createShot' | 'review.what.createNote' | 'review.what.createScene'>> = {
   shot: 'review.what.createShot',
   note: 'review.what.createNote',
@@ -344,6 +373,8 @@ export function headline(records: Records, suggestion: Suggestion): Line {
   if (suggestion.targetType === 'availability' && suggestion.kind === 'trash') return line('review.what.removeStretch', { item: join(item) });
   if (suggestion.kind === 'trash') return line('review.what.trash', { item: join(item) });
   if (suggestion.kind === 'update') return line('review.what.update', { item: join(item) });
+  // A copy's folder move (version 3): "Move folder Fittings into Swatches", as History words a folder's move.
+  if (suggestion.kind === 'reorder' && suggestion.targetType === 'folder') return folderMoveLine(records, suggestion, 'review.what.moveFolder');
   if (suggestion.kind === 'reorder') return line('review.what.reorder', { item: join(item) });
   if (data?.kind !== 'create') return line('review.what.createItem', { label: suggestion.targetLabel || t('history.suggestion.anItem') });
   // A revised script's new character or place (7.11), by the name it would have, as text.
@@ -545,10 +576,10 @@ export function trashTakes(records: Records, suggestion: Suggestion): string | n
   return said.length === 0 ? null : t('review.goesWith', { items: said.join(', ') });
 }
 
-/** A reorder's place now and the place it asks for. */
+/** A reorder's place now and the place it asks for; none for a folder's move, whose line names both folders. */
 export function reorderPlaces(records: Records, suggestion: Suggestion): { from: Line; to: Line } | null {
   const target = recordOf(records, suggestion.targetId);
-  if (suggestion.data?.kind !== 'reorder' || !target) return null;
+  if (suggestion.data?.kind !== 'reorder' || !target || suggestion.targetType === 'folder') return null;
   return { from: whereNow(records, target), to: wherePlace(records, suggestion, suggestion.data.parentId, suggestion.data.afterId) };
 }
 

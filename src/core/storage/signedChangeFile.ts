@@ -28,11 +28,21 @@ import {
 /** The version a department copy's change file has. */
 export const SIGNED_CHANGE_FILE_VERSION = 2;
 
+/**
+ * The version of a copy's file that carries a folder's move (docs/SBD_FORMAT.md, "Version 3: a copy's folder moves"):
+ * version 2 and a `reorder` op. Written only when a file holds one, so every other file stays readable by a version 2
+ * reader; an older reader refuses a version 3 file as made by a newer Storiiboard, which says what to do.
+ */
+export const MOVES_CHANGE_FILE_VERSION = 3;
+
 /** The body's own format. */
 export const CHANGE_BODY_FORMAT = 'storiiboard.changes.body';
 
 /** What a body's text is signed after: the format's name and version, and a line feed (domain separation). */
-export const MAC_PREFIX = `${CHANGE_FILE_FORMAT}/${String(SIGNED_CHANGE_FILE_VERSION)}\n`;
+export const macPrefix = (version: number): string => `${CHANGE_FILE_FORMAT}/${String(version)}\n`;
+
+/** Version 2's prefix. */
+export const MAC_PREFIX = macPrefix(SIGNED_CHANGE_FILE_VERSION);
 
 /** What `created_by` says in a body a copy wrote. */
 const CREATED_BY_COPY = 'copy';
@@ -134,9 +144,12 @@ export function wellFormed(text: string): boolean {
   return true;
 }
 
-/** What is signed: the prefix and the body, as UTF-8. */
-function signedBytes(body: string): Uint8Array<ArrayBuffer> {
-  const encoded = new TextEncoder().encode(MAC_PREFIX + body);
+/**
+ * What is signed: the prefix of the file's own version and the body, as UTF-8. So a version 3 file whose header is
+ * changed to say 2 fails the check, and a `reorder` can never be read as version 2's.
+ */
+function signedBytes(body: string, version: number): Uint8Array<ArrayBuffer> {
+  const encoded = new TextEncoder().encode(macPrefix(version) + body);
   const bytes = new Uint8Array(new ArrayBuffer(encoded.length));
   bytes.set(encoded);
   return bytes;
@@ -169,8 +182,35 @@ export const MAX_OPS = 2000;
 export const MAX_OP_BYTES = MAX_SUGGESTION_BYTES;
 export const MAX_BODY_DEPTH = MAX_DEPTH + 2;
 
-/** The kinds of op a change may hold. */
+/** The kinds of op a change may hold: version 2's, and version 3's, which adds a folder's move. */
 const OP_KINDS: ReadonlySet<string> = new Set(['create', 'update', 'trash']);
+const OP_KINDS_V3: ReadonlySet<string> = new Set([...OP_KINDS, 'reorder']);
+
+/**
+ * Whether a version 3 change's ops are in the shape the writer puts them (docs/SBD_FORMAT.md, Version 3, "Read"): a
+ * `reorder` with `data` an object whose `after_id` is null (a copy never sends a place among siblings); at most one
+ * `reorder` of a record, never beside a `trash` of it, and before any `update` of it. Each op's own shape is checked
+ * already; `target.id` is compared only when it is text (any other is D.4d's to refuse).
+ */
+function movesInShape(ops: readonly SignedOp[]): boolean {
+  const idOf = (op: SignedOp): string | null => (typeof op.target.id === 'string' ? op.target.id : null);
+  const moved = new Set<string>();
+  const trashed = new Set<string>();
+  const updated = new Set<string>();
+  for (const op of ops) {
+    const id = idOf(op);
+    if (op.kind === 'reorder') {
+      if (!isObject(op.data) || !Object.hasOwn(op.data, 'after_id') || op.data.after_id !== null) return false;
+      if (id === null) continue;
+      if (moved.has(id) || trashed.has(id) || updated.has(id)) return false;
+      moved.add(id);
+    } else if (id !== null && op.kind === 'trash') {
+      if (moved.has(id)) return false;
+      trashed.add(id);
+    } else if (id !== null && op.kind === 'update') updated.add(id);
+  }
+  return true;
+}
 
 /**
  * The outer object's own keys as the file spells them, in order: a key the file gives twice (JSON.parse keeps the last)
@@ -209,8 +249,9 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
   const opened = openChangeFile(bytes);
   if (!opened.ok) return opened;
   const { parsed, version } = opened;
-  if (version > SIGNED_CHANGE_FILE_VERSION) return refuse({ kind: 'newer_version' });
-  if (version !== SIGNED_CHANGE_FILE_VERSION) return badField(fileField('version'));
+  if (version > MOVES_CHANGE_FILE_VERSION) return refuse({ kind: 'newer_version' });
+  if (version !== SIGNED_CHANGE_FILE_VERSION && version !== MOVES_CHANGE_FILE_VERSION) return badField(fileField('version'));
+  const opKinds = version === MOVES_CHANGE_FILE_VERSION ? OP_KINDS_V3 : OP_KINDS;
   // A header key given twice, or a `__proto__` key, could read one way here and another elsewhere: refused as changed.
   const keys = outerKeys(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (new Set(keys).size !== keys.length || keys.includes('__proto__')) return refuse({ kind: 'tampered' });
@@ -235,7 +276,7 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
   // The signature, over the body's text as it decodes, compared by Web Crypto in constant time.
   const { mac, body } = parsed;
   if (typeof mac !== 'string' || !MAC.test(mac) || typeof body !== 'string' || !wellFormed(body)) return refuse({ kind: 'tampered' });
-  if (!(await crypto.subtle.verify('HMAC', await hmacKey(key, 'verify'), hexBytes(mac), signedBytes(body)))) return refuse({ kind: 'tampered' });
+  if (!(await crypto.subtle.verify('HMAC', await hmacKey(key, 'verify'), hexBytes(mac), signedBytes(body, version)))) return refuse({ kind: 'tampered' });
 
   // The body, only now that it is the one signed, within version 2's bounds.
   if (nestsDeeper(body, MAX_BODY_DEPTH)) return refuse({ kind: 'too_deep' });
@@ -283,12 +324,14 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
     const read: SignedOp[] = [];
     for (const [j, op] of ops.entries()) {
       if (overSize(op, MAX_OP_BYTES)) return refuse({ kind: 'op_too_large', position: i + 1, op: j + 1 });
-      if (!isObject(op) || typeof op.kind !== 'string' || !OP_KINDS.has(op.kind) || !isObject(op.target)) return badField(inChange(i));
+      if (!isObject(op) || typeof op.kind !== 'string' || !opKinds.has(op.kind) || !isObject(op.target)) return badField(inChange(i));
       if (!(op.data === undefined || op.data === null || isObject(op.data))) return badField(inChange(i));
       // `target` and `data` are kept as sent: D.4d reads them as suggestions are read, each field checked by its scope
       // row's own shape and every shown text cleaned then, as version 1's are.
       read.push({ kind: op.kind, target: op.target, data: op.data ?? null });
     }
+    // Version 3's moves, as the writer puts them; a version 2 file never gets here with one (its kinds refuse it).
+    if (!movesInShape(read)) return badField(inChange(i));
     // Names are shown as text: cleaned as version 1 cleans them (format and bidi characters, zero-width ones, U+2028/9).
     out.push({ group, at, author: cleanText(author, SUGGESTION_BOUNDS.name), ops: read });
   }
@@ -314,12 +357,12 @@ export async function readSignedChangeFile(bytes: Uint8Array, projectId: string,
   };
 }
 
-/** A change file of either version, as read: version 1 by its own reader, unchanged; version 2 verified. */
+/** A change file of either version, as read: version 1 by its own reader, unchanged; version 2 or 3 verified (`2`). */
 export type AnyChangeFileRead = { version: 1; read: ChangeFileRead } | { version: 2; read: SignedChangeFileRead };
 
 /**
- * Reads a change file of any version this app takes: version 1 exactly as readChangeFile reads it, version 2 by
- * readSignedChangeFile, a later one refused as made by a newer Storiiboard. A file that fails the opening checks every
+ * Reads a change file of any version this app takes: version 1 exactly as readChangeFile reads it, version 2 and 3 by
+ * readSignedChangeFile, a later one refused there as made by a newer Storiiboard. A file that fails the opening checks every
  * version shares is refused as version 1's reader refuses it.
  */
 export async function readAnyChangeFile(bytes: Uint8Array, projectId: string, copies: () => Promise<CopiesRead>): Promise<AnyChangeFileRead> {
@@ -343,16 +386,21 @@ export interface SignedBody {
   update?: number;
 }
 
+/** The version a body is written as: 3 when it holds a folder's move (a `reorder` op), else 2. */
+export function bodyVersion(body: Pick<SignedBody, 'changes'>): number {
+  return body.changes.some((change) => change.ops.some((op) => op.kind === 'reorder')) ? MOVES_CHANGE_FILE_VERSION : SIGNED_CHANGE_FILE_VERSION;
+}
+
 /**
- * Writes a change file of version 2, signed under the copy's key (its base64url text), exactly as the format says: the
- * body as JSON text, its MAC over MAC_PREFIX and that text. For D.4c's Send my changes… and the tests, which make real
+ * Writes a change file of version 2, or 3 when it holds a folder's move (bodyVersion), signed under the copy's key (its
+ * base64url text), exactly as the format says: the body as JSON text, its MAC over its version's prefix and that text. For D.4c's Send my changes… and the tests, which make real
  * files with it. Resolves to the file's text.
  */
 export async function writeSignedChangeFile(body: SignedBody, key: string): Promise<string> {
   const bytes = keyBytes(key);
   if (bytes === null) throw new Error('That isn’t a copy’s key.');
   const text = signedBodyText(body);
-  return signedFileText(body, text, await hmacHex(bytes, signedBytes(text)));
+  return signedFileText(body, text, await hmacHex(bytes, signedBytes(text, bodyVersion(body))));
 }
 
 /**
@@ -382,10 +430,10 @@ export function signedBodyText(body: SignedBody): string {
 }
 
 /** The whole file's text around a body's text and its MAC (64 lowercase hex): the header repeats the body's ids. */
-export function signedFileText(body: Pick<SignedBody, 'projectId' | 'projectName' | 'copyId'>, text: string, mac: string): string {
+export function signedFileText(body: Pick<SignedBody, 'projectId' | 'projectName' | 'copyId' | 'changes'>, text: string, mac: string): string {
   return JSON.stringify({
     format: CHANGE_FILE_FORMAT,
-    version: SIGNED_CHANGE_FILE_VERSION,
+    version: bodyVersion(body),
     project_id: body.projectId,
     project_name: body.projectName,
     copy_id: body.copyId,

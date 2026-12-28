@@ -163,6 +163,35 @@ fn known_folders() -> Vec<(PathBuf, &'static str)> {
     Vec::new()
 }
 
+/// A Windows path in one form for comparing: without the verbatim prefix canonicalize adds (`\\?\C:\…`,
+/// `\\?\UNC\server\…`), backslashes only, no trailing one, lower case as NTFS compares names.
+fn windows_comparable(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    let path = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path
+    };
+    path.trim_end_matches('\\').to_lowercase()
+}
+
+/// Whether `path` is `folder` or inside it, by Windows rules. Plain text so it's tested on every system: the project
+/// comes from canonicalize in the verbatim form while the known folders (`OneDrive*` variables, Dropbox's info.json)
+/// are plain, and `Path::starts_with` never matches the two.
+fn windows_path_under(path: &str, folder: &str) -> bool {
+    let folder = windows_comparable(folder);
+    if folder.is_empty() {
+        return false;
+    }
+    let path = windows_comparable(path);
+    path == folder
+        || path
+            .strip_prefix(&folder)
+            .is_some_and(|rest| rest.starts_with('\\'))
+}
+
 /// The sync service that manages `path`, or None for a folder only on this computer.
 pub fn service(path: &Path, home: &Path) -> Option<&'static str> {
     let path = existing(path)?;
@@ -170,9 +199,14 @@ pub fn service(path: &Path, home: &Path) -> Option<&'static str> {
     marked_service(&path)
         .or_else(|| service_from_location(&path, &home))
         .or_else(|| {
+            // Only Windows lists known folders. Canonicalised too where it can be, so a short (8.3) name or a link in
+            // the variable still matches; compared as text either way.
             known_folders()
                 .into_iter()
-                .find(|(folder, _)| path.starts_with(folder))
+                .find(|(folder, _)| {
+                    let folder = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+                    windows_path_under(&path.to_string_lossy(), &folder.to_string_lossy())
+                })
                 .map(|(_, service)| service)
         })
 }
@@ -283,6 +317,60 @@ mod tests {
             projects_folder(&documents, &dir.join("Movies"), &dir),
             documents
         );
+    }
+
+    #[test]
+    fn a_verbatim_windows_path_is_under_its_plain_known_folder() {
+        let folder = r"C:\Users\robin\OneDrive - Harbor Lights";
+        // What canonicalize gives on Windows, against what the env var and Dropbox's info.json hold.
+        assert!(windows_path_under(
+            r"\\?\C:\Users\robin\OneDrive - Harbor Lights\Jobs\Harbor Lights.sbd",
+            folder
+        ));
+        assert!(windows_path_under(
+            r"\\?\c:\users\ROBIN\onedrive - harbor lights\Jobs",
+            folder
+        ));
+        assert!(windows_path_under(
+            r"\\?\C:\Users\robin\OneDrive - Harbor Lights",
+            r"C:/Users/robin/OneDrive - Harbor Lights/"
+        ));
+        assert!(windows_path_under(
+            r"\\?\UNC\studio\share\Dropbox (Harbor Lights)\Jobs",
+            r"\\studio\share\Dropbox (Harbor Lights)"
+        ));
+        assert!(windows_path_under(
+            r"C:\Users\robin\Dropbox\Jobs",
+            r"\\?\C:\Users\robin\Dropbox"
+        ));
+        // A sibling whose name only begins the same is not inside it.
+        assert!(!windows_path_under(
+            r"\\?\C:\Users\robin\OneDrive - Harbor Lights Archive\Jobs",
+            folder
+        ));
+        assert!(!windows_path_under(
+            r"\\?\D:\Users\robin\OneDrive - Harbor Lights",
+            folder
+        ));
+        // An empty env var names no folder.
+        assert!(!windows_path_under(r"\\?\C:\Users\robin\Jobs", ""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_project_in_a_business_onedrive_is_synced() {
+        let dir = std::env::temp_dir().join(format!("sbd-business-{}", crate::lock::random_id()));
+        let onedrive = dir.join("OneDrive - Harbor Lights");
+        let jobs = onedrive.join("Jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let before = std::env::var_os("OneDriveCommercial");
+        std::env::set_var("OneDriveCommercial", &onedrive);
+        let found = service(&jobs.join("Harbor Lights.sbd"), Path::new(r"C:\nowhere"));
+        match before {
+            Some(value) => std::env::set_var("OneDriveCommercial", value),
+            None => std::env::remove_var("OneDriveCommercial"),
+        }
+        assert_eq!(found, Some("OneDrive"));
     }
 
     #[cfg(target_os = "macos")]

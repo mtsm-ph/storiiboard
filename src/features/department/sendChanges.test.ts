@@ -116,6 +116,18 @@ describe('Send my changes…', () => {
     expect(sent(['', '', ''])).toBe(`1 cambio guardado para enviar, en “${file}”. 3 archivos nuevos añadidos en esta copia no viajan con tus cambios.`);
   });
 
+  it('says a file holding a folder move needs this version of Storiiboard or later (version 3), and only then', () => {
+    const file = 'Harbor Lights Wardrobe changes 2026-12-08 14-05.sbdchanges';
+    expect(sentWords({ kind: 'ready', text: '', changes: 2, undone: 0, needsNewer: true, ...NONE, kept: 1 }, WARDROBE, file)).toBe(
+      `2 changes saved to send, in “${file}”. This file holds a folder move, so the project needs this version of Storiiboard or later to bring it in. 1 edit outside what Wardrobe can change stays in this copy.`,
+    );
+    expect(sentWords({ kind: 'ready', text: '', changes: 2, undone: 0, ...NONE }, WARDROBE, file)).not.toContain('folder move');
+    setLocale('es');
+    expect(sentWords({ kind: 'ready', text: '', changes: 1, undone: 0, needsNewer: true, ...NONE }, WARDROBE, file)).toBe(
+      `1 cambio guardado para enviar, en “${file}”. Este archivo incluye una carpeta movida de lugar, así que el proyecto necesita esta versión de Storiiboard o una posterior para incorporarlo.`,
+    );
+  });
+
   it('has Empty Trash’s confirm say to send first, in a copy only', () => {
     expect(emptyTrashMessage({}, 1)).not.toContain('Send your changes first');
     expect(emptyTrashMessage({}, 1, 0, false, 0, true)).toContain('Send your changes first: what you empty here can’t be sent.');

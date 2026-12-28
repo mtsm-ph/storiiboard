@@ -18,7 +18,8 @@ paths:
 - Read tools leave out trashed records unless the call asks for them.
 - Write tools only create suggestions. A person approves them in the app.
 - The check tool runs src/core/checks and returns findings.
-- The script tool reads an imported script and proposes scenes and a breakdown as suggestions.
+- The script tool (`read_script`) only reads the imported script, a part at a time, with the scene headings it finds;
+  breakdown lines are suggested through `suggest_breakdown`.
 - Checks:
   - Cast called on a day they marked unavailable.
   - A shot needs gear that is not on that day's list.

@@ -48,6 +48,15 @@ function configure(db: DatabaseSync): void {
     }
     throw error;
   }
+  // As sbd.rs: the app's schema has no triggers or views, so a file holding one came from elsewhere and is refused
+  // before its SQL can run on an edit; trusted_schema off keeps schema objects from unsafe functions meanwhile.
+  // Only tables and indexes pass, their type compared ignoring case as SQLite compares it when it loads the schema.
+  db.exec('PRAGMA trusted_schema = OFF');
+  const foreign = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE lower(type) NOT IN ('table', 'index') LIMIT 1");
+  if (foreign.get() !== undefined) {
+    db.close();
+    throw new Error("This file isn't a Storiiboard project.");
+  }
   if (syncEveryCommit) {
     db.exec('PRAGMA synchronous = FULL');
     db.exec('PRAGMA fullfsync = ON');

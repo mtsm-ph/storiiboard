@@ -1,5 +1,5 @@
 import { fdxHeadingOffsets, fdxScriptBody, parseFdx } from './fdx';
-import { fountainBodyStart, parseFountain } from './fountain';
+import { boneyards, fountainBodyStart, headingNumberAt, notes, parseFountain } from './fountain';
 import { withoutBom } from './parse';
 import { pdfItemsOfText, screenplayPdfScenes } from './pdfLayout';
 
@@ -20,10 +20,18 @@ export interface SceneAt {
 
 /** A Fountain line as its heading reads: a note taken off, a forced heading's dot, a scene number between #s. */
 function fountainHeading(line: string): string {
-  const bare = line.replace(/\[\[(?:(?!\]\]).)*\]\]/g, '').trim();
+  // Notes and the scene number found in one pass each (S1.3), as `/\[\[(?:(?!\]\]).)*\]\]/g` and
+  // `/\s*#([^#\s][^#]*)#\s*$/` read them.
+  let bare = '';
+  let from = 0;
+  for (const note of notes(line, true)) {
+    bare += line.slice(from, note.index);
+    from = note.index + note.length;
+  }
+  bare = (bare + line.slice(from)).trim();
   const unforced = /^\.[^.]/.test(bare) ? bare.slice(1) : bare;
-  return unforced
-    .replace(/\s*#([^#\s][^#]*)#\s*$/, '')
+  const number = headingNumberAt(unforced);
+  return (number ? unforced.slice(0, number.index) : unforced)
     .normalize('NFC')
     .trim()
     .replace(/\s+/g, ' ');
@@ -37,20 +45,26 @@ function fountainHeading(line: string): string {
  */
 function fountainScenes(text: string, bodyStart: number): SceneAt[] {
   const { scenes } = parseFountain(text);
-  const boneyard = [...text.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => [m.index, m.index + m[0].length] as const);
+  // In order and apart, so each line looks only at the next boneyard that hasn't ended before it (S1.3: one pass).
+  const boneyard = Array.from(boneyards(text), (cut) => [cut.index, cut.index + cut.length] as const);
+  let nextBoneyard = 0;
   const lines: { at: number; heading: string }[] = [];
   let start = 0;
   for (const line of text.split('\n')) {
     const at = start;
     start += line.length + 1;
+    while ((boneyard[nextBoneyard]?.[1] ?? Infinity) <= at) nextBoneyard += 1;
+    const inBoneyard = (boneyard[nextBoneyard]?.[0] ?? Infinity) <= at;
     // A line ending before the body is title page; one the body starts inside (after a note taken out) counts from there.
-    if (at + line.length < bodyStart || boneyard.some(([from, to]) => at >= from && at < to)) continue;
+    if (at + line.length < bodyStart || inBoneyard) continue;
     const heading = fountainHeading(withoutBom(line).replace(/\r$/, ''));
     if (heading !== '') lines.push({ at: Math.max(bodyStart, at + (line.length - line.trimStart().length)), heading });
   }
   let next = 0;
   return scenes.map((scene) => {
-    const found = lines.findIndex((line, i) => i >= next && line.heading === scene.heading);
+    // From `next` on only, not from the first line each time (S1.3: a script of many scenes read in one pass).
+    let found = -1;
+    for (let i = next; i < lines.length && found === -1; i += 1) if (lines[i]?.heading === scene.heading) found = i;
     if (found === -1) return { number: scene.number, heading: scene.heading, at: null };
     next = found + 1;
     return { number: scene.number, heading: scene.heading, at: lines[found]?.at ?? null };

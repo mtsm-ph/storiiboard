@@ -1,9 +1,9 @@
 name: Checkpoint
 
 # Run by hand at a checkpoint (Kevin, Nov 4): the end-to-end smoke set (e2e/smoke.spec.ts) on Linux in Chromium and
-# WebKit, the whole end-to-end suite in WebKit on a Mac (Kevin, Nov 14: the closest stand-in for the Mac app's
-# webview, and until then no test had run Phase 5's or 6's canvas in the Mac's engine), and the Mac and Windows
-# installers, each after its own Rust tests: clones and private sizes exist only on a Mac, and on Windows the
+# WebKit, the whole end-to-end suite in WebKit on three Macs, in shards (Kevin, Nov 14: the closest stand-in for the
+# Mac app's webview, and until then no test had run Phase 5's or 6's canvas in the Mac's engine), and the Mac and
+# Windows installers, each after its own Rust tests: clones and private sizes exist only on a Mac, and on Windows the
 # step-by-step copy is the only backup path, so Linux alone never runs them.
 # A workflow_dispatch run needs the file on the default branch, which is still main, so pushing a branch named
 # checkpoint/<anything> (git push origin v2:checkpoint/phase1) starts one too. A branch named checkpoint/baselines-<anything>
@@ -128,13 +128,21 @@ jobs:
           path: test-results/
           retention-days: 7
 
+  # The whole suite in three shards, each on its own Mac (Kevin, Dec 18), and the job after this one proves from
+  # Playwright's own listing that together they hold exactly the whole suite. A red shard is rerun alone (its job's
+  # "Re-run job"). Regenerating baselines needs one Mac, not three: the matrix is shard 1 alone then, and its
+  # baseline steps run once.
   smoke-mac:
-    name: End to end (macOS, WebKit)
+    name: End to end (macOS, WebKit, ${{ matrix.shard }}/3)
     if: ${{ !startsWith(github.ref_name, 'checkpoint/launch-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON((inputs.update_visual_baselines || startsWith(github.ref_name, 'checkpoint/baselines')) && '[1]' || '[1, 2, 3]') }}
     # Pinned like the Linux job: the darwin baselines come from this image (macOS 26), and WebKit and font rendering
     # change between macOS versions. A Mac on another major version may need its own run of the screenshot tests.
     runs-on: macos-26
-    # The whole suite (Kevin, Nov 14), smoke and screenshots included; the report says how long it took.
+    # The whole suite (Kevin, Nov 14), smoke and screenshots included; each shard's report says how long it took.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,13 +159,18 @@ jobs:
       # Safari's engine on a Mac moves Tab only between text fields and lists unless the system's "Keyboard
       # navigation" is on; the Mac app's own webview turns that on for itself (wry sets tabFocusesLinks), so the
       # tests' WebKit is given the same here. Without it, 14 keyboard tests failed on the first whole-suite run.
+      # Once per Mac, before its tests: each shard is a machine of its own and needs the setting.
       - name: Tab reaches every control, as in the Mac app
         run: defaults write -g AppleKeyboardUIMode -int 2
       # A checkpoint/e2e-<name> branch may carry e2e/ONLY.txt (never merged): the specs to run, one per line, for a
-      # second look at tests that failed only here. Without the file, the whole suite.
-      - name: The whole end-to-end suite in WebKit
+      # second look at tests that failed only here. Without the file, the whole suite. Either way, this Mac's third.
+      - name: This shard of the end-to-end suite in WebKit
         if: ${{ !(inputs.update_visual_baselines || startsWith(github.ref_name, 'checkpoint/baselines')) }}
-        run: npx playwright test --project=webkit $(cat e2e/ONLY.txt 2>/dev/null | tr '\n' ' ')
+        # Playwright orders spec files with localeCompare: one locale here and in the shard check splits them alike.
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: npx playwright test --project=webkit --shard=${{ matrix.shard }}/3 $(cat e2e/ONLY.txt 2>/dev/null | tr '\n' ' ')
       - name: Regenerate the macOS visual baselines
         if: ${{ (inputs.update_visual_baselines || startsWith(github.ref_name, 'checkpoint/baselines')) }}
         run: npx playwright test e2e/visual.spec.ts --update-snapshots=all
@@ -181,16 +194,49 @@ jobs:
         if: ${{ !cancelled() && hashFiles('test-results/e2e.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-test-report-macos
+          name: e2e-test-report-macos-${{ matrix.shard }}
           path: test-results/e2e.json
           retention-days: 14
       - name: Upload the Playwright results
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-results-macos
+          name: playwright-results-macos-${{ matrix.shard }}
           path: test-results/
           retention-days: 7
+
+  # The three Mac shards hold exactly the whole suite (Kevin, Dec 18): Playwright lists the whole and each shard (a
+  # listing needs no browser), and scripts/shardCheck.ts fails on a test in no shard or in two, or an empty shard,
+  # naming each. e2e/ONLY.txt narrows all four listings alike, as it narrows the shards, and lets a shard be empty.
+  shard-check:
+    name: Mac shards hold the whole suite
+    if: ${{ !(inputs.update_visual_baselines || startsWith(github.ref_name, 'checkpoint/baselines') || startsWith(github.ref_name, 'checkpoint/launch-')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: List the whole suite and each shard, and compare them
+        # Playwright orders spec files with localeCompare: the Macs' locale here, so the shards split as they do there.
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: |
+          mkdir -p test-results/shards
+          only=$(cat e2e/ONLY.txt 2>/dev/null | tr '\n' ' ')
+          npx playwright test --project=webkit --list --reporter=json $only > test-results/shards/whole.json
+          for i in 1 2 3; do
+            npx playwright test --project=webkit --shard=$i/3 --list --reporter=json $only > test-results/shards/shard-$i.json
+          done
+          # A run narrowed by e2e/ONLY.txt may leave a shard empty (Playwright shards by whole files).
+          allow=$([ -f e2e/ONLY.txt ] && echo --allow-empty-shards || true)
+          node scripts/shardCheck.ts $allow test-results/shards/whole.json test-results/shards/shard-1.json test-results/shards/shard-2.json test-results/shards/shard-3.json
 
   # The Advisories job, the same as in ci.yml (Kevin, Nov 18): red for a known vulnerability or malware in what
   # Storiiboard ships, and only for that; scripts/advisories.ts decides, osv-scanner.toml holds the ignores.
