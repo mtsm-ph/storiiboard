@@ -1,0 +1,182 @@
+import tokens from '../../../../design/tokens/tokens.json';
+import { PAPER, type Surfaces } from '../../../ui/theme/generator/families';
+import { readProjectTheme } from '../../../ui/theme/projectTheme';
+import type { JsonValue } from '../../../core/model/record';
+import { base64 } from './base64';
+
+// The web page's one style sheet (Export as a web page): the kit's feel on paper (design/DESIGN.md: paper ground, ink type,
+// boxed sections with 1.5px rules, uppercase mono labels, bold headings, no radius, no shadow, no accent), the project's
+// own colours where it has a theme, else the kit's, light and dark; one column to 960px, nothing scrolling sideways at
+// 320px; printed always in the light colours. The page's policy allows this sheet alone, by its hash, so nothing else
+// can style it, and no element carries a `style` attribute.
+
+/** The class names the page uses; markup.ts takes no other. */
+export const CLASS = {
+  top: 'top',
+  logo: 'logo',
+  company: 'company',
+  exported: 'exported',
+  contents: 'contents',
+  section: 'section',
+  sheet: 'sheet',
+  box: 'box',
+  row: 'row',
+  label: 'label',
+  mono: 'mono',
+  big: 'big',
+  muted: 'muted',
+  golden: 'golden',
+  changed: 'changed',
+  stamp: 'stamp',
+  map: 'map',
+  pin: 'pin',
+  credit: 'credit',
+  person: 'person',
+  times: 'times',
+  scene: 'scene',
+  safety: 'safety',
+  emergency: 'emergency',
+  notes: 'notes',
+  day: 'day',
+  totals: 'totals',
+  address: 'address',
+  licence: 'licence',
+  frame: 'frame',
+} as const;
+
+export const CLASS_NAMES: ReadonlySet<string> = new Set(Object.values(CLASS));
+
+/** The colours a mode needs, by CSS name. */
+interface ModeColours {
+  bg: string;
+  surface: string;
+  raised: string;
+  rule: string;
+  text: string;
+  muted: string;
+}
+
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/** One token: the project's when it is `#` and six hex digits, else the kit's. */
+const token = (own: unknown, kit: string): string => (typeof own === 'string' && HEX.test(own) ? own.toUpperCase() : kit);
+
+function coloursOf(own: Partial<Surfaces> | null, kit: Surfaces): ModeColours {
+  return {
+    bg: token(own?.bg, kit.bg),
+    surface: token(own?.surface, kit.surface),
+    raised: token(own?.surfaceRaised, kit.surfaceRaised),
+    rule: token(own?.border, kit.border),
+    text: token(own?.text, kit.text),
+    muted: token(own?.textMuted, kit.textMuted),
+  };
+}
+
+/** The page's colours, light and dark: the project's theme's tokens when it has them, else the kit's (the Paper family). */
+export function pageColours(theme: JsonValue | undefined): { light: ModeColours; dark: ModeColours } {
+  const own = readProjectTheme(theme)?.tokens ?? null;
+  return { light: coloursOf(own?.light ?? null, PAPER.light), dark: coloursOf(own?.dark ?? null, PAPER.dark) };
+}
+
+const variables = (c: ModeColours): string => `--bg:${c.bg};--surface:${c.surface};--raised:${c.raised};--rule:${c.rule};--text:${c.text};--muted:${c.muted}`;
+
+/** The fixed tokens that never follow a theme: golden hour's Burning Flame, Truffle for warnings, the kit's ink. */
+const FIXED = `--highlight:${token(tokens.color.highlight, '#FFB162')};--warning:${token(tokens.color.warning, '#A35139')};--ink:${token(tokens.color.light.ink, '#16150F')}`;
+
+export interface StyleFonts {
+  /** Inter Tight's variable file (src/ui/fonts/intertight/InterTight[wght].ttf). */
+  sans: Uint8Array;
+  /** JetBrains Mono's variable file (src/ui/fonts/jetbrainsmono/JetBrainsMono[wght].ttf). */
+  mono: Uint8Array;
+}
+
+const face = (family: string, bytes: Uint8Array, weights: string): string =>
+  `@font-face{font-family:"${family}";src:url(data:font/ttf;base64,${base64(bytes)}) format("truetype");font-weight:${weights};font-style:normal;font-display:block}`;
+
+const SANS = '"Inter Tight",system-ui,sans-serif';
+const MONO = '"JetBrains Mono",ui-monospace,monospace';
+
+/** The rules that never change. */
+const RULES = [
+  '*,*::before,*::after{box-sizing:border-box}',
+  'html{-webkit-text-size-adjust:100%;text-size-adjust:100%}',
+  `body{margin:0 auto;max-width:960px;padding:16px;background:var(--bg);color:var(--text);font:400 15px/1.5 ${SANS};overflow-wrap:anywhere;word-break:normal}`,
+  'h1,h2,h3,h4,p,ul,ol,dl,dd,figure,pre{margin:0}',
+  'ul,ol{padding:0;list-style:none}',
+  'h1{font-size:28px;font-weight:800;line-height:1.15;letter-spacing:-0.02em}',
+  'h2{font-size:20px;font-weight:700;letter-spacing:-0.01em;padding:6px 0;border-bottom:1.5px solid var(--rule);margin-bottom:8px}',
+  'h3{font-size:17px;font-weight:700}',
+  'h4{font-size:15px;font-weight:700}',
+  'a{color:inherit;text-decoration:underline;text-underline-offset:2px}',
+  'a:focus-visible{outline:2px solid var(--text);outline-offset:2px}',
+  `.label{font:500 11px/1.4 ${MONO};text-transform:uppercase;letter-spacing:0.08em;color:var(--muted)}`,
+  `.mono{font-family:${MONO};font-variant-numeric:tabular-nums}`,
+  '.muted{color:var(--muted)}',
+  `.big{font:700 32px/1.1 ${MONO}}`,
+  '.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-start;padding-bottom:12px;border-bottom:1.5px solid var(--rule);margin-bottom:12px}',
+  '.top div{flex:1 1 240px;min-width:0}',
+  '.logo{display:block;max-width:140px;max-height:40px;width:auto;height:auto}',
+  `.company{font:600 12px/1.4 ${MONO};text-transform:uppercase;letter-spacing:0.08em}`,
+  '.exported{margin-top:4px}',
+  '.contents{border:1.5px solid var(--rule);padding:8px 12px;margin-bottom:16px}',
+  '.contents li{margin:2px 0}',
+  '.contents ul ul{padding-left:16px}',
+  '.section{margin:24px 0}',
+  '.sheet,.day{border:1.5px solid var(--rule);padding:12px;margin:12px 0}',
+  '.box{border:1.5px solid var(--rule);padding:8px 10px;margin:8px 0}',
+  '.row{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline}',
+  '.row *{min-width:0}',
+  '.times{display:flex;flex-wrap:wrap;gap:4px 24px}',
+  '.stamp{font-weight:700}',
+  '.golden{background:var(--highlight);color:var(--ink);padding:0 4px}',
+  '.changed{color:var(--warning)}',
+  '.map{position:relative;display:inline-block;max-width:100%;border:1.5px solid var(--rule);margin:8px 0 0}',
+  '.map img{display:block;max-width:100%;height:auto}',
+  '.pin{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border:1.5px solid var(--ink);background:#FFFFFF}',
+  '.pin::after{content:"";position:absolute;left:3.5px;top:3.5px;width:4px;height:4px;background:var(--ink)}',
+  '.credit{font-size:11px;color:var(--muted)}',
+  '.person,.scene{padding:6px 0;border-bottom:1.5px solid var(--rule)}',
+  '.safety{border:1.5px solid var(--rule);padding:8px 10px;margin:8px 0}',
+  `.emergency{font:700 24px/1.2 ${MONO}}`,
+  '.notes{white-space:normal}',
+  '.totals{display:flex;flex-wrap:wrap;gap:4px 16px}',
+  '.address{overflow-wrap:anywhere}',
+  `.licence pre{white-space:pre-wrap;font:400 12px/1.5 ${MONO};margin-top:8px}`,
+  '.frame{break-inside:avoid}',
+  'footer{border-top:1.5px solid var(--rule);margin-top:24px;padding-top:8px;font-size:13px}',
+  'footer p{margin:4px 0}',
+  'img{max-width:100%;height:auto}',
+  'table{border-collapse:collapse;width:100%}',
+  'th,td{text-align:left;vertical-align:top;padding:4px 8px 4px 0;border-bottom:1.5px solid var(--rule)}',
+];
+
+/** The page's one style sheet: the fonts, the colours light and dark, the rules and the print rules. */
+export function styleSheet(theme: JsonValue | undefined, fonts: StyleFonts): string {
+  const colours = pageColours(theme);
+  return [
+    face('Inter Tight', fonts.sans, '100 900'),
+    // JetBrains Mono's variable file holds 100 to 800.
+    face('JetBrains Mono', fonts.mono, '100 800'),
+    `:root{color-scheme:light dark;${variables(colours.light)};${FIXED}}`,
+    `@media (prefers-color-scheme:dark){:root{${variables(colours.dark)}}.changed{color:inherit}}`,
+    ...RULES,
+    // On paper: the light colours whatever the reader's scheme, each day on a page of its own, nothing split that
+    // reads as one, and a web link's address readable where its words aren't it.
+    `@media print{:root{color-scheme:light;${variables(colours.light)}}.changed{color:var(--warning)}body{max-width:none;padding:0}` +
+      '.sheet{break-before:page}.box,.person,.scene,.safety,.frame,.day{break-inside:avoid}.contents{display:none}' +
+      'a[href^="http"]:not(.address)::after{content:" (" attr(href) ")";font-size:11px}}',
+    '@page{margin:12mm}',
+  ].join('\n');
+}
+
+/** SHA-256 of the style element's text, base64: what the policy names. */
+export async function styleHash(style: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(style));
+  return base64(new Uint8Array(digest));
+}
+
+/** The page's policy: no script, no request, pictures and fonts from `data:` alone, this style sheet alone. */
+export function pagePolicy(styleHashBase64: string): string {
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(styleHashBase64)) throw new Error('The style hash is not a SHA-256 in base64.');
+  return `default-src 'none'; img-src data:; font-src data:; style-src 'sha256-${styleHashBase64}'; base-uri 'none'; form-action 'none'`;
+}

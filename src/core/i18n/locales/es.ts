@@ -1865,6 +1865,7 @@ export const es: Messages = {
   'error.besideSaveOver': 'No se puede guardar una copia encima del archivo que copia.',
   'error.xmlNotPlain': 'Este archivo XML podría abrirse como una página web, un dibujo o un documento de Office que ejecute código, así que no se guarda ninguna copia.',
   'error.xmlNotPlainReason': 'Este archivo XML podría abrirse como una página web, un dibujo o un documento de Office que ejecute código.',
+  'error.pageNotOwn': 'Storiiboard solo escribe una página web cuando es una que hizo la propia app.',
   'error.besideFolders': 'Ya hay muchas carpetas con ese nombre junto a la copia; elige otro nombre.',
   'error.besideNameUnusable': 'El nombre de ese archivo no se puede usar para un archivo junto a una copia.',
   'error.besideNameTooLong': 'Su nombre es demasiado largo para esta unidad.',
@@ -4224,6 +4225,12 @@ export const es: Messages = {
   'export.plan.cantDraw': 'Esta computadora no puede dibujar la planta para exportar.',
   'export.plan.pngPage': 'Página 1 de {pages} (el PDF tiene el resto)',
   'export.plan.paperNote': 'El mismo ajuste de papel que usan las hojas de llamado.',
+  // Export as a web page (src/features/export/webPage)
+  'webPage.exported': 'Exportada {when}',
+  'webPage.contents': 'Contenido',
+  'webPage.neverIssued': 'Sin emitir',
+  'webPage.mapNotHeld': 'Sin mapa: no se había cargado en esta computadora.',
+  'webPage.fontLicence': 'Fuentes: Inter Tight y JetBrains Mono, SIL Open Font License 1.1',
   // 6.17: per-department prints.
   'export.plan.departments': 'Departamentos',
   'export.plan.departments.everything': 'Todo',

@@ -572,6 +572,16 @@ describe('the contract between the page and Rust (6.14)', () => {
     ]);
   });
 
+  it('asks for a held map tile by z, x and y, and for a web page’s file with page (Export as a web page)', () => {
+    expect(commands.get('tiles::map_tile_held')?.params.map((p) => p.key)).toEqual(['z', 'x', 'y']);
+    expect(calls.filter((call) => call.name === 'map_tile_held').map((call) => [call.file, call.keys])).toEqual([['src/features/export/webPage/gather.ts', ['z', 'x', 'y']]]);
+    expect(commands.get('export::export_choose_file')?.params).toEqual([
+      { key: 'name', optional: false },
+      { key: 'page', optional: true },
+    ]);
+    expect(calls.filter((call) => call.name === 'export_choose_file' && call.file === 'src/core/storage/exportFiles.ts').map((call) => call.keys)).toEqual([['name', 'page'], ['name']]);
+  });
+
   it('registers a #[tauri::command] function for every name lib.rs hands to generate_handler!', () => {
     expect(registered.filter((path) => !commands.has(path)).map((path) => `lib.rs registers ${path}, but no #[tauri::command] fn ${path} is in src-tauri/src`)).toEqual([]);
   });

@@ -608,6 +608,42 @@ pub async fn map_tile<R: Runtime>(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// A tile this computer's cache already holds for `folder`'s server, fresh or stale, or empty bytes for none (or for a
+/// file there that isn't a picture). For a web page's call sheet maps (Export as a web page), which are made only of what
+/// is here: nothing is fetched, the request gate isn't taken, the service switch isn't asked, and nothing is written but
+/// the read mark `touch` leaves, so a tile read for a page counts as used like any other.
+fn tile_held(root: &Path, folder: &str, (z, x, y): (u8, u32, u32)) -> Result<Vec<u8>, String> {
+    check_range(z, x, y)?;
+    let (png, _) = tile_paths(root, folder, z, x, y);
+    match fs::read(&png) {
+        Ok(bytes) if is_picture(&bytes) => {
+            touch(&png);
+            Ok(bytes)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The tile the cache holds for the provider in use (OpenStreetMap's, or the person's own server's apart), or empty bytes.
+/// Never a request: a page exported offline shows the map this computer has, or says it has none.
+#[tauri::command]
+pub async fn map_tile_held<R: Runtime>(
+    app: AppHandle<R>,
+    z: u8,
+    x: u32,
+    y: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let own = provider_path(&app).and_then(|path| load_provider(&path));
+    let root = cache_root(&app)?;
+    let folder = own
+        .as_ref()
+        .map_or_else(|| "osm".to_owned(), Provider::folder);
+    let bytes = tauri::async_runtime::spawn_blocking(move || tile_held(&root, &folder, (z, x, y)))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// What the cache holds, for Settings → Storage.
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1322,5 +1358,83 @@ mod tests {
         // Whatever the switch moves it to is still checked against the list when the request goes.
         let moved = osm_url("https://elsewhere.example", 0, 0, 0).expect("URL");
         assert!(!net::allowed(&moved));
+    }
+
+    /// Writes a tile and its sidecar as the cache keeps them, standing until `expires`.
+    fn cached(root: &Path, folder: &str, (z, x, y): (u8, u32, u32), bytes: &[u8], expires: i64) {
+        let (png, side) = tile_paths(root, folder, z, x, y);
+        fs::create_dir_all(png.parent().expect("folder")).expect("folder");
+        fs::write(&png, bytes).expect("tile");
+        let sidecar = Sidecar {
+            expires,
+            ..Sidecar::default()
+        };
+        fs::write(&side, serde_json::to_string(&sidecar).expect("json")).expect("sidecar");
+    }
+
+    #[test]
+    fn a_held_tile_is_read_fresh_or_stale_and_none_is_empty() {
+        let root = temp_dir("held");
+        // None held: empty bytes, and nothing made on disk for it.
+        assert_eq!(tile_held(&root, "osm", (16, 20, 30)), Ok(Vec::new()));
+        assert!(!root.exists());
+        // Fresh, as a fetch left it (the stand-in answers once; the held read never calls anything).
+        let (first, seen) = get(&root, now_seconds(), Ok(reply(Some("max-age=600"))));
+        assert_eq!(first.as_deref(), Ok(PNG));
+        assert!(seen.is_some());
+        assert_eq!(tile_held(&root, "osm", (16, 20, 30)).as_deref(), Ok(PNG));
+        // Stale long ago: still what this computer holds, so still the page's.
+        cached(&root, "osm", (16, 21, 30), PNG, 1);
+        assert_eq!(tile_held(&root, "osm", (16, 21, 30)).as_deref(), Ok(PNG));
+        // A tile with no sidecar at all is held too.
+        let (bare, side) = tile_paths(&root, "osm", 16, 22, 30);
+        fs::create_dir_all(bare.parent().expect("folder")).expect("folder");
+        fs::write(&bare, PNG).expect("tile");
+        assert!(!side.exists());
+        assert_eq!(tile_held(&root, "osm", (16, 22, 30)).as_deref(), Ok(PNG));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_held_tile_is_the_servers_in_use_only_and_never_a_file_that_isnt_a_picture() {
+        let root = temp_dir("held-own");
+        let own = Provider::new("https://tiles.example.com/{z}/{x}/{y}.png", "").expect("provider");
+        cached(&root, &own.folder(), (16, 20, 30), PNG, i64::MAX);
+        // The person's own server's tiles are kept apart: OpenStreetMap's folder doesn't hold them, nor the reverse.
+        assert_eq!(
+            tile_held(&root, &own.folder(), (16, 20, 30)).as_deref(),
+            Ok(PNG)
+        );
+        assert_eq!(tile_held(&root, "osm", (16, 20, 30)), Ok(Vec::new()));
+        cached(&root, "osm", (16, 21, 30), PNG, i64::MAX);
+        assert_eq!(
+            tile_held(&root, &own.folder(), (16, 21, 30)),
+            Ok(Vec::new())
+        );
+        // A server's error page kept by mistake, or anything else that isn't a picture: none.
+        cached(
+            &root,
+            "osm",
+            (16, 23, 30),
+            b"<html><script>x</script></html>",
+            i64::MAX,
+        );
+        assert_eq!(tile_held(&root, "osm", (16, 23, 30)), Ok(Vec::new()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_held_tile_off_the_map_is_refused_before_any_file() {
+        let root = temp_dir("held-odd");
+        for (z, x, y) in [
+            (20, 0, 0),
+            (0, 1, 0),
+            (3, 8, 0),
+            (3, 0, 8),
+            (19, 524_288, 0),
+        ] {
+            assert_eq!(tile_held(&root, "osm", (z, x, y)), Err(BAD_TILE.to_owned()));
+        }
+        assert!(!root.exists());
     }
 }

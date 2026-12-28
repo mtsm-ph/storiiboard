@@ -176,6 +176,85 @@ fn plain_save_name(name: &str) -> bool {
             }))
 }
 
+/// A web page the app wrote itself (Export as a web page): one file the person names through the Save dialog, asked for
+/// with `page`, never into a folder of files, never as a copy, and only when its bytes start with the page's own head
+/// (`is_page_head`). Not on EXTENSIONS or any list a copy is checked against: a page runs in a browser, so the only one
+/// written is one whose first lines forbid every script and request.
+const PAGE_EXTENSION: &str = "html";
+
+/// What a write to a chosen `.html` file is refused with when it isn't one of the app's own pages.
+const PAGE_NOT_OWN: &str = "Storiiboard writes a web page only when it is one the app made itself.";
+
+/// A plain file name ending `.html` and nothing else: the one name the Save dialog takes for a page.
+fn plain_page_name(name: &str) -> bool {
+    plain_part(name)
+        && Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(PAGE_EXTENSION))
+}
+
+/// Whether a path names a web page.
+fn is_page_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case(PAGE_EXTENSION))
+}
+
+/// The policy every page's head starts with, before and after its style sheet's hash (src/features/export/webPage/style.ts,
+/// `pagePolicy`): no script, no request, pictures and fonts from `data:` only, its one style sheet by hash.
+const PAGE_POLICY_BEFORE: &[u8] =
+    b"default-src 'none'; img-src data:; font-src data:; style-src 'sha256-";
+const PAGE_POLICY_AFTER: &[u8] = b"'; base-uri 'none'; form-action 'none'";
+
+/// Whether the bytes start with exactly the head the app writes for a page (markup.ts, `documentText`): the doctype, the
+/// language (2 to 5 letters or hyphens), the policy word for word around a 44-character base64 hash, then the charset.
+fn is_page_head(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"<!doctype html>\n<html lang=\"".as_slice()) else {
+        return false;
+    };
+    let lang = rest
+        .iter()
+        .take_while(|b| b.is_ascii_alphabetic() || **b == b'-')
+        .count();
+    if !(2..=5).contains(&lang) {
+        return false;
+    }
+    let Some(rest) = rest[lang..].strip_prefix(
+        b"\">\n<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"".as_slice(),
+    ) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(PAGE_POLICY_BEFORE) else {
+        return false;
+    };
+    let Some((hash, rest)) = rest.split_at_checked(44) else {
+        return false;
+    };
+    if !hash
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    {
+        return false;
+    }
+    let Some(rest) = rest.strip_prefix(PAGE_POLICY_AFTER) else {
+        return false;
+    };
+    rest.starts_with(b"\">\n<meta charset=\"utf-8\">\n")
+}
+
+/// A write to a chosen web page goes only as the app's own (`own`) and only with the page's own head; checked before
+/// the choice is used, so a refused write never takes the file.
+fn refuse_page(header: &WriteHeader, own: bool, bytes: &[u8]) -> Result<(), String> {
+    if header.name.is_none()
+        && is_page_path(Path::new(&header.path))
+        && !(own && is_page_head(bytes))
+    {
+        return Err(PAGE_NOT_OWN.into());
+    }
+    Ok(())
+}
+
 /// Whether a path ends in a kind Save a copy can give back for a file kept in Assets: an export's kind, a kept script's
 /// copy's, or one on FILE_COPY_EXTENSIONS (the page's list, src/features/assets/fileCopyName.ts). A file beside the
 /// project (D.7 part 3b) is reached, saved as a copy and copied beside a department's copy only under such a name.
@@ -212,13 +291,21 @@ pub(crate) async fn dialog<R: Runtime, T: Send + 'static>(
     picked.map_err(|error| error.to_string())
 }
 
-/// The Save dialog for one export file, suggesting `name`. The path picked can then be written, once.
+/// The Save dialog for one export file, suggesting `name`. The path picked can then be written, once. With `page` true
+/// it is a web page's (PAGE_EXTENSION): then only a plain name ending `.html` and nothing else; without it `.html` is
+/// refused as any name off the lists is.
 #[tauri::command]
 pub async fn export_choose_file<R: Runtime>(
     app: AppHandle<R>,
     name: String,
+    page: Option<bool>,
 ) -> Result<Option<String>, String> {
-    if !plain_save_name(&name) {
+    let named = if page == Some(true) {
+        plain_page_name(&name)
+    } else {
+        plain_save_name(&name)
+    };
+    if !named {
         return Err("That isn't a name an export can have.".into());
     }
     let extension = Path::new(&name)
@@ -398,6 +485,7 @@ pub async fn export_write<R: Runtime>(
     }
     // Fail toward marking: only a write that says it is one of the app's own exports goes unmarked.
     let own = header.action.as_deref() == Some(OWN);
+    refuse_page(&header, own, bytes)?;
     let target = target_of(&app.state::<Chosen>(), &header)?;
     let bytes = bytes.to_vec();
     let mark = tauri::async_runtime::spawn_blocking(move || {
@@ -1513,5 +1601,110 @@ mod tests {
         assert!(write_marked(&Target::New(file.clone()), b"again").is_err());
         assert_eq!(fs::read(&file).unwrap(), b"notes");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A page's head as the app writes it (markup.ts, `documentText`), with `lang` and a hash of 44 characters.
+    pub(super) fn page_head(lang: &str, hash: &str) -> Vec<u8> {
+        format!(
+            "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'sha256-{hash}'; base-uri 'none'; form-action 'none'\">\n<meta charset=\"utf-8\">\n<meta name=\"robots\" content=\"noindex\">\n</head>\n<body></body>\n</html>\n"
+        )
+        .into_bytes()
+    }
+
+    pub(super) const HASH: &str = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
+
+    #[test]
+    fn a_page_is_named_only_when_asked_for_as_one() {
+        assert!(plain_page_name("Harbor Lights.html"));
+        assert!(plain_page_name("Harbor Lights day 2.HTML"));
+        for bad in [
+            "Harbor Lights.htm",
+            "Harbor Lights.html.exe",
+            "a/b.html",
+            ".html",
+            "D:x.html",
+            "x.svg",
+            "x.xhtml",
+            "",
+        ] {
+            assert!(!plain_page_name(bad), "{bad}");
+        }
+        // Without `page`, as before: no page name is one an export or a copy can have, and a folder of files never
+        // takes one.
+        assert!(!plain_save_name("page.html"));
+        assert!(!plain_name("page.html"));
+        assert!(!is_copy_kind(Path::new("page.html")));
+    }
+
+    #[test]
+    fn a_pages_head_is_checked_word_for_word() {
+        assert!(is_page_head(&page_head("en", HASH)));
+        assert!(is_page_head(&page_head("es", HASH)));
+        assert!(is_page_head(&page_head("pt-BR", HASH)));
+        let bad: Vec<Vec<u8>> = vec![
+            page_head("e", HASH),
+            page_head("english", HASH),
+            page_head("e\"n", HASH),
+            page_head("en", &HASH[1..]),
+            page_head("en", &format!("{HASH}A")),
+            page_head("en", &HASH.replace('+', "<")),
+            page_head("en", &format!("{}'; script-src *; x", &HASH[..36])),
+            String::from_utf8(page_head("en", HASH))
+                .unwrap()
+                .replace("'none'; form", "'self'; form")
+                .into_bytes(),
+            String::from_utf8(page_head("en", HASH))
+                .unwrap()
+                .replace("<!doctype html>", "<!DOCTYPE html>")
+                .into_bytes(),
+            String::from_utf8(page_head("en", HASH))
+                .unwrap()
+                .replace("<meta charset=\"utf-8\">", "<meta charset=\"utf-7\">")
+                .into_bytes(),
+            [b"\xEF\xBB\xBF".as_slice(), &page_head("en", HASH)].concat(),
+            [
+                b"<script>alert(1)</script>".as_slice(),
+                &page_head("en", HASH),
+            ]
+            .concat(),
+            page_head("en", HASH)[..40].to_vec(),
+            Vec::new(),
+        ];
+        for bytes in bad {
+            assert!(!is_page_head(&bytes), "{}", String::from_utf8_lossy(&bytes));
+        }
+    }
+
+    #[test]
+    fn a_write_to_a_page_is_refused_unless_it_is_the_apps_own_page() {
+        let page = |path: &str, name: Option<&str>| WriteHeader {
+            path: path.to_owned(),
+            name: name.map(str::to_owned),
+            folder: None,
+            action: None,
+            token: None,
+        };
+        let head = page_head("en", HASH);
+        assert_eq!(
+            refuse_page(&page("/x/Harbor Lights.html", None), true, &head),
+            Ok(())
+        );
+        assert_eq!(
+            refuse_page(&page("/x/Harbor Lights.html", None), false, &head),
+            Err(PAGE_NOT_OWN.to_owned())
+        );
+        assert_eq!(
+            refuse_page(
+                &page("/x/Harbor Lights.HTML", None),
+                true,
+                b"<html><script>x</script>"
+            ),
+            Err(PAGE_NOT_OWN.to_owned())
+        );
+        // Anything else is as before.
+        assert_eq!(
+            refuse_page(&page("/x/Harbor Lights.csv", None), false, b"a,b"),
+            Ok(())
+        );
     }
 }

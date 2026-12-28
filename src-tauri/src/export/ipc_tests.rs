@@ -164,3 +164,66 @@ fn a_write_that_says_nothing_is_marked_and_the_apps_own_is_not() {
     );
     assert!(!crate::mark::has_mark(&h.dir().join("Harbor Lights.csv")));
 }
+
+#[test]
+fn writes_a_web_page_only_as_the_apps_own_once_and_never_into_a_folder() {
+    let h = Harness::new("export-page");
+    let head = super::tests::page_head("en", super::tests::HASH);
+    let page = h.path("Harbor Lights.html");
+    let choose = || {
+        remember(
+            &h.app.state::<Chosen>().files,
+            &h.dir().join("Harbor Lights.html"),
+        );
+    };
+    let refusal = "Storiiboard writes a web page only when it is one the app made itself.";
+    // As a copy (marked, from a project's bytes): refused, nothing written, and the choice kept for the page's own write.
+    choose();
+    assert_eq!(
+        refused(h.call_raw("export_write", raw_body(&json!({ "path": page }), &head))),
+        refusal
+    );
+    // As the app's own, but not a page the app made: refused.
+    assert_eq!(
+        refused(h.call_raw(
+            "export_write",
+            raw_body(
+                &json!({ "path": page, "action": "own" }),
+                b"<html><script>fetch('https://example.com')</script></html>"
+            )
+        )),
+        refusal
+    );
+    assert!(!h.dir().join("Harbor Lights.html").exists());
+    // The app's own page: written, unmarked, once.
+    assert_eq!(
+        h.call_raw(
+            "export_write",
+            raw_body(&json!({ "path": page, "action": "own" }), &head)
+        ),
+        Ok(json!(""))
+    );
+    assert_eq!(fs::read(h.dir().join("Harbor Lights.html")).unwrap(), head);
+    assert!(!crate::mark::has_mark(&h.dir().join("Harbor Lights.html")));
+    assert_eq!(
+        refused(h.call_raw(
+            "export_write",
+            raw_body(&json!({ "path": page, "action": "own" }), &head)
+        )),
+        "Storiiboard writes exports only where you choose."
+    );
+    // Never as a file in a set of files.
+    let parent = h.path("Exports");
+    fs::create_dir_all(&parent).unwrap();
+    let token = begin_run(&h.app.state::<Chosen>(), h.dir().join("Exports").as_path());
+    let header = json!({ "path": parent, "folder": "Pitch", "action": "stage", "token": token, "name": "Harbor Lights.html" });
+    assert!(h
+        .call_raw("export_write", raw_body(&header, &head))
+        .is_err());
+    assert!(!h
+        .dir()
+        .join("Exports")
+        .join("Pitch")
+        .join("Harbor Lights.html")
+        .exists());
+}

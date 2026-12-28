@@ -163,6 +163,7 @@ pub(crate) fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> ta
             exif::photo_exif,
             heic::heic_picture,
             tiles::map_tile,
+            tiles::map_tile_held,
             tiles::map_tiles_info,
             tiles::map_tiles_clear,
             tiles::map_tile_provider,

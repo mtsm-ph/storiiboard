@@ -1869,6 +1869,7 @@ export const en = {
   'error.besideSaveOver': 'A copy can\'t be saved over the file it copies.',
   'error.xmlNotPlain': 'This XML file could open as a web page, a drawing or an Office document that runs code, so no copy is saved.',
   'error.xmlNotPlainReason': 'This XML file could open as a web page, a drawing or an Office document that runs code.',
+  'error.pageNotOwn': 'Storiiboard writes a web page only when it is one the app made itself.',
   'error.besideFolders': 'There are many folders of that name beside the copy already; choose another name.',
   'error.besideNameUnusable': 'That file\'s name can\'t be used for a file beside a copy.',
   'error.besideNameTooLong': 'Its name is too long for this drive.',
@@ -4235,6 +4236,12 @@ export const en = {
   'export.plan.cantDraw': 'This computer can’t draw the plan for export.',
   'export.plan.pngPage': 'Page 1 of {pages} (the PDF holds the rest)',
   'export.plan.paperNote': 'The same paper setting call sheets use.',
+  // Export as a web page (src/features/export/webPage)
+  'webPage.exported': 'Exported {when}',
+  'webPage.contents': 'Contents',
+  'webPage.neverIssued': 'Not issued',
+  'webPage.mapNotHeld': 'No map here: it wasn’t loaded on this computer.',
+  'webPage.fontLicence': 'Fonts: Inter Tight and JetBrains Mono, SIL Open Font License 1.1',
   // 6.17: per-department prints.
   'export.plan.departments': 'Departments',
   'export.plan.departments.everything': 'Everything',

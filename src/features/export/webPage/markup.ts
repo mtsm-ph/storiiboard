@@ -1,0 +1,384 @@
+import { base64 } from './base64';
+import { CLASS_NAMES } from './style';
+
+// The web page's writer (Export as a web page): the only code that makes markup. A project can come from someone else
+// and the page goes to people outside the production, so nothing typed in a project may put markup, a script, a request
+// or another kind of link into it. Everything here works by allow-list:
+// - Markup is a brand no other file can make (a symbol this file never exports, checked again at run time), so a string
+//   is never markup: whatever a section passes as a child is text, escaped.
+// - Elements from a fixed list, attributes from a fixed list per name, each value checked; `href`, `src`, `style` and
+//   any `on…` can't be asked for. Links come only from link() (http and https), jump() (`#id`), phone() and mail().
+// - Text drops what could reorder or hide what it says (control characters, bidi controls, lone surrogates).
+// Everything is linear in what it is given: markup is a tree of parts joined once, at the end.
+
+declare const brand: unique symbol;
+
+/** A piece of the page this file made. */
+export interface Markup {
+  readonly [brand]: true;
+}
+
+type Part = string | Markup;
+
+/** What each piece of markup holds: its parts in order (strings already written as markup). Only this file reads it. */
+const held = new WeakMap<object, readonly Part[]>();
+
+function mint(parts: readonly Part[]): Markup {
+  const made = Object.freeze({}) as Markup;
+  held.set(made, parts);
+  return made;
+}
+
+/** Whether a value is markup this file made. */
+export const isMarkup = (value: unknown): value is Markup => typeof value === 'object' && value !== null && held.has(value);
+
+// -- Text -----------------------------------------------------------------------------------------------------------------
+
+const ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
+
+/**
+ * Text as it can be shown: NUL and the C0 and C1 controls dropped (tab and line feed kept), DEL too, the bidi embeddings,
+ * overrides and isolates (U+202A to U+202E, U+2066 to U+2069) dropped, a lone surrogate made U+FFFD. One pass, by code
+ * unit, with no lookbehind (Safari before 16.4 can't parse one).
+ */
+export function cleanText(value: string): string {
+  const out: string[] = [];
+  let run = 0;
+  const flush = (end: number) => {
+    if (end > run) out.push(value.slice(run, end));
+  };
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    const control = (c < 0x20 && c !== 0x09 && c !== 0x0a) || (c >= 0x7f && c <= 0x9f);
+    const bidi = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+    if (control || bidi) {
+      flush(i);
+      run = i + 1;
+      continue;
+    }
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      flush(i);
+      out.push('\uFFFD');
+      run = i + 1;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      flush(i);
+      out.push('\uFFFD');
+      run = i + 1;
+    }
+  }
+  flush(value.length);
+  return out.join('');
+}
+
+/** Text written for the page: cleaned, then `& < > " '` and the backtick escaped. */
+const escaped = (value: string): string => cleanText(value).replace(/[&<>"'`]/g, (c) => ESCAPES[c] ?? '');
+
+/** Words for the page, as text. */
+export function text(value: string): Markup {
+  return mint([escaped(value)]);
+}
+
+/** Text with its line breaks kept: each line as text, `<br>` between. */
+export function lines(value: string): Markup {
+  const parts: Part[] = [];
+  for (const [n, line] of cleanText(value).split('\n').entries()) {
+    if (n > 0) parts.push('<br>');
+    parts.push(escaped(line));
+  }
+  return mint(parts);
+}
+
+/** Pieces side by side, as one. */
+export function join(...children: readonly Child[]): Markup {
+  return mint(children.flatMap(childParts));
+}
+
+// -- Elements ---------------------------------------------------------------------------------------------------------
+
+/** Every element the page may hold. A link, a picture and the head's own are made by their functions below. */
+const TAGS: ReadonlySet<string> = new Set([
+  'body',
+  'header',
+  'nav',
+  'main',
+  'section',
+  'article',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'p',
+  'span',
+  'div',
+  'ul',
+  'ol',
+  'li',
+  'dl',
+  'dt',
+  'dd',
+  'table',
+  'thead',
+  'tbody',
+  'tr',
+  'th',
+  'td',
+  'details',
+  'summary',
+  'figure',
+  'figcaption',
+  'time',
+  'strong',
+  'small',
+  'pre',
+]);
+
+export type Tag =
+  | 'body'
+  | 'header'
+  | 'nav'
+  | 'main'
+  | 'section'
+  | 'article'
+  | 'footer'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'h4'
+  | 'p'
+  | 'span'
+  | 'div'
+  | 'ul'
+  | 'ol'
+  | 'li'
+  | 'dl'
+  | 'dt'
+  | 'dd'
+  | 'table'
+  | 'thead'
+  | 'tbody'
+  | 'tr'
+  | 'th'
+  | 'td'
+  | 'details'
+  | 'summary'
+  | 'figure'
+  | 'figcaption'
+  | 'time'
+  | 'strong'
+  | 'small'
+  | 'pre';
+
+export type Child = Markup | string | null | false | undefined;
+
+/** The attributes an element may be given. None takes an address or a style. */
+export interface Attributes {
+  readonly class?: string;
+  readonly id?: string;
+  readonly lang?: string;
+  readonly alt?: string;
+  readonly scope?: 'row' | 'col' | 'rowgroup' | 'colgroup';
+  readonly colspan?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly 'aria-label'?: string;
+  readonly 'aria-labelledby'?: string;
+  readonly 'aria-hidden'?: 'true';
+  readonly role?: 'list' | 'listitem' | 'note' | 'img' | 'presentation' | 'group';
+  readonly datetime?: string;
+  readonly open?: boolean;
+}
+
+const ID = /^[a-z][a-z0-9-]*$/;
+const LANG = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+const DATETIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$|^\d{2}:\d{2}$/;
+const ROLES: ReadonlySet<string> = new Set(['list', 'listitem', 'note', 'img', 'presentation', 'group']);
+const SCOPES: ReadonlySet<string> = new Set(['row', 'col', 'rowgroup', 'colgroup']);
+const whole = (value: unknown, most: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= most;
+
+/** Each attribute's check, by name; a value that fails it is a bug in the page's code, and throws. */
+const CHECKS: Readonly<Record<keyof Attributes, (value: unknown) => boolean>> = {
+  class: (value) => typeof value === 'string' && value.split(' ').every((name) => CLASS_NAMES.has(name)),
+  id: (value) => typeof value === 'string' && ID.test(value),
+  lang: (value) => typeof value === 'string' && LANG.test(value),
+  alt: (value) => typeof value === 'string',
+  scope: (value) => typeof value === 'string' && SCOPES.has(value),
+  colspan: (value) => whole(value, 1000) && value >= 1,
+  width: (value) => whole(value, 100_000),
+  height: (value) => whole(value, 100_000),
+  'aria-label': (value) => typeof value === 'string',
+  'aria-labelledby': (value) => typeof value === 'string' && ID.test(value),
+  'aria-hidden': (value) => value === 'true',
+  role: (value) => typeof value === 'string' && ROLES.has(value),
+  datetime: (value) => typeof value === 'string' && DATETIME.test(value),
+  open: (value) => typeof value === 'boolean',
+};
+
+function attributeParts(attributes: Attributes): string {
+  let written = '';
+  for (const [name, value] of Object.entries(attributes) as [keyof Attributes, unknown][]) {
+    if (value === undefined) continue;
+    const check = Object.hasOwn(CHECKS, name) ? CHECKS[name] : undefined;
+    if (!check || !check(value)) throw new Error(`The web page can't take ${name} here.`);
+    if (value === false) continue;
+    const said = typeof value === 'number' ? String(value) : typeof value === 'string' ? value : '';
+    written += value === true ? ` ${name}` : ` ${name}="${escaped(said)}"`;
+  }
+  return written;
+}
+
+function childParts(child: Child): Part[] {
+  if (child === null || child === false || child === undefined) return [];
+  if (typeof child === 'string') return [escaped(child)];
+  if (!isMarkup(child)) throw new Error('The web page takes only text and its own markup.');
+  return [child];
+}
+
+/** An element from the list, its attributes checked, its children text or this file's markup. */
+export function el(tag: Tag, attributes: Attributes, ...children: readonly Child[]): Markup {
+  if (!TAGS.has(tag)) throw new Error(`The web page has no ${tag} element.`);
+  return mint([`<${tag}${attributeParts(attributes)}>`, ...children.flatMap(childParts), `</${tag}>`]);
+}
+
+// -- Links ------------------------------------------------------------------------------------------------------------
+
+/** Only an address that is plainly a web address: no space, control or quote anywhere, the scheme first. */
+// eslint-disable-next-line no-control-regex -- control characters are exactly what's refused here
+const WEB_ADDRESS = /^https?:\/\/[^\s"'<>`\\\u0000-\u001f\u007f-\u009f]+$/i;
+
+/** A link's own attributes: where it goes, and that it takes nothing of the page with it. */
+const linkOpen = (href: string, className?: string): string =>
+  `<a href="${escaped(href)}"${className === undefined ? '' : attributeParts({ class: className })} rel="noopener noreferrer nofollow">`;
+
+/**
+ * A web link: only an address that parses with protocol http: or https: and no user name or password, written as the
+ * parser gives it (URL.href); anything else, the words alone.
+ */
+export function link(address: string, words: Child, options: { class?: string } = {}): Markup {
+  if (!WEB_ADDRESS.test(address)) return join(words);
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return join(words);
+  }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '' || url.hostname === '') return join(words);
+  return mint([linkOpen(url.href, options.class), ...childParts(words), '</a>']);
+}
+
+/** A link to a place on the page: `#id`, an id the page made itself. */
+export function jump(id: string, words: Child, options: { class?: string } = {}): Markup {
+  if (!ID.test(id)) throw new Error('The web page jumps only to its own ids.');
+  return mint([`<a href="#${id}"${options.class === undefined ? '' : attributeParts({ class: options.class })}>`, ...childParts(words), '</a>']);
+}
+
+/** What a typed phone number may hold to be dialled: digits and the usual separators, a + at the start. */
+const PHONE = /^\+?[0-9 ().\-/*#]+$/;
+
+/**
+ * A phone number: a `tel:` link of its digits (and `+`, `*`, `#`) when what was typed is only digits and the usual
+ * separators; else the text. With `contacts` false (every phone and email left out) only ever the text.
+ */
+export function phone(number: string, contacts: boolean): Markup {
+  const typed = number.trim();
+  if (!contacts || !PHONE.test(typed)) return text(number);
+  const digits = typed.replace(/[^0-9*#]/g, '');
+  if (digits.replace(/[*#]/g, '').length < 3 || digits.length > 32) return text(number);
+  return mint([`<a href="tel:${typed.startsWith('+') ? '+' : ''}${digits}">`, escaped(number), '</a>']);
+}
+
+/** One plain address: no space, comma, semicolon, question mark, percent sign or quote, so nothing else can come in. */
+const EMAIL = /^([A-Za-z0-9._+-]{1,64})@([A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+)$/;
+
+/**
+ * An email address: a `mailto:` link for one plain address, percent-encoded, so no header, second address or subject can
+ * come in; else the text. With `contacts` false, only ever the text.
+ */
+export function mail(address: string, contacts: boolean): Markup {
+  const typed = address.trim();
+  const match = EMAIL.exec(typed);
+  if (!contacts || !match || typed.length > 254) return text(address);
+  const [, local = '', domain = ''] = match;
+  return mint([`<a href="mailto:${encodeURIComponent(local)}@${encodeURIComponent(domain)}">`, escaped(address), '</a>']);
+}
+
+// -- Pictures ---------------------------------------------------------------------------------------------------------
+
+export type PictureType = 'image/jpeg' | 'image/png';
+
+/** Whether the bytes start as a picture of that type does. */
+export function picturedAs(bytes: Uint8Array, type: PictureType): boolean {
+  if (type === 'image/png') return bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+  return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+/** A picture inside the page, as a `data:` address; nothing when the bytes aren't that type's. */
+export function picture(bytes: Uint8Array, type: PictureType, options: { alt: string; width: number; height: number; class?: string }): Markup | null {
+  if (!picturedAs(bytes, type)) return null;
+  const { alt, width, height } = options;
+  return mint([`<img src="data:${type};base64,${base64(bytes)}"${attributeParts({ alt, width: Math.round(width), height: Math.round(height), ...(options.class === undefined ? {} : { class: options.class }) })}>`]);
+}
+
+// -- The page -----------------------------------------------------------------------------------------------------------
+
+/** The markup's text, for the page assembler alone: every part in order, joined once. */
+export function markupText(markup: Markup): string {
+  const out: string[] = [];
+  const stack: Part[] = [markup];
+  while (stack.length > 0) {
+    const part = stack.pop() as Part;
+    if (typeof part === 'string') {
+      out.push(part);
+      continue;
+    }
+    const parts = held.get(part);
+    if (!parts) throw new Error('The web page takes only its own markup.');
+    for (let i = parts.length - 1; i >= 0; i -= 1) stack.push(parts[i] as Part);
+  }
+  return out.join('');
+}
+
+export interface DocumentParts {
+  lang: string;
+  /** The page's content security policy (pagePolicy). */
+  policy: string;
+  title: string;
+  /** The app's own 32 px icon, PNG. */
+  icon: Uint8Array;
+  /** The one style sheet (style.ts), whose hash the policy names. */
+  style: string;
+  body: Markup;
+}
+
+/**
+ * The whole document: the policy first in its head, then the charset, robots, referrer, viewport, icon, title and the
+ * one style element; then the body.
+ */
+export function documentText(parts: DocumentParts): string {
+  if (!/^[A-Za-z-]{2,5}$/.test(parts.lang)) throw new Error('The web page needs a language.');
+  if (!/^[\w\-' ;:./+=]+$/.test(parts.policy)) throw new Error('The web page needs its policy.');
+  // The style sheet is the page's own; nothing in it may end its element or start another.
+  if (/[<>]/.test(parts.style)) throw new Error('The style sheet holds markup.');
+  if (!picturedAs(parts.icon, 'image/png')) throw new Error('The icon is not a PNG.');
+  return [
+    '<!doctype html>\n',
+    `<html lang="${parts.lang}">\n`,
+    '<head>\n',
+    `<meta http-equiv="Content-Security-Policy" content="${parts.policy}">\n`,
+    '<meta charset="utf-8">\n',
+    '<meta name="robots" content="noindex, nofollow, noarchive">\n',
+    '<meta name="referrer" content="no-referrer">\n',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">\n',
+    `<link rel="icon" type="image/png" href="data:image/png;base64,${base64(parts.icon)}">\n`,
+    `<title>${escaped(parts.title)}</title>\n`,
+    `<style>${parts.style}</style>\n`,
+    '</head>\n',
+    markupText(parts.body),
+    '\n</html>\n',
+  ].join('');
+}
