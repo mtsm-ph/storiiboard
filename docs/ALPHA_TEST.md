@@ -173,6 +173,15 @@ marked "(CI: …)" needs only a glance on the real app; the name after it is the
   Playwright's WebKit has it). The launch check now reads a small PDF in the built app at every checkpoint; a real
   screenplay is still worth one look. (1.17, 1.18, 6.27p)
 - [ ] A Spanish script: INT./EXT. headings in Spanish read as scenes. (P7) (CI: src/core/script/script.test.ts)
+- [ ] [Mac] [Windows] A real script of yours as a Word document, saved from Word and downloaded from Google Docs as
+  .docx (and from LibreOffice or Pages if you have them): the same scenes and speakers as its PDF or Fountain. An action
+  line in capitals that came in as a character: note it. (Dec 12) (CI: src/core/script/docxText.test.ts)
+- [ ] [Mac] [Windows] A Word script with tracked changes and comments: accepted words and pending insertions come in;
+  deletions and comments don't. One with a password, and an old .doc: each is refused with a line saying why. (Dec 12)
+  (CI: src-tauri/src/docx.rs)
+- [ ] A .txt and a .md of a scene come in; a .txt saved long ago on Windows, with accents: they read right, and the
+  window and the status line say the file was read as Windows-1252. (Dec 12) (CI: e2e/script.spec.ts,
+  src/core/script/decodeText.test.ts)
 - [ ] [Kevin] Import a real revision of one of your scripts into the project that keeps its earlier draft: the preview
   counts its changed, new and dropped scenes as you'd count them, names any number in the Trash, and the Suggestions
   tile reads each one right (a changed scene's fields, a new scene's number and place, a dropped scene with its frames).
