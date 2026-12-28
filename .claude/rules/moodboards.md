@@ -41,6 +41,12 @@ paths:
   - A board's picture can be cropped (6.5.7b): Ctrl (Cmd on a Mac) + a handle; the crop is fractions on the
     item, the stored picture and the original are never touched, and an export embeds only the kept part, so what
     was cropped away is not in the file. A picture can carry a border (on or off, a colour, a width).
+  - A picture can carry a credit (Kevin, Dec 12): one line of plain text, typed in the properties strip, drawn small
+    at its lower right wherever the picture is drawn (the board, Present, a deck's PDF and PNG), on at most a third of
+    its height (`creditBox` in drawing.tsx); docs/SBD_FORMAT.md first for any change to it.
+  - Find on Unsplash (Kevin, Dec 12): the browser opens unsplash.com's search with the words a person types there.
+    Nothing from the project goes in the address, the app makes no request, and nothing of Unsplash's look is shown.
+    No picture search inside the app, and no assistant tool for one.
   - Shot and scene cards are live, never copies. Video is a card with a still that opens the Player.
   - Fonts: the bundled ones plus this computer's (font-kit). A missing font shows its fallback and says which; a PDF
     never embeds a font whose `fsType` bits forbid it: the fallback is used and the export says so.

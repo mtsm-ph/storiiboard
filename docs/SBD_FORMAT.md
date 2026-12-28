@@ -550,8 +550,8 @@ Added to this version by later 6.5 milestones:
   emptied credit is taken off the record. It reads by the same rules (a longer one is cut at 200; anything but a string is
   none), is never read as a link or as markup, and is drawn small inside the picture's box, at its lower right, on the
   board, in Present and in a deck's PDF and PNG. A crop, a border and a resize leave it as it is. Copies (Paste,
-  Duplicate, a duplicated page) keep it, and a department's copy carries it as any typed text (its contacts left out where
-  the copy leaves them out). A build before it keeps the prop and doesn't show it.
+  Duplicate, a duplicated page) keep it, and a department's copy carries it as any typed text (the copy's window names
+  one that holds a phone number or an email). A build before it keeps the prop and doesn't show it.
 - Settings presets (6.5.8): `settings_preset` records, each directly under the project (`parent_id` the project's id),
   in the order made (`sort_key`). Made from Settings (the header's Save preset…, the Presets tab), never by anything
   else; created, renamed, replaced and deleted through ops, so each is a step in History and ⌘Z takes it back. Applying

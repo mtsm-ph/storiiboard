@@ -1602,6 +1602,17 @@ markdownText.ts, docxText.ts):
   text, so they don't come in as scene numbers; a line in capitals holding a colon ("SUPER: 1987") isn't a speaker.
 - Not read: .rtf, Celtx, WriterDuet, Fade In (Kevin, Dec 12: not now).
 
+**As built: a board picture's credit, and Find on Unsplash (Kevin, Dec 12)** (src/features/moodboards/items.ts
+`cleanCredit`, drawing.tsx `creditBox`, unsplash.ts, UnsplashDialog.tsx):
+- A selected picture's strip has a Credit field: one line of plain text, at most 200 characters (docs/SBD_FORMAT.md, "A
+  board picture's credit"). It is drawn small at the picture's lower right, in the board's ink on a strip of the board's
+  paper, wherever the picture is drawn: the board, Present, a deck's PDF (as text) and PNG.
+- Find on Unsplash…, beside Picture in a board's or a deck's bar, asks for words and opens unsplash.com's search in the
+  browser with them. The person downloads the picture there and drops it on the board. The app makes no request, and
+  nothing from the project goes in the address.
+- Decided while building, to review: the credit shows on the board too, not only in exports; it takes at most a third of
+  the picture's height, in smaller letters first and with an ellipsis last.
+
 **As built in 1.25 (Nov 3): the PDF storyboard** (src/features/export/pdfStoryboard.ts, pdfStoryboardFormat.ts):
 - Storyboard (PDF), the format Export starts on: US Letter landscape, three frames a row, each scene under its heading
   (number, heading, length) and carried on to the next page as "(continued)". Under each frame: its shot number as on
