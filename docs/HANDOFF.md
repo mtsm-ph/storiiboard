@@ -11,8 +11,12 @@ Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent
 line in the report, rerun up to three times) and `mcp/.away` (gone). His second Dec 18 note answered the twelve of that
 day's report; the answers are in "start here". Still his:
 
-- **The hook PR a cloud session can't open (Kevin, Dec 18):** the first job in "start here" ends with a pushed branch.
-  Kevin opens and merges that one PR by hand; until then a cloud session pushes branches and opens or merges nothing.
+- **To unblock checkpoint one (Dec 27):** "Re-run failed jobs" on run 51704129488, and "Ready for review" on #386. Both
+  are in "start here". A cloud session can do neither.
+- **The Windows probe (Dec 19):** are Google Drive's streaming drive (`G:\My Drive`) and Box Drive known as synced? Its
+  line is in docs/ALPHA_TEST.md on `docs/alpha-test-proven`.
+- **Left as they are by his answer (Dec 20):** the two format questions of a copy's folder move (an update can't tell the
+  copy which moves the project rejected; an older version applies a pending copy move without the new checks).
 - **What waits for his PC (Kevin, Dec 18):** the second Dec 12 note's four (they are in his private notes and nowhere
   else); the second token measurement (the script stays on his PC; due two working days after Dec 18); anything that
   needs his sample files; the by-hand Windows checks.
@@ -56,8 +60,8 @@ machine that day. November's section is in docs/handoff-archive.md.
 - **What it lacks:** there is no `private/` there: Kevin's notes, the plans and the token script stay on his PC. Its
   machine pauses when idle, so a long wait may need a word from Kevin. A report there is printed in chat, never written
   into the repo.
-- **Until the hook PR of "start here" is merged,** it can't open or merge a PR: `deletes.ts` refuses the `gh api`
-  writes that replace `gh pr`. It pushes its branch and says so in chat.
+- **PRs from there (since #382, Dec 19):** it opens a PR against `v2` and merges one through `gh api`, each call alone on
+  its line. What it still can't do is in "start here", under "What no other file says".
 - **From November, not checked again on Dec 18:** it can't run the desktop app, the installers or anything on a Mac or
   on Windows (the checkpoint's jobs do). The Rust tests need the ffmpeg sidecars in `src-tauri/binaries`, built there
   with `scripts/ffmpeg/build.sh` (see `scripts/ffmpeg/README.md`) or left to CI. The archived section also has the way
@@ -67,6 +71,7 @@ machine that day. November's section is in docs/handoff-archive.md.
 
 - **PR #1, `claude/add-core-features-qkifh` (draft):** from before the v2 rebuild. Leave it alone; it's Kevin's to
   close.
+- **#386, `fix/clippy-new-rust` (draft)**, and the other unmerged branches: the table in "start here" (Dec 27).
 - Every other branch on the remote is merged work, or a `checkpoint/*` branch (CI runs only).
 
 ## Where the work stands
@@ -74,126 +79,102 @@ machine that day. November's section is in docs/handoff-archive.md.
 A new "start here" replaces the one before it, and the old one goes to the top of docs/handoff-archive.md in the same PR
 (Kevin, Dec 14). Gate checklists, reviews and older decisions are there too.
 
-### Next session: start here (Dec 18, second note: Kevin's twelve answers; what only his PC held, for a session there or in the cloud)
+### Next session: start here (Dec 27: the merge phase stopped between checkpoint one and its first merge)
 
-- **Stopped mid-work (Kevin, Dec 18, 21:47 UTC): the conversion is unfinished on the pushed branch
-  `feat/whole-backup-3`** (no PR; head 1b7de528, on `v2` e2da1040). It holds, in order: the format text for answer 9
-  (docs/SBD_FORMAT.md, two bullets); D.3a built and not reviewed (a failed-check copy kept as it is, and the five small
-  items; its builder's run: lint clean, 716 Rust tests, 7,308 unit tests); one commit marked UNFINISHED with the
-  conversion's first two edits, never compiled or tested. On that head one unit test is red,
-  `src/core/i18n/i18n.test.ts › errors raised below the UI › cover every message the Rust commands send` (a new
-  refusal's words have no entry yet), and clippy will refuse the dead code. Go on from
-  docs/briefs/whole-backup-3b-conversion.md, whose first section says where its builder stopped and what the next
-  brief must settle; then the break-it review over the whole branch (docs/briefs/whole-backup-3-review.md, with
-  docs/briefs/whole-backup-3a-failed-kept.md), the fixes, a checkpoint that is `v2` plus this PR alone
-  (`checkpoint/dec18-f` was never used), and the docs (the section's "To build" lines, the rule file,
-  docs/ALPHA_TEST.md). Merged on Dec 18 after the morning's eleven: #378 and #380 (docs) and #379 (a test).
-- **Who goes on:** a session on Kevin's PC or a cloud session on this repository (see "What a cloud session can and
-  can't do"). What a builder needs that was only in Kevin's private notes is now below or in the two files of
-  docs/briefs this section names. They hold decisions and limits; the main session still writes each complete brief.
-- **The last chat's first checks** (Dec 18, on Kevin's PC): Claude Code 2.1.348 (the VS Code extension's; the `claude`
-  on PATH is still 2.1.302); the chat ran on Fable 5.2. Each of the five hooks refused one harmless command: `git add
-  -A --dry-run` (staging.ts), `git reset --hard HEAD` on a clean tree (deletes.ts), `npx vitest --version`
-  (installs.ts) and, read by the hook on stdin as a subagent's call (the JSON carries an `agent_id`), `gh pr list`
-  (subagent.ts) and `git merge --no-commit --no-ff HEAD` (merge.ts). Its first builder run, later that day, recorded
-  claude-opus-5-5, so the model check passed; no reviewer ran. A new chat's first builder run is the model check, as
-  always.
-- **First for a cloud session, before anything else: the two `gh api` writes.** It can't open or merge a PR: `gh pr`
-  fails there, and `deletes.ts` refuses the `gh api` writes that replace it. Kevin, Dec 18: add two to the five of
-  `GH_API_WRITES`, for the main session only. His words, the files and the tests are in
-  docs/briefs/hooks-gh-api-open-merge.md. The session builds it from a brief with a break-it review, pushes the branch
-  and stops there: Kevin opens and merges that one PR by hand. On his PC, `gh pr` goes on as before. Kevin settled the
-  brief's readings in his third Dec 18 note (the strict ones; a file for a title or a body only from test-results/).
-  A session on his PC leaves this job to a cloud session unless it reaches the end of the list.
-- **Then, in Kevin's order:**
-  1. The conversion of the earlier whole copy into the store's form, the last step of the one complete backup copy:
-     docs/briefs/whole-backup-conversion.md. It carries Kevin's answer 9 and the five small items from #376's last
-     review. Begun and unfinished on `feat/whole-backup-3`: the first bullet above.
-  2. A reorder from a copy with the History label, as one format change.
-  3. The ffmpeg build on UCRT64, in its own PR with a full checkpoint.
-  4. The tile accent's numbers on WebKit.
-  5. A fix for any test that has failed twice.
-- **2, the reorder from a copy (Kevin, Dec 13), inside these limits:**
-  - only a move or reorder whose item, old parent and new parent are all inside the department's own folders, judged
-    from the project's own records, never the file's word; anything else is outside the scope and never applied;
-  - the engine's checks stay (no folder into itself or below itself), sort keys are read as untrusted strings (the
-    guarded helpers of src/core/ops/order.ts), and the file's bounds stay;
-  - a trusted copy's reorders apply on import like its other in-scope changes; otherwise they are reviewed in the
-    file's group;
-  - in the same format change, the History label for a root the project made for a copy (a department's root folder,
-    which the project makes the first time its folder opens). An older version shows that step as "a step";
-  - docs/SBD_FORMAT.md first (today it says a copy doesn't send a folder's move: "A move", under a department's
-    folders), then the break-it review. The format text says what a version from before this does with such a file.
-    Any format change beyond these two is Kevin's.
-- **3, ffmpeg on UCRT64 (Kevin, Dec 13):** MSYS2 retired MINGW64 in March and is dropping packages from it. Same ffmpeg
-  source, version and flags: only the environment and its package names change (scripts/ffmpeg/build.sh and its README
-  name MINGW64 today; the brief also finds where the Windows installer job starts that shell). The pin doesn't move.
-  The PR prints the sidecar's size and the DLLs it imports, before and after: nothing new ships beside it.
-  docs/ALPHA_TEST.md gains a line. It changes what the Windows installer carries, so it merges only on a full
-  checkpoint, both installers built and both launch checks passed.
-- **4, the tile accent's numbers (Kevin, Dec 12):** two Mac timeouts came with the tile accent's tiles (#281), and two
-  is enough: don't wait for a third. Measure the tile's ResizeObserver on WebKit: its callbacks, and the time to
-  settle, on load and while a column is dragged, before and after #281. Kevin gets the numbers; what follows from them
-  is his. WebKit runs only on the checkpoint's Mac job: two Mac runs, one for each side of #281.
-- **5, tests that failed twice (Kevin, Dec 13):** a test that failed only under full-suite load and has now failed
-  twice gets its fix, counting work instead of seconds where it can, as `editCost.test.ts` does; never a longer
-  timeout. Named once so far, so a second time means a fix: `e2e/player.spec.ts:342`, "the frame's clip plays in the
-  inspector, in to out, round and round, only when asked (2.8)" (Dec 18, a slow runner); `e2e/boardGrid.spec.ts:255`
-  (Dec 13). Earlier ones are in docs/handoff-archive.md. Fixed after its second failure (#379, Dec 18):
-  `src/features/history/history.test.ts`, "Show older steps › reads a page at a time, newest first, and an undo still
-  names a step older than the page". It made 104 saved steps to fill the tile's page of 100 and now reads pages of 8.
-  Every saved step in a unit test is a commit the node driver syncs to disk, about 11 ms alone and several times that
-  under full-suite load: count the commits a test makes.
-- **Kevin's answers to the twelve of Dec 18's report (his second note of that day):** kept as built: the `.xml` rule
-  (1), the complete backup's mark (2), the first backup of each day as the whole one (3), and a project with a damaged
-  stored file getting no new complete copy while the older one stays (4). A backup the app can't read is never pruned:
-  left so for the alpha (5). No `icu_normalizer`: the table stays (6). Firefox is tried by hand at the alpha (7; its
-  line is in docs/ALPHA_TEST.md). Checkpoints ahead of a merge: under "How to work" (8). A copy that fails its check
-  is kept as it is, with its line in the format section, in the conversion PR (9). CLAUDE.md's line on when a changed
-  agent file takes effect changes once a marker in a new chat shows it, no hurry (10). The compaction setting: a new
-  chat is the cure (11). The standing items stand; the Dec 17 cache miss is left unless it happens again; the
-  session's line count for Dec 11 to 13 (30,794) is the one to use; no change to the agent files (12).
-- **Checkpoints a session may run on its own** (Kevin, Dec 13; standing, he said again in his third Dec 18 note): named
-  for the day they are pushed, `checkpoint/decDD-a` to `decDD-j`; `checkpoint/baselines-decDDa` to `decDDc`; launch
-  runs as needed, `checkpoint/launch-decDD-1` to `decDD-3`. A checkpoint is cited only for the tree it was. Several PRs
-  may share one, as dec18-b did (Kevin, Dec 18): they merge one after another in one sitting, `v2`'s tree after the
-  last equals the checkpoint's, and the report names all it held. If one can't merge, stop and tell Kevin. Dec 18 used
-  dec18-a to dec18-e.
-- **What waits for Kevin's PC:** the second Dec 12 note's four; the second token measurement; anything that needs his
-  sample files; the by-hand Windows checks (docs/ALPHA_TEST.md). A cloud session starts none of them.
-- **Tokens (Kevin, Dec 18), still standing:** a fix after a review goes to a fresh agent, or back to the same one
-  inside five minutes (a finished agent sent more work late pays for its whole context again). A wait on a builder, a
-  PR's checks or a checkpoint is one background wait that ends when the thing ends or after 45 minutes, never a loop
-  of short looks.
-- **Reports (Kevin, Dec 13):** one report when the session stops or the day ends, and its last message is the whole
-  summary: every open question written out in full with a recommendation, never a pointer to a file or an earlier
-  message. It lists every PR merged, with the checkpoint that proved it and whether its own checks were green on
-  `v2`'s head; one line for each milestone built, with its format additions and what covers each; every failed or
-  flaky test by name and every refused command; what is left for the alpha, in the order to build it, and what Kevin
-  must do by hand; then "Only Kevin". Stop starting new work while there is still budget to finish what is open and
-  write the report. The alpha is everything through Phase 7, departments by file, the list above and the second Dec 12
-  note's four; Phase 8 comes after Kevin's alpha test. When all of it is merged, Kevin is told the alpha is ready.
-- **How to work** (the habits from "Before every push" down were kept only in the PC session's own memory):
-  - A checkpoint may be started ahead of the merge beneath it (Kevin, Dec 18). If the PR beneath changes after the
-    push, the checkpoint above it is void and runs again.
-  - A reviewer reading one branch while a builder is on another reads the touched files from a copy written under
-    test-results/. `v2` is merged into a PR's branch without the working tree (`git merge-tree --write-tree`, `git
-    commit-tree`, then a push that names the commit and the branch in full: the hook refuses a push whose target it
-    can't read). A design that guards data gets its review before any code.
-  - Before every push: the whole unit suite, then the names check in front of the push, joined by `&&`, never `;`
-    (`node scripts/addedNames.ts origin/v2 && git push …`).
-  - A docs-only PR merges on the main session's own read of its whole diff: no checkpoint. Checkpoints run no unit
-    tests: only a PR's own checks run Vitest and the mcp tests, so they are read before every merge.
-  - Never Prettier: single quotes, about 120 columns, by hand.
-  - A piped end-to-end run hides its failures: read the passed and failed counts, not the exit code. Nothing else
-    runs beside a local end-to-end run (no edits, lint or Vitest): that once made seven false failures. On Kevin's PC
-    only the touched specs run; the whole suite goes to GitHub.
-  - Text that holds backticks reaches a command through a file, never inline: the shell runs what is between them.
-  - A set-up command runs alone and is checked before any agent starts.
-  - A refused command is reported with its exact words and the refusal's, and the work moves on.
-  - A dependency request states the release notes and every advisory against that version or fixed later.
-  - No phase waits on a by-hand pass: each milestone adds its lines to docs/ALPHA_TEST.md.
-  - "Start here" is kept current after every milestone, and every report ends with "Only Kevin".
+Written Dec 28 by the cloud session that stopped, at Kevin's word (his Dec 27 note), for a session that knows nothing. He
+goes on from his PC. **His go-ahead to merge without asking has ended:** a session merges only once he gives it again.
+
+- **Where it stands:** `v2` is e8209884 (#385). Nothing may merge into it before checkpoint one's three PRs, docs
+  included, or `checkpoint/dec25-a` stops counting. No run is going.
+- **Checkpoint one = `checkpoint/dec25-a`** (62007264, run 51704129488): `v2` + #386 + `ci/mac-shards` +
+  `build/ffmpeg-ucrt64`, merged in that order.
+  - Green: Advisories, the shard check, Smoke, the ffmpeg sources, the Windows installer with its launch check, Linux
+    end to end (795 passed), Mac end to end 1/3 (277) and 3/3 (265). No failed or flaky test.
+  - Never ran: Mac end to end 2/3 and the Mac installer. GitHub had no Mac free and cancelled them after 15 minutes.
+  - To finish: rerun the two ("Re-run failed jobs"; from a PC `gh run rerun 51704129488 --failed`) and take #386 out of
+    draft (`gh pr ready 386`). GitHub reruns a run for 30 days, so until Jan 24. After that, push the same tree again
+    under a new checkpoint name.
+  - Then the three merge in that order. After each merge, `v2` goes into the next branch and its own checks run again.
+    After the third, `git diff origin/v2 origin/checkpoint/dec25-a` prints nothing.
+- **Checkpoint two = `wip/checkpoint-two`** (b7fdc5f3), never run on GitHub: `v2` at 0939e388 + #385 + the two CI and
+  build branches + the twelve below, in the table's order.
+  - Green on a cloud machine, on the same tree but for one added test: lint, 7,793 unit, 229 mcp, 767 Rust. The added
+    test then passed alone.
+  - Before its push: merge the new `v2` into it. A trial merge with dec25-a on Dec 28 had no conflict. Then run the
+    checks, and push it as a checkpoint named for that day.
+  - Three conflicts were resolved by hand, and a reviewer read both sides and each result: `backup.rs`
+    (`give_file_own_id`) and `nodeDriver.ts` (`configure`) in 362264a2, and an import line of `mcp/test/tools.test.ts` in
+    b1ae1cd6. 362264a2 also adds what neither branch had: the trigger check on Open backup's draft and on the
+    conversion's partial, and `trusted_schema` off in `store::quick_check`. 7ea42619 tests the partial's check. The
+    draft's check has no test: no hook sits between the source's check and the copy.
+  - Its PRs then merge one after another in the table's order. For the two branches with conflicts, take the chain's own
+    resolution, never a new one: 7ea42619 for `fix/sbd-no-triggers`, b1ae1cd6's `tools.test.ts` for
+    `fix/mcp-folder-names`. At the end `v2`'s tree is the checkpoint's.
+- **Last, each a docs PR on its own checks:** `docs/mcp-up-to-date`, then `docs/alpha-test-proven` (read again against
+  what really merged), then this branch, `docs/dec27-handoff`. Bring this section up to date first.
+
+Every unmerged branch, in merge order. "Own suite" is lint, unit and Rust or mcp tests on the branch itself, on a cloud
+machine. None but #386 has a PR yet.
+
+| Branch | Head | What it does | What proved it |
+|---|---|---|---|
+| `fix/clippy-new-rust` (#386, draft) | c2bf884c | two lines for Rust 1.101's clippy; hono 4.13.26 in mcp/ | its own checks, all green; dec25-a but for the Mac installer. It changes Rust, so it needs both installers |
+| `ci/mac-shards` | 2705f0b9 | the Mac suite on three Macs | dec25-a: the shard check, 1/3 and 3/3; 2/3 never ran |
+| `build/ffmpeg-ucrt64` | 6f4d5314 | the Windows sidecars on UCRT64 | dec24-a and dec25-a: the Windows installer and launch check |
+| `feat/whole-backup-3` | c9891461 | the older whole backup shrinks to the store's form | dec19-f, all green (Mac 792), on a `v2` that has moved; reviewed |
+| `fix/sbd-no-triggers` | 9b54b2ea | a received .sbd holding a trigger or a view is refused | own suite; reviewed; conflicts, see above |
+| `feat/copy-reorder` | 04a69351 | a department's copy can move its folders (change file version 3); the History label | own suite; three design reviews and a code review |
+| `fix/backup-clock-back` | e82a6b29 | backups made after the clock goes back aren't pruned | own suite; its test failed first |
+| `fix/lock-no-links` | 564040fa | the lock file is never written through a link | own suite; its test failed first |
+| `fix/hospital-pin` | 2c004c78 | the hospital search sends the place rounded to about 100 m | own suite; its test failed first |
+| `fix/callsheet-zone-named` | 19b4c400 | the call sheet names its time zone when a place's own is unknown | own suite; its test failed first |
+| `fix/script-parse-linear` | c786995c | a hostile script no longer hangs the import | own suite; its test failed first |
+| `fix/synced-windows-business` | 9402fdca | a business OneDrive or a Dropbox team folder is known as synced | own suite; its Windows part only on Kevin's PC |
+| `feat/board-keyboard-size` | d24a9375 | a board item's size and turn from the keyboard (F6) | own suite; its new end-to-end tests first run on GitHub in checkpoint two |
+| `fix/mcp-folder-names` | 69016c8d | the assistant gets no folder's or file's name, nor a hidden department's suggestions on them | own suite; its tests failed first; conflicts, see above |
+| `fix/es-fetched-at` | 2a29b481 | a forecast fetched on another day says its day | own suite; its test failed first |
+| `docs/mcp-up-to-date` | 486de7b2 | docs/MCP.md and the MCP rule file match the code; stands on `wip/checkpoint-two` | mcp tests; read against the code |
+| `docs/alpha-test-proven` | 2d1f3f61 | which ALPHA_TEST lines CI already proves; new checks | read only |
+
+Never to merge: `wip/checkpoint-two` (the chain above), `wip/checkpoint-two-old` (an earlier build of it, marked
+UNFINISHED), `probe/tile-accent` (the measuring spec; it ran as dec19-d and dec19-e). #1 stays Kevin's.
+
+**What no other file says**
+
+- A cloud session can't rerun a job (GitHub answers 403), take a PR out of draft (`deletes.ts` refuses it) or download
+  an artifact (its proxy blocks the host; `gh api …/actions/jobs/<id>/logs` works). So it never opens a PR as a draft.
+- The app's own safety check refused a merge until Kevin gave his go-ahead in that chat. What he says in another chat
+  doesn't count there.
+- The hooks run from the working tree: on a commit older than #382 they refuse the PR writes. A `gh api` line that names
+  a PR and also holds `;`, `&` or another command is refused, reads included. A push names the full sha.
+- `v2` can go red with no change of ours: CI takes the newest stable Rust, and Advisories reads the day's advisories. Both
+  happened on Dec 24. A PR meets both at once, so fixes for both go in one PR.
+- The shards need two more Macs at once than before (four with the installer, not two). dec24-a got none and dec25-a
+  got two. Whether that is worth it is Kevin's: merge as built, or keep the shards for days with Macs free.
+- `npm run failed-tests` also reads the last local end-to-end run, however old: look at the report's date.
+- A trigger whose row in the schema table is retyped as a table, or blank, needs no check of ours: SQLite itself refuses
+  the file as malformed (tried on 3.53.1).
+- The MCP server drops an argument a tool doesn't define; it doesn't refuse it. docs/mcp-up-to-date says so.
+- dec19-d and dec19-e, the tile accent's probe, ended red in Advisories alone: the old tree still held cross-spawn 7.0.6,
+  fixed on `v2` in #349. The Mac job that measured was green on both. ResizeObserver callbacks before and after #281:
+  6 and 10 on load, 132 and 210 in a drag; at most 5 ms in them either way; the time to settle didn't grow.
+
+**Kevin's answers since Dec 19**
+
+- Dec 20: the seven "Decided for you" of the Dec 19 report stand. Both format questions stay as they are. The tile
+  accent's numbers clear it: nothing to change. The Google Drive and Box probe waits for his PC. Two checkpoints, not one
+  for each PR; a conflict resolved by hand is read by the reviewer before the push. From the sweep's ranked list only
+  items 11, 12 and 14 (built, in the table); the rest, and the other Spanish wording, wait until after his alpha test.
+- Dec 24: merge without asking, by the rules. Ended by his Dec 27 note.
+- Dec 25: hono 4.13.26, twelve days old, approved for #386. It is the only exception to the two weeks.
+- Dec 27: he goes on from his PC. From now on no claude.ai link in a commit message or a PR: leave the Claude-Session
+  line out, whatever the app's own instructions add.
+
+**Still standing from the section before this one** (now at the top of docs/handoff-archive.md): "How to work",
+"Reports", "Tokens", "Checkpoints a session may run on its own" and "What waits for Kevin's PC". Its list is built but
+for its fifth item, which waits for a test's second failure: `e2e/player.spec.ts:342` and `e2e/boardGrid.spec.ts:255`
+have failed once each, and neither failed in a checkpoint since. After the merges the alpha is his to test. The sweep's ranked list was
+only on the cloud machine; Kevin has it from chat, for his private notes.
 
 ## Not in the repo
 
