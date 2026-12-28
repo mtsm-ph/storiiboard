@@ -11,7 +11,7 @@ use std::path::Path;
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::name::{Namespace, PrefixDeclaration, ResolveResult};
 use quick_xml::NsReader;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -43,6 +43,9 @@ pub(crate) const MAX_XML_BYTES: u64 = 20 * 1024 * 1024;
 pub(crate) const MAX_TEXT_BYTES: usize = 10 * 1024 * 1024;
 /// The most entries in the zip's directory: a long document with many pictures has a few hundred.
 const MAX_ENTRIES: u16 = 5_000;
+/// The most paragraphs read. 20 MB of XML can hold millions of empty paragraphs, whose cost is the list's and not the
+/// text's, so the text's cap alone doesn't bound it; a feature's script has well under 20,000.
+const MAX_PARAGRAPHS: usize = 200_000;
 /// The deepest the XML may nest; Word's own documents stay far below.
 const MAX_DEPTH: usize = 256;
 /// The most namespace declarations in scope at once: Word declares a few dozen, on the root. Set here, never the crate's
@@ -52,6 +55,7 @@ const MAX_NAMESPACES: usize = 128;
 const OLE: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const END_RECORD: &[u8] = b"PK\x05\x06";
 const ZIP64_LOCATOR: &[u8] = b"PK\x06\x07";
+const ZIP64_END_RECORD: &[u8] = b"PK\x06\x06";
 const CENTRAL: &[u8] = b"PK\x01\x02";
 const LOCAL: &[u8] = b"PK\x03\x04";
 const WANTED: &str = "word/document.xml";
@@ -134,13 +138,20 @@ fn document_xml(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
         return Err(NOT_WORD);
     }
     let lowest = len.saturating_sub(22 + 0xFFFF);
-    let end = (lowest..=len - 22)
-        .rev()
-        .find(|&at| {
-            &bytes[at..at + 4] == END_RECORD
-                && le16(bytes, at + 20).is_ok_and(|comment| at + 22 + comment as usize == len)
-        })
-        .ok_or(NOT_WORD)?;
+    let mut records = (lowest..=len - 22).rev().filter(|&at| {
+        &bytes[at..at + 4] == END_RECORD
+            && le16(bytes, at + 20).is_ok_and(|comment| at + 22 + comment as usize == len)
+    });
+    let end = records.next().ok_or(NOT_WORD)?;
+    // Another record whose comment reaches the end too, or a record (or ZIP64's) hidden in this one's comment, is what
+    // some other zip readers take: one file would read two ways.
+    if records.next().is_some()
+        || bytes[end + 22..]
+            .windows(4)
+            .any(|w| w == END_RECORD || w == ZIP64_END_RECORD || w == ZIP64_LOCATOR)
+    {
+        return Err(DAMAGED);
+    }
     let disk = le16(bytes, end + 4)?;
     let directory_disk = le16(bytes, end + 6)?;
     let here = le16(bytes, end + 8)?;
@@ -240,7 +251,18 @@ fn document_xml(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     let local_size = le32(bytes, local + 22)?;
     let local_name_len = le16(bytes, local + 26)? as usize;
     let local_extra_len = le16(bytes, local + 28)? as usize;
-    let data_start = local_end + local_name_len + local_extra_len;
+    let local_extra = local_end + local_name_len..local_end + local_name_len + local_extra_len;
+    let data_start = local_extra.end;
+    if data_start > start {
+        return Err(SIZES);
+    }
+    // ZIP64 in the local header alone still means sizes this reader doesn't take, once its lengths are inside the file.
+    if local_packed == 0xFFFF_FFFF
+        || local_size == 0xFFFF_FFFF
+        || has_zip64_extra(&bytes[local_extra])?
+    {
+        return Err(ZIP64);
+    }
     let data_end = data_start.checked_add(entry.packed as usize).ok_or(SIZES)?;
     let later = local_flags & DESCRIPTOR != 0;
     let agrees = |local: u32, directory: u32| local == directory || (later && local == 0);
@@ -334,6 +356,11 @@ enum Open {
     Inline,
     /// A ruby: only its base is read, never its reading (`rt`).
     Ruby,
+    /// A tracked deletion (`del`, `moveFrom`) inside a paragraph: only its field marks are read, since Word keeps a
+    /// field's own marks where they stand while a deletion is pending, and the field must still close.
+    Deleted,
+    /// A run inside a deletion: only its `fldChar`.
+    DeletedRun,
     /// A run.
     Run,
     /// A run's own properties.
@@ -442,6 +469,9 @@ impl Reading {
 
     fn flush(&mut self) -> Result<(), Refusal> {
         self.joining = false;
+        if self.paragraphs.len() >= MAX_PARAGRAPHS {
+            return Err(TEXT_TOO_LARGE);
+        }
         let paragraph = std::mem::take(&mut self.paragraph);
         self.finished += paragraph.len() + 1;
         self.paragraphs.push(paragraph);
@@ -546,6 +576,50 @@ fn decode(raw: &str) -> Result<String, Refusal> {
     Ok(out)
 }
 
+/// A tag's attributes, read strictly, on every tag (the root's and skipped ones included) before anything else is asked
+/// of it. quick-xml's namespace scope reads the same attributes for `xmlns` itself, but stops without a word at the
+/// first attribute it can't read and takes a namespace's value raw: so a namespace declared after a broken attribute
+/// would be missed, and a tag no XML parser accepts could still change which namespace an element is in.
+fn check_attributes(element: &BytesStart) -> Result<(), Refusal> {
+    let raw = element.attributes_raw();
+    // The syntax quick-xml's iterator lets by: a `<` anywhere, and a value's closing quote run into the next name.
+    let mut quote = None;
+    let mut closed = false;
+    for b in raw.bytes() {
+        if b == b'<' || (closed && !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+            return Err(XML);
+        }
+        closed = false;
+        match quote {
+            Some(q) if b == q => {
+                quote = None;
+                closed = true;
+            }
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            _ => {}
+        }
+    }
+    decode(raw)?;
+    // With quick-xml's own checks on: a name without a value, an unquoted value, a name twice.
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|_| XML)?;
+        let Some(declaration) = attribute.key.as_namespace_binding() else {
+            continue;
+        };
+        // Taken raw by the scope, so a reference in it would be bound unread.
+        if attribute.value.contains('&') {
+            return Err(XML);
+        }
+        // `xmlns:` with no prefix, and a prefix taken away (`xmlns:x=""`, which XML 1.0's namespaces don't allow).
+        if let PrefixDeclaration::Named(prefix) = declaration {
+            if prefix.is_empty() || attribute.value.is_empty() {
+                return Err(XML);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// In text kept, a line end reads as a space.
 fn spaced(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
@@ -612,10 +686,10 @@ fn read_xml(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
             Event::PI(_) | Event::Comment(_) => {}
             // The root: one element, `document` in one of Word's two namespaces, by namespace and never by prefix.
             Event::Start(ref element) | Event::Empty(ref element) if stack.is_empty() => {
+                check_attributes(element)?;
                 if reading.is_some() {
                     return Err(XML);
                 }
-                decode(element.attributes_raw())?;
                 let (bound, local) = reader.resolver().resolve_element(element.name());
                 let namespace = match bound {
                     ResolveResult::Bound(Namespace(W_TRANSITIONAL)) => W_TRANSITIONAL,
@@ -631,11 +705,11 @@ fn read_xml(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
                 }
             }
             Event::Start(ref element) | Event::Empty(ref element) => {
+                check_attributes(element)?;
                 let empty = matches!(event, Event::Empty(_));
                 if stack.len() >= MAX_DEPTH {
                     return Err(XML);
                 }
-                decode(element.attributes_raw())?;
                 let Some(reading) = reading.as_mut() else {
                     return Err(XML);
                 };
@@ -693,6 +767,13 @@ fn read_xml(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
                         | "ins" | "moveTo" | "bdo" | "dir" | "rubyBase",
                     ) => Open::Inline,
                     (Open::Ruby, "rubyBase") => Open::Inline,
+                    (Open::Paragraph | Open::Inline, "del" | "moveFrom") => Open::Deleted,
+                    (Open::Deleted, "r") => Open::DeletedRun,
+                    (
+                        Open::Deleted,
+                        "hyperlink" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "fldSimple"
+                        | "ins" | "moveTo" | "bdo" | "dir" | "del" | "moveFrom",
+                    ) => Open::Deleted,
                     (Open::Run, "rPr") => Open::RunProperties,
                     (Open::Run, "t") => Open::Text {
                         keep: reading.in_code == 0,
@@ -709,7 +790,8 @@ fn read_xml(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
                         reading.push_char('-')?;
                         Open::Skip
                     }
-                    (Open::Run, "fldChar") => {
+                    // In a deleted run too: nothing else in one is read.
+                    (Open::Run | Open::DeletedRun, "fldChar") => {
                         let kind =
                             word_attribute(&reader, element, reading.namespace, "fldCharType")?;
                         reading.field(kind.as_deref());
@@ -846,6 +928,7 @@ mod tests {
         packed: u32,
         size: u32,
         extra: Vec<u8>,
+        local_extra: Vec<u8>,
         offset: Option<u32>,
         local_name: Option<Vec<u8>>,
         local_flags: Option<u16>,
@@ -867,6 +950,7 @@ mod tests {
                 size: plain.len() as u32,
                 data,
                 extra: Vec::new(),
+                local_extra: Vec::new(),
                 offset: None,
                 local_name: None,
                 local_flags: None,
@@ -934,8 +1018,9 @@ mod tests {
                 out.extend_from_slice(&part.local_packed.unwrap_or(part.packed).to_le_bytes());
                 out.extend_from_slice(&part.local_size.unwrap_or(part.size).to_le_bytes());
                 out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&(part.local_extra.len() as u16).to_le_bytes());
                 out.extend_from_slice(name);
+                out.extend_from_slice(&part.local_extra);
                 out.extend_from_slice(&part.data);
                 if part.descriptor {
                     out.extend_from_slice(b"PK\x07\x08");
@@ -1070,8 +1155,36 @@ mod tests {
     #[test]
     fn reads_one_with_an_archive_comment() {
         let mut zip = zip_of(xml(&para("MARA")).as_bytes());
-        zip.comment = b"Harbor Lights draft PK\x05\x06 in a comment".to_vec();
+        zip.comment = b"Harbor Lights draft, second pass".to_vec();
         assert_eq!(paragraphs(&zip.bytes()), Ok(vec!["MARA".to_string()]));
+    }
+
+    #[test]
+    fn refuses_an_end_record_hidden_in_the_archive_comment() {
+        for sign in [END_RECORD, ZIP64_END_RECORD, ZIP64_LOCATOR] {
+            let mut zip = zip_of(xml(&para("MARA")).as_bytes());
+            zip.comment = [b"Harbor Lights ".as_slice(), sign, b" draft"].concat();
+            assert_eq!(refusal(&zip.bytes()), DAMAGED, "{sign:?}");
+        }
+        // The file that reads two ways: MARA through its own directory, TOM through a second directory and end record
+        // in the comment, as a reader that takes the last end record it finds would read it.
+        let tom = Zip::of(vec![Part::stored(WANTED, xml(&para("TOM")).as_bytes())]).bytes();
+        let tom_directory = le32(&tom, tom.len() - 6).unwrap() as usize;
+        let mut zip = Zip::of(vec![Part::stored(WANTED, xml(&para("MARA")).as_bytes())]);
+        zip.between = tom[..tom_directory].to_vec();
+        let plain = zip.bytes();
+        assert_eq!(paragraphs(&plain), Ok(vec!["MARA".to_string()]));
+        let tom_local = le32(&plain, plain.len() - 6).unwrap() as usize - tom_directory;
+        let mut hidden = tom[tom_directory..].to_vec();
+        hidden[42..46].copy_from_slice(&(tom_local as u32).to_le_bytes());
+        let end = hidden.len() - 22;
+        hidden[end + 16..end + 20].copy_from_slice(&(plain.len() as u32).to_le_bytes());
+        // With a byte after it, its own comment doesn't reach the end and the outer record is the one found first; with
+        // none, both reach it and the hidden one is.
+        for after in [b"!".as_slice(), b""] {
+            zip.comment = [hidden.as_slice(), after].concat();
+            assert_eq!(refusal(&zip.bytes()), DAMAGED, "{after:?}");
+        }
     }
 
     #[test]
@@ -1207,6 +1320,39 @@ mod tests {
                 r#"<w:p xmlns:v="urn:decoy"><w:r><w:t>A</w:t><v:t>decoy</v:t></w:r></w:p><w:p xmlns:w="urn:decoy"><w:r><w:t>decoy</w:t></w:r></w:p>"#,
                 &["A"],
             ),
+            // A field's separate inside a deletion still ends its code: the result is kept.
+            (
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText><w:t>code</w:t></w:r><w:del w:id="1"><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:del><w:r><w:t>4</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+                &["4"],
+            ),
+            (
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:t>code</w:t></w:r><w:moveFrom w:id="1"><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:moveFrom><w:r><w:t>4</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+                &["4"],
+            ),
+            // A field's end inside a deletion still closes it: the next paragraph is read, and the body ends cleanly.
+            (
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:t>code</w:t></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Harbor</w:t></w:r><w:del w:id="1"><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del></w:p><w:p><w:r><w:t>Lights</w:t></w:r></w:p>"#,
+                &["Harbor", "Lights"],
+            ),
+            (
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:t>code</w:t></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Harbor</w:t></w:r><w:moveFrom w:id="1"><w:r><w:fldChar w:fldCharType="end"/></w:r></w:moveFrom></w:p><w:p><w:r><w:t>Lights</w:t></w:r></w:p>"#,
+                &["Harbor", "Lights"],
+            ),
+            // A whole field inside one deletion leaves nothing; the text after it stays.
+            (
+                r#"<w:p><w:del w:id="1"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText>PAGE</w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:delText>4</w:delText><w:t>4</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del><w:r><w:t>after</w:t></w:r></w:p>"#,
+                &["after"],
+            ),
+            // Text, a tab, a break, a hyphen and run properties inside a deletion leave nothing, nested ones too.
+            (
+                r#"<w:p><w:r><w:t>A</w:t></w:r><w:del w:id="1"><w:r><w:rPr><w:caps/></w:rPr><w:t>x</w:t><w:tab/><w:br/><w:cr/><w:noBreakHyphen/><w:delText>y</w:delText></w:r><w:hyperlink><w:r><w:t>z</w:t><w:tab/></w:r></w:hyperlink><w:ins><w:r><w:t>w</w:t></w:r></w:ins></w:del><w:moveFrom><w:r><w:t>v</w:t><w:br/></w:r></w:moveFrom><w:r><w:t>B</w:t></w:r></w:p>"#,
+                &["AB"],
+            ),
+            // A field mark in a run inside a hyperlink inside a deletion counts.
+            (
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:t>code</w:t></w:r><w:del w:id="1"><w:hyperlink><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:hyperlink></w:del><w:r><w:t>shown</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+                &["shown"],
+            ),
         ];
         for (body, want) in cases {
             let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
@@ -1214,14 +1360,27 @@ mod tests {
         }
     }
 
+    const DELETED_MARK: &str =
+        "<w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p>";
+
+    // Its time is `deleted_marks_joining_stays_linear`'s: a bound in seconds couldn't fail for a copy per paragraph.
     #[test]
-    fn fifty_thousand_deleted_marks_join_quickly() {
-        let body = "<w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"
-            .repeat(50_000);
-        let started = Instant::now();
-        let read = read(&body);
+    fn fifty_thousand_deleted_marks_join_into_one() {
+        let read = read(&DELETED_MARK.repeat(50_000));
         assert_eq!(read, vec!["a".repeat(50_000)]);
-        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn two_hundred_thousand_paragraphs_at_most() {
+        assert_eq!(read(&"<w:p/>".repeat(MAX_PARAGRAPHS)).len(), MAX_PARAGRAPHS);
+        let over = "<w:p/>".repeat(MAX_PARAGRAPHS + 1);
+        assert_eq!(refusal_of_xml(&xml(&over)), TEXT_TOO_LARGE);
+        // The last one a table cell's join, flushed only at the cell's end.
+        let cell = format!(
+            "{}<w:tbl><w:tr><w:tc><w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            "<w:p/>".repeat(MAX_PARAGRAPHS)
+        );
+        assert_eq!(refusal_of_xml(&xml(&cell)), TEXT_TOO_LARGE);
     }
 
     // Refusals of the zip, in the order the reader checks.
@@ -1326,6 +1485,46 @@ mod tests {
         );
         parts.push(Part::stored("word/media/last.png", b""));
         assert_eq!(refusal(&Zip::of(parts).bytes()), MANY_FILES);
+        // The count alone decides, before the directory is walked: no header stands behind it.
+        let mut zip = zip_of(xml(&para("A")).as_bytes());
+        zip.count = Some(5_001);
+        assert_eq!(refusal(&zip.bytes()), MANY_FILES);
+    }
+
+    #[test]
+    fn refuses_a_local_header_at_or_after_the_directory() {
+        let base = zip_of(xml(&para("A")).as_bytes());
+        let bytes = base.bytes();
+        let start = le32(&bytes, bytes.len() - 6).unwrap();
+        for offset in [start, start + 10] {
+            let mut zip = base.clone();
+            zip.parts[0].offset = Some(offset);
+            assert_eq!(refusal(&zip.bytes()), SIZES, "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn refuses_zip64_in_the_local_header() {
+        let base = zip_of(xml(&para("A")).as_bytes());
+        let mut signs: Vec<(&str, Zip)> = Vec::new();
+        let mut zip = base.clone();
+        zip.parts[0].local_extra = vec![
+            0x01, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        signs.push(("extra field", zip));
+        let mut zip = base.clone();
+        zip.parts[0].local_packed = Some(0xFFFF_FFFF);
+        signs.push(("packed size", zip));
+        let mut zip = base.clone();
+        zip.parts[0].local_size = Some(0xFFFF_FFFF);
+        signs.push(("size", zip));
+        for (what, zip) in signs {
+            assert_eq!(refusal(&zip.bytes()), ZIP64, "{what}");
+        }
+        // Another extra field there is fine.
+        let mut zip = base.clone();
+        zip.parts[0].local_extra = vec![0x0A, 0x00, 0x04, 0x00, 1, 2, 3, 4];
+        assert_eq!(paragraphs(&zip.bytes()), Ok(vec!["A".to_string()]));
     }
 
     #[test]
@@ -1551,6 +1750,79 @@ mod tests {
     }
 
     #[test]
+    fn refuses_attributes_word_never_writes() {
+        let w = W_TRANSITIONAL;
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "no value",
+                xml(r#"<w:p junk xmlns:w="urn:decoy"><w:r><w:t>A</w:t></w:r></w:p>"#),
+            ),
+            ("an unquoted value", xml(r#"<w:p w:rsidR=1/>"#)),
+            (
+                "an empty prefix on the root",
+                format!(r#"<document xmlns:="{w}"><body><p><r><t>A</t></r></p></body></document>"#),
+            ),
+            (
+                "a name twice on a paragraph",
+                xml(r#"<w:p w:rsidR="1" w:rsidR="2"/>"#),
+            ),
+            (
+                "a name twice on the root",
+                format!(r#"<w:document xmlns:w="{w}" xmlns:w="{w}"><w:body/></w:document>"#),
+            ),
+            (
+                "a name twice on a skipped element",
+                xml(r#"<w:p><w:bookmarkStart w:id="1" w:id="2"/></w:p>"#),
+            ),
+            (
+                "no space between two attributes",
+                xml(r#"<w:p w:rsidR="1"w:rsidP="2"/>"#),
+            ),
+            (
+                "no space after a single-quoted value",
+                xml(r#"<w:p w:rsidR='1'w:rsidP='2'/>"#),
+            ),
+            ("< in a value", xml(r#"<w:p w:rsidR="<"/>"#)),
+            (
+                "< in a value on a skipped element",
+                xml(r#"<w:p><w:bookmarkStart w:name="a<b"/></w:p>"#),
+            ),
+            (
+                "a reference in a namespace on a paragraph",
+                xml(
+                    r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/m&#97;in"><w:r><w:t>A</w:t></w:r></w:p>"#,
+                ),
+            ),
+            (
+                "a reference in a namespace on the root",
+                format!(
+                    r#"<w:document xmlns:w="{}"><w:body/></w:document>"#,
+                    w.replace("main", "m&#97;in")
+                ),
+            ),
+            (
+                "a prefix taken away",
+                xml(r#"<w:p xmlns:w=""><w:r><w:t>A</w:t></w:r></w:p>"#),
+            ),
+        ];
+        for (what, document) in cases {
+            assert_eq!(refusal_of_xml(&document), XML, "{what}");
+        }
+        // What Word or another honest writer may write still reads.
+        let reads: &[(&str, &[&str])] = &[
+            (r#"<w:p><w:bookmarkStart xmlns="" w:id="0"/><w:r><w:t>A</w:t></w:r></w:p>"#, &["A"]),
+            (r#"<w:p w:rsidR='00A1'><w:r><w:t xml:space='preserve'>A </w:t></w:r></w:p>"#, &["A "]),
+            ("<w:p  w:rsidR=\"1\"\t\t w:rsidP=\"2\"\r\n\n w:rsidRDefault=\"3\"  ><w:r><w:t>A</w:t></w:r></w:p>", &["A"]),
+            (r#"<w:p><w:bookmarkStart w:name="a>b"/><w:r><w:t>A</w:t></w:r></w:p>"#, &["A"]),
+            (r#"<w:p w:rsidR = "1" w:rsidP ='2'><w:r><w:t>A</w:t></w:r></w:p>"#, &["A"]),
+        ];
+        for (body, want) in reads {
+            let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+            assert_eq!(read(body), want, "{body}");
+        }
+    }
+
+    #[test]
     fn refuses_another_root_no_body_and_a_decoy_prefix() {
         let cases = [
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>"#.to_string(),
@@ -1693,6 +1965,23 @@ mod tests {
                 r#"<w:p><w:r><w:rPr><w:vanish w:val="0"{attributes}/></w:rPr><w:t>A</w:t></w:r></w:p>"#
             ))
         });
+    }
+
+    #[test]
+    fn one_skipped_tag_with_many_attributes_stays_linear() {
+        stays_linear(|n| {
+            let attributes: String = (0..n).map(|i| format!(r#" w:a{i}="1""#)).collect();
+            xml(&format!(
+                r#"<w:p><w:bookmarkStart w:id="0"{attributes}/><w:r><w:t>A</w:t></w:r></w:p>"#
+            ))
+        });
+    }
+
+    #[test]
+    fn deleted_marks_joining_stays_linear() {
+        // Sixteen bytes of text a paragraph, so a copy per paragraph would outweigh the parse (with one, it doesn't).
+        let mark = DELETED_MARK.replace(">a<", ">Harbor Lights 1 <");
+        stays_linear(|n| xml(&mark.repeat(n)));
     }
 
     #[test]
