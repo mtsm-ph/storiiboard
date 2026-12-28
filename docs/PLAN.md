@@ -1599,7 +1599,10 @@ markdownText.ts, docxText.ts):
 - Decided while building, to review: the headings are Fountain's to the letter, so a scene number typed before the
   heading ("12 INT. KITCHEN - DAY 12") isn't found in the three; capitals that only a style shows (the file's own
   letters are small) still make a heading but not a speaker's name; Word's automatic list numbers aren't in the file's
-  text, so they don't come in as scene numbers; a line in capitals holding a colon ("SUPER: 1987") isn't a speaker.
+  text, so they don't come in as scene numbers. In Word, a line in capitals followed by an ordinary one is a speaker,
+  unless it holds a colon ("SUPER: 1987") or names a shot, a cut or a jump in time (CLOSE ON, INSERT, LATER; MÁS TARDE),
+  and where the script sets its speakers apart with blank lines, only those are. In a .txt or .md, a heading needs its
+  blank line before and after, as in a Fountain file, and the notice for a file with none says so.
 - Not read: .rtf, Celtx, WriterDuet, Fade In (Kevin, Dec 12: not now).
 
 **As built in 1.25 (Nov 3): the PDF storyboard** (src/features/export/pdfStoryboard.ts, pdfStoryboardFormat.ts):
