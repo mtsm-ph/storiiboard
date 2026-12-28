@@ -1794,6 +1794,39 @@ mod online_without_the_network {
     }
 
     #[test]
+    fn a_held_tile_comes_from_the_cache_stale_or_not_and_none_is_empty() {
+        let h = Harness::new("tiles-held");
+        assert_eq!(
+            refused(h.call("map_tile_held", json!({ "z": 2, "x": 4, "y": 0 }))),
+            "That tile is outside the map."
+        );
+        // Nothing held: empty bytes, never a request (the harness has no network to answer one).
+        assert_eq!(
+            h.call_bytes("map_tile_held", json!({ "z": 3, "x": 4, "y": 2 })),
+            Ok(Vec::new())
+        );
+        // A tile whose lifetime ran out long ago: map_tile would renew it; the page takes it as it is.
+        let tile = [0x89, b'P', b'N', b'G', 7, 7, 7];
+        let folder = h.cache_dir().join("tiles").join("osm").join("3").join("4");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("2.png"), tile).unwrap();
+        fs::write(
+            folder.join("2.json"),
+            json!({ "expires": 1, "etag": null, "last_modified": null }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            h.call_bytes("map_tile_held", json!({ "z": 3, "x": 4, "y": 2 })),
+            Ok(tile.to_vec())
+        );
+        // The sidecar is left as it was: the read writes nothing but the tile's read mark.
+        assert_eq!(
+            fs::read_to_string(folder.join("2.json")).unwrap(),
+            json!({ "expires": 1, "etag": null, "last_modified": null }).to_string()
+        );
+    }
+
+    #[test]
     fn a_tile_server_of_ones_own_is_read_cleared_and_checked() {
         let h = Harness::new("provider");
         assert_eq!(h.call("map_tile_provider", json!({})), Ok(Json::Null));

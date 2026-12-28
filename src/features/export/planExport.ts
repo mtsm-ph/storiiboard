@@ -22,7 +22,7 @@ import { paintOps } from './displayPaint';
 import { paddedScene, safeName } from './names';
 import { writingStatus } from './pdfStoryboardFormat';
 import { dayPlanViews, departmentViews, planPages, printableViews, projectCandidates, sceneCandidates, scaleWords, type LeftOut, type PlanDepartments, type PlanPage, type PlanView } from './planPages';
-import { bundledMeasure, planDrawing, planPrintPage, preparePlanFonts, preparePlanPictures, preparePlanStampFont } from './planRender';
+import { bundledMeasure, planDrawing, planPrintPage, preparePlanFonts, preparePlanPictures, preparePlanStampFont, type PlanPageWords } from './planRender';
 import type { ExportContext, ExportFormat, ExportResult } from './registry';
 import { drawPlanStamp, drawWatermark } from './renderFrame';
 import type { ExportScope } from './scope';
@@ -97,15 +97,38 @@ async function zonesFor(records: Records, views: readonly PlanView[]): Promise<M
 /** The pictures the views' underlays draw, by hash. */
 const underlayShas = (records: Records, views: readonly PlanView[]): string[] => [...new Set(views.flatMap((view) => [...underlayPictures(records, shownItems(records, view.sceneId, view.setupId)).values()]))];
 
-interface Made {
+export interface Made {
   pages: PlanPage[];
   draw: (index: number) => Promise<PrintPage>;
   /** Underlay pictures read at neither size, drawn as a placeholder: pictures the export couldn't print. */
   unreadable: number;
 }
 
-/** The pages laid out, and a way to draw each as the writer takes it. */
-async function makePages(context: ExportContext, views: readonly PlanView[]): Promise<Made> {
+/** What laying a plan's pages out reads: the project, its file, its title, and the paper and print choices (else the defaults). */
+export type PlanPagesArgs = Pick<ExportContext, 'records' | 'projectId' | 'file' | 'title' | 'paper' | 'planUnit' | 'planBothBars' | 'planUnderlay' | 'planGrid'>;
+
+/** How the pages are drawn for where they go. */
+export interface MakePagesOptions {
+  /**
+   * Leave out the scale in words and "Print at actual size (100%)" (the web page): both are true of the
+   * PDF's page, not of a picture fitted to a web page. The scale bar stays, since it scales with the picture.
+   */
+  noScaleWords?: boolean;
+}
+
+/** The words a plan page's foot and legend carry. */
+export function planPageWords(page: PlanPage, options: MakePagesOptions = {}): PlanPageWords {
+  const scaled = options.noScaleWords !== true;
+  return {
+    scale: scaled && page.plan ? scaleWords(page.plan.scale) : '',
+    actualSize: scaled ? t('export.plan.actualSize') : '',
+    noRoom: t('export.plan.noRoom'),
+    legend: t('legend.title'),
+  };
+}
+
+/** The pages laid out, and a way to draw each as the writer takes it: the plan formats' and the web page's (one function). */
+export async function makePages(context: PlanPagesArgs, views: readonly PlanView[], options: MakePagesOptions = {}): Promise<Made> {
   const { records, projectId, file } = context;
   await preparePlanFonts();
   const measure = await bundledMeasure();
@@ -130,8 +153,7 @@ async function makePages(context: ExportContext, views: readonly PlanView[]): Pr
       const page = pages[index];
       if (!page) throw new Error(t('export.plan.cantDraw'));
       const drawing = page.plan ? await planDrawing(page.plan) : null;
-      const words = { scale: page.plan ? scaleWords(page.plan.scale) : '', actualSize: t('export.plan.actualSize'), noRoom: t('export.plan.noRoom'), legend: t('legend.title') };
-      return planPrintPage(page, drawing, words, measure);
+      return planPrintPage(page, drawing, planPageWords(page, options), measure);
     },
   };
 }
@@ -198,11 +220,23 @@ async function writePlanPdf(format: ExportFormat, context: ExportContext): Promi
   return warnings.length === 0 ? { what } : { what, warning: warnings.join(' ') };
 }
 
+/** A painted page as the web page takes it: PNG, or JPEG when that is smaller, and its size in pixels. */
+export interface PaintedSmaller {
+  bytes: Uint8Array;
+  unprintable: number;
+  type: 'image/png' | 'image/jpeg';
+  width: number;
+  height: number;
+}
+
 /**
  * A page painted at PNG_DPI on white, as PNG bytes, and how many of its pictures couldn't be painted; its pictures at the
- * size the project stores them. A watermark (6.17) is drawn over the picture last, by the PNG frames' own code.
+ * size the project stores them. A watermark (6.17) is drawn over the picture last, by the PNG frames' own code. With
+ * `smaller` (the web page), JPEG at 0.85 when that is smaller than the PNG, with the type and size said.
  */
-export async function paintPage(page: PrintPage, file: ProjectFile, watermark: Watermark | null = null): Promise<{ bytes: Uint8Array; unprintable: number }> {
+export async function paintPage(page: PrintPage, file: ProjectFile, watermark?: Watermark | null): Promise<{ bytes: Uint8Array; unprintable: number }>;
+export async function paintPage(page: PrintPage, file: ProjectFile, watermark: Watermark | null, smaller: true): Promise<PaintedSmaller>;
+export async function paintPage(page: PrintPage, file: ProjectFile, watermark: Watermark | null = null, smaller = false): Promise<{ bytes: Uint8Array; unprintable: number } | PaintedSmaller> {
   const scale = PNG_DPI / 72;
   // The stamp's face loaded before the canvas measures it (6.20 review): a fallback's widths would put it off its box.
   if (watermark && page.watermarkRoom) await preparePlanStampFont(watermark.text);
@@ -224,7 +258,12 @@ export async function paintPage(page: PrintPage, file: ProjectFile, watermark: W
   }
   const blob = await canvasBlob(canvas, 'image/png');
   if (!blob) throw new Error(t('export.plan.cantDraw'));
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), unprintable };
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!smaller) return { bytes, unprintable };
+  const jpeg = await canvasBlob(canvas, 'image/jpeg', 0.85);
+  const size = { width: canvas.width, height: canvas.height };
+  if (jpeg && jpeg.size < bytes.length) return { bytes: new Uint8Array(await jpeg.arrayBuffer()), unprintable, type: 'image/jpeg', ...size };
+  return { bytes, unprintable, type: 'image/png', ...size };
 }
 
 // The names (decision 14 brief): "Bey County SC004 Setup 2 plan.pdf", "Bey County SC004 plans.pdf", "Bey County Day 2

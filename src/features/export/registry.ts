@@ -17,6 +17,8 @@ import type { WatermarkUse } from './watermark';
 import { fullArchiveFormat, projectJsonFormat } from './projectJsonFormat';
 import { shotListCsvFormat } from './shotListCsv';
 import { departmentCopyFormat, type DepartmentCopyRun } from './departmentCopyFormat';
+import { webPageFormat } from './webPageFormat';
+import type { WebPageChoice } from '../../core/model/webPage';
 
 // The export registry (1.24, docs/PLAN.md D): a format is one file plus one line below. Each says what it makes, for
 // which scopes, and whether it writes one file or a folder of them; its `run` reads the records in scope (never the
@@ -57,6 +59,8 @@ export interface ExportContext {
   planBothBars?: boolean;
   /** A department's copy (D.1): the departments and switches picked, and the new file the Save dialog named. */
   departmentCopy?: DepartmentCopyRun;
+  /** The web page's sections, day and switches, as the Export window has them. */
+  webPage?: WebPageChoice;
 }
 
 export interface ExportFormatOptions {
@@ -66,6 +70,8 @@ export interface ExportFormatOptions {
   pixelRatio?: boolean;
   /** The format prints plans (6.10), so Export offers the paper, the underlay and the grid. */
   plan?: boolean;
+  /** The format is the web page, so Export offers its sections, its day and its switches instead of the scenes. */
+  webPage?: boolean;
 }
 
 export interface ExportFormat {
@@ -118,7 +124,7 @@ export interface ExportResult {
   note?: string;
 }
 
-export const FORMATS: readonly ExportFormat[] = [pdfStoryboard, shotListCsvFormat, pngFrames, planScenePdf, projectJsonFormat, fullArchiveFormat];
+export const FORMATS: readonly ExportFormat[] = [pdfStoryboard, shotListCsvFormat, pngFrames, planScenePdf, webPageFormat, projectJsonFormat, fullArchiveFormat];
 
 /** What the Plan tile's Export menu offers (6.10): the shown setup's plan as a PDF or a PNG, and its scene's plans. */
 export const PLAN_FORMATS: readonly ExportFormat[] = [planSetupPdf, planSetupPng, planScenePdf];

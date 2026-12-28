@@ -1636,6 +1636,39 @@ src-tauri/src/mcp_server.rs; mcp/licences.ts, scripts/mcpServerCheck.ts):
   Mac's own shells are tried, and fish by its rules; the build stops at a package with no name and carries the bundler's
   own licence; every PR runs the server's tests on Node 22.16.0, the oldest the window asks for.
 
+**As built: Export as a web page (Kevin, Dec 12)** (src/core/model/webPage.ts, src/features/export/webPage/,
+webPageFormat.ts and WebPageOptions.tsx; src-tauri/src/export.rs):
+- Export Project… → Web page writes one `.html` file that opens in any browser, on a phone and offline too: the
+  schedule, the call sheets, the storyboard and the plans, each with a switch kept on this computer, for every day or
+  for one. The words, readers and drawings are the app's own, so the page says what the sheet's PDF and the storyboard's
+  PDF say, but for what is listed below. No format change.
+- What goes is a list, never what is left after removing (`WEB_PAGE_PROPS`), and every section reads records rebuilt from
+  that list by one walk down from the project. A test compares each section, in every mix of them and for every day, with
+  what the app reads from the project itself; another does the same on projects damaged at random, as an imported file
+  can be; a third searches the file's raw bytes for a marker in everything that stays out.
+- The page holds no script and can make no request, by its own policy, first in its head. Every typed word goes in as
+  text; links are http, https, tel and mailto only; every picture is drawn and encoded again, never a stored file's own
+  bytes. The export makes no request either: forecasts and map tiles are the ones this computer holds. Rust writes an
+  `.html` file only for this export, and only when it is a page of the app's own.
+- Phones and emails follow the call sheets' print rule, and "Leave out every phone and email" starts on. The window lists
+  what will be in the file before it is written, in the department copy's words; a test holds the list to the page both
+  ways. Dialogue and action have their own switch, on by itself for a script marked Sensitive.
+- Each call sheet says whether it is as issued, has changed since, or was never issued. The notice says the file's size,
+  with a warning from 15 MB.
+- Decided while building, to review: the page's pictures carry the PDFs' watermark; there is no QR code, since the
+  directions link is there, named for the maps app you chose; a map shows only when this computer already holds its
+  tiles, else a line says so; the plans are pictures with their legend as text, without the paper scale's words, which
+  only paper keeps true; both bundled fonts are inside every page, about 1 MB; the hospital's phone is plain text, not a
+  link, while contacts are left out; a phone number with `*`, `#` or `/` is text, never a link; the two settings go in no
+  settings preset, since a preset is stored in the project; on a page for one day a setup shared by two days lists that
+  day's frames only, and draws the sun and the camera's cone and height for that day, while the plan PDF's packet for a
+  day lists every frame; that page still says "Day 2 of 5", as the day's call sheet does; a day the forecast doesn't
+  cover says nothing of the weather, where the PDF says it wasn't fetched; the notice doesn't list the scenes with no
+  plan, which the plan PDF's does.
+- Eight break-it reviews, their findings fixed: no way was found for a project to put markup, a script, a request or
+  another kind of link in the page. One contact had got in that should have stayed out, an email in the credit of a
+  person's own map server.
+
 **As built in 1.25 (Nov 3): the PDF storyboard** (src/features/export/pdfStoryboard.ts, pdfStoryboardFormat.ts):
 - Storyboard (PDF), the format Export starts on: US Letter landscape, three frames a row, each scene under its heading
   (number, heading, length) and carried on to the next page as "(continued)". Under each frame: its shot number as on

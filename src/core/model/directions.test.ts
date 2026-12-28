@@ -37,3 +37,20 @@ describe('directions links', () => {
     expect(directionsLink('google', diner, place)).not.toContain('Route');
   });
 });
+
+describe('a lone surrogate in an address', () => {
+  it('is made U+FFFD in each app’s link, and a whole pair is kept', () => {
+    const high = { name: 'Diner', address: 'Pier \uD83D 9' };
+    const low = { name: 'Diner', address: 'Pier \uDE00 9' };
+    const pair = { name: 'Diner', address: 'Pier 🎬 9' };
+    expect(directionsLink('google', high, null)).toBe('https://www.google.com/maps/dir/?api=1&destination=Pier%20%EF%BF%BD%209');
+    expect(directionsLink('apple', high, null)).toBe('https://maps.apple.com/?daddr=Pier%20%EF%BF%BD%209');
+    expect(directionsLink('osm', high, null)).toBe('https://www.openstreetmap.org/search?query=Pier%20%EF%BF%BD%209');
+    expect(directionsLink('google', low, null)).toBe('https://www.google.com/maps/dir/?api=1&destination=Pier%20%EF%BF%BD%209');
+    expect(directionsLink('apple', low, null)).toBe('https://maps.apple.com/?daddr=Pier%20%EF%BF%BD%209');
+    expect(directionsLink('osm', low, null)).toBe('https://www.openstreetmap.org/search?query=Pier%20%EF%BF%BD%209');
+    expect(directionsLink('google', pair, null)).toBe('https://www.google.com/maps/dir/?api=1&destination=Pier%20%F0%9F%8E%AC%209');
+    expect(directionsLink('apple', pair, null)).toBe('https://maps.apple.com/?daddr=Pier%20%F0%9F%8E%AC%209');
+    expect(directionsLink('osm', pair, null)).toBe('https://www.openstreetmap.org/search?query=Pier%20%F0%9F%8E%AC%209');
+  });
+});

@@ -200,8 +200,16 @@ export function mapLink(fields: Pick<LocationFields, 'address' | 'name'>, place:
     return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`;
   }
   const query = (fields.address.trim() || fields.name.trim()).replace(/\s+/g, ' ');
-  return query === '' ? null : `https://www.openstreetmap.org/search?query=${encodeURIComponent(query)}`;
+  return query === '' ? null : `https://www.openstreetmap.org/search?query=${linkQuery(query)}`;
 }
+
+/**
+ * A query for a link, percent-encoded. A lone surrogate (half of an emoji, from a broken paste or an imported file) is
+ * made U+FFFD first, since encodeURIComponent throws on one, and that would stop the call sheet, its PDF and the web
+ * page. With the `u` flag only a lone one matches; no lookbehind (Safari before 16.4 can't parse one), and not
+ * `toWellFormed`, which is newer still.
+ */
+export const linkQuery = (query: string): string => encodeURIComponent(query.replace(/\p{Surrogate}/gu, '\uFFFD'));
 
 /** Where a location's time zone came from (4.3): chosen on it, looked up from its place on the map, or this computer's. */
 export type ZoneSource = 'location' | 'map' | 'computer';

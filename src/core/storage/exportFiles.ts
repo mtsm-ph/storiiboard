@@ -82,7 +82,9 @@ const downloading = (name: string, bytes: Uint8Array): Promise<void> => {
  */
 export async function chooseExportFile(name: string, desktop: boolean, origin?: ExportOrigin): Promise<ExportTarget | null> {
   if (!desktop) return { label: name, write: downloading };
-  const path = await invoke<string | null>('export_choose_file', { name });
+  // A web page is asked for as one (export.rs, `page`): Rust then takes only a plain `.html` name, and writes it only as
+  // the app's own page, by its head.
+  const path = /\.html$/i.test(name) ? await invoke<string | null>('export_choose_file', { name, page: true }) : await invoke<string | null>('export_choose_file', { name });
   if (path === null) return null;
   // Rust lets the file be written once; until then it stays writable, so an export that stops first says it is over.
   let open = true;

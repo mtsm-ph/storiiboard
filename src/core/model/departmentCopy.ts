@@ -13,7 +13,7 @@ import { keptFor, recordsOfType } from './recordIndex';
 import { projectShootDays } from './shootDay';
 import { fileSharing, folderSharing, sharedWith } from './sharing';
 import { sceneLabel } from './storyboard';
-import { t, tn } from '../i18n';
+import { list, t, tn } from '../i18n';
 
 // A department's copy as a file (D.1, private/DEPARTMENTS_DECISIONS.md, decisions 1, 2 and 12): a new .sbd built from
 // the records chosen, never the project with parts hidden. The rule everything here follows (Kevin): a file on someone's
@@ -1170,6 +1170,19 @@ function recordName(records: Records, record: SbdRecord, depth = 0): string {
   }
 }
 
+/**
+ * A name without any phone or email a reader sees in it (`seen`): exactly as stored when there is none; else as stored but
+ * for that, its accents and vowel signs kept; and as it is read, without them, only where the stored text hides one.
+ */
+export function nameWithoutContacts(name: string, seen: (text: string) => string): string {
+  const read = seen(name);
+  const clean = withoutContactsDropped(read);
+  if (clean === read) return name;
+  const without = withoutContactsDropped(name);
+  const left = seen(without);
+  return withoutContactsDropped(left) === left ? without : clean;
+}
+
 /** The `prop` a record's sort key is found under (round 4): it goes as stored, so a key out of shape is read too. */
 export const SORT_KEY_PROP = 'sortKey';
 
@@ -1178,18 +1191,21 @@ export const SORT_KEY_PROP = 'sortKey';
  * (holdsPhoneOrEmail), one entry per text (a record's prop), in the copy's order. Every string the copy keeps either way
  * (KEPT_EITHER_WAY) is read, but a NOT_TYPED prop's only where it lacks its reason's shape; and a record's sort key
  * where it isn't in order.ts's alphabet. `records` are the project's, for the names. A name that itself holds a contact
- * is given without it, so no value found is ever in the answer.
+ * is given without it, so no value found is ever in the answer. Only the records are read, so a web page's own records
+ * (webPageRecords) are read by the same table; the page passes `seen`, which gives a text as the page shows it (`key`:
+ * the `type.prop` it is printed from; none for a name).
  */
-export function typedContactsIn(contents: CopyContents, records: Records): TypedContact[] {
+export function typedContactsIn(contents: Pick<CopyContents, 'records'>, records: Records, seen: (text: string, key?: string) => string = (text) => text): TypedContact[] {
   const found: TypedContact[] = [];
   for (const record of contents.records) {
     const rules = COPY_TYPES[record.type].props;
     let name: string | null = null;
-    const nameOf = () => (name ??= withoutContactsDropped(recordName(records, records[record.id] ?? record)));
+    const nameOf = () => (name ??= nameWithoutContacts(recordName(records, records[record.id] ?? record), seen));
     for (const [prop, value] of Object.entries(record.props)) {
       const key = `${record.type}.${prop}`;
       const how = Object.hasOwn(rules, prop) ? rules[prop] : undefined;
       if (how === undefined || !KEPT_EITHER_WAY.has(how)) continue;
+      const holds = (text: string): boolean => holdsPhoneOrEmail(seen(text, key));
       // A frame's department entries one by one (D.3d): a department's note is its own text, named apart ("Frame 1A,
       // Wardrobe note"); a hit anywhere else in an entry (a newer version's key, a hand-edited value) names the frame alone.
       if (key === 'shot.department_status' && isObject(value)) {
@@ -1197,17 +1213,17 @@ export function typedContactsIn(contents: CopyContents, records: Records): Typed
         for (const [department, entry] of Object.entries(value)) {
           const note = isObject(entry) && Object.hasOwn(entry, 'note') ? entry.note : undefined;
           const rest = isObject(entry) ? Object.fromEntries(Object.entries(entry).filter(([inner]) => inner !== 'note')) : entry;
-          if (textsOf(note).some(holdsPhoneOrEmail)) found.push({ type: record.type, id: record.id, prop, name: nameOf(), department });
-          if (typedStrings(key, { [department]: rest ?? null }).some(holdsPhoneOrEmail)) elsewhere = true;
+          if (textsOf(note).some(holds)) found.push({ type: record.type, id: record.id, prop, name: nameOf(), department });
+          if (typedStrings(key, { [department]: rest ?? null }).some(holds)) elsewhere = true;
         }
         if (elsewhere) found.push({ type: record.type, id: record.id, prop, name: nameOf() });
         continue;
       }
-      if (!typedStrings(key, value).some(holdsPhoneOrEmail)) continue;
+      if (!typedStrings(key, value).some(holds)) continue;
       // The watermark is the project's, but a person finds it as the watermark.
       found.push({ type: record.type, id: record.id, prop, name: key === 'project.watermark' ? t('departmentCopy.watermarkPlace') : nameOf() });
     }
-    if (!SORT_KEY_SHAPE.test(record.sortKey) && holdsPhoneOrEmail(record.sortKey)) found.push({ type: record.type, id: record.id, prop: SORT_KEY_PROP, name: nameOf() });
+    if (!SORT_KEY_SHAPE.test(record.sortKey) && holdsPhoneOrEmail(seen(record.sortKey))) found.push({ type: record.type, id: record.id, prop: SORT_KEY_PROP, name: nameOf() });
   }
   return found;
 }
@@ -1240,6 +1256,26 @@ export function typedPlaceName(place: TypedContact): string {
   const department = isDepartment(place.department) ? DEPARTMENT_LABELS[place.department] : withoutContactsDropped(place.department);
   const note = t('departmentStatus.noteLabel', { department });
   return place.name ? t('departmentCopy.notePlace', { place: place.name, note }) : note;
+}
+
+/** How many places of texts holding a contact the window names before "and N more". */
+const NAMES_SHOWN = 5;
+
+/**
+ * The window's words for texts that go as typed and hold a phone or an email: "as typed in 2 texts: Pier 9, Frame 1A",
+ * each place named once (several untitled ones, two locations of one name, with how many), five at most; null for none.
+ * One function for the Department copy window and the web page's.
+ */
+export function typedContactsLine(typed: readonly TypedContact[]): string | null {
+  if (typed.length === 0) return null;
+  const times = new Map<string, number>();
+  for (const place of typedPlaces(typed)) {
+    const shown = typedPlaceName(place) || t('departmentCopy.unnamed');
+    times.set(shown, (times.get(shown) ?? 0) + 1);
+  }
+  const places = [...times].map(([name, n]) => tn('departmentCopy.nameTimes', n, { name }));
+  const named = places.length > NAMES_SHOWN ? [...places.slice(0, NAMES_SHOWN), tn('departmentCopy.moreNames', places.length - NAMES_SHOWN)] : places;
+  return tn('departmentCopy.exceptTyped', typed.length, { names: list(named) });
 }
 
 /**

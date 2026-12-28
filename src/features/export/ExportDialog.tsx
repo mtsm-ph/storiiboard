@@ -19,6 +19,7 @@ import { boardTitle } from '../moodboards/boards';
 import { isDeck, pagesOf } from '../moodboards/pages';
 import { closeExportDialog, useExportDeck, useExportDialog, useExportFormatId, useExportPlan, useExportSwatches } from './exportStore';
 import { groupName } from '../birdseye/plan/library';
+import { exportTitle } from './names';
 import { nothingWords, planExportName } from './planExport';
 import { PRINT_DEPARTMENTS, type PlanDepartments } from './planPages';
 import { DAY_PLAN_FORMATS, DECK_FORMATS, FORMATS, PLAN_FORMATS, SWATCH_FORMATS } from './registry';
@@ -27,6 +28,8 @@ import type { ExportScope } from './scope';
 import { POSITION_LABEL, readWatermark } from './watermark';
 import { WatermarkDialog } from './WatermarkDialog';
 import { DepartmentCopyDialog } from './DepartmentCopyDialog';
+import { useWebPageOptions, WebPageOptions } from './WebPageOptions';
+import { webPageFileName } from './webPageFormat';
 import { localizeError, pluralKey, t, tn } from '../../core/i18n';
 import { Trans } from '../../ui/Trans';
 
@@ -44,14 +47,17 @@ export function ExportHost() {
 }
 
 /** Export and Watermark Settings, each in a window of the app's own (polish B). */
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, width, children }: { title: string; onClose: () => void; width?: number; children: ReactNode }) {
   return (
-    <InAppWindow title={title} onClose={onClose}>
+    <InAppWindow title={title} onClose={onClose} {...(width === undefined ? {} : { width })}>
       <NoticeBar />
       <div className="flex flex-col gap-4 p-4">{children}</div>
     </InAppWindow>
   );
 }
+
+/** Export's window width, px: Export Project's seven formats in rows of four, every name whole. */
+const EXPORT_WIDTH = 640;
 
 /** The status while the system's Save or folder dialog is open: Cancel still reads Cancel then, not Stop. */
 const CHOOSING = 'choosing';
@@ -81,6 +87,7 @@ function ExportDialog() {
   const plan = useExportPlan();
   const askedFormat = useExportFormatId();
   const formats = swatches ? SWATCH_FORMATS : plan ? (plan.kind === 'day' ? DAY_PLAN_FORMATS : PLAN_FORMATS) : deckId ? DECK_FORMATS : FORMATS;
+  const manyFormats = formats.length > 5;
   const [formatId, setFormatId] = useState(askedFormat !== null && formats.some((f) => f.id === askedFormat) ? askedFormat : (formats[0]?.id ?? ''));
   // A plan's paper is the call sheet's choice (4.6), by region unless set; the underlay and the grid print unless turned off.
   const paperChoice = usePaperChoice();
@@ -137,11 +144,19 @@ function ExportDialog() {
     () => (plans && projectId !== null && planCount === 0 ? nothingWords(format, records, projectId, plan ?? undefined, scope, planDepartments) : ''),
     [plans, format, records, projectId, plan, scope, planDepartments, planCount],
   );
+  // The web page: its sections, day and switches, and what the file will hold, worked out only while it is chosen.
+  const webPageOn = format?.options?.webPage === true;
+  // Every export's title (exportTitle): the web page's list reads the title the page prints, a phone in a file's name too.
+  const projectName = project?.name ?? '';
+  const projectProps = projectId === null ? undefined : records[projectId]?.props;
+  const runTitle = exportTitle(projectProps, projectName);
+  const webPage = useWebPageOptions(records, projectId, webPageOn, runTitle);
+  const webPageNothing = webPageOn && webPage.contents !== null && !webPage.contents.something;
   // A PNG of each department is a folder of pictures (6.17); every other choice writes what the format always writes.
   const output = format ? (plans && format.outputFor ? format.outputFor(planDepartments) : format.output) : 'file';
   if (!project) return null;
   const props = records[project.projectId]?.props;
-  const projectTitle = typeof props?.title === 'string' && props.title.trim() !== '' ? props.title : project.name;
+  const projectTitle = runTitle;
   const colours = swatches ? swatchSet(records, project.projectId, swatches) : null;
   // A deck's files are named for the deck, a palette's for its scene and the brand kit's for its company.
   const title = swatches ? (colours?.name ?? projectTitle) : deck ? boardTitle(deck) : projectTitle;
@@ -163,7 +178,11 @@ function ExportDialog() {
     if (!format || busy.current) return;
     busy.current = true;
     // A plan's file is named as its run names it (planExportName), so the Save dialog offers the name that is written.
-    const name = plans ? planExportName(format, { title, records, scope, planDepartments, ...(plan ? { plan } : {}) }) : format.name(title, scene?.fields.number ?? null);
+    const name = plans
+      ? planExportName(format, { title, records, scope, planDepartments, ...(plan ? { plan } : {}) })
+      : webPageOn
+        ? webPageFileName(title, records, webPage.choice.dayId)
+        : format.name(title, scene?.fields.number ?? null);
     const controller = new AbortController();
     stopper.current = controller;
     // Files actually written, not frames drawn: the PDF draws every frame before it writes its one file, so a PDF
@@ -217,6 +236,7 @@ function ExportDialog() {
         ...(swatches ? { swatches } : {}),
         ...(plan ? { plan } : {}),
         ...(plans ? { paper, planUnderlay, planGrid, planDepartments, planUnit, planBothBars } : {}),
+        ...(webPageOn ? { webPage: webPage.choice } : {}),
         pixelRatio: pixelRatio === '2' ? 2 : 1,
         file: project.file,
         target,
@@ -250,13 +270,18 @@ function ExportDialog() {
   };
 
   return (
-    <Modal title={t('exportDialog.export')} onClose={stop}>
+    // Wider than the kit's 520 for Export Project's seven formats, in rows of four: every name whole, and still inside
+    // the kit's smallest window (1024 wide). A deck's, a plan's and a palette's few keep the kit's width.
+    <Modal title={t('exportDialog.export')} onClose={stop} {...(manyFormats ? { width: EXPORT_WIDTH } : {})}>
       {/* The kit's segmented control, square and ink-filled, rather than the webview's round radio dots. */}
       <SegmentedControl
         label={t('exportDialog.format')}
         options={formats.map((f) => ({ value: f.id, label: f.label, hint: f.description }))}
         value={format?.id ?? ''}
         onChange={setFormatId}
+        // More than five names don't fit one row of the window: rows of four, every name whole in
+        // English and Spanish at about 151 px a cell.
+        {...(manyFormats ? { columns: 4 } : {})}
       />
       {format && <p className="-mt-2 text-[12px] text-text-muted">{format.description}</p>}
       {format?.options?.scenePalettes && (
@@ -334,7 +359,8 @@ function ExportDialog() {
           <Toggle label={t('export.plan.grid')} checked={planGrid} disabled={running !== null} onChange={setPlanGrid} />
         </>
       )}
-      {!whole && !deckId && !swatches && !plan && (
+      {webPageOn && <WebPageOptions state={webPage} disabled={running !== null} />}
+      {!whole && !deckId && !swatches && !plan && !webPageOn && (
       <Select
         label={t('exportDialog.scenes')}
         value={sceneId}
@@ -356,6 +382,9 @@ function ExportDialog() {
         </p>
       ) : swatches ? (
         <p className="text-[13px]">{tn('count.colors', colours?.hexes.length ?? 0)}</p>
+      ) : webPageOn ? (
+        // The window's own alert says when there is nothing to show (WebPageOptions); otherwise, the watermark.
+        webPageNothing ? null : <p className="text-[13px]">{carries ? t('export.watermark', { text: watermark.text, position: POSITION_LABEL[watermark.position].toLowerCase() }) : t('export.noWatermark')}</p>
       ) : noPlans ? (
         <p role="alert" className="sb-label inline-block self-start bg-warning px-[7px] py-1 text-paper-fixed" data-plan-nothing="">
           {nothing}
@@ -400,7 +429,7 @@ function ExportDialog() {
       )}
       <div className="flex justify-end gap-2">
         <Button onClick={stop}>{running === null || running === CHOOSING ? t('common.cancel') : t('export.stop')}</Button>
-        <Button variant="primary" disabled={running !== null || noPages || noColours || noPlans || (frames === 0 && !whole && !deckId && !swatches && !plans)} onClick={() => void run()}>
+        <Button variant="primary" disabled={running !== null || noPages || noColours || noPlans || webPageNothing || (frames === 0 && !whole && !deckId && !swatches && !plans && !webPageOn)} onClick={() => void run()}>
           {output === 'folder' ? t('export.chooseFolder') : t('export.save')}
         </Button>
       </div>

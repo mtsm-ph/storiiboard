@@ -157,6 +157,24 @@ export interface Settings {
    * Null until the person first changes one (and in settings from before 6.8): then the start follows their department.
    */
   planLayers: PlanLayerStates | null;
+  /** The web page's sections (Export as a web page), as last picked in Export, in the page's order. */
+  webPageSections: WebPageSectionName[];
+  /** "Leave out every phone and email" for the web page, as last set; on unless turned off. */
+  webPageLeaveOutContacts: boolean;
+}
+
+/**
+ * The web page's sections in the page's order (WEB_SECTIONS in src/core/model/webPage.ts, held equal to this by
+ * webPageSettings.test.ts), named here so the settings read them without loading the page's model.
+ */
+export const WEB_PAGE_SECTION_NAMES = ['schedule', 'callSheets', 'storyboard', 'plans'] as const;
+export type WebPageSectionName = (typeof WEB_PAGE_SECTION_NAMES)[number];
+
+/** The sections stored, known names only, in the page's order; none stored, or none known: all four. */
+export function webPageSectionsOf(value: unknown): WebPageSectionName[] {
+  const stored = Array.isArray(value) ? value : [];
+  const known = WEB_PAGE_SECTION_NAMES.filter((name) => stored.includes(name));
+  return known.length > 0 ? known : [...WEB_PAGE_SECTION_NAMES];
 }
 
 export interface SavedCustomWorkspace {
@@ -249,6 +267,8 @@ export const DEFAULT_SETTINGS: Settings = {
   customWorkspaces: [],
   tilesOffered: [],
   planLayers: null,
+  webPageSections: [...WEB_PAGE_SECTION_NAMES],
+  webPageLeaveOutContacts: true,
 };
 
 type Reader = Pick<Storage, 'getItem'>;
@@ -304,6 +324,8 @@ export function loadSettings(storage: Reader | undefined = browserStorage()): Se
         ? [...new Set(saved.tilesOffered.filter((k): k is string => typeof k === 'string'))]
         : [],
       planLayers: planLayerStatesOf(saved.planLayers),
+      webPageSections: webPageSectionsOf(saved.webPageSections),
+      webPageLeaveOutContacts: saved.webPageLeaveOutContacts !== false,
     };
   } catch {
     return { ...DEFAULT_SETTINGS, backups: { ...DEFAULT_KEEP }, syncNoted: [] };

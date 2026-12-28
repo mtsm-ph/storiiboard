@@ -1,6 +1,6 @@
 import type { Place } from '../net/places';
 import type { DirectionsApp } from '../storage/settings';
-import { mapLink, type LocationFields } from './location';
+import { linkQuery, mapLink, type LocationFields } from './location';
 
 // The directions link of a location (4.6, docs/PHASE4_DECISIONS.md decision 4): the link the call sheet prints under
 // its address and puts in the QR code, and what "Copy map link" copies. It opens the app Settings → App names (Google
@@ -24,7 +24,7 @@ export function directionsLink(app: DirectionsApp, fields: Pick<LocationFields, 
   // The address, else the name, as the map link does; spaces run together are one.
   const query = (fields.address.trim() || fields.name.trim()).replace(/\s+/g, ' ');
   if (query === '') return null;
-  if (app === 'google') return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query)}`;
-  if (app === 'apple') return `https://maps.apple.com/?daddr=${encodeURIComponent(query)}`;
+  if (app === 'google') return `https://www.google.com/maps/dir/?api=1&destination=${linkQuery(query)}`;
+  if (app === 'apple') return `https://maps.apple.com/?daddr=${linkQuery(query)}`;
   return mapLink(fields, null);
 }

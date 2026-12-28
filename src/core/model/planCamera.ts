@@ -160,7 +160,7 @@ export function shownFrame(records: Records, cameraId: string): SbdRecord | null
 }
 
 /** The project a record sits in, by its ancestors. */
-function projectOf(records: Records, record: SbdRecord): string | null {
+export function projectOf(records: Records, record: SbdRecord): string | null {
   let at: SbdRecord | undefined = record;
   for (let i = 0; at && i < 16; i += 1) {
     if (at.type === 'project') return at.id;

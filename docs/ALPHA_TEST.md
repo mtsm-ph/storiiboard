@@ -439,6 +439,25 @@ marked "(CI: …)" needs only a glance on the real app; the name after it is the
 - [ ] [Mac] [Kevin] Trackpad mode is on by default: two fingers pan, a pinch zooms, on plans and boards. (6.5.3)
 - [ ] [Mac] [Kevin] A big plan on your Mac: pan, zoom, drag and a held turn key feel smooth. (6.11, 6.26)
 
+## Export as a web page
+
+- [ ] [Mac] [Windows] Export Project… → Web page, all four sections, of a real project: the notice says the file's size.
+  Open the file in Safari, Chrome and Edge: the schedule, the call sheets, the storyboard and the plans match the app's.
+  (Dec 12) (CI: e2e/webPage.spec.ts)
+- [ ] [Kevin] Send it to your phone and open it there, from Mail or Messages and from Files: it reads without scrolling
+  sideways, with the phone offline too, and Google Maps (or the app you chose in Settings) opens with directions. Export
+  it again with "Leave out every phone and email" off: a phone number calls. (Dec 12)
+- [ ] [Kevin] Print it from the browser, on A4 and Letter: each call sheet starts a page, no frame is cut between two
+  pages, and a dark page prints light. (Dec 12)
+- [ ] "Leave out every phone and email" on, as it starts: the window's list names what still goes (the hospital's, the
+  emergency numbers, a number typed in a note), and the page shows no other. Off: the numbers the call sheets print.
+  (Dec 12) (CI: src/features/export/webPage/gate.test.ts)
+- [ ] One day only: the page holds nothing of another day. (Dec 12) (CI: src/features/export/webPage/gate.test.ts)
+- [ ] An issued call sheet says its version and time on the page, and that nothing has changed since; edit the day and
+  export again: it says it changed since. (Dec 12)
+- [ ] [Kevin] Your largest project with everything on: how long it takes, the size warning from 15 MB, and whether your
+  phone opens it. (Dec 12)
+
 ## Suggestions and the assistant (Phase 7)
 
 7.0 (suggestions in the model) has nothing to try by hand: it has no screen. 7.1 brings change files in; 7.2's review

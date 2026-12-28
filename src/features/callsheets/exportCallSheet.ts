@@ -24,7 +24,7 @@ import type { GatheredMap } from './sheetMap';
  * not it is still fresh. Never asks the network (`mayAsk` false): a PDF is made offline, and the tile has already
  * asked once when the day was shown.
  */
-async function heldForecasts(sheet: CallSheet): Promise<Map<string, PdfForecast>> {
+export async function heldForecasts(sheet: CallSheet): Promise<Map<string, PdfForecast>> {
   const held = new Map<string, PdfForecast>();
   const { date, callTime } = sheet.day.fields;
   if (!isDayDate(date)) return held;

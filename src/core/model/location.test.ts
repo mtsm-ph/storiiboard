@@ -302,3 +302,11 @@ describe('a location on the map (3.4)', () => {
     ]);
   });
 });
+
+describe('a lone surrogate in a map link', () => {
+  it('is made U+FFFD, alone high or low, and a whole pair is kept', () => {
+    expect(mapLink({ address: 'Pier \uD83D', name: 'Diner' })).toBe('https://www.openstreetmap.org/search?query=Pier%20%EF%BF%BD');
+    expect(mapLink({ address: '\uDE00 Pier', name: 'Diner' })).toBe('https://www.openstreetmap.org/search?query=%EF%BF%BD%20Pier');
+    expect(mapLink({ address: '', name: 'Café 🎬' })).toBe('https://www.openstreetmap.org/search?query=Caf%C3%A9%20%F0%9F%8E%AC');
+  });
+});

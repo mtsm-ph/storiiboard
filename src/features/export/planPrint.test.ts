@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { Fragment, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
@@ -16,12 +15,11 @@ import { makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { DARK_COLOURS } from '../../ui/canvas/canvasPalette';
 import { DIM_OPACITY } from '../../ui/canvas/ItemNodes';
 import { RAISED } from '../../ui/canvas/paperColours';
-import type { CanvasItem } from '../../ui/canvas/types';
 import { FILL_OPACITY as CONE_FILL } from '../birdseye/plan/cameraDraw';
 import { iconShapesOf } from '../birdseye/plan/iconDraw';
 import { setLayerShow, showAllLayers } from '../birdseye/plan/layersStore';
 import { drawWallsChanges, openingProps, placeIconChanges } from '../birdseye/plan/planItems';
-import { arcCubics, displayOps, parsePathData, parsePaint, wedgeTurn, type DisplayOp, type Matrix, type PrintNode, type Segment } from './deckDisplay';
+import { arcCubics, displayOps, parsePathData, parsePaint, wedgeTurn, type DisplayOp, type Matrix, type Segment } from './deckDisplay';
 import { paintOps } from './displayPaint';
 import { leftOutWords, planDayPdf, planExportName, planPageWarnings, planScenePdf, planSetupPdf, planSetupPng, type PlanTarget } from './planExport';
 import { pdfPageSize, writeDeckPdf, type FontLoader, type PictureLoader, type PrintPage } from './deckPdfWriter';
@@ -51,7 +49,8 @@ import {
   type PlanPrintOptions,
   type PlanView,
 } from './planPages';
-import { footBand, HALO_POINTS, HAIRLINE, KIT_LINE, onPage, planPrintPage, printWeights, printZoom, PRINT_COLOURS } from './planRender';
+import { footBand, HALO_POINTS, HAIRLINE, KIT_LINE, onPage, planPrintPage, printWeights } from './planRender';
+import { IDENTITY, mul, stageOf } from './planStageStandIn';
 import { planStampBox, stampInset } from './planStamp';
 import { drawPlanStamp } from './renderFrame';
 import { POSITIONS, type Watermark, type WatermarkPosition } from './watermark';
@@ -144,78 +143,6 @@ async function furnished() {
   await apply(assignFrameChanges(records(), 'f1', camera));
   await apply(assignFrameChanges(records(), 'f2', camera));
   return { sceneId, setupId, otherId, camera, light, flag, wallId: wall.ids[0] ?? '' };
-}
-
-// A stand-in for PageStage: the plan's React elements as Konva would make them, as PrintNodes.
-
-const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
-const mul = (first: Matrix, second: Matrix): Matrix => {
-  const [a1, b1, c1, d1, e1, f1] = first;
-  const [a2, b2, c2, d2, e2, f2] = second;
-  return [a1 * a2 + b1 * c2, a1 * b2 + b1 * d2, c1 * a2 + d1 * c2, c1 * b2 + d1 * d2, e1 * a2 + f1 * c2 + e2, e1 * b2 + f1 * d2 + f2];
-};
-
-/** Konva's transform for a node's attributes: its offset, scale, rotation, then its place. */
-function konvaMatrix(a: Record<string, unknown>): Matrix {
-  const n = (k: string, d: number) => {
-    const v = a[k];
-    return typeof v === 'number' ? v : d;
-  };
-  const r = (n('rotation', 0) * Math.PI) / 180;
-  let m: Matrix = [1, 0, 0, 1, -n('offsetX', 0), -n('offsetY', 0)];
-  m = mul(m, [n('scaleX', 1), 0, 0, n('scaleY', 1), 0, 0]);
-  m = mul(m, [Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0]);
-  return mul(m, [1, 0, 0, 1, n('x', 0), n('y', 0)]);
-}
-
-const KINDS: Readonly<Record<string, PrintNode['kind']>> = { Group: 'group', Rect: 'rect', Line: 'line', Path: 'path', Text: 'text', Circle: 'ellipse', Wedge: 'wedge', Shape: 'glyph', Image: 'image' };
-
-function nodesOf(element: ReactNode): PrintNode[] {
-  if (Array.isArray(element)) return element.flatMap((e: ReactNode) => nodesOf(e));
-  if (!isValidElement(element)) return [];
-  const el = element as ReactElement<Record<string, unknown>>;
-  const props = el.props;
-  if (el.type === Fragment) return nodesOf(props.children as ReactNode);
-  if (typeof el.type === 'function') {
-    const fn = el.type as ((p: unknown) => ReactNode) & { name: string };
-    // The two drawings with hooks: an icon's text (its Shape carries the part) and a picture (its image carries its hash).
-    const part = props.part as { kind?: string } | undefined;
-    if (part?.kind === 'text') return [{ kind: 'glyph', matrix: IDENTITY, opacity: 1, visible: true, attrs: { sbText: part }, children: [] }];
-    if (fn.name === 'PictureNode') return [{ kind: 'image', matrix: IDENTITY, opacity: 1, visible: true, attrs: { sbSha: props.sha256 ?? '', width: props.width, height: props.height }, children: [] }];
-    return nodesOf(fn(props));
-  }
-  const kind = typeof el.type === 'string' ? KINDS[el.type] : undefined;
-  if (!kind) return [];
-  const attrs: Record<string, unknown> = { ...props };
-  const node: PrintNode = {
-    kind,
-    matrix: konvaMatrix(attrs),
-    opacity: typeof attrs.opacity === 'number' ? attrs.opacity : 1,
-    visible: attrs.visible !== false,
-    attrs,
-    children: kind === 'group' ? nodesOf(props.children as ReactNode) : [],
-  };
-  if (kind === 'text') {
-    const size = typeof attrs.fontSize === 'number' ? attrs.fontSize : 12;
-    return [{ ...node, layout: { lines: [{ text: typeof attrs.text === 'string' ? attrs.text : '' }], width: typeof attrs.width === 'number' ? attrs.width : 0, height: size, baselineShift: size * 0.35 } }];
-  }
-  return [node];
-}
-
-/** The plan area as PageStage draws it in print mode: page fitted to the box, each item's drawing past its box under it, a dimmed one dimmed. */
-function stageOf(area: PlanArea): PrintNode {
-  const s = Math.min(area.box.width / area.world.width, area.box.height / area.world.height);
-  const context = { colours: PRINT_COLOURS, zoom: printZoom(area.pointsPerUnit), inView: true, present: true, print: true };
-  const itemNode = (item: CanvasItem): PrintNode => {
-    const place = konvaMatrix({ x: item.x + item.width / 2, y: item.y + item.height / 2, offsetX: item.width / 2, offsetY: item.height / 2, rotation: item.rotation });
-    const children: PrintNode[] = [];
-    if (item.beyond) children.push({ kind: 'group', matrix: place, opacity: 1, visible: true, attrs: {}, children: nodesOf(item.beyond.draw({ width: item.width, height: item.height, rotation: item.rotation, ...context })) });
-    children.push({ kind: 'group', matrix: place, opacity: 1, visible: true, attrs: {}, children: nodesOf(item.draw?.({ width: item.width, height: item.height, ...context })) });
-    return { kind: 'group', matrix: IDENTITY, opacity: item.dim ? DIM_OPACITY : 1, visible: true, attrs: {}, children };
-  };
-  const offX = (area.box.width - area.world.width * s) / 2 - area.world.x * s;
-  const offY = (area.box.height - area.world.height * s) / 2 - area.world.y * s;
-  return { kind: 'group', matrix: [s, 0, 0, s, offX, offY], opacity: 1, visible: true, attrs: {}, children: area.items.map(itemNode) };
 }
 
 /** A plan page's display list, as planRender makes it (its drawing through printWeights). */
