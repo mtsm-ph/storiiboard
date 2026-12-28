@@ -8,7 +8,7 @@ import { CLASS_NAMES } from './style';
 //   is never markup: whatever a section passes as a child is text, escaped.
 // - Elements from a fixed list, attributes from a fixed list per name, each value checked; `href`, `src`, `style` and
 //   any `on…` can't be asked for. Links come only from link() (http and https), jump() (`#id`), phone() and mail().
-// - Text drops what could reorder or hide what it says (control characters, bidi controls, lone surrogates).
+// - Text drops what could reorder or hide what it says (control characters, bidi controls and marks, lone surrogates).
 // Everything is linear in what it is given: markup is a tree of parts joined once, at the end.
 
 declare const brand: unique symbol;
@@ -43,12 +43,13 @@ const MARK_RUN = /[\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]{9,}/gu;
 const COMBINING = /^[\p{Mn}\p{Me}]$/u;
 
 /**
- * Text as it can be shown: a carriage return (alone, as an old Mac file has it, or before a line feed) made one line feed,
- * so an address typed in an old file keeps its lines; NUL and the other C0 and C1 controls dropped (tab and line feed
- * kept), DEL too, the bidi embeddings,
- * overrides and isolates (U+202A to U+202E, U+2066 to U+2069) dropped, a lone surrogate made U+FFFD, at most 8
- * combining marks on a letter. One pass, by code unit, then one for the marks, with no lookbehind (Safari before 16.4 can't
- * parse one).
+ * Text as it can be shown: every kind of line break made a line feed (a carriage return, alone as an old Mac file has it
+ * or before a line feed; a vertical tab, as Word pastes one; a form feed, a next line, a line or a paragraph separator),
+ * so an address keeps its lines wherever it was typed, and in every browser alike; NUL and the other C0 and C1 controls
+ * dropped (tab kept), DEL too; every character that only turns text round dropped: the bidi embeddings, overrides and
+ * isolates (U+202A to U+202E, U+2066 to U+2069) and the marks nobody sees (U+200E, and U+200F and U+061C, which before a
+ * phone number show its groups last to first); a lone surrogate made U+FFFD, at most 8 combining marks on a letter. One
+ * pass, by code unit, then one for the marks, with no lookbehind (Safari before 16.4 can't parse one).
  */
 export function cleanText(value: string): string {
   const out: string[] = [];
@@ -58,14 +59,14 @@ export function cleanText(value: string): string {
   };
   for (let i = 0; i < value.length; i += 1) {
     const c = value.charCodeAt(i);
-    if (c === 0x0d) {
+    if (c === 0x0d || c === 0x0b || c === 0x0c || c === 0x85 || c === 0x2028 || c === 0x2029) {
       flush(i);
-      if (value.charCodeAt(i + 1) !== 0x0a) out.push('\n');
+      if (c !== 0x0d || value.charCodeAt(i + 1) !== 0x0a) out.push('\n');
       run = i + 1;
       continue;
     }
     const control = (c < 0x20 && c !== 0x09 && c !== 0x0a) || (c >= 0x7f && c <= 0x9f);
-    const bidi = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+    const bidi = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c === 0x200e || c === 0x200f || c === 0x061c;
     if (control || bidi) {
       flush(i);
       run = i + 1;
@@ -105,6 +106,17 @@ export function cleanText(value: string): string {
     }
     return kept;
   });
+}
+
+/**
+ * A text as a reader of the page reads it, for the window's list, which looks for a phone or an email in this and never
+ * shows it: cleaned; without the characters that draw nothing, or the marks drawn over, under and round others (a number
+ * typed in keycaps, or underlined digit by digit); its blanks run together. A text on one line has its line breaks run
+ * together too, as a browser shows them; one the page prints by lines() (`keepsLines`) keeps each line apart.
+ */
+export function seenText(value: string, keepsLines = false): string {
+  const read = cleanText(value).replace(/[\p{Default_Ignorable_Code_Point}\p{Mn}\p{Me}]+/gu, '');
+  return read.replace(keepsLines ? /[\p{Zs}\t\u2800]+/gu : /[\p{Zs}\t\n\u2800]+/gu, ' ');
 }
 
 /** Text written for the page: cleaned, then `& < > " '` and the backtick escaped. */
@@ -206,7 +218,8 @@ export type Tag =
   | 'small'
   | 'pre';
 
-export type Child = Markup | string | null | false | undefined;
+/** What goes inside an element: markup, words, nothing, or a list of these. */
+export type Child = Markup | string | null | false | undefined | readonly Child[];
 
 /** The attributes an element may be given. None takes an address or a style. */
 export interface Attributes {
@@ -264,9 +277,14 @@ function attributeParts(attributes: Attributes): string {
   return written;
 }
 
+const isList = (child: Child): child is readonly Child[] => Array.isArray(child);
+
 function childParts(child: Child): Part[] {
   if (child === null || child === false || child === undefined) return [];
   if (typeof child === 'string') return [escaped(child)];
+  // A list goes in as one child: spread into arguments, a very long one (a scene of 65,536 frames) passes the most
+  // arguments a call can have in WebKit, and the export would stop with the engine's own error.
+  if (isList(child)) return child.flatMap(childParts);
   if (!isMarkup(child)) throw new Error('The web page takes only text and its own markup.');
   return [child];
 }

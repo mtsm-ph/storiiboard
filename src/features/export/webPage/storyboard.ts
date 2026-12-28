@@ -89,7 +89,7 @@ export function storyboardSection(records: Records, projectId: string, dayId: st
   if (scenes.length === 0) return null;
   const box = aspectClass(projectStoryboard(records[projectId]?.props).aspectRatio);
   return join(
-    ...scenes.map(({ fields, shots }) =>
+    scenes.map(({ fields, shots }) =>
       el(
         'div',
         { class: CLASS.board },
@@ -100,7 +100,7 @@ export function storyboardSection(records: Records, projectId: string, dayId: st
           el('span', {}, headingOf(fields)),
           fields.pageEighths === null ? null : el('span', { class: `${CLASS.mono} ${CLASS.muted}` }, pageLabel(fields.pageEighths)),
         ),
-        shots.length === 0 ? null : el('div', { class: CLASS.frames }, ...shots.map((shot) => frameMarkup(records, shot, frames.get(shot.id), box))),
+        shots.length === 0 ? null : el('div', { class: CLASS.frames }, shots.map((shot) => frameMarkup(records, shot, frames.get(shot.id), box))),
       ),
     ),
   );

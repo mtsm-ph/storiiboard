@@ -19,7 +19,7 @@ describe('the extensions the desktop app can save', () => {
   it('include the one of every file format in the registry', () => {
     expect(listed.size).toBeGreaterThan(0);
     // The web page is left out on purpose: Rust takes a page only when asked for one (`page: true`, `plain_page_name`,
-    // `is_page_head`), never by its extension, so `.html` is not on EXTENSIONS (the next test).
+    // `is_own_page`), never by its extension, so `.html` is not on EXTENSIONS (the next test).
     for (const format of [...FORMATS, ...DECK_FORMATS, ...SWATCH_FORMATS].filter((f) => f.output === 'file' && f.id !== webPageFormat.id)) {
       const extension = format.name('Bey County', null).split('.').pop()?.toLowerCase() ?? '';
       expect(listed.has(extension), `${format.id}: .${extension}`).toBe(true);

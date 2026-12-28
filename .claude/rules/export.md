@@ -25,12 +25,18 @@ paths:
     random (from seeds, so a failure repeats), with the phones and emails, and with hostile text.
   - Every section reads `webPageRecords(…)`, never the project's own records. The two exceptions are in `gatherWebPage`:
     making those records, and reading how a sheet stands against its issue.
-  - Markup is made in markup.ts alone: every word a person typed goes in as text; links are http, https, tel and mailto.
+  - Markup is made in markup.ts alone: every word a person typed goes in as text, each kind of line break in it made the
+    same one, without the characters that only turn text round; links are http, https, tel and mailto. A list that grows
+    with the project goes in as one child, never spread into arguments: a call can take only so many.
   - Every picture is drawn and encoded again, never a stored file's own bytes, which can hold a place or a name.
   - The gate (webPage/gate.test.ts) searches the page's raw bytes for a marker in everything that stays out. A new record
     type, meta row or kind of picture gets its marker there.
-  - The window's list is worked out by the page's own parts (webPage/contents.ts), and tests hold it to the page both
-    ways, the words drawn on a plan included: a phone in the page is named, and one that isn't there isn't.
+  - The window's list is worked out by the page's own parts (webPage/contents.ts): each text by itself, by the app's
+    free-text rule (`holdsPhoneOrEmail`), read as the page shows it (`seenText`; one printed with its line breaks is on
+    `KEEPS_LINES`). Tests hold it to the page both ways, the words drawn on a plan included: a text in which that rule
+    finds a phone is named whenever the page shows it, and nothing the page doesn't hold is. The hospital's and the
+    emergency numbers are named as the exception when contacts are left out or none go, as the department copy's window
+    names them.
   - The page holds no script and makes no request, by its own policy, first in its head. The export makes none either:
     the forecasts and the map tiles are the ones this computer already holds.
   - Rust writes `.html` only for this export, and only a page that is the app's own (`is_own_page` in

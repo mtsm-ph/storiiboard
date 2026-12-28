@@ -31,7 +31,7 @@ function entriesMarkup(entries: readonly LegendEntry[]): Markup {
   const out: Child[] = [];
   let items: Markup[] = [];
   const close = () => {
-    if (items.length > 0) out.push(el('ul', {}, ...items));
+    if (items.length > 0) out.push(el('ul', {}, items));
     items = [];
   };
   for (const entry of entries) {
@@ -45,7 +45,7 @@ function entriesMarkup(entries: readonly LegendEntry[]): Markup {
     } else items.push(el('li', {}, words));
   }
   close();
-  return join(...out);
+  return join(out);
 }
 
 function viewMarkup(view: PlanViewPicture): Markup {
@@ -57,12 +57,12 @@ function viewMarkup(view: PlanViewPicture): Markup {
     el('h3', {}, slate),
     setup ? el('p', { class: CLASS.mono }, setup) : null,
     days ? el('p', { class: CLASS.muted }, days) : null,
-    ...view.pages.map((page) => picture(page.bytes, page.type, { alt, width: page.width, height: page.height, class: CLASS.planPage })),
+    view.pages.map((page) => picture(page.bytes, page.type, { alt, width: page.width, height: page.height, class: CLASS.planPage })),
     el('details', { class: CLASS.legend }, el('summary', {}, t('legend.title')), entriesMarkup(view.legend), entriesMarkup(view.frames)),
   );
 }
 
 /** The plans section: each plan in order. Null when there is none. */
 export function plansSection(views: readonly PlanViewPicture[]): Markup | null {
-  return views.length === 0 ? null : join(...views.map(viewMarkup));
+  return views.length === 0 ? null : join(views.map(viewMarkup));
 }

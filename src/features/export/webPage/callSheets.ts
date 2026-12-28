@@ -95,9 +95,11 @@ const field = (name: string, value: Child): Markup => el('div', { class: CLASS.r
 /** The issue line at the sheet's top: the stamp, and how it stands, in the app's own words. */
 function issueLine(issue: IssueState): Markup {
   if (issue.kind === 'never') return el('p', { class: CLASS.muted }, t('webPage.neverIssued'));
-  const stamp = issue.issuedAt ? issueStamp(issue.version, issue.issuedAt, issue.zone) : t('callSheet.issueRow', { version: issue.version, when: '' });
+  // An issue whose time can't be read (a hand-edited file) is named by its version alone.
+  const stamp = issue.issuedAt ? issueStamp(issue.version, issue.issuedAt, issue.zone) : t('callSheet.issuedCurrent', { version: issue.version });
   const parts: Child[] = [el('span', { class: `${CLASS.mono} ${CLASS.stamp}` }, stamp)];
-  if (issue.kind === 'current') parts.push(' · ', el('span', { class: CLASS.mono }, t('callSheet.issuedCurrent', { version: issue.version })));
+  // The stamp says "Issued" already, so a sheet as issued adds the app's other words for it.
+  if (issue.kind === 'current') parts.push(' · ', el('span', { class: CLASS.muted }, t('callSheet.issueNothing', { version: issue.version })));
   // Truffle on a screen, plain in dark, with the ▲ as the mark either way (it reads without colour).
   if (issue.kind === 'changed') parts.push(' · ', el('span', { class: CLASS.changed }, el('span', { 'aria-hidden': 'true' }, '▲ '), t('callSheet.issuedChanged', { version: issue.version })));
   return el('p', {}, ...parts);
@@ -276,7 +278,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
           'section',
           {},
           el('h4', { class: CLASS.label }, t('callSheet.section.locations')),
-          ...sheet.locations.map((location) => locationBlock(location, day, input)),
+          sheet.locations.map((location) => locationBlock(location, day, input)),
         );
 
   const scenes = sheet.nothingLeft
@@ -287,7 +289,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
           'section',
           {},
           el('h4', { class: CLASS.label }, t('callSheet.section.scenes')),
-          ...sheet.scenes.map(({ fields, location, frames, characters }) =>
+          sheet.scenes.map(({ fields, location, frames, characters }) =>
             el(
               'div',
               { class: CLASS.scene },
@@ -298,7 +300,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
                 : el(
                     'ul',
                     {},
-                    ...characters.map((character) =>
+                    characters.map((character) =>
                       el(
                         'li',
                         { class: CLASS.row },
@@ -320,7 +322,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
           'section',
           {},
           el('h4', { class: CLASS.label }, t('callSheet.section.cast')),
-          ...sheet.cast.map(({ person, characters, times, contact }) =>
+          sheet.cast.map(({ person, characters, times, contact }) =>
             el(
               'div',
               { class: CLASS.person },
@@ -339,7 +341,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
           'section',
           {},
           el('h4', { class: CLASS.label }, t('callSheet.section.crew')),
-          ...sheet.crew.map((group) =>
+          sheet.crew.map((group) =>
             el(
               'div',
               { class: CLASS.box },
@@ -349,7 +351,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
                 el('strong', {}, (group.department ? DEPARTMENT_LABELS[group.department] : t('callSheet.noDepartment')).toLocaleUpperCase(getLocale())),
                 group.call !== null ? timeCell(t('callSheet.call'), group.call) : null,
               ),
-              ...group.people.map(({ fields, call, contact }) =>
+              group.people.map(({ fields, call, contact }) =>
                 el(
                   'div',
                   { class: CLASS.person },
@@ -383,5 +385,5 @@ export const sheetDayLabel = (sheet: CallSheet): string => {
 
 /** Every day's call sheet, in the page's order of days. */
 export function callSheetsMarkup(input: CallSheetsInput): Markup {
-  return join(...input.days.map((day) => sheetMarkup(day, input)));
+  return join(input.days.map((day) => sheetMarkup(day, input)));
 }

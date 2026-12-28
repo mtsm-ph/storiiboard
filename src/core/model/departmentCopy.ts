@@ -1170,6 +1170,19 @@ function recordName(records: Records, record: SbdRecord, depth = 0): string {
   }
 }
 
+/**
+ * A name without any phone or email a reader sees in it (`seen`): exactly as stored when there is none; else as stored but
+ * for that, its accents and vowel signs kept; and as it is read, without them, only where the stored text hides one.
+ */
+export function nameWithoutContacts(name: string, seen: (text: string) => string): string {
+  const read = seen(name);
+  const clean = withoutContactsDropped(read);
+  if (clean === read) return name;
+  const without = withoutContactsDropped(name);
+  const left = seen(without);
+  return withoutContactsDropped(left) === left ? without : clean;
+}
+
 /** The `prop` a record's sort key is found under (round 4): it goes as stored, so a key out of shape is read too. */
 export const SORT_KEY_PROP = 'sortKey';
 
@@ -1179,18 +1192,20 @@ export const SORT_KEY_PROP = 'sortKey';
  * (KEPT_EITHER_WAY) is read, but a NOT_TYPED prop's only where it lacks its reason's shape; and a record's sort key
  * where it isn't in order.ts's alphabet. `records` are the project's, for the names. A name that itself holds a contact
  * is given without it, so no value found is ever in the answer. Only the records are read, so a web page's own records
- * (webPageRecords) are read by the same table.
+ * (webPageRecords) are read by the same table; the page passes `seen`, which gives a text as the page shows it (`key`:
+ * the `type.prop` it is printed from; none for a name).
  */
-export function typedContactsIn(contents: Pick<CopyContents, 'records'>, records: Records): TypedContact[] {
+export function typedContactsIn(contents: Pick<CopyContents, 'records'>, records: Records, seen: (text: string, key?: string) => string = (text) => text): TypedContact[] {
   const found: TypedContact[] = [];
   for (const record of contents.records) {
     const rules = COPY_TYPES[record.type].props;
     let name: string | null = null;
-    const nameOf = () => (name ??= withoutContactsDropped(recordName(records, records[record.id] ?? record)));
+    const nameOf = () => (name ??= nameWithoutContacts(recordName(records, records[record.id] ?? record), seen));
     for (const [prop, value] of Object.entries(record.props)) {
       const key = `${record.type}.${prop}`;
       const how = Object.hasOwn(rules, prop) ? rules[prop] : undefined;
       if (how === undefined || !KEPT_EITHER_WAY.has(how)) continue;
+      const holds = (text: string): boolean => holdsPhoneOrEmail(seen(text, key));
       // A frame's department entries one by one (D.3d): a department's note is its own text, named apart ("Frame 1A,
       // Wardrobe note"); a hit anywhere else in an entry (a newer version's key, a hand-edited value) names the frame alone.
       if (key === 'shot.department_status' && isObject(value)) {
@@ -1198,17 +1213,17 @@ export function typedContactsIn(contents: Pick<CopyContents, 'records'>, records
         for (const [department, entry] of Object.entries(value)) {
           const note = isObject(entry) && Object.hasOwn(entry, 'note') ? entry.note : undefined;
           const rest = isObject(entry) ? Object.fromEntries(Object.entries(entry).filter(([inner]) => inner !== 'note')) : entry;
-          if (textsOf(note).some(holdsPhoneOrEmail)) found.push({ type: record.type, id: record.id, prop, name: nameOf(), department });
-          if (typedStrings(key, { [department]: rest ?? null }).some(holdsPhoneOrEmail)) elsewhere = true;
+          if (textsOf(note).some(holds)) found.push({ type: record.type, id: record.id, prop, name: nameOf(), department });
+          if (typedStrings(key, { [department]: rest ?? null }).some(holds)) elsewhere = true;
         }
         if (elsewhere) found.push({ type: record.type, id: record.id, prop, name: nameOf() });
         continue;
       }
-      if (!typedStrings(key, value).some(holdsPhoneOrEmail)) continue;
+      if (!typedStrings(key, value).some(holds)) continue;
       // The watermark is the project's, but a person finds it as the watermark.
       found.push({ type: record.type, id: record.id, prop, name: key === 'project.watermark' ? t('departmentCopy.watermarkPlace') : nameOf() });
     }
-    if (!SORT_KEY_SHAPE.test(record.sortKey) && holdsPhoneOrEmail(record.sortKey)) found.push({ type: record.type, id: record.id, prop: SORT_KEY_PROP, name: nameOf() });
+    if (!SORT_KEY_SHAPE.test(record.sortKey) && holdsPhoneOrEmail(seen(record.sortKey))) found.push({ type: record.type, id: record.id, prop: SORT_KEY_PROP, name: nameOf() });
   }
   return found;
 }

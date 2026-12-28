@@ -531,6 +531,8 @@ for (const language of ['en', 'es'] as const) {
     await start(page, language);
     await fill(page);
     const window = await openWebPageWindow(page, language);
+    // Seven formats, in rows of four: wider than the kit's 520, which every other Export window keeps (deckExport.spec.ts).
+    expect((await window.boundingBox())?.width).toBeCloseTo(640, 0);
     const fits = await window.evaluate((dialog) => {
       const box = dialog.getBoundingClientRect();
       const out: string[] = [];

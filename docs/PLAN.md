@@ -1639,9 +1639,9 @@ src-tauri/src/mcp_server.rs; mcp/licences.ts, scripts/mcpServerCheck.ts):
 **As built: Export as a web page (Kevin, Dec 12)** (src/core/model/webPage.ts, src/features/export/webPage/,
 webPageFormat.ts and WebPageOptions.tsx; src-tauri/src/export.rs):
 - Export Project… → Web page writes one `.html` file that opens in any browser, on a phone and offline too: the
-  schedule, the call sheets, the storyboard and the plans, each with a checkbox kept on this computer, for every day or
+  schedule, the call sheets, the storyboard and the plans, each with a switch kept on this computer, for every day or
   for one. The words, readers and drawings are the app's own, so the page says what the sheet's PDF and the storyboard's
-  PDF say. No format change.
+  PDF say, but for what is listed below. No format change.
 - What goes is a list, never what is left after removing (`WEB_PAGE_PROPS`), and every section reads records rebuilt from
   that list by one walk down from the project. A test compares each section, in every mix of them and for every day, with
   what the app reads from the project itself; another does the same on projects damaged at random, as an imported file
@@ -1662,8 +1662,10 @@ webPageFormat.ts and WebPageOptions.tsx; src-tauri/src/export.rs):
   link, while contacts are left out; a phone number with `*`, `#` or `/` is text, never a link; the two settings go in no
   settings preset, since a preset is stored in the project; on a page for one day a setup shared by two days lists that
   day's frames only, and draws the sun and the camera's cone and height for that day, while the plan PDF's packet for a
-  day lists every frame; the notice doesn't list the scenes with no plan, which the plan PDF's does.
-- Six break-it reviews, their findings fixed: no way was found for a project to put markup, a script, a request or
+  day lists every frame; that page still says "Day 2 of 5", as the day's call sheet does; a day the forecast doesn't
+  cover says nothing of the weather, where the PDF says it wasn't fetched; the notice doesn't list the scenes with no
+  plan, which the plan PDF's does.
+- Eight break-it reviews, their findings fixed: no way was found for a project to put markup, a script, a request or
   another kind of link in the page. One contact had got in that should have stayed out, an email in the credit of a
   person's own map server.
 

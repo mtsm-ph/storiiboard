@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale, t } from '../../../core/i18n';
-import { COPY_TYPES, KEPT_EITHER_WAY } from '../../../core/model/departmentCopy';
+import { holdsPhoneOrEmail } from '../../../core/model/assistantView';
+import { COPY_TYPES, KEPT_EITHER_WAY, SORT_KEY_PROP, typedContactsIn } from '../../../core/model/departmentCopy';
 import type { RecordType, SbdRecord } from '../../../core/model/record';
 import { WEB_PAGE_PROPS, WEB_SECTIONS, type WebPageChoice, type WebSection } from '../../../core/model/webPage';
 import type { ProjectFile } from '../../../core/storage/driver';
 import { exportTitle } from '../names';
 import { webPageContents } from './contents';
-import { tokenize, TYPED, words } from './pageTokens';
+import { seenText } from './markup';
+import { tokenize, TYPED, words, type Token } from './pageTokens';
 import { makeWebPage } from './run';
 import { standInParts, standInPictures } from './webPageStandIns';
 import { fixtureRecord, harborLights, IDS } from './webPageFixture';
@@ -71,12 +73,21 @@ const TRIED: Readonly<Record<string, string>> = {
  */
 const NAMED_UNPRINTED: Readonly<Record<string, string>> = {};
 
-async function pageWords(records: Readonly<Record<string, SbdRecord>>, picked: WebPageChoice, title: string = titleOf(records)): Promise<string> {
+async function pageRead(records: Readonly<Record<string, SbdRecord>>, picked: WebPageChoice, title: string = titleOf(records)): Promise<Token[]> {
   const { pictures } = standInPictures();
   const { parts } = standInParts(pictures);
   const made = await makeWebPage({ records, projectId: p, title, file: NO_FILE, choice: picked, now: NOW, signal: new AbortController().signal, progress: () => undefined }, parts);
-  return words(tokenize(new TextDecoder().decode(made.bytes)));
+  return tokenize(new TextDecoder().decode(made.bytes));
 }
+
+const pageWords = async (...of: Parameters<typeof pageRead>): Promise<string> => words(await pageRead(...of));
+
+/** The page's words as a browser lays them out: a line feed in them is a space, and `<br>`, or an element, starts a line. */
+const shownLines = (tokens: readonly Token[]): string[] =>
+  tokens
+    .map((token) => (token.kind === 'text' ? token.value.replace(/[ \t\n]+/g, ' ') : '\n'))
+    .join('')
+    .split('\n');
 
 describe('the window’s list, held to the page', () => {
   it('names every phone number the page holds, field by field, contacts left out and kept', async () => {
@@ -117,6 +128,113 @@ describe('the window’s list, held to the page', () => {
     expect(seen).not.toContain('person.phone, contacts left out');
     expect(seen).not.toContain('note.text, contacts kept');
   }, 60_000);
+
+  it('names a number typed over a line break where the page shows it on one line, and only there', async () => {
+    const BREAKS = ['\n', '\r\n', '\u000B', '\u0085', '\u2028'];
+    const apart: string[] = [];
+    const whole: string[] = [];
+    let n = 0;
+    for (const [type, fields] of Object.entries(TYPED)) {
+      for (const field of fields) {
+        const id = TRIED[`${type}.${field}`] ?? TRIED[type] ?? '';
+        const records = quiet();
+        const record = records[id] as SbdRecord;
+        n += 1;
+        records[id] = { ...record, props: { ...record.props, [field]: `Call 212 555${BREAKS[n % BREAKS.length] ?? ''}0199` } };
+        const shown = shownLines(await pageRead(records, choice()));
+        const contents = webPageContents(records, p, choice(), titleOf(records));
+        const named = contents.typed.some((text) => text.id === id && text.prop === field) || (field.startsWith('hospital_') && contents.hospitals > 0);
+        expect(named, `${type}.${field}`).toBe(shown.some((line) => line.includes(NUMBER)));
+        if (named) whole.push(`${type}.${field}`);
+        else if (shown.some((line) => line.includes('Call 212 555'))) apart.push(`${type}.${field}`);
+      }
+    }
+    // Every field the page prints with its lines apart: there "212 555" over "0199" is no number, as "Suite 200" over
+    // "10011 New York" isn't. In every other field it is one.
+    expect(apart.sort()).toEqual(['callsheet.notes', 'callsheet.safety_notes', 'location.address', 'location.hospital_address', 'location.parking', 'location.power', 'shot.action', 'shot.dialogue']);
+    for (const where of ['project.title', 'scene.name', 'location.name', 'location.hospital_name', 'person.name', 'person.title', 'character.name', 'setup.name', 'gear_item.name', 'plan_item.name']) expect(whole, where).toContain(where);
+  }, 60_000);
+
+  it('names a phone or an email typed round a character nobody sees, as the page shows it', async () => {
+    const plain = t('departmentCopy.noContacts');
+    const seen: string[] = [];
+    // Characters the page drops (a bell, a C1 control, a right-to-left mark), some it keeps that draw nothing (a variation
+    // selector, a grapheme joiner, a zero-width space), an underline and a keycap's ring, and blanks of every kind.
+    for (const hidden of ['\u0007', '\u0090', '\u200F', '\uFE0F', '\u034F', '\u200B', '\u0332', '\uFE0F\u20E3', '\t', '   ', '\u00A0 \u00A0', '\u2800']) {
+      const gap = /[\s\u2800]/.test(hidden);
+      const typed = gap ? `Call 212${hidden}555${hidden}0147` : `Call 212-55${hidden}5-01${hidden}47`;
+      const shown = gap ? '212 555 0147' : '212-555-0147';
+      for (const [id, field] of [
+        [IDS.pier, 'parking'],
+        [IDS.pier, 'hospital_address'],
+        ['cs1', 'notes'],
+        ['f1', 'action'],
+      ] as const) {
+        const records = quiet();
+        const record = records[id] as SbdRecord;
+        records[id] = { ...record, props: { ...record.props, [field]: typed } };
+        const where = `${field}, ${JSON.stringify(hidden)}`;
+        // The page shows the whole number, so the window says so.
+        expect(seenText(await pageWords(records, choice())), where).toContain(shown);
+        const contents = webPageContents(records, p, choice(), titleOf(records));
+        expect(contents.lines.find((l) => l.key === 'contacts')?.text, where).not.toBe(plain);
+        expect(field === 'hospital_address' ? contents.hospitals === 1 : contents.typed.some((text) => text.id === id && text.prop === field), where).toBe(true);
+        // A name that holds one is never given whole.
+        expect(JSON.stringify(contents.lines), where).not.toContain(shown);
+        if (!holdsPhoneOrEmail(typed)) seen.push(where);
+      }
+    }
+    const sheet = quiet().cs1 as SbdRecord;
+    for (const notes of [
+      'Write lou@har\u0090bor.example',
+      // Typed in keycaps, and underlined a character at a time, the hyphens too.
+      `Call ${Array.from('2125550147', (digit) => `${digit}\uFE0F\u20E3`).join('')}`,
+      `Call ${Array.from('212-555-0147', (c) => `${c}\u0332`).join('')}`,
+    ]) {
+      const records = { ...quiet(), cs1: { ...sheet, props: { ...sheet.props, notes } } };
+      expect(holdsPhoneOrEmail(notes), notes).toBe(false);
+      expect(webPageContents(records, p, choice(), titleOf(records)).typed.map((text) => text.id), notes).toEqual(['cs1']);
+    }
+    // A place's name typed that way: the list gives it with the number out.
+    const place = quiet();
+    const pier = place[IDS.pier] as SbdRecord;
+    place[IDS.pier] = { ...pier, props: { ...pier.props, name: 'Pier 212-55\u00075-0147' } };
+    const line = webPageContents(place, p, choice(), titleOf(place)).lines.find((l) => l.key === 'contacts')?.text ?? '';
+    expect(line).toContain('Pier');
+    expect(seenText(line)).not.toContain('0147');
+    // Not passing by the text as stored holding a number the rule reads anyway.
+    expect(seen.length).toBeGreaterThan(35);
+  }, 60_000);
+
+  it('gives a place its name as typed, its accents and vowel signs too, without a number in it', () => {
+    // A name in Hindi, one with its accent typed apart (as a Mac writes a file's name), a space that doesn't break.
+    for (const name of ['\u0928\u092E\u0938\u094D\u0924\u0947 \u0918\u093E\u091F', 'Jose\u0301\u2019s pier', 'East\u00A0pier']) {
+      const listed = (typed: string) => {
+        const records = quiet();
+        const pier = records[IDS.pier] as SbdRecord;
+        records[IDS.pier] = { ...pier, props: { ...pier.props, name: typed, parking: PHONE } };
+        return webPageContents(records, p, choice(), titleOf(records)).typed.find((text) => text.prop === 'parking')?.name;
+      };
+      expect(listed(name)).toBe(name);
+      // With a number after it, all but the number: as typed when the stored text shows it, else as it is read.
+      expect(listed(`${name} ${NUMBER}`)?.normalize('NFKC')).toBe(name.normalize('NFKC'));
+      const hidden = listed(`${name} 212 5\u009055 0199`) ?? '';
+      expect(hidden).toBe(seenText(name));
+      expect(hidden).not.toMatch(/\d{3}/);
+    }
+  });
+
+  it('names no sort key: a copy’s file holds one, and the page only follows the order it gives', async () => {
+    const records = quiet();
+    const dock = records[IDS.dock] as SbdRecord;
+    records[IDS.dock] = { ...dock, sortKey: PHONE };
+    expect(await pageWords(records, choice())).not.toContain(NUMBER);
+    const contents = webPageContents(records, p, choice(), titleOf(records));
+    expect(contents.typed).toEqual([]);
+    expect(contents.lines.find((l) => l.key === 'contacts')?.text).toBe(t('departmentCopy.noContacts'));
+    // The page's own records hold it, so this isn't passing for want of the key.
+    expect(typedContactsIn({ records: Object.values(contents.records) }, records).map((text) => text.prop)).toEqual([SORT_KEY_PROP]);
+  });
 
   it('reads every prop the page carries by the typed-contacts table, or says here why not', () => {
     // Not read by typedContactsIn, on purpose: the contact rules themselves, each counted on its own line.
@@ -208,6 +326,13 @@ describe('the list against the file: titles, places, the watermark and people', 
     expect(place?.name).toContain('Lou');
     expect(place?.name).not.toContain(NUMBER);
     expect(contactsLine(records, choice(), title)).not.toBe(t('departmentCopy.noContacts'));
+    // Typed round a character the page drops, it is whole on the page all the same.
+    const round = 'Lou 212 5\u009055 0199 pier';
+    expect(holdsPhoneOrEmail(round)).toBe(false);
+    expect(await pageWords(records, choice(), round)).toContain(NUMBER);
+    expect(webPageContents(records, p, choice(), round).typed.find((text) => text.id === p && text.prop === 'title')?.name).toBe('Lou pier');
+    // As a Mac writes a file's name, its accent apart: kept.
+    expect(webPageContents(records, p, choice(), `Jose\u0301 ${NUMBER}`).typed.find((text) => text.id === p && text.prop === 'title')?.name).toBe('Jos\u00E9');
     // With a title of its own, the file's name is in no page.
     expect(named(quiet(), choice(), p, 'harbor-lights')).toBe(false);
   });
@@ -243,16 +368,18 @@ describe('the list against the file: titles, places, the watermark and people', 
   });
 
   it('names the watermark only when the page draws it, on the PDFs', () => {
-    const marked = (appliesTo: string[]) => {
+    const marked = (appliesTo: string[], text = PHONE) => {
       const records = quiet();
       const project = records[p] as SbdRecord;
-      records[p] = { ...project, props: { ...project.props, watermark: { text: PHONE, position: 'center', opacity: 0.3, applies_to: appliesTo } } };
+      records[p] = { ...project, props: { ...project.props, watermark: { text, position: 'center', opacity: 0.3, applies_to: appliesTo } } };
       return records;
     };
     expect(named(marked(['png']), choice(), p)).toBe(false);
     expect(contactsLine(marked(['png']), choice())).toBe(t('departmentCopy.noContacts'));
     expect(webPageContents(marked(['png']), p, choice(), 'Harbor Lights').records[p]?.props.watermark).toBeUndefined();
     expect(named(marked(['pdf', 'png']), choice(), p)).toBe(true);
+    // Drawn on a picture, on one line: a line break in it is a space there too.
+    expect(named(marked(['pdf'], 'Call 212 555\n0199'), choice(), p)).toBe(true);
   });
 
   it('counts only the people whose contact a sheet prints', async () => {

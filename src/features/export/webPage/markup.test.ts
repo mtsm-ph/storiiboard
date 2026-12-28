@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { base64 } from './base64';
-import { cleanText, el, encodedLength, encodePicture, isMarkup, jump, join, lines, link, mail, markupText, phone, picture, text, type Markup } from './markup';
+import { cleanText, el, encodedLength, encodePicture, isMarkup, jump, join, lines, link, mail, markupText, phone, picture, seenText, text, type Markup } from './markup';
 import { CLASS } from './style';
 
 // The web page's writer (Export as a web page): text is always text, links only by their rules, pictures only as what
@@ -19,12 +19,40 @@ describe('text', () => {
 
   it('drops controls but tab and line feed, the bidi controls, and makes a lone surrogate U+FFFD', () => {
     // A carriage return is a line feed: an address typed in an old file keeps its lines.
-    expect(cleanText('a\u0000b\u0007c\td\ne\r\u007f\u0085f')).toBe('abc\td\ne\nf');
+    expect(cleanText('a\u0000b\u0007c\td\ne\r\u007f\u0090f')).toBe('abc\td\ne\nf');
     expect(cleanText('x\u202Ey\u202Az\u2066w\u2069')).toBe('xyzw');
+    // The marks nobody sees: with U+200F or U+061C first, a browser shows this number's groups last to first.
+    for (const mark of ['\u200E', '\u200F', '\u061C']) {
+      expect(cleanText(`${mark}+44 20 ${mark}7946 0000${mark}`)).toBe('+44 20 7946 0000');
+      expect(html(phone(`${mark}+44 20 7946 0000`, false))).toBe('+44 20 7946 0000');
+    }
     expect(cleanText('a\uD800b\uDC00c')).toBe('a\uFFFDb\uFFFDc');
     expect(cleanText('end\uD83D')).toBe('end\uFFFD');
     // A whole pair is kept.
     expect(cleanText('🎬 \u00e9')).toBe('🎬 \u00e9');
+  });
+
+  it('makes every kind of line break the one it keeps, so each browser breaks a text in the same places', () => {
+    for (const kind of ['\n', '\r', '\r\n', '\u000B', '\u000C', '\u0085', '\u2028', '\u2029']) {
+      expect(cleanText(`9 Harbor Walk${kind}New York`), JSON.stringify(kind)).toBe('9 Harbor Walk\nNew York');
+      expect(html(lines(`9 Harbor Walk${kind}New York`)), JSON.stringify(kind)).toBe('9 Harbor Walk<br>New York');
+    }
+    expect(cleanText('a\u2029\u2029b\u000B')).toBe('a\n\nb\n');
+  });
+
+  it('is read without what draws nothing or is drawn round a character, its blanks run together', () => {
+    // A bell and a C1 control the page drops; a soft hyphen, a zero-width space, a variation selector and a grapheme
+    // joiner it keeps, and nobody sees; an underline and a keycap's ring, which leave the digit to read.
+    for (const hidden of ['\u0007', '\u0090', '\u200F', '\u00AD', '\u200B', '\uFE0F', '\u034F', '\u0332', '\uFE0F\u20E3']) {
+      expect(seenText(`555${hidden}-01${hidden}01`), JSON.stringify(hidden)).toBe('555-0101');
+    }
+    expect(seenText(Array.from('555-0101', (c) => `${c}\u0332`).join(''))).toBe('555-0101');
+    for (const blank of [' \t ', '\u00A0 \u00A0', '\u3000', '\u2800']) expect(seenText(`555${blank}0101`), JSON.stringify(blank)).toBe('555 0101');
+    // On one line, a line break is a blank too; a text printed with its line breaks keeps each line apart.
+    for (const kind of ['\n', '\r\n', ' \n\t', '\u2028']) {
+      expect(seenText(`Suite 200${kind}10011 New York`), JSON.stringify(kind)).toBe('Suite 200 10011 New York');
+      expect(seenText(`Suite 200${kind}10011 New York`, true).split('\n').map((line) => line.trim()), JSON.stringify(kind)).toEqual(['Suite 200', '10011 New York']);
+    }
   });
 
   it('keeps line breaks as <br> between escaped lines', () => {
@@ -66,6 +94,16 @@ describe('elements', () => {
     expect(isMarkup(text('x'))).toBe(true);
     expect(isMarkup('x')).toBe(false);
     expect(html(join('a', text('<'), null))).toBe('a&lt;');
+  });
+
+  it('take a list as one child, of any length, each of its own checked the same way', () => {
+    expect(html(el('ul', {}, 'a', ['<b>', null, [el('li', {}, 'x'), false]], 'z'))).toBe('<ul>a&lt;b&gt;<li>x</li>z</ul>');
+    expect(html(join([], ['a', ['b']]))).toBe('ab');
+    expect(() => el('p', {}, [{ [Symbol('brand')]: true } as never])).toThrow();
+    // More than a call can take as arguments in WebKit (65,536) or in Chromium.
+    const many = Array.from({ length: 300_000 }, () => 'x');
+    expect(html(el('p', {}, many)).length).toBe(300_000 + '<p></p>'.length);
+    expect(html(join(many)).length).toBe(300_000);
   });
 });
 

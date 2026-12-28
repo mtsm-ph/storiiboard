@@ -245,13 +245,22 @@ describe('the call sheets', () => {
       [IDS.day3, { kind: 'unknown', version: 3, issuedAt: at, zone: null }],
     ]);
     const html = await page(harborLights(), choice(['callSheets']), { issues });
-    expect(sheetOf(html, 1)).toContain('Version 1 · Issued Thu, Dec 10 13:04 EST');
-    expect(sheetOf(html, 1)).toContain('Issued · v1');
+    // As issued: "Issued" once, then that nothing has changed.
+    expect(sheetOf(html, 1)).toContain('<span class="mono stamp">Version 1 · Issued Thu, Dec 10 13:04 EST</span> · <span class="muted">Nothing has changed since version 1</span></p>');
     expect(sheetOf(html, 2)).toContain('Revised · Version 2 · Issued Thu, Dec 10 13:04 EST');
     expect(sheetOf(html, 2)).toContain('<span class="changed"><span aria-hidden="true">▲ </span>Changed since issued (v2)</span>');
     expect(sheetOf(html, 3)).toContain('Revised · Version 3 · Issued');
-    expect(sheetOf(html, 3)).not.toContain('Issued · v');
+    // An issue this app has no recipe for makes no claim either way.
+    expect(sheetOf(html, 3)).not.toContain('Nothing has changed');
     expect(sheetOf(html, 3)).not.toContain('Changed since');
+    // A time that can't be read: the version alone, with no gap where the time would be.
+    const unread = new Map<string, IssueState>([
+      [IDS.day1, { kind: 'current', version: 2, issuedAt: null, zone: null }],
+      [IDS.day2, { kind: 'changed', version: 2, issuedAt: null, zone: null }],
+    ]);
+    const timeless = await page(harborLights(), choice(['callSheets']), { issues: unread });
+    expect(sheetOf(timeless, 1)).toContain('<span class="mono stamp">Issued · v2</span> · <span class="muted">Nothing has changed since version 2</span></p>');
+    expect(sheetOf(timeless, 2)).toContain('<span class="mono stamp">Issued · v2</span> · <span class="changed">');
     const never = await page(harborLights(), choice(['callSheets']));
     expect(sheetOf(never, 1)).toContain('Not issued');
   });
@@ -318,7 +327,7 @@ describe('the call sheets', () => {
     expect(html).toContain('Exportada ');
     expect(html).toContain('Contenido');
     expect(html).toContain('Sin emitir');
-    expect(html).toContain('Emitida · v1');
+    expect(html).toMatch(/>Versión 1 · Emitida [^<]+<\/span> · <span class="muted">Nada ha cambiado desde la versión 1</);
     expect(html).toContain('Sin mapa: no se había cargado en esta computadora.');
     expect(html).toContain('Fuentes: Inter Tight y JetBrains Mono, SIL Open Font License 1.1');
   });

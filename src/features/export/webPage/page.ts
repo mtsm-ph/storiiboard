@@ -132,7 +132,7 @@ async function webPageStrings(input: WebPageInput): Promise<string[]> {
           'li',
           {},
           jump(sectionId(index), text(section.heading)),
-          section.days && section.days.length > 0 ? el('ul', {}, ...section.days.map((day) => el('li', {}, jump(day.id, text(day.label))))) : null,
+          section.days && section.days.length > 0 ? el('ul', {}, section.days.map((day) => el('li', {}, jump(day.id, text(day.label))))) : null,
         ),
       ),
     ),

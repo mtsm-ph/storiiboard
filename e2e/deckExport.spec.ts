@@ -107,6 +107,8 @@ test('exports a Pitch deck as a PDF: its pages in order, its words as text, and 
   await openExport(page);
   // The deck's own two formats, and no choice of scenes.
   await expect(dialog(page).getByRole('radio')).toHaveText(['Deck as PDF', 'Pages as PNG']);
+  // Two names fit the kit's own width; only Export Project's seven take a wider window.
+  expect((await dialog(page).boundingBox())?.width).toBeCloseTo(520, 0);
   await expect(dialog(page).getByRole('combobox', { name: /^Scenes/ })).toHaveCount(0);
   await expect(dialog(page).getByRole('radio', { name: 'Deck as PDF' })).toBeChecked();
   await expect(dialog(page)).toContainText('6 pages, leaving out what lies outside the pages.');

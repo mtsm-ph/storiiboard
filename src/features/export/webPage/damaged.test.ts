@@ -7,6 +7,7 @@ import type { ProjectFile } from '../../../core/storage/driver';
 import { exportTitle } from '../names';
 import { watermarkFor } from '../watermark';
 import { webPageContents } from './contents';
+import { seenText } from './markup';
 import { HOSTILE, tokenize, type Token } from './pageTokens';
 import { makeWebPage } from './run';
 import { damageBase, damaged, damagesOf, PROJECT_DAMAGES, seededBy, shrunk, withoutAiOverNothing, type Damage } from './webPageDamage';
@@ -134,9 +135,16 @@ const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonV
 const LATER = 'later_note';
 
 /**
+ * What a number is typed round, taken in turn: nothing, a character nobody sees, or a keycap's ring. The page drops a C1
+ * control and a right-to-left mark, and keeps the others; either way its reader reads the number whole.
+ */
+const ROUND: readonly string[] = ['', '\u0090', '', '\uFE0F', '\u200F', '', '\u20E3'];
+
+/**
  * The base with a number of its own in every text that is typed, in every list of words and every object (as a key, with
  * a time any reader would take), and in a prop no table knows on every record, those left out of the page too; in the
  * company's name and the watermark's words; everybody with a phone and an email that may print, every place a contact.
+ * Some are typed round a character nobody sees (ROUND).
  */
 function numbered(): { base: Records; numberOf: Map<string, string> } {
   const base: Made = { ...damageBase() };
@@ -151,7 +159,8 @@ function numbered(): { base: Records; numberOf: Map<string, string> } {
     const props: Props = { ...r.props, [LATER]: 'x' };
     for (const [prop, value] of Object.entries(props)) {
       const digits = String(n + 1);
-      const words = `Call 212-555-${digits}`;
+      const hidden = ROUND[n % ROUND.length] ?? '';
+      const words = `Call 212-5${hidden}55-${digits}`;
       if (Array.isArray(value)) {
         if (!value.every((one) => typeof one === 'string')) continue;
         props[prop] = [...value, words];
@@ -159,7 +168,7 @@ function numbered(): { base: Records; numberOf: Map<string, string> } {
         props[prop] = { ...value, [words]: '06:30' };
       } else {
         if (typeof value !== 'string' || prop.endsWith('_id') || NOT_TYPED.has(prop)) continue;
-        props[prop] = prop === 'email' ? `call${digits}@studio.example` : words;
+        props[prop] = prop === 'email' ? `call${digits}@stu${hidden}dio.example` : words;
       }
       n += 1;
       numberOf.set(`${r.id}.${prop}`, `212-555-${digits}`);
@@ -194,13 +203,15 @@ describe('a damaged project’s phones and emails', () => {
       const mix = WEB_SECTIONS.filter(() => next() < 0.6);
       const picked = choice(mix, { dayId, leaveOutContacts: next() < 0.5, leaveOutText: next() < 0.3 });
       const listed = webPageContents(records, p, picked, exportTitle(records[p]?.props, 'harbor-lights'));
-      const raw = await pageText(records, picked);
-      if (raw === null) continue;
+      const made = await pageText(records, picked);
+      if (made === null) continue;
       pages += 1;
+      // Everything here is searched as a reader sees it, a number typed round a character nobody sees included.
+      const raw = seenText(made);
       // What the file's bytes hold only as pictures: the plans' drawing, and the watermark on the frames.
-      const drawn = JSON.stringify([mix.includes('plans') ? plansRead(listed.records, dayId) : null, mix.includes('storyboard') ? watermarkFor(listed.records[p]?.props, 'pdf') : null]);
+      const drawn = seenText(JSON.stringify([mix.includes('plans') ? plansRead(listed.records, dayId) : null, mix.includes('storyboard') ? watermarkFor(listed.records[p]?.props, 'pdf') : null]));
       // The records the page is written from: nothing left out reaches even them.
-      const held = JSON.stringify(listed.records);
+      const held = seenText(JSON.stringify(listed.records));
       const says = `seed ${String(seed)}, ${mix.join('+')}, day ${String(dayId)}, contacts ${picked.leaveOutContacts ? 'left out' : 'kept'}, text ${picked.leaveOutText ? 'left out' : 'kept'}: ${damages.map((d) => d.what).join('; ')}`;
       for (const [key, number] of numberOf) {
         const dot = key.lastIndexOf('.');

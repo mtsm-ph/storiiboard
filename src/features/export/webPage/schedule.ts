@@ -49,7 +49,7 @@ function dayMarkup(input: ScheduleInput, day: ShootDay, index: number): Markup {
           el(
             'ul',
             {},
-            ...scenes.map((scene) => {
+            scenes.map((scene) => {
               const fields = sceneFields(scene.props);
               return el('li', { class: CLASS.row }, el('span', { class: CLASS.mono }, sceneLabel(fields.number)), headingOf(fields));
             }),
@@ -57,7 +57,7 @@ function dayMarkup(input: ScheduleInput, day: ShootDay, index: number): Markup {
         ),
     locations.length === 0
       ? null
-      : join(label(t('calendar.locations')), el('ul', {}, ...locations.map((location) => el('li', {}, location.name || t('trash.unnamedLocation'))))),
+      : join(label(t('calendar.locations')), el('ul', {}, locations.map((location) => el('li', {}, location.name || t('trash.unnamedLocation'))))),
     el(
       'p',
       { class: `${CLASS.totals} ${CLASS.mono}` },
@@ -71,5 +71,5 @@ function dayMarkup(input: ScheduleInput, day: ShootDay, index: number): Markup {
 
 /** The schedule: each of the page's days, in their order. */
 export function scheduleMarkup(input: ScheduleInput): Markup {
-  return join(...input.days.map((day, index) => dayMarkup(input, day, index)));
+  return join(input.days.map((day, index) => dayMarkup(input, day, index)));
 }

@@ -1,12 +1,13 @@
 import { list, t, tn } from '../../../core/i18n';
-import { holdsPhoneOrEmail, withoutContactsDropped } from '../../../core/model/assistantView';
+import { holdsPhoneOrEmail } from '../../../core/model/assistantView';
 import { callSheet } from '../../../core/model/callsheet';
-import { typedContactsIn, typedContactsLine, type TypedContact } from '../../../core/model/departmentCopy';
+import { nameWithoutContacts, SORT_KEY_PROP, typedContactsIn, typedContactsLine, type TypedContact } from '../../../core/model/departmentCopy';
 import type { SbdRecord } from '../../../core/model/record';
 import type { ShootDay } from '../../../core/model/shootDay';
 import { shotFields } from '../../../core/model/storyboard';
 import { webPageDays, webPageRecords, type WebPageChoice } from '../../../core/model/webPage';
 import { dayPlanViews, printableViews, projectCandidates, type LeftOut, type PlanView } from '../planPages';
+import { seenText } from './markup';
 import { storyboardScenes, type PageScene } from './storyboard';
 
 // What will be in the web page (Export as a web page): worked out from the page's own records
@@ -78,6 +79,19 @@ export interface WebPageContents {
 const filled = (value: unknown): boolean => typeof value === 'string' && value.trim() !== '';
 
 /**
+ * The texts the page prints with their line breaks (markup.ts, lines()), as `type.prop`; every other is on one line, where
+ * a line break shows as a space. So a number typed over two lines is whole on the page in a title, and not in an address.
+ * (A plan's drawing breaks a name where it was typed, and its legend doesn't: the list reads a name on one line.)
+ */
+const KEEPS_LINES: ReadonlySet<string> = new Set([
+  ...['shot.action', 'shot.dialogue', 'callsheet.notes', 'callsheet.safety_notes'],
+  ...['location.address', 'location.parking', 'location.power', 'location.hospital_address'],
+]);
+
+/** A text as the page shows it where it prints that prop (none: on one line), to look for a phone or an email in. */
+const asShown = (text: string, key = ''): string => seenText(text, KEEPS_LINES.has(key));
+
+/**
  * What will be in the page for a choice: each chosen section counted, the contacts by the department copy window's rule
  * ("No phone numbers or emails" only when none go, the hospital's, the emergency numbers and texts typed with one named
  * as the exception), dialogue and action left out, and that anyone with the file can read it all.
@@ -103,17 +117,19 @@ export function webPageContents(records: Records, projectId: string, choice: Web
     for (const location of sheet.locations) {
       if (location.safety.numbers.length > 0) emergency = true;
       const hospital = location.safety.hospital;
-      if (hospital && (hospital.phone.trim() !== '' || holdsPhoneOrEmail(hospital.address))) hospitalIds.add(location.record.id);
+      if (hospital && (hospital.phone.trim() !== '' || holdsPhoneOrEmail(asShown(hospital.address, 'location.hospital_address')))) hospitalIds.add(location.record.id);
     }
   }
   const hospitals = hospitalIds.size;
-  const typed = typedContactsIn({ records: all }, records);
+  // Each text read as the page shows it: a number typed round a character the page drops is whole there. A copy's file
+  // holds each record's sort key, which typedContactsIn reads too; the page only follows the order it gives.
+  const typed = typedContactsIn({ records: all }, records, asShown).filter((text) => text.prop !== SORT_KEY_PROP);
   // The page's header prints the run's title (`title`). With the project's own title blank, that is the file's name, which
   // no record holds: when it holds a phone or an email, the project is one of the typed places, named as typedContactsIn
-  // names a place (withoutContactsDropped).
+  // names a place (nameWithoutContacts).
   const project = Object.hasOwn(records, projectId) ? records[projectId] : undefined;
   const ownTitle = typeof project?.props.title === 'string' ? project.props.title : '';
-  if (ownTitle.trim() === '' && holdsPhoneOrEmail(title)) typed.push({ type: 'project', id: projectId, prop: 'title', name: withoutContactsDropped(title) });
+  if (ownTitle.trim() === '' && holdsPhoneOrEmail(asShown(title))) typed.push({ type: 'project', id: projectId, prop: 'title', name: nameWithoutContacts(title, asShown) });
   const typedLine = typedContactsLine(typed);
 
   const lines: ContentsLine[] = [];

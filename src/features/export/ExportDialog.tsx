@@ -87,6 +87,7 @@ function ExportDialog() {
   const plan = useExportPlan();
   const askedFormat = useExportFormatId();
   const formats = swatches ? SWATCH_FORMATS : plan ? (plan.kind === 'day' ? DAY_PLAN_FORMATS : PLAN_FORMATS) : deckId ? DECK_FORMATS : FORMATS;
+  const manyFormats = formats.length > 5;
   const [formatId, setFormatId] = useState(askedFormat !== null && formats.some((f) => f.id === askedFormat) ? askedFormat : (formats[0]?.id ?? ''));
   // A plan's paper is the call sheet's choice (4.6), by region unless set; the underlay and the grid print unless turned off.
   const paperChoice = usePaperChoice();
@@ -269,9 +270,9 @@ function ExportDialog() {
   };
 
   return (
-    // Wider than the kit's 520 once Export Project held seven formats, in rows of four: every name
-    // whole, and still inside the kit's smallest window (1024 wide).
-    <Modal title={t('exportDialog.export')} onClose={stop} width={EXPORT_WIDTH}>
+    // Wider than the kit's 520 for Export Project's seven formats, in rows of four: every name whole, and still inside
+    // the kit's smallest window (1024 wide). A deck's, a plan's and a palette's few keep the kit's width.
+    <Modal title={t('exportDialog.export')} onClose={stop} {...(manyFormats ? { width: EXPORT_WIDTH } : {})}>
       {/* The kit's segmented control, square and ink-filled, rather than the webview's round radio dots. */}
       <SegmentedControl
         label={t('exportDialog.format')}
@@ -280,7 +281,7 @@ function ExportDialog() {
         onChange={setFormatId}
         // More than five names don't fit one row of the window: rows of four, every name whole in
         // English and Spanish at about 151 px a cell.
-        {...(formats.length > 5 ? { columns: 4 } : {})}
+        {...(manyFormats ? { columns: 4 } : {})}
       />
       {format && <p className="-mt-2 text-[12px] text-text-muted">{format.description}</p>}
       {format?.options?.scenePalettes && (
