@@ -248,7 +248,8 @@ test('changes the font, style, size and alignment of a text box', async ({ page 
   await expect.poll(async () => (await data(page)).length).toBe(1);
   await properties(page).getByLabel('Font').selectOption('Outfit');
   await properties(page).getByLabel('Style').selectOption('700');
-  const size = properties(page).getByLabel('Size');
+  // Exact: the strip's "Size and rotation" group (S5.1) has the word in its name too.
+  const size = properties(page).getByLabel('Size', { exact: true });
   await size.fill('40');
   await size.press('Enter');
   await properties(page).getByRole('button', { name: 'Center' }).click();
