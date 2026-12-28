@@ -110,6 +110,8 @@ export interface ItemFields extends Geometry {
   border: boolean;
   borderColor: string | null;
   borderWidth: number;
+  /** A picture's credit (Kevin, Dec 12): plain text on one line, read by `cleanCredit`; '' for none, and for any other kind. */
+  credit: string;
 }
 
 const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
@@ -122,6 +124,21 @@ export const cleanBorderWidth = (value: unknown): number => {
   const n = num(value);
   return n === null ? DEFAULT_BORDER_WIDTH : Math.min(BORDER_WIDTH_MAX, Math.max(BORDER_WIDTH_MIN, n));
 };
+
+/** A picture's credit is at most this many characters, counted in code points (docs/SBD_FORMAT.md, "A board picture's credit"). */
+export const CREDIT_MAX = 200;
+
+/**
+ * A picture's credit as stored and as read: control characters (line ends and tabs among them) and the line and paragraph
+ * separators become spaces, runs of spaces one, none at the ends, then cut at 200 code points (never half a surrogate
+ * pair). Anything but text is none. It is shown as plain text, never read as a link or markup.
+ */
+export function cleanCredit(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const flat = value.replace(/[\p{Cc}\u2028\u2029]/gu, ' ').replace(/ {2,}/g, ' ').replace(/^ +| +$/g, '');
+  const points = Array.from(flat);
+  return points.length <= CREDIT_MAX ? flat : points.slice(0, CREDIT_MAX).join('').replace(/ +$/, '');
+}
 
 /**
  * A picture's stored `crop` (6.5.7b), or null for the whole picture: four numbers, x and y from 0, width and height
@@ -215,6 +232,7 @@ export function itemFields(props: SbdRecord['props']): ItemFields | null {
     border: kind === 'picture' && props.border === true,
     borderColor: kind === 'picture' ? hexColour(props.border_color) : null,
     borderWidth: kind === 'picture' ? cleanBorderWidth(props.border_width) : DEFAULT_BORDER_WIDTH,
+    credit: kind === 'picture' ? cleanCredit(props.credit) : '',
   };
 }
 
@@ -416,7 +434,8 @@ export function propsFor(seed: ItemSeed): Props {
     if (seed.stroke) props.stroke = seed.stroke;
     return props;
   }
-  // A copy of a picture keeps its crop and its border (6.5.7b); only what differs from the whole picture and no border is written.
+  // A copy of a picture keeps its crop, its border (6.5.7b) and its credit; only what differs from the whole picture, no
+  // border and no credit is written.
   if (seed.kind === 'picture') return { ...props, ...pictureLookProps(seed) };
   if (seed.kind === 'video') return props;
   // A live card names its record and nothing else (5.4): what it draws is read from the project each time.
@@ -458,8 +477,8 @@ export function propsFor(seed: ItemSeed): Props {
   return props;
 }
 
-/** A picture's crop and border props as stored (6.5.7b): none for the whole picture and a border never set. */
-function pictureLookProps(seed: Partial<Pick<ItemFields, 'crop' | 'border' | 'borderColor' | 'borderWidth'>>): Props {
+/** A picture's crop, border and credit props as stored (6.5.7b): none for the whole picture, a border never set and no credit. */
+function pictureLookProps(seed: Partial<Pick<ItemFields, 'crop' | 'border' | 'borderColor' | 'borderWidth' | 'credit'>>): Props {
   const out: Props = {};
   const crop = cropOf(seed.crop);
   if (crop) out.crop = { ...crop };
@@ -467,6 +486,8 @@ function pictureLookProps(seed: Partial<Pick<ItemFields, 'crop' | 'border' | 'bo
   const colour = hexColour(seed.borderColor);
   if (colour) out.border_color = colour;
   if (seed.borderWidth !== undefined && seed.borderWidth !== DEFAULT_BORDER_WIDTH) out.border_width = cleanBorderWidth(seed.borderWidth);
+  const credit = cleanCredit(seed.credit);
+  if (credit !== '') out.credit = credit;
   return out;
 }
 
@@ -914,4 +935,16 @@ export function borderChanges(records: Records, id: string, patch: { border?: bo
   }
   if (Object.keys(set).length === 0 && unset.length === 0) return [];
   return [{ kind: 'update', id, ...(Object.keys(set).length > 0 ? { set } : {}), ...(unset.length > 0 ? { unset } : {}) }];
+}
+
+/**
+ * A picture's credit typed in the properties strip: cleaned by `cleanCredit`, one update; emptied, `credit` is taken off
+ * the record; nothing when it reads as it does now.
+ */
+export function creditChanges(records: Records, id: string, text: string): Change[] {
+  const now = pictureNow(records, id);
+  if (!now) return [];
+  const credit = cleanCredit(text);
+  if (credit === now.credit) return [];
+  return credit === '' ? [{ kind: 'update', id, unset: ['credit'] }] : [{ kind: 'update', id, set: { credit } }];
 }

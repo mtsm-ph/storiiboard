@@ -618,6 +618,8 @@ const BOARD_ITEM_FIELD: Readonly<Record<string, string>> = labels({
   border: 'history.field.border',
   border_color: 'history.field.borderColour',
   border_width: 'history.field.borderWidth',
+  // A picture's credit (Kevin, Dec 12).
+  credit: 'history.field.credit',
 });
 
 /** The plan items with a box of their own, which History reads as an icon's (6.3, 6.4, 6.5). */

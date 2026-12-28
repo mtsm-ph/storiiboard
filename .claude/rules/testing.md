@@ -25,3 +25,7 @@ paths:
 - The unit suite's node driver doesn't sync each commit (src/core/storage/testNoSync.ts). A test about what reaches
   the disk (journals, lock files, staged renames, backups' copy and check, migration backups, a file's raw bytes) opts
   back in with `setSyncForTests(true)` in `beforeAll` and `false` in `afterAll` (Kevin, Dec 18).
+- A test that holds a font's file back (Dec 28): open or reload the page with `{ waitUntil: 'commit' }`, since WebKit
+  asks for the font before the page's load event, which then waits for it. Read whether the font is there from the
+  face's own `status` (in `document.fonts`), never from `document.fonts.check()`: WebKit says true of a face that is
+  still on its way.

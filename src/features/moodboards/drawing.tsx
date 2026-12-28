@@ -14,7 +14,7 @@ import { DECK_FIELD_LABEL } from './pageFormats';
 import type { FieldValue } from './deckFields';
 import { drawLive } from './liveDraw';
 import { isLiveKind, type LiveCardData } from './liveCards';
-import { fontStyleOf, measureText } from './textFit';
+import { fontStyleOf, measureCreditLine, measureText } from './textFit';
 
 // How each kind of board item is drawn, in its own box (0 to width by 0 to height). Colours a person gave an item are
 // drawn as stored: board content is never themed. What was never given one reads as the board's own defaults, which the
@@ -61,7 +61,7 @@ function words(fields: ItemFields, size: { width: number; height?: number }, fil
 const MONO = '"JetBrains Mono", monospace';
 
 /** A picture: the stored picture in its box, the thumbnail or the full size by how large it is drawn. */
-function picture(id: string, fields: ItemFields, card: CardInfo | null, context: DrawContext): ReactNode {
+function picture(id: string, fields: ItemFields, card: CardInfo | null, context: DrawContext, fontsVersion: number): ReactNode {
   // Its kept part (6.5.7b): a crop drag's live one while it lasts, else its own.
   const crop = context.crop ?? fields.crop;
   // Past the box during a crop drag (round 2): the part being cut, dimmed, and no border.
@@ -73,6 +73,178 @@ function picture(id: string, fields: ItemFields, card: CardInfo | null, context:
       {/* The border (6.5.7b) on the box's edge, inside it, in board units, so it turns and scales with the picture and prints
           as drawn. No colour of its own: the ink of what it sits on, which the Dark view makes light. */}
       {look && <Rect x={look.x} y={look.y} width={look.width} height={look.height} stroke={fields.borderColor ?? context.colours.ink} strokeWidth={look.strokeWidth} listening={false} />}
+      {fields.credit !== '' && <Group key={fontsVersion}>{creditLine(fields.credit, context.width, context.height, look?.strokeWidth ?? 0)}</Group>}
+    </>
+  );
+}
+
+/** A picture's credit (Kevin, Dec 12) is set at this size in board units (about 7 pt on a printed 16:9 page)… */
+export const CREDIT_SIZE = 14;
+/** …and smaller only where its words need it to leave the picture in view, never under this. */
+export const CREDIT_MIN_SIZE = 6;
+const CREDIT_PAD_X = 0.4;
+const CREDIT_PAD_Y = 0.2;
+const ELLIPSIS = '\u2026';
+
+/** Where a picture's credit is drawn: its strip (in the picture's box), the lines on it, right-aligned, and their size. */
+export interface CreditBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  size: number;
+  /** The strip's padding round the words. */
+  padX: number;
+  padY: number;
+  lines: string[];
+}
+
+/**
+ * A picture's credit laid out in its box (Kevin, Dec 12): at the lower right, inside the border (`inset`, its stroke) when
+ * there is one, on a strip just as wide as the widest line, so the picture stays in view. The words decide the size: the
+ * first of 14, 13 … 6 board units at which they wrap at spaces to the box's width, no word broken at its characters, in a
+ * strip at most a third of the box's height. Where none does, 6: the lines that fit in that third (a word too wide broken
+ * at its characters), the last ending in an ellipsis when words are left over; always one line where one at 6 fits in the
+ * box, even past the third. Null when there is nothing to draw or not even that fits. `measure` is a line's width at a
+ * size; each line is measured once per size, and the words are wrapped at most nine times.
+ */
+export function creditBox(text: string, width: number, height: number, inset: number, measure: (line: string, size: number) => number): CreditBox | null {
+  const words = text.trim();
+  const roomX = width - 2 * inset;
+  const roomY = height - 2 * inset;
+  if (words === '' || !(roomX > 0) || !(roomY > 0)) return null;
+  const third = roomY / 3;
+  const measured = new Map<string, number>();
+  const widthOf = (line: string, size: number): number => {
+    const key = `${String(size)}|${line}`;
+    const known = measured.get(key);
+    if (known !== undefined) return known;
+    const found = measure(line, size);
+    measured.set(key, found);
+    return found;
+  };
+  const stripHeight = (lines: number, size: number) => lines * size * LINE_HEIGHT + 2 * size * CREDIT_PAD_Y;
+  const laidOut = (size: number, lines: string[]): CreditBox => {
+    const padX = size * CREDIT_PAD_X;
+    const padY = size * CREDIT_PAD_Y;
+    const widest = Math.max(...lines.map((line) => widthOf(line, size)));
+    const stripWidth = Math.min(roomX, widest + 2 * padX);
+    const tall = stripHeight(lines.length, size);
+    return { x: width - inset - stripWidth, y: height - inset - tall, width: stripWidth, height: tall, size, padX, padY, lines };
+  };
+  for (let size = CREDIT_SIZE; size > CREDIT_MIN_SIZE; size -= 1) {
+    const lineRoom = roomX - 2 * size * CREDIT_PAD_X;
+    if (lineRoom <= 0) continue;
+    const wrapped = wrapCredit(words, (line) => widthOf(line, size) <= lineRoom + 1e-9, false);
+    if (wrapped && stripHeight(wrapped.length, size) <= third + 1e-9) return laidOut(size, wrapped);
+  }
+  // At the smallest size: what fits in the third, a word broken where it must be, and at least one line.
+  const size = CREDIT_MIN_SIZE;
+  const lineRoom = roomX - 2 * size * CREDIT_PAD_X;
+  if (stripHeight(1, size) > roomY + 1e-9 || widthOf(ELLIPSIS, size) > lineRoom) return null;
+  const fits = (line: string) => widthOf(line, size) <= lineRoom + 1e-9;
+  // Null here: one character alone is wider than the line, and would be drawn past the strip and the picture.
+  const lines = wrapCredit(words, fits, true);
+  if (!lines) return null;
+  const most = Math.max(1, Math.floor((third - 2 * size * CREDIT_PAD_Y) / (size * LINE_HEIGHT) + 1e-9));
+  const shown = lines.length > most ? [...lines.slice(0, most - 1), withEllipsis(lines.slice(most - 1).join(' '), fits)] : lines;
+  return laidOut(size, shown);
+}
+
+// A character as a person sees it: an accent stays on its letter, a flag or a family emoji whole.
+const segmenter = new Intl.Segmenter();
+const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), (part) => part.segment);
+
+/**
+ * The words in lines that fit, broken at spaces. A word too wide for a line is broken at its characters (graphemes)
+ * when `breakWords` is on; else there is no layout (null), and the next size down is tried. Null too when one character
+ * alone is wider than a line: no line is ever wider than its room.
+ */
+function wrapCredit(text: string, fits: (line: string) => boolean, breakWords: boolean): string[] | null {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const joined = line === '' ? word : `${line} ${word}`;
+    if (fits(joined)) {
+      line = joined;
+      continue;
+    }
+    if (line !== '') lines.push(line);
+    if (fits(word)) {
+      line = word;
+      continue;
+    }
+    if (!breakWords) return null;
+    let part = '';
+    for (const character of graphemes(word)) {
+      if (part !== '' && !fits(part + character)) {
+        lines.push(part);
+        part = '';
+      }
+      if (part === '' && !fits(character)) return null;
+      part += character;
+    }
+    line = part;
+  }
+  if (line !== '') lines.push(line);
+  return lines;
+}
+
+/**
+ * The longest start of `text` that fits with an ellipsis after it (graphemes), found by halving: a longer start is never
+ * narrower in practice, and stepping down from what halving found still gives a line that fits in a font where it is.
+ */
+function withEllipsis(text: string, fits: (line: string) => boolean): string {
+  const characters = graphemes(text);
+  const cut = (n: number) => `${characters.slice(0, n).join('').replace(/ +$/, '')}${ELLIPSIS}`;
+  let low = 0;
+  let high = characters.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(cut(middle))) low = middle;
+    else high = middle - 1;
+  }
+  for (let n = low; n > 0; n -= 1) if (fits(cut(n))) return cut(n);
+  return ELLIPSIS;
+}
+
+// Laid out once per text, box and fonts' version: a picture is drawn again on every frame of a pan or zoom, and a size
+// measured before Inter Tight arrived (in the browser's stand-in) is measured again once it has.
+const creditBoxes = new Map<string, CreditBox | null>();
+function laidOutCredit(text: string, width: number, height: number, inset: number): CreditBox | null {
+  const key = JSON.stringify([text, width, height, inset, fontsStore.getState().version]);
+  if (creditBoxes.has(key)) return creditBoxes.get(key) ?? null;
+  if (creditBoxes.size > 500) creditBoxes.clear();
+  const box = creditBox(text, width, height, inset, measureCreditLine);
+  creditBoxes.set(key, box);
+  return box;
+}
+
+/**
+ * The credit drawn: the board's ink on a strip of the board's paper, fixed colours in the Dark view too (as a video
+ * card's bar is), so it reads the same on the board, in Present and in a deck's PDF and PNG. One Text, so a PDF holds the
+ * words once, as text.
+ */
+function creditLine(text: string, width: number, height: number, inset: number): ReactNode {
+  const box = laidOutCredit(text, width, height, inset);
+  if (!box) return null;
+  return (
+    <>
+      <Rect x={box.x} y={box.y} width={box.width} height={box.height} fill={BOARD_PAPER} listening={false} />
+      <Text
+        x={box.x + box.padX}
+        y={box.y + box.padY}
+        width={box.width - 2 * box.padX}
+        text={box.lines.join('\n')}
+        fontFamily={cssFamily(DEFAULT_FONT_FAMILY, fontsStore.getState(), { weight: 400, italic: false })}
+        fontStyle="400"
+        fontSize={box.size}
+        lineHeight={LINE_HEIGHT}
+        align="right"
+        wrap="none"
+        fill={BOARD_INK}
+        listening={false}
+      />
     </>
   );
 }
@@ -384,7 +556,7 @@ export function withDrawing(
           const live = liveOf(item.id);
           return <Group key={fontsVersion}>{live && drawLive(item.id, live, context)}</Group>;
         }
-        if (fields.kind === 'picture') return picture(item.id, fields, cardOf(item.id), context);
+        if (fields.kind === 'picture') return picture(item.id, fields, cardOf(item.id), context, fontsVersion);
         if (fields.kind === 'video') return <Group key={fontsVersion}>{videoCard(item.id, cardOf(item.id), context)}</Group>;
         if (fields.kind === 'link') return <Group key={fontsVersion}>{linkCard(fields, context)}</Group>;
         return shape(fields, context);

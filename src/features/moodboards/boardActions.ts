@@ -22,7 +22,7 @@ import { isConnector } from './connectorFields';
 import { clipConnectorsOf, connectChanges, connectorStyleChanges, createConnectors, foldMoves, grownQuickSeed, labelChanges, madeWithJoined, OPPOSITE, pasteConnectorChanges, pasteDelta, quickCreateChanges, quickSeedOf, type ClipConnector, type ConnectorPatch } from './connectors';
 import { boardFileChanges, type PlacedBoardFiles } from './boardFiles';
 import { boardsOf, boardTitle, newBoard, openDepartmentBoard, renameBoard, trashBoardChanges } from './boards';
-import { borderChanges, clipOf, type ClipItem, createItems, cropChanges, cropEdgeChanges, DEFAULT_FONT_FAMILY, isTextKind, itemFields, linkChanges, pasteChanges, reorderChanges, resetCropChanges, seedWithText, styleChanges, textEditChanges, trashItemsChanges, typedGeometry, type CropEdges, type StylePatch, type TypedGeometry } from './items';
+import { borderChanges, clipOf, creditChanges, type ClipItem, createItems, cropChanges, cropEdgeChanges, DEFAULT_FONT_FAMILY, isTextKind, itemFields, linkChanges, pasteChanges, reorderChanges, resetCropChanges, seedWithText, styleChanges, textEditChanges, trashItemsChanges, typedGeometry, type CropEdges, type StylePatch, type TypedGeometry } from './items';
 import type { CropRect } from '../../ui/canvas/cropping';
 import { fontReady } from './fonts';
 import { mediaChildOf, shaOfClip } from './itemMedia';
@@ -251,6 +251,11 @@ export async function changeCropEdge(id: string, edge: keyof CropEdges, value: n
 /** The picture's border switched, coloured or sized (6.5.7b): each change one op group. */
 export async function changeBorder(id: string, patch: { border?: boolean; color?: string | null; width?: number }): Promise<void> {
   await projectStore.getState().applyWith((records) => ({ changes: borderChanges(records, id, patch) }));
+}
+
+/** The picture's credit typed (Kevin, Dec 12): one op group; emptied, it is taken off. */
+export async function changeCredit(id: string, text: string): Promise<void> {
+  await projectStore.getState().applyWith((records) => ({ changes: creditChanges(records, id, text) }));
 }
 
 /** An arrow key's nudge: worked out from the records as they are when the write's turn comes. */

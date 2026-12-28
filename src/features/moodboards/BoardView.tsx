@@ -73,6 +73,7 @@ import { connectorFields } from './connectorFields';
 import { ConnectorProperties } from './ConnectorProperties';
 import { fillsUnder, linkInks, withDrawing } from './drawing';
 import { LinkDialog } from './LinkDialog';
+import { UnsplashDialog } from './UnsplashDialog';
 import { useDrawnLevels, useGonePictures } from './PictureNode';
 import { ensureFont, loadSystemFonts, newlyMissing, unreadableFamilies, unreported, useFonts } from './fonts';
 import { BOARD_MUTED, canvasItems, isMediaKind, pageNumbers, isTextKind, itemFields, itemsOf, KIND_LABEL, propsFor, SECTION_NAME_SIZE, STICKY_COLOURS, type ItemFields } from './items';
@@ -233,6 +234,12 @@ export function BoardView({ board }: { board: SbdRecord }) {
     // The faces the cards are set in: mono regular for the length, mono bold for the file name, Inter Tight bold for a link.
     if (hasCards) for (const [family, weight] of [['JetBrains Mono', 400], ['JetBrains Mono', 700], ['Inter Tight', 700]] as const) void ensureFont(family, weight, false);
   }, [hasCards]);
+  // A picture's credit is set in Inter Tight regular: asked for once a board has one, so a credit measured in the browser's
+  // stand-in before the face arrived is measured and drawn again when it has (the fonts' version is in its layout's key).
+  const hasCredit = useMemo(() => itemsOf(records, board.id).some((r) => r.props.kind === 'picture' && typeof r.props.credit === 'string' && r.props.credit.trim() !== ''), [records, board.id]);
+  useEffect(() => {
+    if (hasCredit) void ensureFont('Inter Tight', 400, false);
+  }, [hasCredit]);
 
   // Files dropped on the canvas. In the browser build the page's own drag events carry them; in the desktop app Tauri
   // catches the drop and Rust reports the point (src/app/pictures.ts). Either way they land from the drop point.
@@ -295,6 +302,8 @@ export function BoardView({ board }: { board: SbdRecord }) {
   const presentButton = useRef<HTMLButtonElement>(null);
   const pageCount = useMemo(() => pagesOf(records, board.id).length, [records, board.id]);
   const [linking, setLinking] = useState(false);
+  const [findingPictures, setFindingPictures] = useState(false);
+  const unsplashButton = useRef<HTMLButtonElement>(null);
   const free = boardFields(board.props).name !== null;
 
   const showTrash = () => {
@@ -427,6 +436,18 @@ export function BoardView({ board }: { board: SbdRecord }) {
           className="sb-label h-7 border border-text px-2.5 hover:bg-surface-raised focus-visible:-outline-offset-4"
         >
           {t('moodboard.picture')}
+        </button>
+        {/* Find on Unsplash (Kevin, Dec 12): the browser searches with the words typed; nothing is fetched here. */}
+        <button
+          ref={unsplashButton}
+          type="button"
+          data-board-unsplash=""
+          onClick={() => {
+            setFindingPictures(true);
+          }}
+          className="sb-label h-7 border border-text px-2.5 hover:bg-surface-raised focus-visible:-outline-offset-4"
+        >
+          {t('moodboard.unsplash.button')}
         </button>
         <button
           type="button"
@@ -677,6 +698,15 @@ export function BoardView({ board }: { board: SbdRecord }) {
         />
       )}
       {picking && <AddFromStoryboard boardId={board.id} onClose={() => { setPicking(false); }} />}
+      {findingPictures && (
+        <UnsplashDialog
+          onClose={() => {
+            setFindingPictures(false);
+            // Focus goes back to the button that opened it.
+            requestAnimationFrame(() => unsplashButton.current?.focus());
+          }}
+        />
+      )}
       {linking && <BoardLinksDialog boardId={board.id} onClose={() => { setLinking(false); }} />}
       {linkAsk?.boardId === board.id && (
         <LinkDialog

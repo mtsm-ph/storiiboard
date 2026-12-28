@@ -3,16 +3,17 @@ import { projectStore } from '../../app/projectStore';
 import { useCanvasView } from '../../app/canvasView';
 import { t } from '../../core/i18n';
 import { Button } from '../../ui/Button';
+import { TextField } from '../../ui/fields';
 import { canvasPalette } from '../../ui/canvas/canvasPalette';
 import { cx } from '../../ui/cx';
-import { changeBorder, changeCropEdge, resetCrop } from './boardActions';
+import { changeBorder, changeCredit, changeCropEdge, resetCrop } from './boardActions';
 import { ColourControl } from './ColourControl';
-import { BORDER_WIDTH_MAX, BORDER_WIDTH_MIN, cleanBorderWidth, cropEdgeChanges, cropEdgesOf, type CropEdges, type ItemFields } from './items';
+import { BORDER_WIDTH_MAX, BORDER_WIDTH_MIN, cleanBorderWidth, cleanCredit, cropEdgeChanges, cropEdgesOf, type CropEdges, type ItemFields } from './items';
 
-// A picture's crop and border in the properties strip (6.5.7b): the keyboard's way to crop (four fields, what is cut off
-// each side in percent, and Reset crop), and the border's switch, colour and width. Each change is one op group. Only
-// the one field whose number changed is drawn anew (its key is its value, as the strip's font size is), so focus stays
-// where the person put it, Tab after a typed side included (round 2).
+// A picture's crop, border and credit in the properties strip (6.5.7b; the credit Kevin, Dec 12): the keyboard's way to
+// crop (four fields, what is cut off each side in percent, and Reset crop), the border's switch, colour and width, and
+// the credit. Each change is one op group. Only the one field whose number changed is drawn anew (its key is its value,
+// as the strip's font size is), so focus stays where the person put it, Tab after a typed side included (round 2).
 
 const FIELD = 'h-8 border border-text bg-surface-raised px-2 font-mono text-[13px] text-text';
 const EDGES: readonly { edge: keyof CropEdges; label: () => string }[] = [
@@ -168,6 +169,42 @@ export function BorderFields({ id, fields }: { id: string; fields: ItemFields })
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The picture's credit (Kevin, Dec 12): saved when focus leaves it or on Enter, cleaned by `cleanCredit` (a pasted text
+ * over 200 is cut there, by code points: `maxLength` counts UTF-16 units, so it isn't used). Escape puts back what it
+ * had, as the Inspector's typed fields do, so leaving after it saves nothing.
+ */
+export function CreditField({ id, fields }: { id: string; fields: ItemFields }) {
+  const saved = fields.credit;
+  return (
+    <div className="w-64">
+      <TextField
+        label={t('moodboard.credit')}
+        data-picture-credit=""
+        data-user-text=""
+        defaultValue={saved}
+        autoComplete="off"
+        spellCheck={false}
+        onBlur={(event) => {
+          const input = event.currentTarget;
+          // Always what is stored: a line end typed or pasted shows as a space, an over-long text cut.
+          const kept = cleanCredit(input.value);
+          input.value = kept;
+          if (kept !== saved) void changeCredit(id, kept);
+        }}
+        onKeyDown={(event) => {
+          // Escape or Enter while an input method is composing (Japanese, Chinese) belongs to the composition, as in
+          // TextEditor.tsx; keyCode 229 is what some browsers send for a key during composition, without isComposing.
+          // eslint-disable-next-line @typescript-eslint/no-deprecated
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === 'Enter') event.currentTarget.blur();
+          else if (event.key === 'Escape') event.currentTarget.value = saved;
+        }}
+      />
     </div>
   );
 }
