@@ -732,6 +732,33 @@ describe('a board’s pages and sections (D.1’s follow-up, Dec 8)', () => {
   });
 });
 
+describe('a board picture’s credit (Kevin, Dec 12)', () => {
+  it('is kept in the copy as typed text: with contacts left out, one holding a phone or an email goes and is a text found', () => {
+    const records = harbor([
+      record('wb', 'board', 'p', { department: 'wardrobe', name: 'Looks' }),
+      record('ref', 'board_item', 'wb', { kind: 'picture', x: 0, y: 0, width: 400, height: 300, credit: 'Photo by Robin Vale on Unsplash' }),
+      record('ask', 'board_item', 'wb', { kind: 'picture', x: 0, y: 400, width: 400, height: 300, credit: 'Robin Vale, +1 555 0142' }),
+      record('mail', 'board_item', 'wb', { kind: 'picture', x: 0, y: 800, width: 400, height: 300, credit: 'robin@harbor.example' }),
+    ]);
+    for (const leaveOutContacts of [false, true]) {
+      const contents = copyContents(records, 'p', { ...WARDROBE, leaveOutContacts });
+      expect(byId(contents).get('ref')?.props.credit).toBe('Photo by Robin Vale on Unsplash');
+      expect(byId(contents).get('ask')?.props.credit).toBe('Robin Vale, +1 555 0142');
+      expect(byId(contents).get('mail')?.props.credit).toBe('robin@harbor.example');
+    }
+    expect(TYPED_TEXT_PROPS['board_item.credit']).toBe('all');
+    expect(typedContacts(records, 'p', { ...WARDROBE, leaveOutContacts: true }).map((r) => [r.id, r.prop, r.name]).sort()).toEqual([
+      ['ask', 'credit', 'Looks'],
+      ['mail', 'credit', 'Looks'],
+    ]);
+  });
+
+  it('is in the assistant’s table where the item’s other props are, not read as they aren’t', () => {
+    expect(ASSISTANT_PROPS.board_item.leftOut.credit).toBe(ASSISTANT_PROPS.board_item.leftOut.title);
+    expect(ASSISTANT_PROPS.board_item.given).not.toHaveProperty('credit');
+  });
+});
+
 describe('strings kept as stored, read by shape (round 4: fail closed)', () => {
   const NO_CONTACTS: CopyChoice = { ...WARDROBE, leaveOutContacts: true };
   const PHONE = '+1 555 0142';

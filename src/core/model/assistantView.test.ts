@@ -131,7 +131,7 @@ const EVERY_PROP: Record<RecordType, { given: string[]; leftOut: string[] }> = {
       'font_size:not_read font_weight:not_read font_italic:not_read align:not_read media_id:not_read file:not_read',
       'source_name:not_read source_path:not_read url:not_read shot_id:not_read scene_id:not_read field:not_read',
       'from:not_read to:not_read route:not_read start_head:not_read end_head:not_read orientation:not_read',
-      'crop:not_read border:not_read border_color:not_read border_width:not_read poster:not_read',
+      'crop:not_read border:not_read border_color:not_read border_width:not_read credit:not_read poster:not_read',
       'name:not_read format:not_read background:not_read',
     ],
   },

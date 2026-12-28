@@ -358,6 +358,8 @@ export const ASSISTANT_PROPS: Readonly<Record<RecordType, TypeRule>> = {
     'border',
     'border_color',
     'border_width',
+    // A picture's credit (Kevin, Dec 12): not read, as the rest of a board's items.
+    'credit',
     'poster',
     // A section's or a page's name, and a page's format and background (D.1's follow-up, Dec 8): not read, as the rest.
     'name',

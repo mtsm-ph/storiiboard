@@ -334,6 +334,8 @@ export const COPY_TYPES: Readonly<Record<RecordType, CopyTypeRule>> = {
         'border',
         'border_color',
         'border_width',
+        // A picture's credit (Kevin, Dec 12): typed text, read as any other (TYPED_TEXT_PROPS).
+        'credit',
         'poster',
         // A section's or a page's name, and a page's format and background (items.ts): a page keeps its size and colour.
         'name',
@@ -999,6 +1001,8 @@ export const TYPED_TEXT_PROPS: Readonly<Record<string, TypedPick>> = {
       ...['person.name', 'person.title', 'department.name', 'gear_item.name', 'gear_item.owner', 'gear_item.notes', 'gear_item.sensor_mode'],
       ...['shoot_day.notes', 'callsheet.notes', 'callsheet.safety_notes', 'plan.name', 'plan_item.name', 'board.name'],
       ...['board_item.text', 'board_item.title', 'board_item.label', 'board_item.source_name', 'board_item.url', 'board_item.name'],
+      // A picture's credit (Kevin, Dec 12).
+      ...['board_item.credit'],
       ...['settings_preset.name'],
       // D.7: a folder's name and a link's address, typed.
       ...['folder.name', 'media.url'],

@@ -14,7 +14,7 @@ import { DECK_FIELD_LABEL } from './pageFormats';
 import type { FieldValue } from './deckFields';
 import { drawLive } from './liveDraw';
 import { isLiveKind, type LiveCardData } from './liveCards';
-import { fontStyleOf, measureText } from './textFit';
+import { fontStyleOf, measureCreditLine, measureText } from './textFit';
 
 // How each kind of board item is drawn, in its own box (0 to width by 0 to height). Colours a person gave an item are
 // drawn as stored: board content is never themed. What was never given one reads as the board's own defaults, which the
@@ -61,7 +61,7 @@ function words(fields: ItemFields, size: { width: number; height?: number }, fil
 const MONO = '"JetBrains Mono", monospace';
 
 /** A picture: the stored picture in its box, the thumbnail or the full size by how large it is drawn. */
-function picture(id: string, fields: ItemFields, card: CardInfo | null, context: DrawContext): ReactNode {
+function picture(id: string, fields: ItemFields, card: CardInfo | null, context: DrawContext, fontsVersion: number): ReactNode {
   // Its kept part (6.5.7b): a crop drag's live one while it lasts, else its own.
   const crop = context.crop ?? fields.crop;
   // Past the box during a crop drag (round 2): the part being cut, dimmed, and no border.
@@ -73,6 +73,133 @@ function picture(id: string, fields: ItemFields, card: CardInfo | null, context:
       {/* The border (6.5.7b) on the box's edge, inside it, in board units, so it turns and scales with the picture and prints
           as drawn. No colour of its own: the ink of what it sits on, which the Dark view makes light. */}
       {look && <Rect x={look.x} y={look.y} width={look.width} height={look.height} stroke={fields.borderColor ?? context.colours.ink} strokeWidth={look.strokeWidth} listening={false} />}
+      {fields.credit !== '' && <Group key={fontsVersion}>{creditLine(fields.credit, context.width, context.height, look?.strokeWidth ?? 0)}</Group>}
+    </>
+  );
+}
+
+/** A picture's credit (Kevin, Dec 12) is set at this size in board units (about 7 pt on a printed 16:9 page)… */
+export const CREDIT_SIZE = 14;
+/** …and smaller only in a box too small for it, never under this. */
+export const CREDIT_MIN_SIZE = 6;
+const CREDIT_PAD_X = 0.4;
+const CREDIT_PAD_Y = 0.2;
+const ELLIPSIS = '\u2026';
+
+/** Where a picture's credit is drawn: its strip (in the picture's box), the lines on it, right-aligned, and their size. */
+export interface CreditBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  size: number;
+  /** The strip's padding round the words. */
+  padX: number;
+  padY: number;
+  lines: string[];
+}
+
+/**
+ * A picture's credit laid out in its box (Kevin, Dec 12): at the lower right, inside the border (`inset`, its stroke) when
+ * there is one, on a strip just as wide as the widest line. 14 board units, smaller only where the box is too small for a
+ * line of it to take at most a third of the height or for eight ems across (never under 6); wrapped at spaces (a word
+ * wider than the box at its characters) to the box's width, never past the box: lines that don't fit end in an
+ * ellipsis. Null when there is nothing to draw or not even one line fits. `measure` is a line's width at a size.
+ */
+export function creditBox(text: string, width: number, height: number, inset: number, measure: (line: string, size: number) => number): CreditBox | null {
+  const words = text.trim();
+  const roomX = width - 2 * inset;
+  const roomY = height - 2 * inset;
+  if (words === '' || !(roomX > 0) || !(roomY > 0)) return null;
+  const strip = LINE_HEIGHT + 2 * CREDIT_PAD_Y;
+  const size = Math.max(CREDIT_MIN_SIZE, Math.min(CREDIT_SIZE, roomY / 3 / strip, roomX / 8));
+  const padX = size * CREDIT_PAD_X;
+  const padY = size * CREDIT_PAD_Y;
+  const lineRoom = roomX - 2 * padX;
+  const most = Math.floor((roomY - 2 * padY) / (size * LINE_HEIGHT) + 1e-9);
+  if (most < 1 || measure(ELLIPSIS, size) > lineRoom) return null;
+  const fits = (line: string) => measure(line, size) <= lineRoom + 1e-9;
+  const lines = wrapCredit(words, fits);
+  const shown = lines.length > most ? [...lines.slice(0, most - 1), withEllipsis(lines.slice(most - 1).join(' '), fits)] : lines;
+  const widest = Math.max(...shown.map((line) => measure(line, size)));
+  const stripWidth = Math.min(roomX, widest + 2 * padX);
+  const stripHeight = shown.length * size * LINE_HEIGHT + 2 * padY;
+  return { x: width - inset - stripWidth, y: height - inset - stripHeight, width: stripWidth, height: stripHeight, size, padX, padY, lines: shown };
+}
+
+/** The words in lines that fit: broken at spaces, a word too wide for a line at its characters (code points, never half a pair). */
+function wrapCredit(text: string, fits: (line: string) => boolean): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const joined = line === '' ? word : `${line} ${word}`;
+    if (fits(joined)) {
+      line = joined;
+      continue;
+    }
+    if (line !== '') lines.push(line);
+    line = '';
+    let part = '';
+    for (const point of Array.from(word)) {
+      if (part !== '' && !fits(part + point)) {
+        lines.push(part);
+        part = '';
+      }
+      part += point;
+    }
+    line = part;
+  }
+  if (line !== '') lines.push(line);
+  return lines;
+}
+
+/** The longest start of `text` that fits with an ellipsis after it (code points, never half a pair). */
+function withEllipsis(text: string, fits: (line: string) => boolean): string {
+  const points = Array.from(text);
+  for (let n = points.length - 1; n > 0; n -= 1) {
+    const cut = `${points.slice(0, n).join('').replace(/ +$/, '')}${ELLIPSIS}`;
+    if (fits(cut)) return cut;
+  }
+  return ELLIPSIS;
+}
+
+// Laid out once per text and box: a picture is drawn again on every frame of a pan or zoom.
+const creditBoxes = new Map<string, CreditBox | null>();
+function laidOutCredit(text: string, width: number, height: number, inset: number): CreditBox | null {
+  const family = cssFamily(DEFAULT_FONT_FAMILY, fontsStore.getState(), { weight: 400, italic: false });
+  const key = JSON.stringify([text, width, height, inset, family]);
+  if (creditBoxes.has(key)) return creditBoxes.get(key) ?? null;
+  if (creditBoxes.size > 500) creditBoxes.clear();
+  const box = creditBox(text, width, height, inset, measureCreditLine);
+  creditBoxes.set(key, box);
+  return box;
+}
+
+/**
+ * The credit drawn: the board's ink on a strip of the board's paper, fixed colours in the Dark view too (as a video
+ * card's bar is), so it reads the same on the board, in Present and in a deck's PDF and PNG. One Text, so a PDF holds the
+ * words once, as text.
+ */
+function creditLine(text: string, width: number, height: number, inset: number): ReactNode {
+  const box = laidOutCredit(text, width, height, inset);
+  if (!box) return null;
+  return (
+    <>
+      <Rect x={box.x} y={box.y} width={box.width} height={box.height} fill={BOARD_PAPER} listening={false} />
+      <Text
+        x={box.x + box.padX}
+        y={box.y + box.padY}
+        width={box.width - 2 * box.padX}
+        text={box.lines.join('\n')}
+        fontFamily={cssFamily(DEFAULT_FONT_FAMILY, fontsStore.getState(), { weight: 400, italic: false })}
+        fontStyle="400"
+        fontSize={box.size}
+        lineHeight={LINE_HEIGHT}
+        align="right"
+        wrap="none"
+        fill={BOARD_INK}
+        listening={false}
+      />
     </>
   );
 }
@@ -384,7 +511,7 @@ export function withDrawing(
           const live = liveOf(item.id);
           return <Group key={fontsVersion}>{live && drawLive(item.id, live, context)}</Group>;
         }
-        if (fields.kind === 'picture') return picture(item.id, fields, cardOf(item.id), context);
+        if (fields.kind === 'picture') return picture(item.id, fields, cardOf(item.id), context, fontsVersion);
         if (fields.kind === 'video') return <Group key={fontsVersion}>{videoCard(item.id, cardOf(item.id), context)}</Group>;
         if (fields.kind === 'link') return <Group key={fontsVersion}>{linkCard(fields, context)}</Group>;
         return shape(fields, context);

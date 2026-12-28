@@ -9,7 +9,7 @@ import type { CardInfo } from './cards';
 import { cardUrl } from './links';
 import { platformOf, showOriginalKey, useOriginalShown } from './showOriginal';
 import type { ItemFields } from './items';
-import { BorderFields, CropFields } from './PictureLook';
+import { BorderFields, CreditField, CropFields } from './PictureLook';
 
 // What the properties strip shows for one selected picture, video card or link (5.1b): a picture's original and, when
 // the file is there, Show in Finder or Explorer (5.9), a video's file (with Relink when it's missing), a link's address and title, both editable.
@@ -30,6 +30,8 @@ export function CardProperties({ id, fields, card, original }: Props) {
         {/* Keyed by the picture alone: each field inside is keyed by its own number, so focus stays put (round 2). */}
         <CropFields key={`crop|${id}`} id={id} fields={fields} />
         <BorderFields key={`border|${id}`} id={id} fields={fields} />
+        {/* Keyed by its text too, so an undo or a change elsewhere shows in it. */}
+        <CreditField key={`credit|${id}|${fields.credit}`} id={id} fields={fields} />
       </>
     );
   }

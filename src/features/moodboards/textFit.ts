@@ -39,3 +39,15 @@ setNameMeasurer((text) => {
     return text.length * SECTION_NAME_SIZE * 0.6;
   }
 });
+
+/** How wide one line of a picture's credit is (Kevin, Dec 12), in Inter Tight at a size, measured as drawing.tsx draws it. */
+export const measureCreditLine = (text: string, size: number): number => {
+  try {
+    const node = new Konva.Text({ text, fontFamily: cssFamily('Inter Tight', fontsStore.getState(), { weight: 400, italic: false }), fontStyle: '400', fontSize: size, wrap: 'none' });
+    const width = node.getTextWidth();
+    node.destroy();
+    return Number.isFinite(width) && width > 0 ? width : Array.from(text).length * size * 0.55;
+  } catch {
+    return Array.from(text).length * size * 0.55;
+  }
+};
