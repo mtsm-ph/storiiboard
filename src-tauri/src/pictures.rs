@@ -340,7 +340,12 @@ fn read_capped(reader: impl Read, cap: u64, capacity: usize) -> std::io::Result<
 
 /// An offered file's bytes, refused with `over` when its size (on the opened handle, before any byte is read) passes
 /// `cap`, or when it grows past it while it is read.
-fn read_within(offered: &Offered, path: &Path, cap: u64, over: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_within(
+    offered: &Offered,
+    path: &Path,
+    cap: u64,
+    over: &str,
+) -> Result<Vec<u8>, String> {
     let (file, meta) = open_offered(offered, path)?;
     if meta.len() > cap {
         return Err(over.into());
