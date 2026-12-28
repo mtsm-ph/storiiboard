@@ -3,6 +3,66 @@
 Moved here word for word from docs/HANDOFF.md (Kevin, Dec 14): earlier "start here" sections, gate checklists, reviews
 and decisions. Nothing here is current; docs/HANDOFF.md is.
 
+### Earlier: start here (Dec 27: the merge phase stopped between checkpoint one and its first merge)
+
+Written Dec 28 by the cloud session that stopped, at Kevin's word (his Dec 27 note), for a session that knows nothing. He
+goes on from his PC. **His go-ahead to merge without asking has ended:** a session merges only once he gives it again.
+
+- **Where it stands:** `v2` is e8209884 (#385). Nothing may merge into it before checkpoint one's three PRs, docs
+  included, or `checkpoint/dec25-a` stops counting. No run is going.
+- **Checkpoint one = `checkpoint/dec25-a`** (62007264, run 51704129488): `v2` + #386 + `ci/mac-shards` +
+  `build/ffmpeg-ucrt64`, merged in that order.
+  - Green: Advisories, the shard check, Smoke, the ffmpeg sources, the Windows installer with its launch check, Linux
+    end to end (795 passed), Mac end to end 1/3 (277) and 3/3 (265). No failed or flaky test.
+  - Never ran: Mac end to end 2/3 and the Mac installer. GitHub had no Mac free and cancelled them after 15 minutes.
+  - To finish: rerun the two ("Re-run failed jobs"; from a PC `gh run rerun 51704129488 --failed`) and take #386 out of
+    draft (`gh pr ready 386`). GitHub reruns a run for 30 days, so until Jan 24. After that, push the same tree again
+    under a new checkpoint name.
+  - Then the three merge in that order. After each merge, `v2` goes into the next branch and its own checks run again.
+    After the third, `git diff origin/v2 origin/checkpoint/dec25-a` prints nothing.
+- **Checkpoint two = `wip/checkpoint-two`** (b7fdc5f3), never run on GitHub: `v2` at 0939e388 + #385 + the two CI and
+  build branches + the twelve below, in the table's order.
+  - Green on a cloud machine, on the same tree but for one added test: lint, 7,793 unit, 229 mcp, 767 Rust. The added
+    test then passed alone.
+  - Before its push: merge the new `v2` into it. A trial merge with dec25-a on Dec 28 had no conflict. Then run the
+    checks, and push it as a checkpoint named for that day.
+  - Three conflicts were resolved by hand, and a reviewer read both sides and each result: `backup.rs`
+    (`give_file_own_id`) and `nodeDriver.ts` (`configure`) in 362264a2, and an import line of `mcp/test/tools.test.ts` in
+    b1ae1cd6. 362264a2 also adds what neither branch had: the trigger check on Open backup's draft and on the
+    conversion's partial, and `trusted_schema` off in `store::quick_check`. 7ea42619 tests the partial's check. The
+    draft's check has no test: no hook sits between the source's check and the copy.
+  - Its PRs then merge one after another in the table's order. For the two branches with conflicts, take the chain's own
+    resolution, never a new one: 7ea42619 for `fix/sbd-no-triggers`, b1ae1cd6's `tools.test.ts` for
+    `fix/mcp-folder-names`. At the end `v2`'s tree is the checkpoint's.
+- **Last, each a docs PR on its own checks:** `docs/mcp-up-to-date`, then `docs/alpha-test-proven` (read again against
+  what really merged), then this branch, `docs/dec27-handoff`. Bring this section up to date first.
+
+Every unmerged branch, in merge order. "Own suite" is lint, unit and Rust or mcp tests on the branch itself, on a cloud
+machine. None but #386 has a PR yet.
+
+| Branch | Head | What it does | What proved it |
+|---|---|---|---|
+| `fix/clippy-new-rust` (#386, draft) | c2bf884c | two lines for Rust 1.101's clippy; hono 4.13.26 in mcp/ | its own checks, all green; dec25-a but for the Mac installer. It changes Rust, so it needs both installers |
+| `ci/mac-shards` | 2705f0b9 | the Mac suite on three Macs | dec25-a: the shard check, 1/3 and 3/3; 2/3 never ran |
+| `build/ffmpeg-ucrt64` | 6f4d5314 | the Windows sidecars on UCRT64 | dec24-a and dec25-a: the Windows installer and launch check |
+| `feat/whole-backup-3` | c9891461 | the older whole backup shrinks to the store's form | dec19-f, all green (Mac 792), on a `v2` that has moved; reviewed |
+| `fix/sbd-no-triggers` | 9b54b2ea | a received .sbd holding a trigger or a view is refused | own suite; reviewed; conflicts, see above |
+| `feat/copy-reorder` | 04a69351 | a department's copy can move its folders (change file version 3); the History label | own suite; three design reviews and a code review |
+| `fix/backup-clock-back` | e82a6b29 | backups made after the clock goes back aren't pruned | own suite; its test failed first |
+| `fix/lock-no-links` | 564040fa | the lock file is never written through a link | own suite; its test failed first |
+| `fix/hospital-pin` | 2c004c78 | the hospital search sends the place rounded to about 100 m | own suite; its test failed first |
+| `fix/callsheet-zone-named` | 19b4c400 | the call sheet names its time zone when a place's own is unknown | own suite; its test failed first |
+| `fix/script-parse-linear` | c786995c | a hostile script no longer hangs the import | own suite; its test failed first |
+| `fix/synced-windows-business` | 9402fdca | a business OneDrive or a Dropbox team folder is known as synced | own suite; its Windows part only on Kevin's PC |
+| `feat/board-keyboard-size` | d24a9375 | a board item's size and turn from the keyboard (F6) | own suite; its new end-to-end tests first run on GitHub in checkpoint two |
+| `fix/mcp-folder-names` | 69016c8d | the assistant gets no folder's or file's name, nor a hidden department's suggestions on them | own suite; its tests failed first; conflicts, see above |
+| `fix/es-fetched-at` | 2a29b481 | a forecast fetched on another day says its day | own suite; its test failed first |
+| `docs/mcp-up-to-date` | 486de7b2 | docs/MCP.md and the MCP rule file match the code; stands on `wip/checkpoint-two` | mcp tests; read against the code |
+| `docs/alpha-test-proven` | 2d1f3f61 | which ALPHA_TEST lines CI already proves; new checks | read only |
+
+Never to merge: `wip/checkpoint-two` (the chain above), `wip/checkpoint-two-old` (an earlier build of it, marked
+UNFINISHED), `probe/tile-accent` (the measuring spec; it ran as dec19-d and dec19-e). #1 stays Kevin's.
+
 ### Earlier: start here (Dec 18, second note: Kevin's twelve answers; what only his PC held, for a session there or in the cloud)
 
 - **Stopped mid-work (Kevin, Dec 18, 21:47 UTC): the conversion is unfinished on the pushed branch

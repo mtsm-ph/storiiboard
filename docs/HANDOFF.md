@@ -11,17 +11,17 @@ Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent
 line in the report, rerun up to three times) and `mcp/.away` (gone). His second Dec 18 note answered the twelve of that
 day's report; the answers are in "start here". Still his:
 
-- **To unblock checkpoint one (Dec 27):** "Re-run failed jobs" on run 51704129488, and "Ready for review" on #386. Both
-  are in "start here". A cloud session can do neither.
+- **One line for his settings (Dec 28):** `"attribution": { "sessionUrl": false },` in `.claude/settings.json`, between
+  `"env"` and `"permissions"`. His note counts it as made, and this clone doesn't hold it. A session can't write that
+  file.
 - **The Windows probe (Dec 19):** are Google Drive's streaming drive (`G:\My Drive`) and Box Drive known as synced? Its
-  line is in docs/ALPHA_TEST.md on `docs/alpha-test-proven`.
+  line is in docs/ALPHA_TEST.md.
 - **Left as they are by his answer (Dec 20):** the two format questions of a copy's folder move (an update can't tell the
   copy which moves the project rejected; an older version applies a pending copy move without the new checks).
-- **What waits for his PC (Kevin, Dec 18):** the second Dec 12 note's four (they are in his private notes and nowhere
-  else); the second token measurement (the script stays on his PC; due two working days after Dec 18); anything that
-  needs his sample files; the by-hand Windows checks.
+- **What only his PC can do:** anything that needs his sample files, and the by-hand Windows checks. The second Dec 12
+  note's four and the second token measurement are under way there (Dec 28).
 - **The `claude` on PATH:** still 2.1.302 (winget wouldn't upgrade it); `claude doctor` waits until it is 2.1.314 or
-  later. The chat itself runs on the VS Code extension's version (2.1.348 on Dec 17).
+  later. The chat itself runs on the VS Code extension's version (2.1.358 on Dec 28).
 - **After his alpha test (Kevin, Dec 18):** whether an undone PDF's or issued call sheet's bytes get a way to be freed;
   they stay for the life of the project now.
 - **After the second measurement (Kevin, Dec 18):** whether a code graph or Claude Code's own code intelligence plugins
@@ -71,73 +71,49 @@ machine that day. November's section is in docs/handoff-archive.md.
 
 - **PR #1, `claude/add-core-features-qkifh` (draft):** from before the v2 rebuild. Leave it alone; it's Kevin's to
   close.
-- **#386, `fix/clippy-new-rust` (draft)**, and the other unmerged branches: the table in "start here" (Dec 27).
-- Every other branch on the remote is merged work, or a `checkpoint/*` branch (CI runs only).
+- **The branches of the last four features:** the table in "start here" (Dec 28).
+- Every other branch on the remote is merged work, a `checkpoint/*` branch (CI runs only) or one of the never-to-merge
+  ones named there.
 
 ## Where the work stands
 
 A new "start here" replaces the one before it, and the old one goes to the top of docs/handoff-archive.md in the same PR
 (Kevin, Dec 14). Gate checklists, reviews and older decisions are there too.
 
-### Next session: start here (Dec 27: the merge phase stopped between checkpoint one and its first merge)
+### Next session: start here (Dec 28: both checkpoints are in `v2`; the last four features are being built)
 
-Written Dec 28 by the cloud session that stopped, at Kevin's word (his Dec 27 note), for a session that knows nothing. He
-goes on from his PC. **His go-ahead to merge without asking has ended:** a session merges only once he gives it again.
+Kevin is back on his PC, and a session there took over from the cloud one (his Dec 28 note). **His go-ahead to merge
+into `v2` without asking stands until he writes "stop"**, always by CLAUDE.md's rules. It goes on without him while work
+remains: a blocked item goes on the list and the next is taken; what a later PR could undo it decides, and lists under
+"Decided for you".
 
-- **Where it stands:** `v2` is e8209884 (#385). Nothing may merge into it before checkpoint one's three PRs, docs
-  included, or `checkpoint/dec25-a` stops counting. No run is going.
-- **Checkpoint one = `checkpoint/dec25-a`** (62007264, run 51704129488): `v2` + #386 + `ci/mac-shards` +
-  `build/ffmpeg-ucrt64`, merged in that order.
-  - Green: Advisories, the shard check, Smoke, the ffmpeg sources, the Windows installer with its launch check, Linux
-    end to end (795 passed), Mac end to end 1/3 (277) and 3/3 (265). No failed or flaky test.
-  - Never ran: Mac end to end 2/3 and the Mac installer. GitHub had no Mac free and cancelled them after 15 minutes.
-  - To finish: rerun the two ("Re-run failed jobs"; from a PC `gh run rerun 51704129488 --failed`) and take #386 out of
-    draft (`gh pr ready 386`). GitHub reruns a run for 30 days, so until Jan 24. After that, push the same tree again
-    under a new checkpoint name.
-  - Then the three merge in that order. After each merge, `v2` goes into the next branch and its own checks run again.
-    After the third, `git diff origin/v2 origin/checkpoint/dec25-a` prints nothing.
-- **Checkpoint two = `wip/checkpoint-two`** (b7fdc5f3), never run on GitHub: `v2` at 0939e388 + #385 + the two CI and
-  build branches + the twelve below, in the table's order.
-  - Green on a cloud machine, on the same tree but for one added test: lint, 7,793 unit, 229 mcp, 767 Rust. The added
-    test then passed alone.
-  - Before its push: merge the new `v2` into it. A trial merge with dec25-a on Dec 28 had no conflict. Then run the
-    checks, and push it as a checkpoint named for that day.
-  - Three conflicts were resolved by hand, and a reviewer read both sides and each result: `backup.rs`
-    (`give_file_own_id`) and `nodeDriver.ts` (`configure`) in 362264a2, and an import line of `mcp/test/tools.test.ts` in
-    b1ae1cd6. 362264a2 also adds what neither branch had: the trigger check on Open backup's draft and on the
-    conversion's partial, and `trusted_schema` off in `store::quick_check`. 7ea42619 tests the partial's check. The
-    draft's check has no test: no hook sits between the source's check and the copy.
-  - Its PRs then merge one after another in the table's order. For the two branches with conflicts, take the chain's own
-    resolution, never a new one: 7ea42619 for `fix/sbd-no-triggers`, b1ae1cd6's `tools.test.ts` for
-    `fix/mcp-folder-names`. At the end `v2`'s tree is the checkpoint's.
-- **Last, each a docs PR on its own checks:** `docs/mcp-up-to-date`, then `docs/alpha-test-proven` (read again against
-  what really merged), then this branch, `docs/dec27-handoff`. Bring this section up to date first.
+- **Checkpoint one is merged** (`checkpoint/dec25-a`, run 51704129488, green on its second try, when GitHub had Macs for
+  the two jobs that never got one): #386, #388 (`ci/mac-shards`) and #389 (`build/ffmpeg-ucrt64`), in that order. After
+  the third, `v2`'s tree was exactly the checkpoint's. The shards stay as built.
+- **Checkpoint two is merged as one PR**, #387 from `docs/mcp-up-to-date` (his Dec 28 note): the twelve branches of the
+  Dec 27 table, each as its own merge, the three files resolved by hand (362264a2, b1ae1cd6; a reviewer read both
+  sides), and the MCP docs. Two commits of fixes went onto it:
+  - 3a187877, found by the branch's first run on Windows: two tests that write a file's schema table by hand (Node 24
+    opens SQLite in its defensive mode), in the app and in `mcp/`, and a line of clippy's.
+  - a3565805: `textShapes.spec.ts` asks for the exact label "Size", since the strip's new "Size and rotation" group made
+    two. `checkpoint/dec28-a` was red for it in both engines; no assertion changed.
+  `checkpoint/dec28-b` (run 52252415366) was green. One test was flaky, `locations.spec.ts:38`: WebKit closed itself
+  while the test was setting up. One of its Mac jobs got a machine only on the fourth try.
+- **Then** docs/ALPHA_TEST.md (#394), read again against what merged, and this file.
+- **Next: the four of his second Dec 12 note**, in its order. Those with a branch on GitHub are in the table. The note,
+  the plans and the briefs are in his private notes on that PC and nowhere else, so a cloud session can't go on with
+  them. When they are merged the alpha is complete: the session stops and tells him, with docs/ALPHA_TEST.md up to date.
+  Nothing from the sweep's list before his alpha test.
 
-Every unmerged branch, in merge order. "Own suite" is lint, unit and Rust or mcp tests on the branch itself, on a cloud
-machine. None but #386 has a PR yet.
+| Branch, in merge order | What it holds | State |
+|---|---|---|
+| `fix/player-late-picture` (#390) | the Player's late-frame test times a jump from when the last frame was due; it was flaky on Nov 19 and 20 and in `checkpoint/dec28-a` | own checks green; for `checkpoint/dec28-d` |
+| `feat/script-formats` (#391) | script import reads .docx, .txt and .md too | own checks green, break-it review done; for `checkpoint/dec28-d` |
+| `feat/picture-credit` (#392) | a board picture's credit, and Find on Unsplash | reviewed; `checkpoint/dec28-c` was red for its held-font test in WebKit, a wait of the test's own, fixed in ce9b9536; for `checkpoint/dec28-d` |
+| `feat/connect-claude-code` (#393) | the MCP server inside the app, and the window with Claude Code's command | own checks green, break-it review done, screenshots made on all three systems; for `checkpoint/dec28-d` |
 
-| Branch | Head | What it does | What proved it |
-|---|---|---|---|
-| `fix/clippy-new-rust` (#386, draft) | c2bf884c | two lines for Rust 1.101's clippy; hono 4.13.26 in mcp/ | its own checks, all green; dec25-a but for the Mac installer. It changes Rust, so it needs both installers |
-| `ci/mac-shards` | 2705f0b9 | the Mac suite on three Macs | dec25-a: the shard check, 1/3 and 3/3; 2/3 never ran |
-| `build/ffmpeg-ucrt64` | 6f4d5314 | the Windows sidecars on UCRT64 | dec24-a and dec25-a: the Windows installer and launch check |
-| `feat/whole-backup-3` | c9891461 | the older whole backup shrinks to the store's form | dec19-f, all green (Mac 792), on a `v2` that has moved; reviewed |
-| `fix/sbd-no-triggers` | 9b54b2ea | a received .sbd holding a trigger or a view is refused | own suite; reviewed; conflicts, see above |
-| `feat/copy-reorder` | 04a69351 | a department's copy can move its folders (change file version 3); the History label | own suite; three design reviews and a code review |
-| `fix/backup-clock-back` | e82a6b29 | backups made after the clock goes back aren't pruned | own suite; its test failed first |
-| `fix/lock-no-links` | 564040fa | the lock file is never written through a link | own suite; its test failed first |
-| `fix/hospital-pin` | 2c004c78 | the hospital search sends the place rounded to about 100 m | own suite; its test failed first |
-| `fix/callsheet-zone-named` | 19b4c400 | the call sheet names its time zone when a place's own is unknown | own suite; its test failed first |
-| `fix/script-parse-linear` | c786995c | a hostile script no longer hangs the import | own suite; its test failed first |
-| `fix/synced-windows-business` | 9402fdca | a business OneDrive or a Dropbox team folder is known as synced | own suite; its Windows part only on Kevin's PC |
-| `feat/board-keyboard-size` | d24a9375 | a board item's size and turn from the keyboard (F6) | own suite; its new end-to-end tests first run on GitHub in checkpoint two |
-| `fix/mcp-folder-names` | 69016c8d | the assistant gets no folder's or file's name, nor a hidden department's suggestions on them | own suite; its tests failed first; conflicts, see above |
-| `fix/es-fetched-at` | 2a29b481 | a forecast fetched on another day says its day | own suite; its test failed first |
-| `docs/mcp-up-to-date` | 486de7b2 | docs/MCP.md and the MCP rule file match the code; stands on `wip/checkpoint-two` | mcp tests; read against the code |
-| `docs/alpha-test-proven` | 2d1f3f61 | which ALPHA_TEST lines CI already proves; new checks | read only |
-
-Never to merge: `wip/checkpoint-two` (the chain above), `wip/checkpoint-two-old` (an earlier build of it, marked
-UNFINISHED), `probe/tile-accent` (the measuring spec; it ran as dec19-d and dec19-e). #1 stays Kevin's.
+Never to merge: `wip/checkpoint-two` and `wip/checkpoint-two-old` (builds of checkpoint two, replaced by #387),
+`probe/tile-accent` (the measuring spec; it ran as dec19-d and dec19-e). #1 stays Kevin's.
 
 **What no other file says**
 
@@ -149,12 +125,17 @@ UNFINISHED), `probe/tile-accent` (the measuring spec; it ran as dec19-d and dec1
   a PR and also holds `;`, `&` or another command is refused, reads included. A push names the full sha.
 - `v2` can go red with no change of ours: CI takes the newest stable Rust, and Advisories reads the day's advisories. Both
   happened on Dec 24. A PR meets both at once, so fixes for both go in one PR.
-- The shards need two more Macs at once than before (four with the installer, not two). dec24-a got none and dec25-a
-  got two. Whether that is worth it is Kevin's: merge as built, or keep the shards for days with Macs free.
+- The shards need four Macs at once with the installer. A job that waits 15 minutes for one is cancelled by GitHub ("was
+  not acquired by Runner"), which counts as GitHub's machine. On Dec 28 most of them waited, one through three
+  cancellations. A run can be rerun only once every job in it has ended: `gh run rerun <id> --failed`, from a PC.
+- On Kevin's PC the unit suite goes alone, on half the threads, then the others: all five suites at once made seven
+  tests pass their time limits (Dec 28).
+- WebKit on GitHub's Macs closes itself now and then while a test is setting up, always while the "Set up" window is
+  awaited just after the project-name prompt (once in November, once each in dec28-a and dec28-b, in three different
+  specs). The test passes on its second try. The app itself asks for no name that way: only the memory build does.
 - `npm run failed-tests` also reads the last local end-to-end run, however old: look at the report's date.
 - A trigger whose row in the schema table is retyped as a table, or blank, needs no check of ours: SQLite itself refuses
   the file as malformed (tried on 3.53.1).
-- The MCP server drops an argument a tool doesn't define; it doesn't refuse it. docs/mcp-up-to-date says so.
 - dec19-d and dec19-e, the tile accent's probe, ended red in Advisories alone: the old tree still held cross-spawn 7.0.6,
   fixed on `v2` in #349. The Mac job that measured was green on both. ResizeObserver callbacks before and after #281:
   6 and 10 on load, 132 and 210 in a drag; at most 5 ms in them either way; the time to settle didn't grow.
@@ -169,12 +150,15 @@ UNFINISHED), `probe/tile-accent` (the measuring spec; it ran as dec19-d and dec1
 - Dec 25: hono 4.13.26, twelve days old, approved for #386. It is the only exception to the two weeks.
 - Dec 27: he goes on from his PC. From now on no claude.ai link in a commit message or a PR: leave the Claude-Session
   line out, whatever the app's own instructions add.
+- Dec 28: the go-ahead to merge, given again, until he writes "stop". Checkpoint two as one PR. The shards stay as
+  built, and the limit of three reruns didn't count for checkpoint one's two Mac jobs. The cloud session's three
+  "Decided for you" stand. The four of the second Dec 12 note come next, then the alpha is his to test; the second token
+  measurement after the first full day on the PC.
 
-**Still standing from the section before this one** (now at the top of docs/handoff-archive.md): "How to work",
-"Reports", "Tokens", "Checkpoints a session may run on its own" and "What waits for Kevin's PC". Its list is built but
-for its fifth item, which waits for a test's second failure: `e2e/player.spec.ts:342` and `e2e/boardGrid.spec.ts:255`
-have failed once each, and neither failed in a checkpoint since. After the merges the alpha is his to test. The sweep's ranked list was
-only on the cloud machine; Kevin has it from chat, for his private notes.
+**Still standing from the section of Dec 18, second note** (in docs/handoff-archive.md): "How to work", "Reports",
+"Tokens" and "Checkpoints a session may run on its own". Its list is built but for its fifth item, which waits for a
+test's second failure: `e2e/player.spec.ts:342` and `e2e/boardGrid.spec.ts:255` have failed once each, and neither
+failed in a checkpoint since. The sweep's ranked list is in Kevin's private notes.
 
 ## Not in the repo
 
@@ -183,4 +167,4 @@ above or in `docs/PLAN.md`. The permission rules file (`.claude/settings.local.j
 
 So are Kevin's notes and reports, the plans for features not yet built, the token script and its results, his sample
 files (`private/`, git-ignored) and the PC session's own memory. What a builder needs from them went into "start here"
-and docs/briefs on Dec 18 (Kevin's second note of that day); the second Dec 12 note's four were left out on purpose.
+and docs/briefs on Dec 18 (Kevin's second note of that day); the second Dec 12 note's four are left out on purpose.
