@@ -31,9 +31,13 @@ export const frameOf = (mediaTime: number) => Math.round(mediaTime * FPS);
  * Each report's frame, and how many frames it came late by. On a step forward, the frames the media time skipped, at
  * most as many as the time the picture took allows. Not `presentedFrames`: WebKit leaves the frames it drops out of it,
  * so under a stalled page it counted fewer than the picture skipped (18 then 21 read as 1 missed, the media time says
- * 2), and a frame past the out point was then blamed on the app. The jump says which frames were skipped; the time
- * between the two pictures (their presentation times where the engine gives both, else the callbacks') says how late
- * the page could have been. A jump with no time to match is the picture going too far, not lateness, and still fails.
+ * 2), and a frame past the out point was then blamed on the app. The jump says which frames were skipped; the time from
+ * when the last frame was due to this picture says how late the page could have been. A jump with no time to match is the
+ * picture going too far, not lateness, and still fails.
+ * That time is the one between the two pictures (their presentation times where the engine gives both, else the
+ * callbacks') and however late the last picture was itself. On checkpoint dec28-a Chromium showed frame 19 when the clip
+ * was already past 20, then 22 on time, 1.7 frames' time later: two frames skipped, and time for one counted from 19's
+ * picture as if that had been on time.
  * A step back is the turn to the in point, which lands inside the clip and starts a new run, so it counts 0: a step back
  * that landed past the out point is no turn, and lends nothing to the frames after it. The first report has nothing
  * before it and counts as on time.
@@ -45,9 +49,14 @@ export function countMissed(raw: readonly RawReport[]): Presented[] {
     if (!before) return { frame, missed: 0 };
     const previous = frameOf(before.mediaTime);
     if (frame < previous) return { frame, missed: 0 };
-    const gap =
-      report.presentationTime !== null && before.presentationTime !== null ? report.presentationTime - before.presentationTime : report.now - before.now;
-    return { frame, missed: Math.max(0, Math.min(frame - previous - 1, Math.round(gap / FRAME_MS) - 1)) };
+    const pictures = report.presentationTime !== null && before.presentationTime !== null;
+    const at = (one: RawReport) => (pictures ? (one.presentationTime ?? one.now) : one.now);
+    // How late the last picture was, in frames: where the clip's own clock stood when it was shown, past that frame's
+    // start. The clock is read in the callback, so the time since the picture comes off it. After a turn the clock is
+    // back at the in point, which is no lateness.
+    const late = Math.max(0, before.currentTime * FPS - (before.now - at(before)) / FRAME_MS - previous);
+    const time = (at(report) - at(before)) / FRAME_MS + late;
+    return { frame, missed: Math.max(0, Math.min(frame - previous - 1, Math.round(time) - 1)) };
   });
 }
 
