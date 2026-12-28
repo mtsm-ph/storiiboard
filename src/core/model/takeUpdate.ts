@@ -143,13 +143,16 @@ export function partsOf(before: SbdRecord, after: SbdRecord): string[] {
   return parts;
 }
 
-/** The parts of a record a sent op carried: an update's props (a frame's entry by sub-field), or a trash. */
+/** The parts of a record a sent op carried: an update's props (a frame's entry by sub-field), a trash, or a folder's move. */
 function sentParts(change: CopyChange | undefined, recordId: string): { created: Set<string> | null; parts: Set<string> } {
   const parts = new Set<string>();
   let created: Set<string> | null = null;
   for (const op of change?.ops ?? []) {
     if (op.target.id !== recordId) continue;
     if (op.kind === 'trash') parts.add(TRASH);
+    // A folder's move sent (version 3) carried its place: the project's to decide, so never replayed (docs/SBD_FORMAT.md,
+    // the copy-update section).
+    if (op.kind === 'reorder') parts.add(PLACE);
     const props = isObject(op.data?.props) ? op.data.props : {};
     if (op.kind === 'create') created = new Set(Object.keys(props));
     if (op.kind !== 'update') continue;

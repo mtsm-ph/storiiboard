@@ -54,6 +54,8 @@ export function takenWords(done: TakeDone): string {
           ...(done.waiting.couldNotCome > 0 ? [tn('takeUpdate.waitingCouldNotCome', done.waiting.couldNotCome)] : []),
           ...(done.waiting.noLonger > 0 ? [tn('takeUpdate.waitingNoLonger', done.waiting.noLonger)] : []),
         ]),
+    // Version 3: a folder move waiting in the project never comes with an update.
+    ...((done.foldersMoved ?? 0) > 0 ? [tn('takeUpdate.folderMoveNotCome', done.foldersMoved ?? 0)] : []),
   ].join(' ');
 }
 

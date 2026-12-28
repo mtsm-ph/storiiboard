@@ -78,6 +78,7 @@ function tauriFile(handle: number, path: string): ProjectFile {
     showBackups: () => command('sbd_show_backups', { handle }),
     backupStore: () => command<BackupStoreUse>('sbd_backup_store', { handle }),
     sweepBackupStore: () => command('sbd_sweep_backup_store', { handle }),
+    convertBackup: () => command<boolean>('sbd_convert_backup', { handle }),
     backupStoreStatus: () => command<BackupStoreStatus>('sbd_backup_store_status', { handle }),
     saveCopy: (dest) => command('sbd_save_copy', { handle, dest }),
     keepReplaced: (fileName) => command('sbd_keep_replaced', { handle, fileName }),

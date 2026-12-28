@@ -426,6 +426,28 @@ describe('the footer credits', () => {
   });
 });
 
+describe('a place whose time zone could not be found (S4.1)', () => {
+  const saved = process.env.TZ;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  });
+
+  it('names the zone its times are in, this computer’s, in English and Spanish', async () => {
+    process.env.TZ = 'America/Los_Angeles';
+    const records = project({ location: { name: 'Harbor Lights Pier', map_name: 'Pier 17, New York', latitude: 40.7057, longitude: -74.0019 } });
+    const sheet = callSheet(records, 'p', 'd', undefined, new Map([['loc', null]]));
+    if (!sheet) throw new Error('no sheet');
+    expect(sheet.timesIn).toEqual({ zone: 'America/Los_Angeles', source: 'computer' });
+    for (const [locale, words] of [['en', 'this computer'], ['es', 'esta computadora']] as const) {
+      setLocale(locale);
+      const text = await allText((await callSheetPdf({ ...input(records), sheet })).bytes);
+      expect(text, locale).toContain('America/Los_Angeles');
+      expect(text, locale).toContain(words);
+    }
+  });
+});
+
 describe('the words', () => {
   it('are Spanish in Spanish, with none of English’s labels left, and every character printed', async () => {
     setLocale('es');
@@ -542,6 +564,22 @@ describe('the forecast, as the tile shows it', () => {
     const nothing = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', none]]) }))).bytes);
     expect(nothing).not.toContain('WEATHER');
     expect(nothing).not.toContain('MET Norway');
+  });
+
+  it('says when the forecast was fetched: the time alone today, the day too otherwise, in English and Spanish', async () => {
+    // Fetched at 09:00 in Lima today (the sheet's now is 10:00 there), and at 14:05 the day before.
+    const today = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', forecast]]) }))).bytes);
+    expect(today).toContain('Forecast fetched 09:00 · Data from MET Norway');
+    const yesterday: PdfForecast = { ...forecast, fetchedAt: '2026-11-15T19:05:00Z' };
+    const old = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', yesterday]]) }))).bytes);
+    expect(old).toContain('Forecast fetched on Sun, Nov 15 at 14:05 · Data from MET Norway');
+    expect(old).not.toContain('at Sun');
+    setLocale('es');
+    const hoy = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', forecast]]) }))).bytes);
+    expect(hoy).toContain('Pronóstico obtenido a las 09:00 · Datos de MET Norway');
+    const ayer = await allText((await callSheetPdf(input(project(), { forecasts: new Map([['loc', yesterday]]) }))).bytes);
+    expect(ayer).toMatch(/Pronóstico obtenido el dom, 15 nov\.? a las 14:05 · Datos de MET Norway/);
+    expect(ayer).not.toContain('a las dom');
   });
 });
 
