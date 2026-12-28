@@ -1,12 +1,21 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrate } from '../migrate';
-import { nodeDriver } from '../nodeDriver';
+import { nodeDriver, setSyncForTests } from '../nodeDriver';
 import { openProject } from '../project';
 import { makeTestFolder, type TestFolder } from '../testFolder';
 import { MIGRATIONS } from '.';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Schema 12 on an old file whose last character has a sort key keyBetween can't read (6.25, Kevin: "Tell me what a
 // person sees if migration 012 throws on an old file, and confirm the file is left as it was"). The migration is

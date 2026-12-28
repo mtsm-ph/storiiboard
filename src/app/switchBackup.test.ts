@@ -1,14 +1,23 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { t } from '../core/i18n';
 import { CHANGED_ON_DISK, type ProjectFile, type SqlDriver } from '../core/storage/driver';
-import { nodeDriver } from '../core/storage/nodeDriver';
+import { nodeDriver, setSyncForTests } from '../core/storage/nodeDriver';
 import { pathKey } from '../core/storage/paths';
 import { createProject, openProject, type Project } from '../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../core/storage/testFolder';
 import { clearNotice, noticeStore } from './notice';
 import { openProjectFile } from './openFiles';
 import { createProjectStore } from './projectStore';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // A hand backup queued when the project closes or switches (#244 round 3): made, but never inside the new project's
 // edit queue, never told on the new project's state, and never for a file a sync replaced (the reopen path).

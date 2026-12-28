@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
 import { copyEntry } from '../model/copyEntry';
 import { MAX_COPIES_LENGTH } from '../model/copyKeys';
@@ -24,10 +24,19 @@ import {
   writeDepartmentCopy,
 } from './departmentCopy';
 import type { SqlDriver } from './driver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { readSignedChangeFile, writeSignedChangeFile, type SignedBody } from './signedChangeFile';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Updates out, the project's side (D.6a; docs/SBD_FORMAT.md, "Updates out: the project's side"). Harbor Lights makes a
 // Wardrobe copy for Robin Vale; the Department copy… window's list reads the project's own `copies` row; Revoke marks an

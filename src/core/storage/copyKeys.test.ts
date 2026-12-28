@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { COPIES_META_KEY, COPY_KEY_META_KEY, isCopyKey, MAX_COPIES_LENGTH } from '../model/copyKeys';
 import type { CopyChoice } from '../model/departmentCopy';
 import { apply } from '../ops/ops';
@@ -8,10 +8,19 @@ import { COPIES_FULL, COPIES_UNREADABLE, writeDepartmentCopy } from './departmen
 import { CHANGED_ON_DISK, type ProjectFile, type SqlDriver, type SqlValue } from './driver';
 import { migrate } from './migrate';
 import { fileIdOf } from './fileIdentity';
-import { nodeDriver, nodeDriverFor } from './nodeDriver';
+import { nodeDriver, nodeDriverFor, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { importProjectJson, projectJsonBytes, readProjectJson, type ProjectJson } from './projectJson';
 import { arriveFromSync, makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // A copy's key and the project's copies (D.4a; docs/SBD_FORMAT.md, "A copy's key and the project's copies"): the key is
 // made when a department's copy is written, kept in the copy (`copy_key`) and listed in the project (`copies`) before the
