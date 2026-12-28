@@ -276,3 +276,68 @@ describe("the turn's lateness", () => {
     expect(lateOk(raw)).toThrow(/frame 21 reported after 0 missed \(0 allowed in this run\)/);
   });
 });
+
+describe("the last picture's own lateness (dec28-a)", () => {
+  // Every step: frame, presentation time, how far after it the callback came, and where the clip's clock stood when the
+  // picture was shown, all in frames. The clock runs on until the callback reads it.
+  const clocked = (steps: [frame: number, presentation: number, lateBy: number, clock: number][], pictures = true) =>
+    run(
+      steps.map(([frame, presentation, lateBy]) => [
+        frame,
+        1000 + (presentation + lateBy) * FRAME_MS,
+        null,
+        ...(pictures ? ([1000 + presentation * FRAME_MS] as const) : ([] as const)),
+      ]),
+    ).map((report, i) => {
+      const [, , lateBy = 0, clock = 0] = steps[i] ?? [];
+      return { ...report, currentTime: ((clock + lateBy) * FRAME_MS) / 1000 };
+    });
+
+  it('dec28a-chromium-try0 failed as the checkpoint said, and passes with 19 counted from when it was due', () => {
+    const { raw, seen, clip } = kept('dec28a-chromium-try0');
+    expect(clip).toEqual({ in: 10, out: 20, fps: '24000/1001' });
+    // `seen` is the count that run made: the time between the two pictures alone.
+    expect(() => {
+      expectInside(seen, 10, 20, expect, lateness(raw));
+    }).toThrow(/frame 22 reported after 1 missed \(1 allowed in this run\)/);
+    // One step counts otherwise now: 19 to 22.
+    const differ = countMissed(raw).flatMap((s, i) => (s.missed === seen[i]?.missed ? [] : [{ from: seen[i - 1]?.frame, ...s, then: seen[i]?.missed }]));
+    expect(differ).toEqual([{ from: 19, frame: 22, missed: 2, then: 1 }]);
+    expect(lateOk(raw)).not.toThrow();
+  });
+
+  it('counts from when the last frame was due: 19 shown 1.4 frames late, 22 on time 1.6 frames later, then the turn', () => {
+    const raw = clocked([[17, 0, 0.1, 17], [19, 3.4, 0.2, 20.4], [22, 5, 0.1, 22], [10, 6, 0.1, 10.5]]);
+    expect(countMissed(raw).map((s) => s.missed)).toEqual([0, 1, 2, 0]);
+    expect(lateOk(raw)).not.toThrow();
+    // Without the clock, as the count was, it fails the way the checkpoint did.
+    expect(lateOk(raw.map((report) => ({ ...report, currentTime: 0 })))).toThrow(/frame 22 reported after 1 missed \(1 allowed in this run\)/);
+  });
+
+  it("goes by the callbacks and the clock they read when there's no presentation time", () => {
+    const raw = clocked([[17, 0, 0, 17], [19, 3.4, 0, 20.4], [22, 5, 0, 22], [10, 6, 0, 10.5]], false);
+    expect(raw.every((report) => report.presentationTime === null)).toBe(true);
+    expect(countMissed(raw).map((s) => s.missed)).toEqual([0, 1, 2, 0]);
+    expect(lateOk(raw)).not.toThrow();
+  });
+
+  it('still fails a jump the clock has no time for: 19 on time, 22 shown 1.6 frames later', () => {
+    const raw = clocked([[18, 0, 0.1, 18.2], [19, 1, 0.1, 19.2], [22, 2.6, 0.1, 20.8], [10, 4, 0.1, 10.5]]);
+    expect(countMissed(raw).map((s) => s.missed)).toEqual([0, 0, 1, 0]);
+    expect(lateOk(raw)).toThrow(/frame 22 reported after 1 missed \(1 allowed in this run\)/);
+  });
+
+  it("doesn't take a late report for a late picture: 19 shown on time and reported 2.1 frames late, 22 shown 1.6 frames later", () => {
+    // Aimed at a version that reads the clock without taking off the time since the picture: it stands past 21 here.
+    const raw = clocked([[18, 0, 0.1, 18.2], [19, 1, 2.1, 19.2], [22, 2.6, 0.6, 20.8], [10, 4, 0.1, 10.5]]);
+    expect(frameOf(raw[1]?.currentTime ?? 0)).toBe(21);
+    expect(countMissed(raw).map((s) => s.missed)).toEqual([0, 0, 1, 0]);
+    expect(lateOk(raw)).toThrow(/frame 22 reported after 1 missed \(1 allowed in this run\)/);
+  });
+
+  it('lends a late picture to its own jump alone: 19 shown 1.4 frames late, 22, then 23 on time and no turn, fails on 23', () => {
+    const raw = clocked([[17, 0, 0.1, 17], [19, 3.4, 0.2, 20.4], [22, 5, 0.1, 22], [23, 6, 0.1, 23]]);
+    expect(countMissed(raw).map((s) => s.missed)).toEqual([0, 1, 2, 0]);
+    expect(lateOk(raw)).toThrow(/frame 23 reported after 0 missed \(2 allowed in this run\)/);
+  });
+});
