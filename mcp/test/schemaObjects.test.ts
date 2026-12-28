@@ -20,7 +20,8 @@ async function projectHolding(sql: string): Promise<string> {
   const path = folder.path(`Harbor Lights ${String(made)}.sbd`);
   const project = await createProject(path, { driver: nodeDriver, backups: false });
   await project.close();
-  const db = new DatabaseSync(path);
+  // Defensive off: whoever makes a hostile file isn't held by the flag, and newer Node sets it by default.
+  const db = new DatabaseSync(path, { defensive: false });
   try {
     db.exec(sql);
   } finally {

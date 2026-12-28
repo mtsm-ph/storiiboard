@@ -22,9 +22,13 @@ async function projectHolding(sql: string): Promise<string> {
   const made = await nodeDriver.create(path);
   await made.tx([{ sql: 'CREATE TABLE shots (id TEXT PRIMARY KEY, lens INTEGER)', params: [] }]);
   await made.close();
-  const db = new DatabaseSync(path);
-  db.exec(sql);
-  db.close();
+  // Defensive off: whoever makes a hostile file isn't held by the flag, and newer Node sets it by default.
+  const db = new DatabaseSync(path, { defensive: false });
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
   return path;
 }
 

@@ -386,6 +386,7 @@ mod tests {
     }
 
     /// Runs `work` on its own thread and gives up waiting after `limit`: for reads that must not hang.
+    #[cfg(unix)]
     fn within<T: Send + 'static>(
         limit: Duration,
         work: impl FnOnce() -> T + Send + 'static,
