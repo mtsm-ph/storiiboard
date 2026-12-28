@@ -118,6 +118,14 @@ async function typeCredit(page: Page, text: string) {
   await creditField(page).press('Enter');
 }
 
+/** Waits for the project's edit queue: an empty edit queued now has its turn after every edit queued before it. */
+async function settled(page: Page) {
+  await page.evaluate(async (url) => {
+    const { projectStore } = (await import(/* @vite-ignore */ url)) as typeof import('../src/app/projectStore');
+    await projectStore.getState().applyWith(() => ({ changes: [] }));
+  }, '/src/app/projectStore.ts');
+}
+
 test('a credit typed in the strip is kept when the board is closed and opened again, and one undo takes it back', async ({ page }) => {
   await boardWithPicture(page);
   await expect(creditField(page)).toHaveValue('');
@@ -130,6 +138,8 @@ test('a credit typed in the strip is kept when the board is closed and opened ag
   await creditField(page).press('Escape');
   await expect(creditField(page)).toHaveValue(CREDIT);
   await creditField(page).blur();
+  // Read once the project's edit queue has come to an empty edit queued after the blur: a save the blur made is in.
+  await settled(page);
   expect((await pictureOf(page)).credit).toBe(CREDIT);
 
   // Closed and opened again: still there, in the data and in the field.
@@ -145,6 +155,90 @@ test('a credit typed in the strip is kept when the board is closed and opened ag
   await page.keyboard.press(`${await mod(page)}+z`);
   await expect.poll(async () => (await pictureOf(page)).credit).toBe('');
   await expect(creditField(page)).toHaveValue('');
+});
+
+test('Enter and Escape while an input method composes belong to the composition, not to the field', async ({ page }) => {
+  await boardWithPicture(page);
+  await typeCredit(page, CREDIT);
+  await expect.poll(async () => (await pictureOf(page)).credit).toBe(CREDIT);
+  await creditField(page).fill('港の灯り');
+  // Japanese and Chinese input confirm and cancel a composition with these keys.
+  await creditField(page).dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+  await expect(creditField(page)).toBeFocused();
+  await creditField(page).dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true });
+  await expect(creditField(page)).toHaveValue('港の灯り');
+  await settled(page);
+  expect((await pictureOf(page)).credit).toBe(CREDIT);
+  // Once composing has ended, Enter saves.
+  await creditField(page).press('Enter');
+  await expect.poll(async () => (await pictureOf(page)).credit).toBe('港の灯り');
+});
+
+/** The credit's words on the board, as drawn: the widest line measured now, in the face the page has now, and its room. */
+async function creditFit(page: Page): Promise<{ words: number; room: number }[]> {
+  return page.evaluate((credit) => {
+    interface TextNode {
+      text: () => string;
+      width: () => number;
+      clone: () => TextNode;
+      getTextWidth: () => number;
+      destroy: () => void;
+    }
+    const konva = (window as unknown as { Konva?: { stages: { find: (selector: string) => TextNode[] }[] } }).Konva;
+    if (!konva) throw new Error('no Konva');
+    return konva.stages.flatMap((stage) =>
+      stage
+        .find('Text')
+        .filter((node) => node.text().replace(/\n/g, ' ') === credit)
+        .map((node) => {
+          // A fresh copy measures with the fonts the page has now; the node drawn keeps what it measured when made.
+          const fresh = node.clone();
+          const words = fresh.getTextWidth();
+          fresh.destroy();
+          return { words, room: node.width() };
+        }),
+    );
+  }, CREDIT);
+}
+
+test('a credit measured before Inter Tight arrived is laid out again once it has, so its words fit in their strip', async ({ page }) => {
+  await boardWithPicture(page);
+  await typeCredit(page, CREDIT);
+  await expect.poll(async () => (await pictureOf(page)).credit).toBe(CREDIT);
+
+  // Opened again with Inter Tight's upright file held back: the credit is drawn first in the browser's stand-in.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/InterTight(\[|%5B)wght(\]|%5D)\.ttf/, async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await page.reload();
+  await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Harbor Lights/ }).click();
+  if (!(await boardTile(page).isVisible())) await sections(page).getByRole('button', { name: /^Moodboard/ }).click();
+  if (!(await boardCanvas(page).isVisible())) await boardTile(page).locator('[data-board-open]').first().click();
+  await expect(boardCanvas(page)).toBeVisible();
+  await expect.poll(async () => Object.values(JSON.parse((await boardTile(page).locator('[data-board-data]').getAttribute('data-picture-levels')) ?? '{}') as Record<string, string>).length).toBe(1);
+  await expect.poll(async () => (await creditFit(page)).length).toBe(1);
+  expect(await page.evaluate(() => document.fonts.check('400 14px "Inter Tight"'))).toBe(false);
+
+  release();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  expect(await page.evaluate(() => document.fonts.check('400 14px "Inter Tight"'))).toBe(true);
+  // After the redraw: the words, measured in Inter Tight, within the strip less its two paddings (half a unit of play).
+  // The strip is just as wide as its one line, so it is no wider either: a stand-in wider than Inter Tight (Chromium's on
+  // Windows) leaves a strip too wide, one narrower a strip too narrow, and either is a layout kept from before the font.
+  await expect
+    .poll(async () => {
+      const [fit] = await creditFit(page);
+      return fit ? Math.abs(fit.words - fit.room) <= 0.5 : false;
+    })
+    .toBe(true);
+  const [fit] = await creditFit(page);
+  expect(fit?.words ?? Infinity).toBeLessThanOrEqual((fit?.room ?? 0) + 0.5);
+  expect(fit?.words ?? 0).toBeGreaterThanOrEqual((fit?.room ?? 0) - 0.5);
 });
 
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */

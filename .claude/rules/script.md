@@ -19,9 +19,10 @@ paths:
   text (.txt) and Markdown (.md).
   - Parse scene headings by rule, not AI; create scene, location and character records.
   - The last three each become a text Fountain's own rules read, so there is one parser and the kept script is that
-    text: src/core/script/docxText.ts (blank lines round a heading and before a cue), markdownText.ts (Markdown's marks
-    off, no library), decodeText.ts (UTF-8, UTF-16 by its mark, else Windows-1252, and the screen says so). A Google Doc
-    comes in as .docx: no link is read. All of it is linear on any input: no regular expression that can go back.
+    text: src/core/script/docxText.ts (blank lines round a heading and before a cue, line by line; a line in capitals
+    that names a shot or a jump in time is never a cue), markdownText.ts (Markdown's marks off, no library; Fountain's
+    `/*` and `*/` stay), decodeText.ts (UTF-8, UTF-16 by its mark, else Windows-1252, and the screen says so). A Google
+    Doc comes in as .docx: no link is read. All of it is linear on any input: no regular expression that can go back.
   - src-tauri/src/docx.rs reads a file that can come from anyone: only word/document.xml, in memory, with flate2 and
     quick-xml at Cargo.lock's versions, an allow-list of elements, every cap checked before the work it bounds. What it
     isn't sure of it refuses, with an `error.docx…` line. A change to it gets a break-it review. Its test files are made

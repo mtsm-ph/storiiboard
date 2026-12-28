@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ScriptScene } from '../../core/script/script';
-import { readScript, readWordScript, type ReadScript } from './chooseAndRead';
+import { noHeadingsKey, readScript, readWordScript, type ReadScript } from './chooseAndRead';
 
 // More script formats (Kevin, Dec 12): the same script as a Fountain file, a plain text file (UTF-8, UTF-16 and
 // Windows-1252), Markdown and a Word document's paragraphs gives the same scenes: number, heading, INT/EXT, place, time
@@ -8,7 +8,7 @@ import { readScript, readWordScript, type ReadScript } from './chooseAndRead';
 
 const ENGLISH = `INT. HARBOR OFFICE - NIGHT #1#
 
-Rain on the glass. MARA counts the boats in.
+Rain on the café’s glass – MARA counts the boats in.
 
 MARA
 (quietly)
@@ -29,7 +29,7 @@ const ENGLISH_MD = `# Harbor Lights
 
 ## INT. HARBOR OFFICE - NIGHT #1#
 
-Rain on the glass. **MARA** counts the boats in.
+Rain on the café’s glass – **MARA** counts the boats in.
 
 **MARA**
 *(quietly)*
@@ -51,7 +51,7 @@ The fog lifts.
 const ENGLISH_WORD = [
   'Harbor Lights',
   'INT. HARBOR OFFICE - NIGHT #1#',
-  'Rain on the glass. MARA counts the boats in.',
+  'Rain on the café’s glass – MARA counts the boats in.',
   'MARA',
   '(quietly)',
   'Six out. Five back.',
@@ -123,7 +123,7 @@ describe.each([
     ['.txt in UTF-8', () => readScript('Harbor Lights.txt', utf8(fountain)), 'txt', false],
     ['.txt in UTF-16 (little end first)', () => readScript('Harbor Lights.txt', utf16(fountain, false)), 'txt', false],
     ['.txt in UTF-16 (big end first)', () => readScript('Harbor Lights.TXT', utf16(fountain, true)), 'txt', false],
-    ['.txt in Windows-1252', () => readScript('Harbor Lights.txt', windows1252(fountain)), 'txt', language === 'Spanish'],
+    ['.txt in Windows-1252', () => readScript('Harbor Lights.txt', windows1252(fountain)), 'txt', true],
     ['.md', () => readScript('Harbor Lights.md', utf8(markdown)), 'md', false],
     ['.docx', () => Promise.resolve(readWordScript(word)), 'docx', false],
   ];
@@ -134,10 +134,37 @@ describe.each([
     expect(reference.script.scenes.length).toBe(2);
     const twin = await read();
     expect(twin.format).toBe(format);
-    // An English script in plain ASCII is UTF-8 too: only one with accents shows it was read as Windows-1252.
+    // Both scripts hold characters Windows-1252 has and ASCII doesn't (’, –, é), so their Windows-1252 bytes aren't
+    // UTF-8 and go through the fallback, in English too.
     expect(twin.windows1252).toBe(wasWindows1252);
     expect(what(twin.script.scenes)).toEqual(what(reference.script.scenes));
     // Its accents read right, in every encoding.
     expect(twin.text).toContain(language === 'Spanish' ? '¿Seis fuera y cinco de vuelta?' : 'Six out. Five back.');
+  });
+});
+
+describe('a file with no scene headings', () => {
+  // `INT.` lines with no blank lines round them: Fountain's rules find no heading in them.
+  const crammed = 'INT. DOCK - NIGHT\nRain.\nEXT. PIER - DAY\nFog.\n';
+
+  it.each([
+    ['Harbor Lights.txt', 'txt'],
+    ['Harbor Lights.md', 'md'],
+  ])('%s is told a heading needs a blank line before and after it', async (name, format) => {
+    const read = await readScript(name, utf8(crammed));
+    expect(read.format).toBe(format);
+    expect(read.script.scenes).toEqual([]);
+    expect(noHeadingsKey(name, read.format)).toBe('script.noHeadingsText');
+  });
+
+  it('every other format keeps its words', async () => {
+    const fountain = await readScript('Harbor Lights.fountain', utf8(crammed));
+    expect(fountain.script.scenes).toEqual([]);
+    expect(noHeadingsKey('Harbor Lights.fountain', fountain.format)).toBe('script.noHeadings');
+    expect(noHeadingsKey('Harbor Lights.docx', 'docx')).toBe('script.noHeadings');
+    expect(noHeadingsKey('Harbor Lights.fdx', 'fdx')).toBe('script.noHeadings');
+    // A .txt holding Final Draft's XML is Final Draft.
+    expect(noHeadingsKey('Harbor Lights.txt', 'fdx')).toBe('script.noHeadings');
+    expect(noHeadingsKey('Harbor Lights.pdf', 'pdf')).toBe('script.noHeadingsPdf');
   });
 });

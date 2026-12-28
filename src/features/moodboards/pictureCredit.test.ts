@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import Konva from 'konva';
 import { isValidElement, type ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
@@ -17,8 +18,11 @@ import { openDepartmentBoard } from './boards';
 import { deckChanges } from './deckTemplates';
 import { creditBox, CREDIT_MIN_SIZE, CREDIT_SIZE, withDrawing } from './drawing';
 import { borderChanges, canvasItems, cleanCredit, clipOf, createItems, CREDIT_MAX, creditChanges, cropChanges, itemFields, itemsOf, BOARD_INK, BOARD_PAPER } from './items';
+import { fontsStore } from './fonts';
 import { moodboardStore } from './moodboardStore';
 import { duplicatePageChanges, pageContents, pagesOf } from './pages';
+import { moveChanges } from './sections';
+import { measureCreditLine } from './textFit';
 
 // A board picture's credit (Kevin, Dec 12; docs/SBD_FORMAT.md, "A board picture's credit"): read and written by one rule,
 // one update to set, change or take off, kept by every copy, named in History, and laid out in the picture's box.
@@ -127,9 +131,18 @@ describe('creditChanges', () => {
     await store.getState().apply(creditChanges(records(), id, CREDIT));
     await store.getState().apply(cropChanges(records(), id, { x: 140, y: 50, width: 320, height: 300, rotation: 0 }, { x: 0.1, y: 0, width: 0.8, height: 1 }));
     await store.getState().apply(borderChanges(records(), id, { border: true, width: 6 }));
+    // A resize, as the canvas writes it on release (changeGeometry).
+    await store.getState().apply(moveChanges(records(), [{ id, x: 140, y: 50, width: 160, height: 150, rotation: 0 }]));
+    expect(fields(id)?.width).toBe(160);
+    expect(fields(id)?.height).toBe(150);
     expect(fields(id)?.credit).toBe(CREDIT);
     await store.getState().apply(creditChanges(records(), id, 'Photo by Robin Vale'));
     await store.getState().undo();
+    expect(fields(id)?.credit).toBe(CREDIT);
+    // The resize undone: the size it had, the credit as it was.
+    await store.getState().undo();
+    expect(fields(id)?.width).toBe(320);
+    expect(fields(id)?.height).toBe(300);
     expect(fields(id)?.credit).toBe(CREDIT);
     await store.getState().undo();
     await store.getState().undo();
@@ -274,11 +287,101 @@ describe('creditBox', () => {
     expect(creditBox('', 800, 600, 0, measure)).toBeNull();
   });
 
+  it('lays out 200 characters on a small picture with few measures: 120 by 40', () => {
+    // A crop drag lays the credit out again on every pointer move (review C3): the ellipsis is found by halving.
+    const long = 'Photo by Robin Vale on Unsplash, Harbor Lights location scout at the pier, day two of five. '.repeat(3).slice(0, 200);
+    expect(Array.from(long)).toHaveLength(200);
+    let measures = 0;
+    const counting = (line: string, size: number) => {
+      measures += 1;
+      return measure(line, size);
+    };
+    const box = creditBox(long, 120, 40, 0, counting);
+    if (!box) throw new Error('no box');
+    // 307 when written (Dec 28): 432 before the halving.
+    expect(measures).toBeLessThanOrEqual(650);
+    expect(box.lines.at(-1)?.endsWith('\u2026')).toBe(true);
+  });
+
+  it('draws no credit when one character alone is wider than the line', () => {
+    const wide = (line: string, size: number) => Array.from(line).reduce((w, c) => w + (c === '\u2026' ? 0.5 : 1) * size, 0);
+    expect(creditBox('WWW', 10, 600, 0, wide)).toBeNull();
+  });
+
+  describe('every line fits its room, and no character is cut', () => {
+    // Widths by kind of character, as a real font draws them: wide capitals, thin letters, CJK, marks with no width.
+    const widthOf = (character: string): number => {
+      if (/^\p{M}$/u.test(character)) return 0;
+      if (/^[WMm@]$/.test(character)) return 1;
+      if (/^[il.,' ]$/.test(character)) return 0.25;
+      if (/^[\u3000-\u9fff]$/u.test(character)) return 1;
+      if (/^\p{Regional_Indicator}$/u.test(character)) return 0.6;
+      if ((character.codePointAt(0) ?? 0) > 0xffff || character === '\u200d') return 0.6;
+      return 0.5;
+    };
+    const fontMeasure = (line: string, size: number) => Array.from(line).reduce((w, c) => w + widthOf(c) * size, 0);
+    const graphemes = (text: string) => Array.from(new Intl.Segmenter().segment(text), (part) => part.segment);
+    const FLAG = '\u{1F1EA}\u{1F1F8}';
+    const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+    const ACCENT = 'Jose\u0301';
+    const credits = [
+      'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',
+      'illillillillillillillillillillillillillillillillill',
+      '撮影者ロビン・ヴェイル港の灯り撮影所',
+      `Photo by ${ACCENT} Ma\u0301rquez Ve\u0301lez de la Pen\u0303a Garci\u0301a`,
+      `${FLAG}${FLAG}${FLAG}${FLAG}${FLAG}${FLAG}${FLAG}${FLAG}${FLAG}${FLAG} Harbor Lights`,
+      `${FAMILY}${FAMILY}${FAMILY}${FAMILY}${FAMILY}${FAMILY}${FAMILY}${FAMILY}`,
+      `Photo by Robin Vale ${FAMILY} on Unsplash ${FLAG} 撮影 ${ACCENT} unsplash.com/photos/harbor-lights-pier-at-dawn`,
+    ];
+    const sizes = [4, 6, 8, 10, 12, 16, 20, 24, 30, 40, 50, 64, 80, 100, 128, 160, 200, 256, 320, 400];
+    it.each(credits)('%s', (credit) => {
+      const whole = new Set(graphemes(credit));
+      for (const width of sizes) {
+        for (const height of [12, 40, 120, 400]) {
+          const box = creditBox(credit, width, height, 0, fontMeasure);
+          if (!box) continue;
+          for (const line of box.lines) {
+            expect(fontMeasure(line, box.size)).toBeLessThanOrEqual(box.width - 2 * box.padX + 1e-9);
+            expect(/^\p{M}/u.test(line)).toBe(false);
+            // Every character drawn is one of the credit's own, whole (an ellipsis aside): no flag or joined emoji cut.
+            for (const character of graphemes(line)) if (character !== '\u2026' && character !== ' ') expect(whole.has(character)).toBe(true);
+          }
+        }
+      }
+    });
+  });
+
   it('sits inside the border', () => {
     const box = creditBox(CREDIT, 800, 600, 8, measure);
     if (!box) throw new Error('no box');
     expect(box.x + box.width).toBeCloseTo(792, 6);
     expect(box.y + box.height).toBeCloseTo(592, 6);
+  });
+});
+
+describe('measureCreditLine', () => {
+  const real = Konva.Text;
+  afterEach(() => {
+    (Konva as { Text: unknown }).Text = real;
+  });
+
+  it('builds nothing new for a line it has measured, and measures again when the fonts change', () => {
+    let built = 0;
+    // A stand-in for Konva's Text: counts what is built, half the size wide a character.
+    (Konva as { Text: unknown }).Text = function Counted(this: unknown, config: { text: string; fontSize: number }) {
+      built += 1;
+      return { getTextWidth: () => Array.from(config.text).length * config.fontSize * 0.5, destroy: () => undefined };
+    };
+    const line = `Harbor Lights ${String(Math.random())}`;
+    const first = measureCreditLine(line, 9);
+    expect(built).toBe(1);
+    expect(measureCreditLine(line, 9)).toBe(first);
+    expect(built).toBe(1);
+    measureCreditLine(line, 10);
+    expect(built).toBe(2);
+    fontsStore.setState((s) => ({ version: s.version + 1 }));
+    measureCreditLine(line, 9);
+    expect(built).toBe(3);
   });
 });
 

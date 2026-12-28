@@ -1,7 +1,7 @@
 // A Markdown script as a text Fountain's own rules read (more script formats, Kevin Dec 12; docs/SBD_FORMAT.md "The kept
 // script", `md`): Markdown's marks taken off by rule, with no library, so `**INT. KITCHEN - NIGHT**` is a heading and
 // `**MARA**` a cue. Headings, emphasis, quotes, rules, a link's brackets and address and the backslash before a mark come
-// off; lists, tables, inline code, entities and HTML stay as written.
+// off; lists, tables, inline code, entities, HTML and Fountain's boneyard marks (`/*`, `*/`) stay as written.
 //
 // Linear on any input, as fountain.ts's scanners are (S1.3): no regular expression here can go back over the rest of a
 // line from each place it might start. The line pass looks at each line's first few characters and its end; the inline
@@ -9,7 +9,10 @@
 // address and title, an emphasis opener) either moves a pointer that never goes back or stops at a character that ends
 // every other search of its kind, so no stretch is read twice by the same search.
 
-type Block = { kind: 'text' | 'heading' | 'code'; line: string } | { kind: 'blank' };
+type Block = { kind: 'text' | 'heading' | 'code'; line: string } | { readonly kind: 'blank' };
+
+/** Every blank block is this one object: a file of 10 MB of line ends would otherwise make ten million of them. */
+const BLANK: Block = Object.freeze({ kind: 'blank' });
 
 const isSpaceOrTab = (char: string | undefined): boolean => char === ' ' || char === '\t';
 
@@ -108,7 +111,7 @@ function blocks(source: string): Block[] {
     if (fence) {
       if (fenceCloses(unquoted(raw), fence)) {
         fence = null;
-        out.push({ kind: 'blank' });
+        out.push(BLANK);
       } else {
         out.push({ kind: 'code', line: raw });
       }
@@ -117,17 +120,17 @@ function blocks(source: string): Block[] {
     const line = unquoted(trimEnd(raw));
     fence = fenceOpen(line);
     if (fence) {
-      out.push({ kind: 'blank' });
+      out.push(BLANK);
       continue;
     }
     if (line.trim() === '') {
-      out.push({ kind: 'blank' });
+      out.push(BLANK);
       continue;
     }
     const last = out[out.length - 1];
     // `===` after a blank line is Fountain's page break and stays; right under a line of text it underlines a heading.
     if (isRule(line) || (last?.kind === 'text' && isEqualsLine(line))) {
-      out.push({ kind: 'blank' });
+      out.push(BLANK);
       continue;
     }
     const heading = atxHeading(line);
@@ -281,6 +284,12 @@ function emphasis(text: string, literal: Uint8Array, drop: Uint8Array): void {
     while (text[end] === char && !literal[end] && !drop[end]) end += 1;
     const before = text[i - 1];
     const after = text[end];
+    // `/*` and `*/` are Fountain's marks for text the writer cut (the boneyard): a single `*` right after a `/`, or right
+    // before one, is no emphasis mark, so the cut text never comes back into the script. `/**` and `**/` are as before.
+    if (char === '*' && end - i === 1 && (before === '/' || after === '/')) {
+      i = end;
+      continue;
+    }
     const left = !isWhitespace(after) && (!isPunctuation(after) || isWhitespace(before) || isPunctuation(before));
     const right = !isWhitespace(before) && (!isPunctuation(before) || isWhitespace(after) || isPunctuation(after));
     const canOpen = char === '*' ? left : left && (!right || isPunctuation(before));

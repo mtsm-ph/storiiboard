@@ -40,8 +40,23 @@ setNameMeasurer((text) => {
   }
 });
 
+// Each line's width by size and the fonts' version: a crop drag lays the credit out again on every pointer move, and a
+// Konva Text for each line measured was most of the work. Cleared when it holds too many.
+const creditWidths = new Map<string, number>();
+const CREDIT_WIDTHS_MAX = 5000;
+
 /** How wide one line of a picture's credit is (Kevin, Dec 12), in Inter Tight at a size, measured as drawing.tsx draws it. */
 export const measureCreditLine = (text: string, size: number): number => {
+  const key = `${String(fontsStore.getState().version)}|${String(size)}|${text}`;
+  const known = creditWidths.get(key);
+  if (known !== undefined) return known;
+  if (creditWidths.size >= CREDIT_WIDTHS_MAX) creditWidths.clear();
+  const width = measuredCreditLine(text, size);
+  creditWidths.set(key, width);
+  return width;
+};
+
+function measuredCreditLine(text: string, size: number): number {
   try {
     const node = new Konva.Text({ text, fontFamily: cssFamily('Inter Tight', fontsStore.getState(), { weight: 400, italic: false }), fontStyle: '400', fontSize: size, wrap: 'none' });
     const width = node.getTextWidth();
@@ -50,4 +65,4 @@ export const measureCreditLine = (text: string, size: number): number => {
   } catch {
     return Array.from(text).length * size * 0.55;
   }
-};
+}

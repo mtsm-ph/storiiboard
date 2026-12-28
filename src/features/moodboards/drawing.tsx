@@ -143,15 +143,22 @@ export function creditBox(text: string, width: number, height: number, inset: nu
   const lineRoom = roomX - 2 * size * CREDIT_PAD_X;
   if (stripHeight(1, size) > roomY + 1e-9 || widthOf(ELLIPSIS, size) > lineRoom) return null;
   const fits = (line: string) => widthOf(line, size) <= lineRoom + 1e-9;
-  const lines = wrapCredit(words, fits, true) ?? [];
+  // Null here: one character alone is wider than the line, and would be drawn past the strip and the picture.
+  const lines = wrapCredit(words, fits, true);
+  if (!lines) return null;
   const most = Math.max(1, Math.floor((third - 2 * size * CREDIT_PAD_Y) / (size * LINE_HEIGHT) + 1e-9));
   const shown = lines.length > most ? [...lines.slice(0, most - 1), withEllipsis(lines.slice(most - 1).join(' '), fits)] : lines;
   return laidOut(size, shown);
 }
 
+// A character as a person sees it: an accent stays on its letter, a flag or a family emoji whole.
+const segmenter = new Intl.Segmenter();
+const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), (part) => part.segment);
+
 /**
- * The words in lines that fit, broken at spaces. A word too wide for a line is broken at its characters (code points,
- * never half a pair) when `breakWords` is on; else there is no layout (null), and the next size down is tried.
+ * The words in lines that fit, broken at spaces. A word too wide for a line is broken at its characters (graphemes)
+ * when `breakWords` is on; else there is no layout (null), and the next size down is tried. Null too when one character
+ * alone is wider than a line: no line is ever wider than its room.
  */
 function wrapCredit(text: string, fits: (line: string) => boolean, breakWords: boolean): string[] | null {
   const lines: string[] = [];
@@ -169,12 +176,13 @@ function wrapCredit(text: string, fits: (line: string) => boolean, breakWords: b
     }
     if (!breakWords) return null;
     let part = '';
-    for (const point of Array.from(word)) {
-      if (part !== '' && !fits(part + point)) {
+    for (const character of graphemes(word)) {
+      if (part !== '' && !fits(part + character)) {
         lines.push(part);
         part = '';
       }
-      part += point;
+      if (part === '' && !fits(character)) return null;
+      part += character;
     }
     line = part;
   }
@@ -182,21 +190,29 @@ function wrapCredit(text: string, fits: (line: string) => boolean, breakWords: b
   return lines;
 }
 
-/** The longest start of `text` that fits with an ellipsis after it (code points, never half a pair). */
+/**
+ * The longest start of `text` that fits with an ellipsis after it (graphemes), found by halving: a longer start is never
+ * narrower in practice, and stepping down from what halving found still gives a line that fits in a font where it is.
+ */
 function withEllipsis(text: string, fits: (line: string) => boolean): string {
-  const points = Array.from(text);
-  for (let n = points.length - 1; n > 0; n -= 1) {
-    const cut = `${points.slice(0, n).join('').replace(/ +$/, '')}${ELLIPSIS}`;
-    if (fits(cut)) return cut;
+  const characters = graphemes(text);
+  const cut = (n: number) => `${characters.slice(0, n).join('').replace(/ +$/, '')}${ELLIPSIS}`;
+  let low = 0;
+  let high = characters.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(cut(middle))) low = middle;
+    else high = middle - 1;
   }
+  for (let n = low; n > 0; n -= 1) if (fits(cut(n))) return cut(n);
   return ELLIPSIS;
 }
 
-// Laid out once per text and box: a picture is drawn again on every frame of a pan or zoom.
+// Laid out once per text, box and fonts' version: a picture is drawn again on every frame of a pan or zoom, and a size
+// measured before Inter Tight arrived (in the browser's stand-in) is measured again once it has.
 const creditBoxes = new Map<string, CreditBox | null>();
 function laidOutCredit(text: string, width: number, height: number, inset: number): CreditBox | null {
-  const family = cssFamily(DEFAULT_FONT_FAMILY, fontsStore.getState(), { weight: 400, italic: false });
-  const key = JSON.stringify([text, width, height, inset, family]);
+  const key = JSON.stringify([text, width, height, inset, fontsStore.getState().version]);
   if (creditBoxes.has(key)) return creditBoxes.get(key) ?? null;
   if (creditBoxes.size > 500) creditBoxes.clear();
   const box = creditBox(text, width, height, inset, measureCreditLine);

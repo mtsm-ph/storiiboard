@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { decodeText } from './decodeText';
+import { parseFountain } from './fountain';
 
 const bytes = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer;
 const utf8 = (text: string): number[] => Array.from(new TextEncoder().encode(text));
@@ -38,6 +39,35 @@ describe('decodeText', () => {
     expect(read.windows1252).toBe(true);
     expect(read.text).not.toContain('\uFFFD');
     expect(read.text).toBe('MAR\u00c3');
+  });
+
+  it('takes UTF-8’s mark off before reading the rest as Windows-1252, so the first heading is still one', () => {
+    const read = decodeText(bytes(0xef, 0xbb, 0xbf, ...utf8('INT. DOCK - NIGHT\n\nFog. Jos'), 0xe9, ...utf8('.\n')));
+    expect(read.windows1252).toBe(true);
+    expect(read.text.startsWith('INT.')).toBe(true);
+    expect(read.text).toBe('INT. DOCK - NIGHT\n\nFog. José.\n');
+    expect(parseFountain(read.text).scenes.map((scene) => scene.heading)).toEqual(['INT. DOCK - NIGHT']);
+  });
+
+  it('leaves a mark that isn’t at the start, UTF-8’s three bytes and no more, as Windows-1252 reads them', () => {
+    // Its opposite: only a mark at the very start is one. Bytes that read as `ï»¿` further on are that text.
+    const read = decodeText(bytes(...utf8('Jos'), 0xe9, 0xef, 0xbb, 0xbf));
+    expect(read).toEqual({ text: 'Joséï»¿', windows1252: true });
+  });
+
+  it('leaves no U+FEFF in the middle, in UTF-8 and in UTF-16, so the heading after one is read', () => {
+    const joined = 'INT. DOCK - NIGHT\n\nFog.\n\n\uFEFFEXT. PIER - DAY\n\nRain.\n';
+    const clean = 'INT. DOCK - NIGHT\n\nFog.\n\nEXT. PIER - DAY\n\nRain.\n';
+    expect(decodeText(bytes(...utf8(joined)))).toEqual({ text: clean, windows1252: false });
+    expect(decodeText(bytes(0xef, 0xbb, 0xbf, ...utf8(joined)))).toEqual({ text: clean, windows1252: false });
+    expect(decodeText(bytes(0xff, 0xfe, ...utf16(joined, false)))).toEqual({ text: clean, windows1252: false });
+    expect(decodeText(bytes(0xfe, 0xff, ...utf16(joined, true)))).toEqual({ text: clean, windows1252: false });
+    expect(parseFountain(decodeText(bytes(...utf8(joined))).text).scenes.map((scene) => scene.heading)).toEqual([
+      'INT. DOCK - NIGHT',
+      'EXT. PIER - DAY',
+    ]);
+    // Its opposite: a text with no mark comes back as it is.
+    expect(decodeText(bytes(...utf8(clean))).text).toBe(clean);
   });
 
   it('reads an empty file as empty UTF-8', () => {

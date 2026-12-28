@@ -1614,6 +1614,7 @@ export const en = {
   // src/features/script/chooseAndRead.ts
   'script.noHeadingsPdf': 'No scene headings in “{name}”. A scanned PDF has no text to read; export the script as a PDF from the writing app instead.',
   'script.noHeadings': 'No scene headings in “{name}”. Scenes start with INT. or EXT., as in “INT. DINER - NIGHT”.',
+  'script.noHeadingsText': 'No scene headings in “{name}”. A scene starts with INT. or EXT., as in “INT. DINER - NIGHT”, on a line of its own with a blank line before and after it.',
   // src/features/script/importScript.ts
   'script.notASceneNumber': 'The script’s number “{number}” isn’t a scene number',
   'script.printedTwice': 'The script prints {number} twice',
