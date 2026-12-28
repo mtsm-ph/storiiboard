@@ -115,7 +115,7 @@ describe('the two lists', () => {
   });
 
   it('keep look and layout only: the never list is Kevin’s, trackpad mode among it', () => {
-    for (const key of ['language', 'weekStart', 'weatherUnits', 'planUnits', 'callSheetPaper', 'directionsApp', 'backups', 'backupsNextToProject', 'profile', 'projectRoles', 'projectSelves', 'companies', 'syncNoted', 'tilesOffered', 'sidebarHidden', TRACKPAD_MODE_KEY]) {
+    for (const key of ['language', 'weekStart', 'weatherUnits', 'planUnits', 'callSheetPaper', 'directionsApp', 'backups', 'backupsNextToProject', 'profile', 'projectRoles', 'projectSelves', 'companies', 'syncNoted', 'tilesOffered', 'sidebarHidden', 'webPageSections', 'webPageLeaveOutContacts', TRACKPAD_MODE_KEY]) {
       expect(Object.hasOwn(NEVER_IN_PRESET, key), key).toBe(true);
     }
     expect(settingSources.sort()).toEqual(['customWorkspaces', 'departmentWorkspaces', 'pdfScenePalettes', 'planLayers', 'theme', 'themeChosen']);

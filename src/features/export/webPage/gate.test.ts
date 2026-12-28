@@ -118,6 +118,8 @@ const DAY_TWO = {
   personTitle: 'MARKER-DAY-TWO-TITLE',
   locationContact: 'MARKER-DAY-TWO-LOCATION-CONTACT',
   sheetNotes: 'MARKER-DAY-TWO-SHEET-NOTES',
+  // Brief C, fix 1: a frame of day 2 in day 1's setup, its number the marker; day 1's plan never lists it.
+  sharedSetupFrame: 'MARKER-DAY-TWO-SHARED-SETUP-FRAME',
 } as const;
 
 // -- A PNG with a text chunk ---------------------------------------------------------------------------------------------
@@ -175,7 +177,7 @@ const ID_NAMES = [
   'sc1', 'sc2', 'sc3', 's1', 's2', 's3', 's4', 'stroke1', 'pic1', 'video1', 'trashedPic', 'su1', 'note1', 'robin', 'mara', 'teo', 'ida', 'gonePerson',
   'away', 'ana', 'd1', 'd2', 'cs1', 'cs2', 'issued1', 'loc1', 'loc2', 'loc3', 'goneLocation', 'scout', 'logo', 'body', 'lamp', 'dept', 'board1',
   'sticky1', 'deck1', 'deckPage1', 'folder1', 'file1', 'link1', 'pdf1', 'script', 'suggestion1', 'preset1', 'room', 'camera', 'light', 'underlay',
-  'underlayPic',
+  'underlayPic', 's5',
 ] as const;
 type IdName = (typeof ID_NAMES)[number];
 
@@ -277,6 +279,7 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
       create('s4', 'shot', id.sc1, { number: '1C', size: 'CU', status: 'need', shoot_day_id: id.d1, setup_id: id.su1, media_id: id.trashedPic }, 'c'),
       create('trashedPic', 'media', id.s4, { kind: 'image', file: trashedPic, mime: 'image/png', width: 2, height: 2, source_name: NEVER.trashedPicture }),
       create('s3', 'shot', id.sc2, { number: '2A', size: 'MS', status: 'need', action: DAY_TWO.action, shoot_day_id: id.d2 }),
+      create('s5', 'shot', id.sc1, { number: DAY_TWO.sharedSetupFrame, size: 'MCU', status: 'need', shoot_day_id: id.d2, setup_id: id.su1 }, 'e'),
       create('note1', 'note', id.sc1, { text: NEVER.boardNote }, 'd'),
       create('robin', 'person', root, {
         name: 'Robin Vale',

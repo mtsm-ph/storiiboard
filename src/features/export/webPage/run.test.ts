@@ -61,7 +61,7 @@ describe('making the web page', () => {
     expect(total).toBe(3 + calls.paints);
     expect(given.steps.map(([done]) => done)).toEqual(Array.from({ length: total + 1 }, (_, i) => i));
     expect(given.steps.every(([, all]) => all === total)).toBe(true);
-    expect(given.steps.at(-1)?.[2]).toBe('Writing the PDF…');
+    expect(given.steps.at(-1)?.[2]).toBe('Writing the page…');
     expect(given.steps.slice(0, -1).every(([, , doing]) => doing === undefined)).toBe(true);
     expect(page.frames).toBe(3);
     expect(page.plans).toBe(1);

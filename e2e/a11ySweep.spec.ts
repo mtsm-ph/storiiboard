@@ -262,6 +262,10 @@ for (const language of ['en', 'es'] as const) {
       await button(page, t('topBar.project')).click();
       await page.getByRole('button', { name: t('topBar.exportProject') }).click();
       await audit(page, 'Export', problems, { tabs: 12 });
+      // The web page's sections, day and switches (brief C).
+      await page.getByRole('dialog', { name: t('exportDialog.export') }).getByRole('radio', { name: t('webPage.label') }).click();
+      await expect(page.locator('[data-web-page-list]')).toBeVisible();
+      await audit(page, 'Export, web page', problems, { tabs: 14 });
       await page.keyboard.press('Escape');
       await button(page, t('topBar.project')).click();
       await page.getByRole('button', { name: t('topBar.watermarkSettingsDots') }).click();

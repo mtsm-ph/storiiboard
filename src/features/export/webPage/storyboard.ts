@@ -17,8 +17,11 @@ import { aspectClass, CLASS } from './style';
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
-/** A frame's picture as drawn for the page: a JPEG and its size, the box saying it's missing, or an empty box. */
-export type FramePicture = { jpeg: Uint8Array | EncodedPicture; width: number; height: number } | 'missing' | 'empty';
+/**
+ * A frame's picture as drawn for the page: a JPEG and its size (`pictureMissing` when its picture is missing and its
+ * sketch is drawn over the box that says so, as the PDF prints it), the box saying it's missing, or an empty box.
+ */
+export type FramePicture = { jpeg: Uint8Array | EncodedPicture; width: number; height: number; pictureMissing?: boolean } | 'missing' | 'empty';
 
 /** A scene as the page prints it, with its frames in order. */
 export interface PageScene {
@@ -45,11 +48,16 @@ const STATUS_SHAPE: Readonly<Record<ShotStatus, string>> = { have: '■', need: 
 function frameMarkup(records: Records, shot: SbdRecord, drawn: FramePicture | undefined, box: string): Markup {
   const fields = shotFields(shot.props);
   const spec = specLine(fields);
-  const alt = [fields.number, spec].filter((part) => part !== '').join(', ');
+  // A frame with no number and no specs still has a name (an empty label on a role="img" box is refused by axe).
+  const named = [fields.number, spec].filter((part) => part !== '').join(', ') || t('trash.unnumberedFrame');
   let shown: Markup | null = null;
-  if (drawn !== undefined && drawn !== 'missing' && drawn !== 'empty') shown = picture(drawn.jpeg, 'image/jpeg', { alt, width: drawn.width, height: drawn.height, class: `${CLASS.shot} ${box}` });
+  if (drawn !== undefined && drawn !== 'missing' && drawn !== 'empty') {
+    // A sketch drawn over a missing picture says so in its alt too, as the drawing does.
+    const alt = drawn.pictureMissing === true ? `${named}, ${t('export.pictureMissing')}` : named;
+    shown = picture(drawn.jpeg, 'image/jpeg', { alt, width: drawn.width, height: drawn.height, class: `${CLASS.shot} ${box}` });
+  }
   // A frame with nothing drawn is an empty ruled box in the project's shape; one whose picture couldn't be drawn says so.
-  if (!shown) shown = el('div', { class: `${CLASS.blank} ${box}`, role: 'img', 'aria-label': alt }, drawn === 'empty' ? null : t('export.pictureMissing'));
+  if (!shown) shown = el('div', { class: `${CLASS.blank} ${box}`, role: 'img', 'aria-label': named }, drawn === 'empty' ? null : t('export.pictureMissing'));
   const status = fields.status;
   return el(
     'figure',

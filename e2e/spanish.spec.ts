@@ -121,6 +121,10 @@ test('nothing the app says spills out of its box, in any workspace, menu or wind
   await page.getByRole('button', { name: 'Proyecto', exact: true }).click();
   await page.getByRole('button', { name: 'Exportar proyecto…' }).click();
   await check('Exportar');
+  // The web page's sections, day and switches (brief C).
+  await page.getByRole('dialog', { name: 'Exportar' }).getByRole('radio', { name: 'Página web' }).click();
+  await expect(page.locator('[data-web-page-list]')).toBeVisible();
+  await check('Exportar, página web');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Proyecto', exact: true }).click();
   await page.getByRole('button', { name: 'Configuración de marca de agua…' }).click();

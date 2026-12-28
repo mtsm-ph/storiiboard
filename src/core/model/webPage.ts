@@ -511,7 +511,26 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
 
   const all = Object.values(records);
   const byId = (id: JsonValue | undefined): SbdRecord | undefined => (typeof id === 'string' && Object.hasOwn(records, id) ? records[id] : undefined);
-  const goesByType = (record: SbdRecord): boolean => record.id === projectId || (live(record) && typeServes(record.type, sections));
+
+  // "This day only" holds that day's frames alone, in every section (brief C, fix 1): a frame goes only when it is in that
+  // day, and a scene only when one of the day's live frames is in it; what sits under them follows by the parent rule.
+  // Every live day keeps its date (DAY_ONLY), all of a going scene's setups stay (their numbers come from their order),
+  // and rooms stay (they sit under the project). So a setup shot on two days lists on its plan only this day's frames, and
+  // its sun is drawn for this day. The plan PDF's packet for a day differs on purpose: it lists the setup's every frame
+  // and draws the sun for the earliest of its days, since it is printed from the whole project.
+  const dayScenes = new Set<string>();
+  if (choice.dayId !== null) {
+    for (const record of all) {
+      if (record.type === 'shot' && record.parentId !== null && live(record) && frameDayId(records, record) === choice.dayId) dayScenes.add(record.parentId);
+    }
+  }
+  const inDay = (record: SbdRecord): boolean => {
+    if (choice.dayId === null) return true;
+    if (record.type === 'shot') return frameDayId(records, record) === choice.dayId;
+    if (record.type === 'scene') return dayScenes.has(record.id);
+    return true;
+  };
+  const goesByType = (record: SbdRecord): boolean => record.id === projectId || (live(record) && typeServes(record.type, sections) && inDay(record));
 
   // A picture goes only where something on the page draws it: a picture a frame on the page names (storyboard), one an
   // underlay on the page names (plans), the company's logo (every page). By name, not by place: the app keeps a frame's
@@ -525,8 +544,8 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
     if (named) return named;
     named = new Set<string>();
     for (const record of all) {
-      // A frame on the page: with one day, only that day's frames are.
-      if (record.type === 'shot' && sections.has(B) && goesRecord(record) && (choice.dayId === null || frameDayId(records, record) === choice.dayId)) named.add(text(record.props.media_id));
+      // A frame on the page (with one day, goesRecord holds only that day's).
+      if (record.type === 'shot' && sections.has(B) && goesRecord(record)) named.add(text(record.props.media_id));
       if (record.type === 'plan_item' && sections.has(P) && record.props.kind === 'underlay' && goesRecord(record)) named.add(text(record.props.media_id));
     }
     named.delete('');
@@ -538,15 +557,22 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
     return namedPictures().has(media.id);
   };
 
-  // Gear only as the plans draw or list it: a camera's body or lens, a light's or a flag's gear, a frame's lens.
-  const namedGear = new Set<string>();
-  if (sections.has(P)) {
-    for (const record of all) {
-      if (!goesByType(record)) continue;
-      if (record.type === 'plan_item') for (const key of ['body_id', 'gear_id', 'lens_id'] as const) namedGear.add(text(record.props[key]));
-      if (record.type === 'shot') namedGear.add(text(record.props.lens_id));
+  // Gear only as the plans draw or list it: a camera's body or lens, a light's or a flag's gear, a frame's lens; named only
+  // by frames and plan items that go (with one day, not another day's frame).
+  let gear: Set<string> | null = null;
+  const namedGear = (): Set<string> => {
+    if (gear) return gear;
+    gear = new Set<string>();
+    if (sections.has(P)) {
+      for (const record of all) {
+        if ((record.type !== 'plan_item' && record.type !== 'shot') || !goesRecord(record)) continue;
+        if (record.type === 'plan_item') for (const key of ['body_id', 'gear_id', 'lens_id'] as const) gear.add(text(record.props[key]));
+        if (record.type === 'shot') gear.add(text(record.props.lens_id));
+      }
     }
-  }
+    gear.delete('');
+    return gear;
+  };
 
   const decided = new Map<string, boolean>();
   const goesRecord = (record: SbdRecord): boolean => {
@@ -560,7 +586,7 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
     }
     if (answer) {
       if (record.type === 'media') answer = mediaGoes(record);
-      else if (record.type === 'gear_item') answer = namedGear.has(record.id);
+      else if (record.type === 'gear_item') answer = namedGear().has(record.id);
       else if (record.type === 'person') answer = people.has(record.id);
       else if (record.type === 'callsheet') answer = record.parentId !== null && dayIds.has(record.parentId);
     }

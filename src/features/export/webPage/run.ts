@@ -4,13 +4,13 @@ import { planUnitNow } from '../../../app/planUnits';
 import { weatherUnitsNow } from '../../../app/weatherUnits';
 import { t, tn } from '../../../core/i18n';
 import type { SbdRecord } from '../../../core/model/record';
-import { webPageDays, type WebPageChoice } from '../../../core/model/webPage';
+import type { WebPageChoice } from '../../../core/model/webPage';
 import type { ProjectFile } from '../../../core/storage/driver';
-import { dayPlanViews, printableViews, projectCandidates, type LeftOut, type PlanView } from '../planPages';
 import type { GatherParts } from './gather';
 import { drawFrames, paintPlans, realPictures, type PictureRun, type WebPagePictures } from './pictures';
 import { plansSection } from './plans';
-import { storyboardScenes, storyboardSection } from './storyboard';
+import { storyboardSection } from './storyboard';
+import { webPageParts, webPageShowsSomething } from './contents';
 
 // Export as a web page, the run (brief C's window calls it): the one place that makes the page's own records, gathers
 // what this computer holds for them, draws the pictures and puts the page together as bytes. It writes no file and asks
@@ -51,10 +51,8 @@ export interface WebPageParts {
   fonts: GatherParts['fonts'];
 }
 
-/** The plans the page prints, as the plan PDF's: every scene's, or one day's packet; and what was left out. */
-export function webPlanViews(records: Records, projectId: string, dayId: string | null): { views: PlanView[]; leftOut: LeftOut } {
-  return printableViews(records, dayId === null ? projectCandidates(records, projectId) : dayPlanViews(records, projectId, dayId));
-}
+// Moved to contents.ts with what the window lists; still read from here.
+export { webPlanViews } from './contents';
 
 /**
  * The page, made from the open project. A section with nothing to show is left out of it; with no section at all, no
@@ -63,12 +61,9 @@ export function webPlanViews(records: Records, projectId: string, dayId: string 
 export async function makeWebPage(run: WebPageRun, parts: Partial<WebPageParts> = {}): Promise<WebPageMade> {
   const { choice, projectId, signal } = run;
   signal.throwIfAborted();
-  const [gather, { missingWarning }, { writingStatus }, pictures] = await Promise.all([
-    import('./gather'),
-    import('../pngFrames'),
-    import('../pdfStoryboardFormat'),
-    parts.pictures ?? realPictures(),
-  ]);
+  const [gather, { missingWarning }, pictures] = await Promise.all([import('./gather'), import('../pngFrames'), parts.pictures ?? realPictures()]);
+  // The page's own status while it is put together, never the PDF's.
+  const writingStatus = () => t('webPage.writing');
 
   // The project's own records are used for exactly two things, both inside gatherWebPage: making the page's own records
   // (webPageRecords), and reading how each sheet stands against its issue (issueState: contacts are in its fingerprint).
@@ -87,12 +82,11 @@ export async function makeWebPage(run: WebPageRun, parts: Partial<WebPageParts> 
     },
   );
   const records = input.records;
-  const days = webPageDays(records, projectId, choice);
-  const scenes = choice.sections.has('storyboard') ? storyboardScenes(records, projectId, choice.dayId) : [];
-  const shots = scenes.flatMap((scene) => scene.shots);
-  const plans = choice.sections.has('plans') ? webPlanViews(records, projectId, choice.dayId) : { views: [], leftOut: { setups: 0, scenes: 0 } };
-  const somethingToShow = ((choice.sections.has('schedule') || choice.sections.has('callSheets')) && days.length > 0) || scenes.length > 0 || plans.views.length > 0;
-  if (!somethingToShow) throw new Error(t('webPage.nothing'));
+  // What the window lists is decided by the same parts and the same rule (contents.ts).
+  const pageParts = webPageParts(records, projectId, choice);
+  const shots = pageParts.scenes.flatMap((scene) => scene.shots);
+  const plans = pageParts.plans;
+  if (!webPageShowsSomething(choice, pageParts)) throw new Error(t('webPage.nothing'));
 
   const unit = planUnitNow();
   const made =

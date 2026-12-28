@@ -83,6 +83,8 @@ describe('export names', () => {
       ['png-frames', 'folder'],
       // 6.10: a scene's plans, or every scene's, as one PDF.
       ['plan-scene-pdf', 'file'],
+      // Brief C: the web page, one .html file.
+      ['web-page', 'file'],
       ['project-json', 'file'],
       ['full-archive-json', 'file'],
     ]);

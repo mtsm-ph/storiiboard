@@ -82,7 +82,8 @@ export interface PictureRun {
 
 /**
  * Each frame drawn, in order: one with no stroke and no picture isn't drawn at all ('empty'); one that throws or can't
- * be encoded, or whose picture the file no longer holds, is 'missing' and named, and the rest go on; a Stop is thrown on.
+ * be encoded, or whose picture the file no longer holds and that has no stroke, is 'missing' and named; one whose picture
+ * is missing but that has a stroke keeps its drawing and is named too; the rest go on; a Stop is thrown on.
  */
 export async function drawFrames(pictures: WebPagePictures, run: PictureRun, shots: readonly SbdRecord[]): Promise<{ frames: Map<string, FramePicture>; missing: string[] }> {
   const { records, projectId, file, signal } = run;
@@ -96,15 +97,20 @@ export async function drawFrames(pictures: WebPagePictures, run: PictureRun, sho
     signal.throwIfAborted();
     let drawn: FramePicture = 'empty';
     if (frameDrawsSomething(records, shot)) {
+      let pictureMissing = false;
       try {
         const made = await pictures.frame(records, file, shot, size, watermark);
-        const encoded = made.jpeg && !made.pictureMissing ? encodePicture(made.jpeg, 'image/jpeg') : null;
-        drawn = encoded ? { jpeg: encoded, ...size } : 'missing';
+        pictureMissing = made.pictureMissing;
+        // A sketch over a missing picture is kept as drawn ("PICTURE MISSING" under the strokes), as the PDF prints it;
+        // with no stroke, the page's own box says it is missing.
+        const keep = made.jpeg !== null && (!made.pictureMissing || strokesOf(records, shot.id).length > 0);
+        const encoded = keep && made.jpeg ? encodePicture(made.jpeg, 'image/jpeg') : null;
+        drawn = encoded ? { jpeg: encoded, ...size, ...(made.pictureMissing ? { pictureMissing: true } : {}) } : 'missing';
       } catch (error) {
         if (signal.aborted) throw error;
         drawn = 'missing';
       }
-      if (drawn === 'missing') missing.push(shotFields(shot.props).number || String(index + 1));
+      if (drawn === 'missing' || pictureMissing) missing.push(shotFields(shot.props).number || String(index + 1));
     }
     frames.set(shot.id, drawn);
     run.tick();

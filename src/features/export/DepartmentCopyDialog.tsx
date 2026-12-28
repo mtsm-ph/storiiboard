@@ -8,7 +8,7 @@ import { projectSelfStore } from '../../app/settings/projectRole';
 import { list, localizeError, t, tn, type PluralBase } from '../../core/i18n';
 import { updateChoice, type CopyRow } from '../../core/model/copyUpdate';
 import { DEPARTMENT_LABELS, type Department } from '../../core/model/department';
-import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedPlaceName, typedPlaces, type CopyChoice } from '../../core/model/departmentCopy';
+import { COPY_DEPARTMENTS, copyAvailabilityLine, copyContents, countsByType, hospitalPhones, typedContactsIn, typedContactsLine, type CopyChoice } from '../../core/model/departmentCopy';
 import type { RecordType, SbdRecord } from '../../core/model/record';
 import { listedCopies } from '../../core/storage/departmentCopy';
 import { copiesNamingAnotherFile } from '../../core/storage/fileIdentity';
@@ -40,9 +40,6 @@ import { COPY_FORMATS } from './registry';
 // before it is written, then Save copy… through the new-project Save dialog. Words follow decision 2: what isn't in the
 // copy is "left out", and what the copy may hold but not change is "refused when changes come back"; never "locked" or
 // "protected", since a file can't hide what it holds.
-
-/** How many places of texts holding a contact the list names before "and N more". */
-const NAMES_SHOWN = 5;
 
 /** How each record type is counted in the list, in its order; a type not here isn't listed (it goes, uncounted). */
 const COUNTED: readonly (readonly [RecordType, PluralBase])[] = [
@@ -202,14 +199,7 @@ export function DepartmentCopyWindow({
   // Dec 8). The texts are counted; their places named once each, five at most.
   const hospitals = contents ? hospitalPhones(contents) : 0;
   // Places that read the same (several untitled ones, two locations of one name) are named once, with how many.
-  const times = new Map<string, number>();
-  for (const place of typedPlaces(typed)) {
-    const shown = typedPlaceName(place) || t('departmentCopy.unnamed');
-    times.set(shown, (times.get(shown) ?? 0) + 1);
-  }
-  const places = [...times].map(([name, n]) => tn('departmentCopy.nameTimes', n, { name }));
-  const named = places.length > NAMES_SHOWN ? [...places.slice(0, NAMES_SHOWN), tn('departmentCopy.moreNames', places.length - NAMES_SHOWN)] : places;
-  const typedLine = typed.length > 0 ? tn('departmentCopy.exceptTyped', typed.length, { names: list(named) }) : null;
+  const typedLine = typedContactsLine(typed);
   const except = [...(hospitals > 0 ? [tn('departmentCopy.exceptHospital', hospitals)] : []), ...(typedLine !== null ? [typedLine] : [])];
 
   const close = () => {

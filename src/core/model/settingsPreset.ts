@@ -109,6 +109,8 @@ export const NEVER_IN_PRESET: Readonly<Record<string, string>> = {
   syncNoted: 'This computer’s bookkeeping: projects already told they are in a synced folder (paths).',
   tilesOffered: 'This computer’s bookkeeping: tiles already offered to a saved layout.',
   sidebarHidden: 'This computer’s bookkeeping: the sidebar folded.',
+  webPageSections: 'The web page’s sections, as last picked in Export on this computer; no format change, so never in a preset (a preset is stored in the project).',
+  webPageLeaveOutContacts: 'Whether the web page leaves out every phone and email, as last set on this computer: a privacy choice a preset stored in the project never changes.',
   [TRACKPAD_MODE_KEY]: 'How this computer’s pointing device reads the wheel (Kevin, Nov 16: stays out).',
   [COPIES_SEEN_KEY]: 'This computer’s bookkeeping: department’s copies already described when they first opened here (D.2).',
   [TWINS_KEY]: 'This computer’s bookkeeping: projects opened here as a backup’s or a version’s copy or a Full archive, where Update copy… is off (D.6b; paths).',

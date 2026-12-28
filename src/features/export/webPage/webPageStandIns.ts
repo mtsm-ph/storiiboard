@@ -38,6 +38,8 @@ export interface StandInOptions {
   throwFor?: ReadonlySet<string>;
   /** Called after each frame is drawn, with the shot's id. */
   afterFrame?: (shotId: string) => void;
+  /** Frames (by shot id) whose picture the file no longer holds: drawn, as renderFrame draws them, with `pictureMissing`. */
+  missingFor?: ReadonlySet<string>;
 }
 
 /** What the stand-ins were asked to do. */
@@ -60,7 +62,7 @@ export function standInPictures(options: StandInOptions = {}): { pictures: WebPa
       const sha = typeof media?.props.file === 'string' ? media.props.file : null;
       if (sha && (await readOriginal(file, sha).catch(() => null))) calls.stored += 1;
       options.afterFrame?.(shot.id);
-      return { jpeg: fakeJpeg(calls.frames.length, options.frameBytes), pictureMissing: false };
+      return { jpeg: fakeJpeg(calls.frames.length, options.frameBytes), pictureMissing: options.missingFor?.has(shot.id) === true };
     },
     plans: (args, views) => {
       const pages = planPages(args.records, args.projectId, views, { paper: args.paper ?? 'letter', unit: args.planUnit ?? 'metres', underlay: true, grid: true, title: args.title, now: new Date('2026-12-12T15:30:00Z'), zones: new Map(), measure: plainMeasure });

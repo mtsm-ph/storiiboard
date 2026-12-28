@@ -41,6 +41,8 @@ describe('backup settings', () => {
       customWorkspaces: [],
       tilesOffered: [],
       planLayers: null,
+      webPageSections: ['schedule', 'callSheets', 'storyboard', 'plans'],
+      webPageLeaveOutContacts: true,
     });
     expect(loadSettings(memoryStorage('{"backups":{"recent":0,"days":2.5}}')).backups).toEqual({ recent: 12, days: 14 });
   });
@@ -104,6 +106,8 @@ describe('backup settings', () => {
       customWorkspaces: [],
       tilesOffered: [],
       planLayers: null,
+      webPageSections: ['schedule', 'callSheets', 'storyboard', 'plans'],
+      webPageLeaveOutContacts: true,
     });
   });
 });
