@@ -733,7 +733,7 @@ describe('a board’s pages and sections (D.1’s follow-up, Dec 8)', () => {
 });
 
 describe('a board picture’s credit (Kevin, Dec 12)', () => {
-  it('is kept in the copy as typed text: with contacts left out, one holding a phone or an email goes and is a text found', () => {
+  it('is kept in the copy as typed text: with contacts left out, one holding a phone or an email stays in the copy and is one of the texts the window names', () => {
     const records = harbor([
       record('wb', 'board', 'p', { department: 'wardrobe', name: 'Looks' }),
       record('ref', 'board_item', 'wb', { kind: 'picture', x: 0, y: 0, width: 400, height: 300, credit: 'Photo by Robin Vale on Unsplash' }),

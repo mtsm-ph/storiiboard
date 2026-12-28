@@ -80,7 +80,7 @@ function picture(id: string, fields: ItemFields, card: CardInfo | null, context:
 
 /** A picture's credit (Kevin, Dec 12) is set at this size in board units (about 7 pt on a printed 16:9 page)… */
 export const CREDIT_SIZE = 14;
-/** …and smaller only in a box too small for it, never under this. */
+/** …and smaller only where its words need it to leave the picture in view, never under this. */
 export const CREDIT_MIN_SIZE = 6;
 const CREDIT_PAD_X = 0.4;
 const CREDIT_PAD_Y = 0.2;
@@ -101,34 +101,59 @@ export interface CreditBox {
 
 /**
  * A picture's credit laid out in its box (Kevin, Dec 12): at the lower right, inside the border (`inset`, its stroke) when
- * there is one, on a strip just as wide as the widest line. 14 board units, smaller only where the box is too small for a
- * line of it to take at most a third of the height or for eight ems across (never under 6); wrapped at spaces (a word
- * wider than the box at its characters) to the box's width, never past the box: lines that don't fit end in an
- * ellipsis. Null when there is nothing to draw or not even one line fits. `measure` is a line's width at a size.
+ * there is one, on a strip just as wide as the widest line, so the picture stays in view. The words decide the size: the
+ * first of 14, 13 … 6 board units at which they wrap at spaces to the box's width, no word broken at its characters, in a
+ * strip at most a third of the box's height. Where none does, 6: the lines that fit in that third (a word too wide broken
+ * at its characters), the last ending in an ellipsis when words are left over; always one line where one at 6 fits in the
+ * box, even past the third. Null when there is nothing to draw or not even that fits. `measure` is a line's width at a
+ * size; each line is measured once per size, and the words are wrapped at most nine times.
  */
 export function creditBox(text: string, width: number, height: number, inset: number, measure: (line: string, size: number) => number): CreditBox | null {
   const words = text.trim();
   const roomX = width - 2 * inset;
   const roomY = height - 2 * inset;
   if (words === '' || !(roomX > 0) || !(roomY > 0)) return null;
-  const strip = LINE_HEIGHT + 2 * CREDIT_PAD_Y;
-  const size = Math.max(CREDIT_MIN_SIZE, Math.min(CREDIT_SIZE, roomY / 3 / strip, roomX / 8));
-  const padX = size * CREDIT_PAD_X;
-  const padY = size * CREDIT_PAD_Y;
-  const lineRoom = roomX - 2 * padX;
-  const most = Math.floor((roomY - 2 * padY) / (size * LINE_HEIGHT) + 1e-9);
-  if (most < 1 || measure(ELLIPSIS, size) > lineRoom) return null;
-  const fits = (line: string) => measure(line, size) <= lineRoom + 1e-9;
-  const lines = wrapCredit(words, fits);
+  const third = roomY / 3;
+  const measured = new Map<string, number>();
+  const widthOf = (line: string, size: number): number => {
+    const key = `${String(size)}|${line}`;
+    const known = measured.get(key);
+    if (known !== undefined) return known;
+    const found = measure(line, size);
+    measured.set(key, found);
+    return found;
+  };
+  const stripHeight = (lines: number, size: number) => lines * size * LINE_HEIGHT + 2 * size * CREDIT_PAD_Y;
+  const laidOut = (size: number, lines: string[]): CreditBox => {
+    const padX = size * CREDIT_PAD_X;
+    const padY = size * CREDIT_PAD_Y;
+    const widest = Math.max(...lines.map((line) => widthOf(line, size)));
+    const stripWidth = Math.min(roomX, widest + 2 * padX);
+    const tall = stripHeight(lines.length, size);
+    return { x: width - inset - stripWidth, y: height - inset - tall, width: stripWidth, height: tall, size, padX, padY, lines };
+  };
+  for (let size = CREDIT_SIZE; size > CREDIT_MIN_SIZE; size -= 1) {
+    const lineRoom = roomX - 2 * size * CREDIT_PAD_X;
+    if (lineRoom <= 0) continue;
+    const wrapped = wrapCredit(words, (line) => widthOf(line, size) <= lineRoom + 1e-9, false);
+    if (wrapped && stripHeight(wrapped.length, size) <= third + 1e-9) return laidOut(size, wrapped);
+  }
+  // At the smallest size: what fits in the third, a word broken where it must be, and at least one line.
+  const size = CREDIT_MIN_SIZE;
+  const lineRoom = roomX - 2 * size * CREDIT_PAD_X;
+  if (stripHeight(1, size) > roomY + 1e-9 || widthOf(ELLIPSIS, size) > lineRoom) return null;
+  const fits = (line: string) => widthOf(line, size) <= lineRoom + 1e-9;
+  const lines = wrapCredit(words, fits, true) ?? [];
+  const most = Math.max(1, Math.floor((third - 2 * size * CREDIT_PAD_Y) / (size * LINE_HEIGHT) + 1e-9));
   const shown = lines.length > most ? [...lines.slice(0, most - 1), withEllipsis(lines.slice(most - 1).join(' '), fits)] : lines;
-  const widest = Math.max(...shown.map((line) => measure(line, size)));
-  const stripWidth = Math.min(roomX, widest + 2 * padX);
-  const stripHeight = shown.length * size * LINE_HEIGHT + 2 * padY;
-  return { x: width - inset - stripWidth, y: height - inset - stripHeight, width: stripWidth, height: stripHeight, size, padX, padY, lines: shown };
+  return laidOut(size, shown);
 }
 
-/** The words in lines that fit: broken at spaces, a word too wide for a line at its characters (code points, never half a pair). */
-function wrapCredit(text: string, fits: (line: string) => boolean): string[] {
+/**
+ * The words in lines that fit, broken at spaces. A word too wide for a line is broken at its characters (code points,
+ * never half a pair) when `breakWords` is on; else there is no layout (null), and the next size down is tried.
+ */
+function wrapCredit(text: string, fits: (line: string) => boolean, breakWords: boolean): string[] | null {
   const lines: string[] = [];
   let line = '';
   for (const word of text.split(' ')) {
@@ -138,7 +163,11 @@ function wrapCredit(text: string, fits: (line: string) => boolean): string[] {
       continue;
     }
     if (line !== '') lines.push(line);
-    line = '';
+    if (fits(word)) {
+      line = word;
+      continue;
+    }
+    if (!breakWords) return null;
     let part = '';
     for (const point of Array.from(word)) {
       if (part !== '' && !fits(part + point)) {

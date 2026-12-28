@@ -203,29 +203,73 @@ describe('creditBox', () => {
   });
 
   it('wraps to a narrow box’s width at spaces, never past its left edge', () => {
+    // 120 wide: 108.8 for the words at 14, 15 characters a line; three lines, 56 high, well within 600 / 3.
     const box = creditBox(CREDIT, 120, 600, 0, measure);
     if (!box) throw new Error('no box');
     expect(box.size).toBe(CREDIT_SIZE);
     expect(box.lines).toEqual(['Photo by Robin', 'Vale on', 'Unsplash']);
+    expect(box.height).toBeCloseTo(56, 6);
     expect(box.x).toBeGreaterThanOrEqual(0);
     for (const line of box.lines) expect(measure(line, box.size)).toBeLessThanOrEqual(box.width - 2 * box.padX + 1e-9);
-    // A word wider than the box is broken at its characters.
-    const long = creditBox('Photographer', 60, 600, 0, measure);
-    expect(long?.lines.every((line) => measure(line, long.size) <= long.width - 2 * long.padX + 1e-9)).toBe(true);
-    expect(long?.lines.join('')).toBe('Photographer');
   });
 
-  it('is smaller in a box smaller than the words, never under 6, and ends in an ellipsis when they don’t fit', () => {
-    const words = `${CREDIT}, Harbor Lights location scout, day two, pier nine at dawn`;
-    const box = creditBox(words, 60, 30, 0, measure);
+  it('leaves the picture in view: 60 characters on 120 by 90 are all there at 7, the strip at most 30 high', () => {
+    const words = 'Photo by Robin Vale on Unsplash, Harbor Lights pier at dusk.';
+    expect(Array.from(words)).toHaveLength(60);
+    // At 14 to 8 the words take more than 90 / 3 = 30; at 7, 32 characters a line, two lines 19.6 high.
+    const box = creditBox(words, 120, 90, 0, measure);
     if (!box) throw new Error('no box');
-    expect(box.size).toBeLessThan(CREDIT_SIZE);
-    expect(box.size).toBeGreaterThanOrEqual(CREDIT_MIN_SIZE);
-    expect(box.lines.at(-1)?.endsWith('\u2026')).toBe(true);
+    expect(box.size).toBe(7);
+    expect(box.lines).toEqual(['Photo by Robin Vale on Unsplash,', 'Harbor Lights pier at dusk.']);
+    expect(box.lines.join(' ')).toBe(words);
+    expect(box.lines.some((line) => line.includes('\u2026'))).toBe(false);
+    expect(box.height).toBeCloseTo(19.6, 6);
+    expect(box.height).toBeLessThanOrEqual(30);
+    expect(box.y + box.height).toBeCloseTo(90, 6);
+  });
+
+  it('goes smaller in a narrow, tall box rather than break a word: 40 by 600 sets it at 8', () => {
+    // At 9, 7 characters a line: "Unsplash" (8) would break. At 8, 8 characters a line, four lines 41.6 high.
+    const box = creditBox(CREDIT, 40, 600, 0, measure);
+    if (!box) throw new Error('no box');
+    expect(box.size).toBe(8);
+    expect(box.lines).toEqual(['Photo by', 'Robin', 'Vale on', 'Unsplash']);
+    expect(box.height).toBeCloseTo(41.6, 6);
     expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height).toBeLessThanOrEqual(30 + 1e-9);
-    // Too small for a single line even at 6: nothing.
+  });
+
+  it('breaks a long address with no spaces only at 6: 57 characters on 120 by 600 in lines of 38 and 19', () => {
+    const address = 'unsplash.com/photos/harbor-lights-pier-at-dawn-robin-vale';
+    expect(Array.from(address)).toHaveLength(57);
+    const box = creditBox(address, 120, 600, 0, measure);
+    if (!box) throw new Error('no box');
+    expect(box.size).toBe(CREDIT_MIN_SIZE);
+    expect(box.lines.map((line) => Array.from(line).length)).toEqual([38, 19]);
+    expect(box.lines.join('')).toBe(address);
+  });
+
+  it('ends in an ellipsis at 6 when the words don’t fit in the third: 200 by 30 holds one line of at most 65 characters', () => {
+    const words = `${CREDIT}, Harbor Lights location scout, day two of five, pier nine at dawn`;
+    expect(Array.from(words).length).toBeGreaterThan(65);
+    // 30 / 3 = 10 high: one line at 6 (9.6); 195.2 for the words, 65 characters.
+    const box = creditBox(words, 200, 30, 0, measure);
+    if (!box) throw new Error('no box');
+    expect(box.size).toBe(CREDIT_MIN_SIZE);
+    expect(box.lines).toHaveLength(1);
+    expect(box.lines[0]?.endsWith('\u2026')).toBe(true);
+    expect(Array.from(box.lines[0] ?? '').length).toBeLessThanOrEqual(65);
+    expect(box.height).toBeCloseTo(9.6, 6);
+  });
+
+  it('still gives a very low box its one line at 6, past the third: 200 by 12', () => {
+    // 12 / 3 = 4, less than one line at 6 (9.6), which fits in the box's 12.
+    const box = creditBox(CREDIT, 200, 12, 0, measure);
+    if (!box) throw new Error('no box');
+    expect(box.size).toBe(CREDIT_MIN_SIZE);
+    expect(box.lines).toEqual([CREDIT]);
+    expect(box.height).toBeCloseTo(9.6, 6);
+    expect(box.y).toBeCloseTo(2.4, 6);
+    // Too low for one line even at 6, or nothing to say: nothing.
     expect(creditBox(CREDIT, 10, 5, 0, measure)).toBeNull();
     expect(creditBox('', 800, 600, 0, measure)).toBeNull();
   });
