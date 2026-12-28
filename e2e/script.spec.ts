@@ -236,6 +236,27 @@ test('a file with no scene headings says what a heading looks like', async ({ pa
   await expect(preview(page)).toHaveCount(0);
 });
 
+test('a .txt whose INT. lines have no blank lines round them says what else a heading needs', async ({ page }) => {
+  const chooser = page.waitForEvent('filechooser');
+  await scenesTile(page).getByRole('button', { name: 'Import script…' }).click();
+  const crammed = 'INT. DOCK - NIGHT\nRain.\nEXT. PIER - DAY\nFog.\n';
+  await (await chooser).setFiles({ name: 'crammed.txt', mimeType: 'text/plain', buffer: Buffer.from(crammed) });
+  await expect(page.getByRole('alert')).toContainText(
+    'No scene headings in “crammed.txt”. A scene starts with INT. or EXT., as in “INT. DINER - NIGHT”, on a line of its own with a blank line before and after it.',
+  );
+  await expect(preview(page)).toHaveCount(0);
+});
+
+test('a .docx picked in the browser build says Word is read only in the desktop app, and opens no window', async ({ page }) => {
+  const chooser = page.waitForEvent('filechooser');
+  await scenesTile(page).getByRole('button', { name: 'Import script…' }).click();
+  // Its bytes don't matter: the browser build has nothing to read a Word document with, so they are never read.
+  const docx = { name: 'Harbor Lights.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  await (await chooser).setFiles({ ...docx, buffer: Buffer.from('PK\u0003\u0004') });
+  await expect(page.getByRole('alert')).toContainText('Word documents are read only in the desktop app.');
+  await expect(preview(page)).toHaveCount(0);
+});
+
 // More script formats (Kevin, Dec 12): Markdown with its marks taken off, and a plain text file that isn't UTF-8 read as
 // Windows-1252, which the window and the status line say.
 const MARKDOWN = `# Harbor Lights

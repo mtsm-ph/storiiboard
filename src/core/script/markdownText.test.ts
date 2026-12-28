@@ -54,8 +54,30 @@ describe('markdownText: each rule and its opposite', () => {
     ['inline code stays as written', 'Type `**x**` and `[a](b)`', 'Type `**x**` and `[a](b)`'],
     ['entities and HTML stay', 'A &amp; B <b>bold</b> <span class="a_b">x</span>', 'A &amp; B <b>bold</b> <span class="a_b">x</span>'],
     ['a table stays', '| A | B |\n|---|---|\n| 1 | 2 |', '| A | B |\n|---|---|\n| 1 | 2 |'],
+    ['a boneyard stays', 'Rain. /*cut this*/ Fog.', 'Rain. /*cut this*/ Fog.'],
+    ['a boneyard over two lines of a paragraph stays', 'Rain. /*cut\nthis*/ Fog.', 'Rain. /*cut\nthis*/ Fog.'],
+    ['a boneyard after a heading in ** stays, the ** off', '**INT. DOCK - NIGHT** /*old name*/', 'INT. DOCK - NIGHT /*old name*/'],
+    ['a * before a / is no mark', '*this*/that', '*this*/that'],
+    ['a * after a / is no mark', 'and/*or*', 'and/*or*'],
+    ['a * with a / on neither side still is one', 'a / *b* / c', 'a / b / c'],
+    ['/** and **/ are as before', '/**bold**/', '/bold/'],
   ])('%s', (_name, source, expected) => {
     expect(markdownText(source)).toBe(expected);
+  });
+
+  it('leaves a boneyard for Fountain to leave out', () => {
+    const source = '**INT. DOCK - NIGHT** /*old name*/\n\nRain. /*cut\nthis*/ Fog.\n\n**MARA**\nHello.\n';
+    const text = markdownText(source);
+    expect(text).toBe('INT. DOCK - NIGHT /*old name*/\n\nRain. /*cut\nthis*/ Fog.\n\nMARA\nHello.\n');
+    const scenes = parseFountain(text).scenes;
+    expect(scenes.map((s) => [s.heading, s.characters])).toEqual([['INT. DOCK - NIGHT', ['MARA']]]);
+    expect(parseFountain(markdownText('INT. DOCK - NIGHT\n\n/*CUT\nTHIS*/\n\nMARA\nHello.\n')).scenes.map((s) => s.characters)).toEqual([['MARA']]);
+  });
+
+  it('reads two million line ends in one pass', () => {
+    const start = performance.now();
+    expect(markdownText('\n'.repeat(2_000_000)).length).toBe(2_000_000);
+    expect(performance.now() - start).toBeLessThan(3000);
   });
 
   it('reads Google Docs’ escapes', () => {
@@ -144,7 +166,7 @@ describe('markdownText on hostile lines', () => {
     return performance.now() - start;
   };
 
-  it.each(['[', '[a](', '[a]( ', ']( ', '*', '* a', '**a', '_a_', '*_', '\\\\', '>', '#', '- ', '![', '[a](b "', '`', '` ``'])(
+  it.each(['[', '[a](', '[a]( ', ']( ', '*', '* a', '**a', '_a_', '*_', '\\\\', '>', '#', '- ', '![', '[a](b "', '`', '` ``', '*a **a ', '**a *a ', 'a**b*'])(
     'reads %j at 100,000 repeats in one pass',
     (unit) => {
       const line = unit.repeat(100_000);
