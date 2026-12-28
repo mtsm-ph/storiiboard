@@ -47,8 +47,9 @@ paths:
   No answer, refusal, count, listing or timing may depend on comparing what the assistant sent with a value it can't
   see. docs/MCP.md has the tools and what each returns or writes; Settings → AI assistant lists them from one list.
 - The installed app carries the built server as one file, `mcp/server.mjs`, its packages inside and their licences beside
-  it, and never starts it (Kevin, Dec 12; the rules in docs/MCP.md, "Build and start"). A package it brings needs a
-  licence file and a licence on the build's list (mcp/licences.ts).
+  it, and never starts it (Kevin, Dec 12; the rules in docs/MCP.md, "Build and start"). A package it brings needs a name,
+  a licence file and a licence on the build's list (mcp/licences.ts). Every PR runs the server's tests twice, the second
+  time on Node 22.16.0: raising the oldest Node is one change in mcp/package.json, the window's words and ci.yml.
 - Connect Claude Code (Kevin, Dec 12; src/app/connectClaudeCode.ts, src/app/connect/): one command for the open project,
   to paste into PowerShell, or zsh and bash. **A trust boundary**: a project's name can come from someone else and must
   never run anything. Only plain paths get a command, by a list of what may be there; single quotes, never double;

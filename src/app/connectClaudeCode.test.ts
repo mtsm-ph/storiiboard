@@ -36,8 +36,8 @@ const HOSTILE: readonly { text: string; bad: readonly string[] }[] = [
   ...[';', '&', '|', '<', '>', '^', '!', '#', '*', '?', '~', '=', '@', ',', '[', ']', '{', '}', '+'].map((c) => ({ text: c, bad: [c] })),
   { text: '%PATH%', bad: ['%'] },
   ...['\t', '\r', '\n', '\u0000', '\u0085', '\u00a0', '\u2028'].map((c) => ({ text: c, bad: [c] })),
-  // A bidi mark, a zero-width space, a variation selector.
-  ...['\u202e', '\u200b', '\ufe0f'].map((c) => ({ text: c, bad: [c] })),
+  // A bidi mark, a zero-width space, a variation selector, and two Hangul fillers: letters that draw nothing.
+  ...['\u202e', '\u200b', '\ufe0f', '\u115f', '\u3164'].map((c) => ({ text: c, bad: [c] })),
   // Letters and marks that Windows' old code pages turn into `"`, `'`, `|` and `!`, and one that normalizes to such.
   ...['\u02ba', '\u030e', '\u02bc', '\u01c0', '\u01c3', '\u0374'].map((c) => ({ text: c, bad: [c] })),
 ];
@@ -187,6 +187,56 @@ describe('brackets with an apostrophe that could leave them outside the quotes i
       expect(connect('powershell', path).kind, path).toBe('command');
     }
   });
+});
+
+/**
+ * What stands outside the quotes when fish reads a text, by its own rules: in single quotes `\'` and `\\` are escapes,
+ * as in no other shell here, and outside them a `\` takes the next character as it is. fish isn't on GitHub's computers,
+ * so its reading is worked out; the other shells are tried themselves (connectClaudeCode.shells.test.ts).
+ */
+function outsideInFish(text: string): string {
+  let outside = '';
+  let inside = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const character = text.charAt(at);
+    if (inside) {
+      if (character === '\\' && ["'", '\\'].includes(text.charAt(at + 1))) at += 1;
+      else if (character === "'") inside = false;
+    } else if (character === '\\') at += 1;
+    else if (character === "'") inside = true;
+    else outside += character;
+  }
+  return outside;
+}
+
+/** Every name of one to five of these pieces, in every order. */
+function namesOf(pieces: readonly string[], longest: number): string[] {
+  let names = [''];
+  const all: string[] = [];
+  for (let length = 1; length <= longest; length += 1) {
+    names = names.flatMap((name) => pieces.map((piece) => name + piece));
+    all.push(...names);
+  }
+  return all;
+}
+
+it('fish, which runs what brackets outside quotes hold, finds none there in any command, pasted once or twice', () => {
+  // What the rule is for: Windows' quoting with an apostrophe right after a backslash, and a Mac's in PowerShell's place.
+  expect(outsideInFish("claude 'C:\\Shoots\\''(touch pwned)''.sbd'")).toContain('(touch pwned)');
+  let commands = 0;
+  for (const shell of SHELLS) {
+    for (const name of namesOf(["'", '(y)', 'x', ' '], 5)) {
+      for (const project of [projectAt(shell, `${name}.sbd`), projectAt(shell, `${name}${SEP[shell]}Harbor.sbd`)]) {
+        const offer = connect(shell, project);
+        if (offer.kind !== 'command') continue;
+        commands += 1;
+        for (const text of [offer.add, `${offer.add}\n${offer.add}`, offer.add + offer.add]) {
+          if (/[()]/.test(outsideInFish(text))) throw new Error(`outside the quotes in fish: ${text}`);
+        }
+      }
+    }
+  }
+  expect(commands).toBeGreaterThan(1000);
 });
 
 /** Names people give projects: each one a command, quoted as it is. */
