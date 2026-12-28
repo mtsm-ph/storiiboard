@@ -5,10 +5,10 @@ import { pathToFileURL } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { PDFDocument } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { skipOnboarding } from './onboarding';
 
-// Export as a web page (brief C) in the memory build: Harbor Lights made through the app's own store (two days sharing a
+// Export as a web page in the memory build: Harbor Lights made through the app's own store (two days sharing a
 // setup, two locations, cast and crew with phones, a hospital, a frame with a picture, one with a sketch, one empty, a
 // plan with an underlay, a company with a logo), exported through the Export window, then the file opened by file:// in
 // a new page of the same browser: no request but the document, no console error or warning, no page error, no policy
@@ -257,7 +257,8 @@ interface Opened {
   logged: string[];
   errors: string[];
   dialogs: string[];
-  violations: () => Promise<string[]>;
+  /** The policy's violations seen, or null when the listener never ran (then nothing was checked). */
+  violations: () => Promise<string[] | null>;
 }
 
 /** The exported file opened by file:// in a new page of the same browser, everything it does listened to. */
@@ -292,7 +293,7 @@ async function openFile(context: BrowserContext, path: string): Promise<Opened> 
     logged,
     errors,
     dialogs,
-    violations: () => page.evaluate(() => (window as unknown as { policyViolations?: string[] }).policyViolations ?? []),
+    violations: () => page.evaluate(() => (window as unknown as { policyViolations?: string[] }).policyViolations ?? null),
   };
 }
 
@@ -330,6 +331,28 @@ function dataAddresses(html: string): Buffer[] {
   return [...html.matchAll(/data:[a-z/+.-]+;base64,([A-Za-z0-9+/=]+)/g)].map((match) => Buffer.from(match[1] ?? '', 'base64'));
 }
 
+/** The notice after a page is saved, whole: no warning after it. */
+const DONE = /^Exported the web page, \d+(\.\d)? (KB|MB), to “Harbor Lights web page\.html”\.$/;
+
+/** The file's own text: its HTML with the `data:` addresses and the style out (an alt, an aria-label, a closed details count). */
+const fileText = (html: string): string => html.replace(/<style>[^<]*<\/style>/, '').replace(/data:[a-z/+.-]+;base64,[A-Za-z0-9+/=]+/g, '');
+
+/** Words with no spaces and in one case, as a heading and its printed capitals are compared. */
+const squeezed = (text: string): string => text.replace(/\s+/g, '').toLowerCase();
+
+/** Each printed page's last line, squeezed: the words on its lowest baseline. */
+async function lastLines(bytes: Buffer): Promise<string[]> {
+  const pdf = await getDocument({ data: new Uint8Array(bytes) }).promise;
+  const lines: string[] = [];
+  for (let at = 1; at <= pdf.numPages; at += 1) {
+    const { items } = await (await pdf.getPage(at)).getTextContent();
+    const words = items.flatMap((item) => ('str' in item && item.str.trim() !== '' ? [{ text: item.str, y: Number(item.transform[5]) }] : []));
+    const lowest = Math.min(...words.map((word) => word.y));
+    lines.push(squeezed(words.filter((word) => word.y - lowest < 2).map((word) => word.text).join('')));
+  }
+  return lines;
+}
+
 const phonesIn = (text: string): string[] => [...new Set(text.match(/\b\d{3}-\d{4}\b|\b911\b/g) ?? [])].sort();
 
 test.describe.configure({ timeout: 180_000 });
@@ -355,9 +378,11 @@ test('exports the page through the window, and the file opens on its own: quiet,
 
   const made = await exportPage(page, 'Harbor Lights web page.html');
   expect(made.name).toBe('Harbor Lights web page.html');
-  console.log(`Harbor Lights' page: ${String(made.bytes)} bytes`);
-  // Said with its warning (the diner has no setup, so no plan), as a notice that stays.
-  await expect(page.getByText(/^Exported the web page, \d+(\.\d)? (KB|MB), to “Harbor Lights web page\.html”\. 1 scene with no setup left out/)).toBeVisible();
+  // Harbor Lights' page stays small.
+  expect(made.bytes).toBeLessThan(2 * 1024 * 1024);
+  // Said whole, to its end: no warning (the plan PDF's words for a scene with no setup aren't said after a page, where
+  // most scenes have no plan), so an underlay or a picture that couldn't be drawn would fail it.
+  await expect(page.getByText(DONE)).toBeVisible();
 
   const opened = await openFile(context, made.path);
   const file = opened.page;
@@ -372,8 +397,8 @@ test('exports the page through the window, and the file opens on its own: quiet,
     await expect(file.locator(`#section-${String(n + 1)}`)).toBeInViewport();
   }
   // The bundled fonts: each face's own status (never document.fonts.check, which WebKit answers early), and a heading's.
-  const faces = await file.evaluate(() => [...document.fonts].map((face) => `${face.family.replace(/"/g, '')} ${face.status}`).sort());
-  expect(faces).toEqual(['Inter Tight loaded', 'JetBrains Mono loaded']);
+  // Polled, since WebKit can say `ready` early.
+  await expect.poll(() => file.evaluate(() => [...document.fonts].map((face) => `${face.family.replace(/"/g, '')} ${face.status}`).sort())).toEqual(['Inter Tight loaded', 'JetBrains Mono loaded']);
   expect(await file.locator('h1').evaluate((h) => getComputedStyle(h).fontFamily)).toMatch(/^"?Inter Tight"?,/);
   // The pictures: the logo, the frame with a picture, the sketch and the plan, each with a natural size.
   const sizes = await file.evaluate(() => [...document.images].map((image) => (image.complete ? image.naturalWidth : 0)));
@@ -391,10 +416,20 @@ test('exports the page through the window, and the file opens on its own: quiet,
   await file.emulateMedia({ media: 'print', colorScheme: 'dark' });
   expect(await file.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(238, 233, 223)');
   if (test.info().project.name === 'chromium') {
-    const pdf = await PDFDocument.load(await file.pdf());
-    expect(pdf.getPageCount()).toBeGreaterThanOrEqual(2);
+    const feet = await lastLines(await file.pdf({ format: 'Letter' }));
+    expect(feet.length).toBeGreaterThanOrEqual(2);
+    // A heading stays with what follows it: no page ends on one.
+    const headings = await file.evaluate(() => [...document.querySelectorAll('h2,h3,h4')].map((heading) => heading.textContent));
+    expect(headings.length).toBeGreaterThan(10);
+    expect(feet.filter((line) => headings.some((heading) => squeezed(heading) === line))).toEqual([]);
   }
   await quietly(opened, made.path);
+  // One positive control: a picture asked from a host is refused by the page's policy, seen in this engine.
+  await file.evaluate(() => {
+    const image = new Image();
+    image.src = 'https://example.invalid/x.png';
+  });
+  await expect.poll(async () => ((await opened.violations()) ?? []).some((seen) => seen.startsWith('img-src'))).toBe(true);
 });
 
 test('no stored picture’s own bytes reach the page: the frame’s, the logo’s and the underlay’s', async ({ page }) => {
@@ -402,6 +437,8 @@ test('no stored picture’s own bytes reach the page: the frame’s, the logo’
   await fill(page);
   await markStoredPictures(page);
   const made = await exportPage(page, 'pictures.html');
+  // Said whole: no picture that couldn't be drawn.
+  await expect(page.getByText(DONE)).toBeVisible();
   // Each drawn from its marked bytes, none missing: the frame's picture, the logo, the plan's page over its underlay.
   expect(made.html).not.toContain('PICTURE MISSING');
   expect(made.html).toMatch(/<img src="data:image\/jpeg;base64,[^"]+" alt="1A, WS · 35MM"/);
@@ -435,6 +472,7 @@ test('leaves out every phone but the hospital’s and the emergency numbers, the
   const out = await exportPage(page, 'no contacts.html', { contacts: 'left out' });
   const quiet = await openFile(context, out.path);
   expect(phonesIn(await quiet.page.locator('body').innerText())).toEqual(['555-0111', '911']);
+  expect(phonesIn(fileText(out.html))).toEqual(['555-0111', '911']);
   expect(await quiet.page.locator('a[href^="tel:"], a[href^="mailto:"]').count()).toBe(0);
   await quietly(quiet, out.path);
 
@@ -444,13 +482,14 @@ test('leaves out every phone but the hospital’s and the emergency numbers, the
   // Robin and Teo by the print rule, the pier's and the shed's contacts (each on a day), the hospital, the emergency number.
   // Mara is cast: off the sheet by the print rule.
   expect(phones).toEqual(['555-0101', '555-0102', '555-0104', '555-0105', '555-0111', '911']);
+  expect(phonesIn(fileText(kept.html))).toEqual(['555-0101', '555-0102', '555-0104', '555-0105', '555-0111', '911']);
   await expect(shown.page.locator('a[href="tel:5550101"]').first()).toHaveText('555-0101');
   await expect(shown.page.locator('a[href="mailto:robin@harbor.example"]').first()).toBeVisible();
   await quietly(shown, kept.path);
 });
 
 test('a hostile project: no markup of its own, no script, no request, and the words read as typed', async ({ page, context }) => {
-  const HOSTILE = `<script>alert(1)</script>"'><img src=x onerror=alert(1)><svg onload=alert(1)><iframe src="javascript:alert(1)"></iframe><a href="javascript:alert(1)">x</a><form><base href="https://evil.example/"><object data="data:text/html,x"></object><embed src=x><link rel=stylesheet href=https://evil.example/s.css> javascript:alert(1) data:text/html;base64,PHNjcmlwdD4=`;
+  const HOSTILE = `<script>alert(1)</script>"'><img src=x onerror=alert(1)><svg onload=alert(1)><iframe src="javascript:alert(1)"></iframe><a href="javascript:alert(1)">x</a><form><base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example"><style>body{display:none}</style><object data="data:text/html,x"></object><embed src=x><link rel=stylesheet href=https://evil.example/s.css> javascript:alert(1) data:text/html;base64,PHNjcmlwdD4=`;
   await start(page);
   await fill(page, { typed: HOSTILE });
   const made = await exportPage(page, 'hostile.html', { contacts: 'kept' });
@@ -458,6 +497,9 @@ test('a hostile project: no markup of its own, no script, no request, and the wo
   const file = opened.page;
   expect(await file.locator('script, iframe, object, embed, form, base, svg').count()).toBe(0);
   expect(await file.locator('link').evaluateAll((links) => links.map((l) => l.getAttribute('rel')))).toEqual(['icon']);
+  // The page's own policy, its word against looking up linked hosts ahead, and its one style sheet; no other.
+  expect(await file.locator('meta[http-equiv]').evaluateAll((all) => all.map((m) => m.getAttribute('http-equiv')))).toEqual(['Content-Security-Policy', 'x-dns-prefetch-control']);
+  await expect(file.locator('style')).toHaveCount(1);
   const odd = await file.evaluate(() =>
     [...document.querySelectorAll('*')].flatMap((el) => [...el.attributes].filter((a) => a.name.toLowerCase().startsWith('on')).map((a) => `${el.tagName} ${a.name}`)),
   );
@@ -502,6 +544,14 @@ for (const language of ['en', 'es'] as const) {
       }
       // The format's row of names: every name whole.
       for (const radio of dialog.querySelectorAll<HTMLElement>('[role="radio"]')) if (radio.scrollWidth > radio.clientWidth + 1) out.push(`${radio.textContent} doesn't fit ${String(radio.scrollWidth)}>${String(radio.clientWidth)}`);
+      // Each name's text (a Range over the cell's contents) no taller or wider than its cell.
+      for (const radio of dialog.querySelectorAll<HTMLElement>('[role="radio"]')) {
+        const range = document.createRange();
+        range.selectNodeContents(radio);
+        const words = range.getBoundingClientRect();
+        const cell = radio.getBoundingClientRect();
+        if (words.width > cell.width + 0.5 || words.height > cell.height + 0.5) out.push(`${radio.textContent} spills ${String(words.width)}×${String(words.height)} in ${String(cell.width)}×${String(cell.height)}`);
+      }
       return out;
     });
     expect(fits).toEqual([]);

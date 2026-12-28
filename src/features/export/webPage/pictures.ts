@@ -55,7 +55,8 @@ export async function realPictures(): Promise<WebPagePictures> {
       const blob = await canvasBlob(canvas, 'image/jpeg', 0.8);
       return { jpeg: blob ? new Uint8Array(await blob.arrayBuffer()) : null, pictureMissing };
     },
-    plans: (args, views) => plan.makePages(args, views),
+    // No scale in words and no "Print at actual size": a picture fitted to a web page has neither (the bar stays).
+    plans: (args, views) => plan.makePages(args, views, { noScaleWords: true }),
     paint: (page, file, watermark) => plan.paintPage(page, file, watermark, true),
     logo: companyLogoBytes,
   };

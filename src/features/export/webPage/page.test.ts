@@ -8,10 +8,14 @@ import { WEB_SECTIONS, webPageRecords, type WebPageChoice, type WebSection } fro
 import type { DaySummary } from '../../../core/net/weather';
 import type { PdfForecast } from '../../callsheets/callSheetPdf';
 import { callSheetFingerprint } from '../../callsheets/fingerprint';
+import { exportTitle } from '../names';
 import { callSheet } from '../../../core/model/callsheet';
 import { issueState, type IssueState } from './callSheets';
 import { cleanText, text } from './markup';
 import { utf8Length, webPageBytes, webPageText, type WebPageInput } from './page';
+import tokens from '../../../../design/tokens/tokens.json';
+import { contrast, parseHex } from '../../../ui/theme/generator/color';
+import { FAMILIES, type Surfaces } from '../../../ui/theme/generator/families';
 import { pageColours, pagePolicy, styleSheet } from './style';
 import { HOSTILE, shape, tokenize, typedEverywhere, words } from './pageTokens';
 import { fixtureRecord, harborLights, IDS } from './webPageFixture';
@@ -19,8 +23,8 @@ import { fixtureRecord, harborLights, IDS } from './webPageFixture';
 // The web page (Export as a web page), read back as text: its head byte for byte, one style sheet whose hash the policy
 // names, no script, no handler, no style attribute, no address but its own; a strict tokenizer (the repo has no HTML
 // parser) that finds the same elements and attributes with hostile words in every typed field as with plain ones; and
-// the call sheets as the PDF prints them, by the same rules. The real parse, in both browsers, is brief C's
-// end-to-end test.
+// the call sheets as the PDF prints them, by the same rules. The real parse, in both browsers, is the end-to-end test
+// (e2e/webPage.spec.ts).
 
 const ICON = new Uint8Array(readFileSync(new URL('../../../../src-tauri/icons/32x32.png', import.meta.url)));
 const LICENCES = {
@@ -40,7 +44,8 @@ function input(records: Readonly<Record<string, SbdRecord>>, picked: WebPageChoi
     records: webPageRecords(records, IDS.project, picked),
     projectId: IDS.project,
     choice: picked,
-    projectName: 'harbor-lights',
+    // The run's title, as the window gives it.
+    projectName: exportTitle(records[IDS.project]?.props, 'harbor-lights'),
     app: 'google',
     units: 'metric',
     zones: PIER_ZONE,
@@ -77,6 +82,17 @@ describe('the page, read back by a strict tokenizer', () => {
     }
   });
 
+  it('takes each typed word to a directions link, by an address and by a name, the apostrophe and a lone surrogate too', async () => {
+    for (const word of ['Plain words', "12 O'Connell St", "Joe's Diner \uDC00", ...HOSTILE]) {
+      const html = await page(typedEverywhere(word), choice(['callSheets'], { leaveOutContacts: true }));
+      // As directionsLink writes the query (spaces run together, a lone surrogate U+FFFD), then the parser (`'` as %27).
+      const typed = encodeURIComponent(word.trim().replace(/\s+/g, ' ').replace(/\p{Surrogate}/gu, '\uFFFD')).replace(/'/g, '%27');
+      // The boat shed by its address and the yard by its name, each the typed word, on day 1's sheet.
+      const links = [...sheetOf(html, 1).matchAll(/<a href="https:\/\/www\.google\.com\/maps\/dir\/\?api=1&amp;destination=([^"]*)"/g)].map((m) => m[1]);
+      expect(links.filter((link) => link === typed.replace(/&/g, '&amp;')), JSON.stringify(word)).toHaveLength(2);
+    }
+  });
+
   it('has the same elements with contacts on, a hostile phone and email given as text, never as a link', async () => {
     const plain = tokenize(await page(typedEverywhere('Plain words')));
     for (const hostile of HOSTILE.slice(0, 4)) {
@@ -94,7 +110,7 @@ describe('the page’s head and what it may hold', () => {
     expect(html.startsWith(
       '<!doctype html>\n<html lang="en">\n<head>\n' +
         `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'sha256-${hash}'; base-uri 'none'; form-action 'none'">\n` +
-        '<meta charset="utf-8">\n<meta name="robots" content="noindex, nofollow, noarchive">\n<meta name="referrer" content="no-referrer">\n' +
+        '<meta charset="utf-8">\n<meta http-equiv="x-dns-prefetch-control" content="off">\n<meta name="robots" content="noindex, nofollow, noarchive">\n<meta name="referrer" content="no-referrer">\n' +
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n<link rel="icon" type="image/png" href="data:image/png;base64,',
     )).toBe(true);
     expect(html).toContain('<title>Harbor Lights</title>');
@@ -109,7 +125,8 @@ describe('the page’s head and what it may hold', () => {
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/\son[a-z]+=/i);
     expect(html).not.toMatch(/\sstyle=/i);
-    expect(html.match(/http-equiv/g)).toHaveLength(1);
+    // The policy and no DNS prefetch.
+    expect(html.match(/http-equiv/g)).toHaveLength(2);
     expect(html.match(/url\(/g)?.length).toBe(html.match(/url\(data:/g)?.length);
     const sources = [...html.matchAll(/\ssrc="([^"]*)"/g)].map((m) => m[1] ?? '');
     // The logo, and Pier 9's map on day 1's sheet and on day 2's.
@@ -148,7 +165,7 @@ describe('the page’s head and what it may hold', () => {
   it('lists each section in the contents, and each day under the call sheets', async () => {
     const html = await page(harborLights(), choice(['schedule', 'callSheets']));
     const nav = /<nav[^>]*>.*<\/nav>/s.exec(html)?.[0] ?? '';
-    // The section's own word (brief B, fix 10).
+    // The section's own word.
     expect(nav).toContain('<a href="#section-1">Schedule</a>');
     expect(nav).toContain('<a href="#section-2">Call sheets</a>');
     expect(nav).toContain('<a href="#day-1">Day 1 · Mon, Dec 14</a>');
@@ -210,8 +227,8 @@ describe('the call sheets', () => {
     expect(day1).toContain('9 Harbor Walk<br>New York');
     expect(day1).toContain('Bring layers.');
     expect(day1).toContain('Watch the pier edge.');
-    // The directions link, its words its own address.
-    expect(day1).toContain('<a href="https://www.google.com/maps/dir/?api=1&amp;destination=40.700300,-74.012100" class="address" rel="noopener noreferrer nofollow">https://www.google.com/maps/dir/?api=1&amp;destination=40.700300,-74.012100</a>');
+    // The directions link, its words the map app's name; printed, the address follows them.
+    expect(day1).toContain('<a href="https://www.google.com/maps/dir/?api=1&amp;destination=40.700300,-74.012100" rel="noopener noreferrer nofollow">Google Maps</a>');
     // Cast times and the department's call.
     expect(day1).toContain('08:45');
     expect(day1).toContain('06:30');
@@ -325,7 +342,7 @@ describe('the schedule', () => {
   });
 });
 
-// -- Brief B's fixes ---------------------------------------------------------------------------------------------------------
+// -- Colours, page breaks, encoding, names and the header ------------------------------------------------------------------
 
 /** The style sheet's rules in order, each with the media it sits under ('' for none). */
 function cssRules(sheet: string): { media: string; selector: string; body: string }[] {
@@ -359,21 +376,25 @@ function cssRules(sheet: string): { media: string; selector: string; body: strin
   return out;
 }
 
-describe('brief B’s fixes to the style', () => {
+describe('the style: issue colours, page breaks and frame shapes', () => {
   const rules = cssRules(styleSheet(undefined, FONTS));
   const changed = (applies: (media: string) => boolean) => rules.filter((rule) => rule.selector === '.changed' && applies(rule.media)).at(-1)?.body;
 
-  it('says "Changed since issued" in the plain text colour in dark, in Truffle in light and on paper (fix 4)', () => {
+  it('says "Changed since issued" in the plain text colour in dark, in Truffle in light and on paper', () => {
     expect(changed((media) => media === '' || media.includes('prefers-color-scheme:dark'))).toBe('color:var(--text)');
     expect(changed((media) => media === '')).toBe('color:var(--warning)');
     // Printed with the reader's scheme dark, print's rule comes last and wins.
     expect(changed(() => true)).toBe('color:var(--warning)');
   });
 
-  it('starts every section but the first on a new page, and every sheet and plan but the first of its section (fix 5)', () => {
+  it('starts every section but the first on a new page, and every sheet and plan but the first of its section', () => {
     const print = rules.filter((rule) => rule.media === '@media print');
     expect(print.find((rule) => rule.body === 'break-before:page')?.selector).toBe('.section ~ .section,.sheet ~ .sheet,.plan ~ .plan');
     expect(rules.some((rule) => rule.selector === '.sheet' && rule.body.includes('break-before'))).toBe(false);
+  });
+
+  it('keeps a heading on the page of what follows it, on paper alone', () => {
+    expect(rules.filter((rule) => rule.body === 'break-after:avoid').map((rule) => [rule.media, rule.selector])).toEqual([['@media print', 'h2,h3,h4']]);
   });
 
   it('writes each frame shape as two whole numbers', () => {
@@ -383,8 +404,8 @@ describe('brief B’s fixes to the style', () => {
   });
 });
 
-describe('brief B’s fixes to the page', () => {
-  it('is encoded part by part into the same bytes as its text (fix 9)', async () => {
+describe('the page: its encoding, its sections’ names and its header', () => {
+  it('is encoded part by part into the same bytes as its text', async () => {
     const records = harborLights();
     const dock = records[IDS.dock] as SbdRecord;
     records[IDS.dock] = { ...dock, props: { ...dock.props, name: 'Dock — 🎬 café ×2' } };
@@ -394,7 +415,7 @@ describe('brief B’s fixes to the page', () => {
     expect(utf8Length('a\u00e9\u20ac🎬\uD800')).toBe(1 + 2 + 3 + 4 + 3);
   });
 
-  it('names its sections in the app’s own words, and is not made with nothing in it (fix 10)', async () => {
+  it('names its sections in the app’s own words, and is not made with nothing in it', async () => {
     setLocale('es');
     const nav = /<nav[^>]*>.*<\/nav>/s.exec(await page(harborLights(), choice(['schedule', 'callSheets'])))?.[0] ?? '';
     expect(nav).toContain('>Calendario</a>');
@@ -405,8 +426,62 @@ describe('brief B’s fixes to the page', () => {
     await expect(page(empty, choice(['schedule', 'callSheets']))).rejects.toThrow('Nothing to put in the page. Pick another section or day.');
   });
 
-  it('names the one day in its header with the storyboard alone (fix 2)', async () => {
+  it('names the one day in its header with the storyboard alone', async () => {
     const html = await page(harborLights(), choice(['storyboard'], { dayId: IDS.day2 }), { storyboard: { heading: 'Storyboard', body: text('x') } });
     expect(/<header[^>]*>.*<\/header>/s.exec(html)?.[0]).toContain('Day 2 · Tue, Dec 15');
+  });
+});
+
+describe('the page’s panels, contrast, directions and scene headings', () => {
+  const rules = cssRules(styleSheet(undefined, FONTS));
+  const body = (selector: string, media = '') => rules.filter((rule) => rule.selector === selector && rule.media === media).map((rule) => rule.body);
+
+  it('fills the sheets, the days and the contents with the panel colour, spaces a sheet’s sections and its heading', () => {
+    expect(body('.sheet,.day')[0]).toContain('background:var(--surface)');
+    expect(body('.contents')[0]).toContain('background:var(--surface)');
+    expect(body('.sheet section')).toEqual(['margin-top:16px']);
+    expect(body('.sheet h3 .mono')).toEqual(['display:block']);
+    expect(body('.day h3 .mono')).toEqual(['margin-right:6px']);
+    expect(body('.person:last-child,.scene:last-child')).toEqual(['border-bottom:0']);
+    expect(body('body', '@media print')).toEqual(['max-width:none;padding:0 2px']);
+    // Nothing reads the raised colour.
+    expect(styleSheet(undefined, FONTS)).not.toContain('--raised');
+  });
+
+  it('holds text, muted and "Changed since issued" to 4.5:1 on the ground and the panel, in every family, light and dark', () => {
+    const snake = (s: Surfaces) => ({ bg: s.bg, surface: s.surface, surface_raised: s.surfaceRaised, border: s.border, border_top: s.borderTop, text: s.text, text_muted: s.textMuted, text_inverse: s.textInverse, accent: '#DF5E27', accent_contrast: '#16150F' });
+    const warning = tokens.color.warning;
+    for (const family of FAMILIES) {
+      const colours = pageColours({ source: 'image', tokens: { light: snake(family.light), dark: snake(family.dark) } });
+      // The family's own colours, not the kit's fallback.
+      expect(colours.light.bg, family.id).toBe(family.light.bg.toUpperCase());
+      expect(colours.dark.surface, family.id).toBe(family.dark.surface.toUpperCase());
+      // "Changed since issued" is Truffle in light (and printed), the text colour in dark.
+      for (const [mode, changed] of [['light', warning], ['dark', colours.dark.text]] as const) {
+        const c = colours[mode];
+        for (const ground of [c.bg, c.surface]) {
+          for (const [name, colour] of [['text', c.text], ['muted', c.muted], ['changed', changed]] as const) {
+            expect(contrast(parseHex(colour), parseHex(ground)), `${family.id} ${mode} ${name} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    }
+  });
+
+  it('names the map app on the directions link, which the print rule follows with its address', async () => {
+    const day1 = sheetOf(await page(harborLights(), choice(['callSheets']), { app: 'apple' }), 1);
+    expect(day1).toContain('<a href="https://maps.apple.com/?daddr=40.700300,-74.012100" rel="noopener noreferrer nofollow">Apple Maps</a>');
+    const print = rules.filter((rule) => rule.media === '@media print').map((rule) => rule.selector);
+    expect(print).toContain('a[href^="http"]:not(.address)::after');
+  });
+
+  it('prints nothing after a scene’s heading when it has no length', async () => {
+    const records = harborLights();
+    const dock = records[IDS.dock] as SbdRecord;
+    const props = { ...dock.props };
+    delete props.page_eighths;
+    records[IDS.dock] = { ...dock, props };
+    expect(sheetOf(await page(records, choice(['callSheets'])), 1)).toContain('<strong>EXT. DOCK — DAY</strong></div>');
+    expect(sheetOf(await page(harborLights(), choice(['callSheets'])), 1)).toContain('<strong>EXT. DOCK — DAY</strong><span class="mono">1 4/8 pg</span></div>');
   });
 });

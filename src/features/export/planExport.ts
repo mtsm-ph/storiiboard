@@ -22,7 +22,7 @@ import { paintOps } from './displayPaint';
 import { paddedScene, safeName } from './names';
 import { writingStatus } from './pdfStoryboardFormat';
 import { dayPlanViews, departmentViews, planPages, printableViews, projectCandidates, sceneCandidates, scaleWords, type LeftOut, type PlanDepartments, type PlanPage, type PlanView } from './planPages';
-import { bundledMeasure, planDrawing, planPrintPage, preparePlanFonts, preparePlanPictures, preparePlanStampFont } from './planRender';
+import { bundledMeasure, planDrawing, planPrintPage, preparePlanFonts, preparePlanPictures, preparePlanStampFont, type PlanPageWords } from './planRender';
 import type { ExportContext, ExportFormat, ExportResult } from './registry';
 import { drawPlanStamp, drawWatermark } from './renderFrame';
 import type { ExportScope } from './scope';
@@ -107,8 +107,28 @@ export interface Made {
 /** What laying a plan's pages out reads: the project, its file, its title, and the paper and print choices (else the defaults). */
 export type PlanPagesArgs = Pick<ExportContext, 'records' | 'projectId' | 'file' | 'title' | 'paper' | 'planUnit' | 'planBothBars' | 'planUnderlay' | 'planGrid'>;
 
+/** How the pages are drawn for where they go. */
+export interface MakePagesOptions {
+  /**
+   * Leave out the scale in words and "Print at actual size (100%)" (the web page): both are true of the
+   * PDF's page, not of a picture fitted to a web page. The scale bar stays, since it scales with the picture.
+   */
+  noScaleWords?: boolean;
+}
+
+/** The words a plan page's foot and legend carry. */
+export function planPageWords(page: PlanPage, options: MakePagesOptions = {}): PlanPageWords {
+  const scaled = options.noScaleWords !== true;
+  return {
+    scale: scaled && page.plan ? scaleWords(page.plan.scale) : '',
+    actualSize: scaled ? t('export.plan.actualSize') : '',
+    noRoom: t('export.plan.noRoom'),
+    legend: t('legend.title'),
+  };
+}
+
 /** The pages laid out, and a way to draw each as the writer takes it: the plan formats' and the web page's (one function). */
-export async function makePages(context: PlanPagesArgs, views: readonly PlanView[]): Promise<Made> {
+export async function makePages(context: PlanPagesArgs, views: readonly PlanView[], options: MakePagesOptions = {}): Promise<Made> {
   const { records, projectId, file } = context;
   await preparePlanFonts();
   const measure = await bundledMeasure();
@@ -133,8 +153,7 @@ export async function makePages(context: PlanPagesArgs, views: readonly PlanView
       const page = pages[index];
       if (!page) throw new Error(t('export.plan.cantDraw'));
       const drawing = page.plan ? await planDrawing(page.plan) : null;
-      const words = { scale: page.plan ? scaleWords(page.plan.scale) : '', actualSize: t('export.plan.actualSize'), noRoom: t('export.plan.noRoom'), legend: t('legend.title') };
-      return planPrintPage(page, drawing, words, measure);
+      return planPrintPage(page, drawing, planPageWords(page, options), measure);
     },
   };
 }

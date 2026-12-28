@@ -178,7 +178,7 @@ fn plain_save_name(name: &str) -> bool {
 
 /// A web page the app wrote itself (Export as a web page): one file the person names through the Save dialog, asked for
 /// with `page`, never into a folder of files, never as a copy, and only when its bytes start with the page's own head
-/// (`is_page_head`). Not on EXTENSIONS or any list a copy is checked against: a page runs in a browser, so the only one
+/// (`is_own_page`). Not on EXTENSIONS or any list a copy is checked against: a page runs in a browser, so the only one
 /// written is one whose first lines forbid every script and request.
 const PAGE_EXTENSION: &str = "html";
 
@@ -207,10 +207,44 @@ const PAGE_POLICY_BEFORE: &[u8] =
     b"default-src 'none'; img-src data:; font-src data:; style-src 'sha256-";
 const PAGE_POLICY_AFTER: &[u8] = b"'; base-uri 'none'; form-action 'none'";
 
-/// Whether the bytes start with exactly the head the app writes for a page (markup.ts, `documentText`): the doctype, the
-/// language (2 to 5 letters or hyphens), the policy word for word around a 44-character base64 hash, then the charset.
-fn is_page_head(bytes: &[u8]) -> bool {
-    let Some(rest) = bytes.strip_prefix(b"<!doctype html>\n<html lang=\"".as_slice()) else {
+/// The page's first bytes, up to its language (markup.ts, `documentStrings`).
+const PAGE_START: &[u8] = b"<!doctype html>\n<html lang=\"";
+/// After the language, up to the policy.
+const PAGE_BEFORE_POLICY: &[u8] =
+    b"\">\n<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"";
+/// After the policy, the exact lines the app writes, up to and including the opening of the icon's `data:` address.
+/// src/features/export/webPage/rustHead.test.ts reads these constants from this file and holds them to the page.
+const PAGE_AFTER_POLICY: &[u8] = b"\">\n<meta charset=\"utf-8\">\n<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\n<meta name=\"robots\" content=\"noindex, nofollow, noarchive\">\n<meta name=\"referrer\" content=\"no-referrer\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"icon\" type=\"image/png\" href=\"data:image/png;base64,";
+
+/// What may never start an element after the icon, in any case: a page's policy can't stop a `<meta http-equiv="refresh">`
+/// or a `<link rel="preconnect">`, and the page's writer makes none of these there (typed text never holds a raw `<`).
+/// Matched as the start of a name, so `<frameset` goes with `<frame`; no element the writer makes starts with one.
+const PAGE_REFUSED_ELEMENTS: [&[u8]; 9] = [
+    b"meta", b"link", b"script", b"base", b"iframe", b"frame", b"object", b"embed", b"form",
+];
+
+/// Whether a `<` anywhere in the bytes is directly followed, in any case, by one of PAGE_REFUSED_ELEMENTS. One pass.
+fn holds_refused_element(bytes: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(found) = bytes[at..].iter().position(|b| *b == b'<') {
+        let after = &bytes[at + found + 1..];
+        if PAGE_REFUSED_ELEMENTS
+            .iter()
+            .any(|name| after.len() >= name.len() && after[..name.len()].eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+        at += found + 1;
+    }
+    false
+}
+
+/// Whether the bytes are a page the app wrote itself (markup.ts, `documentText`): the doctype, the language (2 to 5
+/// letters or hyphens), the policy word for word around a 44-character base64 hash, then the exact lines up to the
+/// icon's data (PAGE_AFTER_POLICY); and after that, no element the page's writer never makes (PAGE_REFUSED_ELEMENTS),
+/// so even a script running in the app's own page couldn't have such a file written. Rust is the second wall.
+fn is_own_page(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(PAGE_START) else {
         return false;
     };
     let lang = rest
@@ -220,9 +254,7 @@ fn is_page_head(bytes: &[u8]) -> bool {
     if !(2..=5).contains(&lang) {
         return false;
     }
-    let Some(rest) = rest[lang..].strip_prefix(
-        b"\">\n<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"".as_slice(),
-    ) else {
+    let Some(rest) = rest[lang..].strip_prefix(PAGE_BEFORE_POLICY) else {
         return false;
     };
     let Some(rest) = rest.strip_prefix(PAGE_POLICY_BEFORE) else {
@@ -240,7 +272,10 @@ fn is_page_head(bytes: &[u8]) -> bool {
     let Some(rest) = rest.strip_prefix(PAGE_POLICY_AFTER) else {
         return false;
     };
-    rest.starts_with(b"\">\n<meta charset=\"utf-8\">\n")
+    let Some(rest) = rest.strip_prefix(PAGE_AFTER_POLICY) else {
+        return false;
+    };
+    !holds_refused_element(rest)
 }
 
 /// A write to a chosen web page goes only as the app's own (`own`) and only with the page's own head; checked before
@@ -248,7 +283,7 @@ fn is_page_head(bytes: &[u8]) -> bool {
 fn refuse_page(header: &WriteHeader, own: bool, bytes: &[u8]) -> Result<(), String> {
     if header.name.is_none()
         && is_page_path(Path::new(&header.path))
-        && !(own && is_page_head(bytes))
+        && !(own && is_own_page(bytes))
     {
         return Err(PAGE_NOT_OWN.into());
     }
@@ -1606,9 +1641,88 @@ mod tests {
     /// A page's head as the app writes it (markup.ts, `documentText`), with `lang` and a hash of 44 characters.
     pub(super) fn page_head(lang: &str, hash: &str) -> Vec<u8> {
         format!(
-            "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'sha256-{hash}'; base-uri 'none'; form-action 'none'\">\n<meta charset=\"utf-8\">\n<meta name=\"robots\" content=\"noindex\">\n</head>\n<body></body>\n</html>\n"
+            "<!doctype html>\n<html lang=\"{lang}\">\n<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'sha256-{hash}'; base-uri 'none'; form-action 'none'\">\n<meta charset=\"utf-8\">\n<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\n<meta name=\"robots\" content=\"noindex, nofollow, noarchive\">\n<meta name=\"referrer\" content=\"no-referrer\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"icon\" type=\"image/png\" href=\"data:image/png;base64,iVBORw0KGgo=\">\n<title>Harbor Lights</title>\n<style>body{{margin:0}}</style>\n</head>\n{PAGE_BODY}</html>\n"
         )
         .into_bytes()
+    }
+
+    /// A body as the page's writer makes one: elements whose names start like some refused ones (`<fo…`, `<li…`), and
+    /// typed text that was escaped.
+    const PAGE_BODY: &str = "<body><header><h1>Harbor Lights</h1></header><main><section><ul><li>Pier 9<br>9 Harbor Walk</li></ul><figure><img src=\"data:image/jpeg;base64,/9j/\" alt=\"1A\"></figure><p>&lt;meta http-equiv=&quot;refresh&quot;&gt; &lt;LINK rel=preconnect&gt;</p></section></main><footer><p>Made with Storiiboard</p></footer></body>\n";
+
+    /// The real head with `inserted` put right after the icon's opening, in the body, or as the last bytes.
+    fn with_inserted(inserted: &str) -> [Vec<u8>; 3] {
+        let page = String::from_utf8(page_head("en", HASH)).unwrap();
+        let icon = "base64,";
+        let after_icon = page.find(icon).unwrap() + icon.len();
+        let in_body = page.find("<main>").unwrap();
+        [
+            format!("{}{inserted}{}", &page[..after_icon], &page[after_icon..]).into_bytes(),
+            format!("{}{inserted}{}", &page[..in_body], &page[in_body..]).into_bytes(),
+            format!("{page}{inserted}").into_bytes(),
+        ]
+    }
+
+    #[test]
+    fn an_own_page_holds_no_element_its_writer_never_makes_after_the_icon() {
+        assert!(is_own_page(&page_head("en", HASH)));
+        for name in [
+            "meta", "link", "script", "base", "iframe", "frame", "object", "embed", "form",
+        ] {
+            let mixed: String = name
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            for spelled in [name.to_owned(), name.to_ascii_uppercase(), mixed] {
+                for bytes in with_inserted(&format!("<{spelled} x>")) {
+                    assert!(!is_own_page(&bytes), "<{spelled}");
+                }
+                // As the very last bytes, with nothing after the name.
+                let mut last = page_head("en", HASH);
+                last.extend_from_slice(format!("<{spelled}").as_bytes());
+                assert!(!is_own_page(&last), "<{spelled} last");
+            }
+        }
+        // What the writer does make passes, `<fo…` and `<li…` included; so does a lone `<` at the end.
+        for fine in ["<main>", "<li>", "<br>", "<figure>", "<footer>", "<b", "<"] {
+            for bytes in with_inserted(fine) {
+                assert!(is_own_page(&bytes), "{fine}");
+            }
+        }
+        // The lines before the icon are word for word: one changed, or one more, is not the app's page.
+        let page = String::from_utf8(page_head("en", HASH)).unwrap();
+        for changed in [
+            page.replace("content=\"off\"", "content=\"on\""),
+            page.replace("noindex, nofollow, noarchive", "noindex"),
+            page.replace(
+                "<meta name=\"referrer\" content=\"no-referrer\">\n",
+                "<meta name=\"referrer\" content=\"no-referrer\">\n<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example\">\n",
+            ),
+            page.replace("<link rel=\"icon\"", "<link rel=\"preconnect\""),
+        ] {
+            assert!(!is_own_page(changed.as_bytes()), "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_fifty_megabytes_is_read_in_one_pass() {
+        let mut page = page_head("en", HASH);
+        let tail = page.split_off(page.len() - "</html>\n".len());
+        let row = b"<li>Pier 9 &lt;meta&gt;<br>9 Harbor Walk</li><figure><img src=\"data:image/jpeg;base64,/9j/4AAQ\" alt=\"1A\"></figure>";
+        while page.len() < 50 * 1024 * 1024 {
+            page.extend_from_slice(row);
+        }
+        page.extend_from_slice(&tail);
+        assert!(is_own_page(&page));
+        page.extend_from_slice(b"<Meta http-equiv=refresh>");
+        assert!(!is_own_page(&page));
     }
 
     pub(super) const HASH: &str = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
@@ -1638,9 +1752,9 @@ mod tests {
 
     #[test]
     fn a_pages_head_is_checked_word_for_word() {
-        assert!(is_page_head(&page_head("en", HASH)));
-        assert!(is_page_head(&page_head("es", HASH)));
-        assert!(is_page_head(&page_head("pt-BR", HASH)));
+        assert!(is_own_page(&page_head("en", HASH)));
+        assert!(is_own_page(&page_head("es", HASH)));
+        assert!(is_own_page(&page_head("pt-BR", HASH)));
         let bad: Vec<Vec<u8>> = vec![
             page_head("e", HASH),
             page_head("english", HASH),
@@ -1671,7 +1785,7 @@ mod tests {
             Vec::new(),
         ];
         for bytes in bad {
-            assert!(!is_page_head(&bytes), "{}", String::from_utf8_lossy(&bytes));
+            assert!(!is_own_page(&bytes), "{}", String::from_utf8_lossy(&bytes));
         }
     }
 

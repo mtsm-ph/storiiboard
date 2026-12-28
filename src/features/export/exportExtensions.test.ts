@@ -33,7 +33,7 @@ describe('the extensions the desktop app can save', () => {
     }
   });
 
-  it('leave out the web page’s .html, which Rust takes only as a page (brief C)', () => {
+  it('leave out the web page’s .html, which Rust takes only as a page', () => {
     const records = {
       p: { id: 'p', type: 'project', parentId: null, sortKey: 'a', props: { title: 'Bey County' }, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' },
       d1: { id: 'd1', type: 'shoot_day', parentId: 'p', sortKey: 'a', props: { date: '2026-12-14' }, trashedAt: null, trashedBy: null, createdAt: '', updatedAt: '' },

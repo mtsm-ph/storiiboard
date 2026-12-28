@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { WEB_SECTIONS } from '../model/webPage';
 import { loadSettings, saveSettings, SETTINGS_KEY, WEB_PAGE_SECTION_NAMES } from './settings';
 
-// The web page's choices kept on this computer (brief C): its sections and "Leave out every phone and email", read with
+// The web page's choices kept on this computer: its sections and "Leave out every phone and email", read with
 // a check as the storyboard PDF's scene palettes are, written as chosen.
 
 function memoryStorage(initial?: string) {

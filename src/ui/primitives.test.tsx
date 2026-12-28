@@ -185,3 +185,35 @@ describe('SegmentedControl with nothing chosen yet', () => {
     expect(html).toMatch(/aria-checked="false" tabindex="0"[^>]*>WS</);
   });
 });
+
+describe('SegmentedControl in rows', () => {
+  const options = (n: number) => Array.from({ length: n }, (_, i) => ({ value: `f${String(i)}`, label: `Format ${String(i)}` }));
+  const render = (n: number, columns?: number) =>
+    renderToString(<SegmentedControl label="Format" options={options(n)} value="f0" onChange={() => undefined} {...(columns === undefined ? {} : { columns })} />);
+  /** Each radio's opening tag, in order. */
+  const cells = (html: string) => [...html.matchAll(/<button[^>]*role="radio"[^>]*>/g)].map((m) => m[0]);
+
+  it('without columns, is one row exactly as before: no row rule, no span, no style on a cell', () => {
+    const html = render(7);
+    expect(html).toContain('grid-template-columns:repeat(7, minmax(0, 1fr))');
+    // `border-t` as a class of its own, not the start of `border-text`.
+    expect(html).not.toMatch(/border-t[\s"]/);
+    for (const [i, cell] of cells(html).entries()) {
+      expect(cell).not.toContain('style=');
+      expect(cell.includes('border-l border-text'), String(i)).toBe(i > 0);
+    }
+  });
+
+  it('with columns, makes rows of that many, a rule between rows and cells, the last spanning what is left', () => {
+    const seven = render(7, 4);
+    expect(seven).toContain('grid-template-columns:repeat(4, minmax(0, 1fr))');
+    const sevenCells = cells(seven);
+    expect(sevenCells.map((cell) => cell.includes('border-l'))).toEqual([false, true, true, true, false, true, true]);
+    expect(sevenCells.map((cell) => /border-t[\s"]/.test(cell))).toEqual([false, false, false, false, true, true, true]);
+    expect(sevenCells.map((cell) => /style="[^"]*"/.exec(cell)?.[0] ?? '')).toEqual(['', '', '', '', '', '', 'style="grid-column:span 2 / span 2"']);
+    // Eight in fours: both rows full, nothing spans.
+    const eight = cells(render(8, 4));
+    expect(eight).toHaveLength(8);
+    for (const cell of eight) expect(cell).not.toContain('style=');
+  });
+});

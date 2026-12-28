@@ -165,7 +165,7 @@ export interface Settings {
 
 /**
  * The web page's sections in the page's order (WEB_SECTIONS in src/core/model/webPage.ts, held equal to this by
- * settings.test.ts), named here so the settings read them without loading the page's model.
+ * webPageSettings.test.ts), named here so the settings read them without loading the page's model.
  */
 export const WEB_PAGE_SECTION_NAMES = ['schedule', 'callSheets', 'storyboard', 'plans'] as const;
 export type WebPageSectionName = (typeof WEB_PAGE_SECTION_NAMES)[number];

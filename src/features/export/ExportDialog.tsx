@@ -19,6 +19,7 @@ import { boardTitle } from '../moodboards/boards';
 import { isDeck, pagesOf } from '../moodboards/pages';
 import { closeExportDialog, useExportDeck, useExportDialog, useExportFormatId, useExportPlan, useExportSwatches } from './exportStore';
 import { groupName } from '../birdseye/plan/library';
+import { exportTitle } from './names';
 import { nothingWords, planExportName } from './planExport';
 import { PRINT_DEPARTMENTS, type PlanDepartments } from './planPages';
 import { DAY_PLAN_FORMATS, DECK_FORMATS, FORMATS, PLAN_FORMATS, SWATCH_FORMATS } from './registry';
@@ -55,7 +56,7 @@ export function Modal({ title, onClose, width, children }: { title: string; onCl
   );
 }
 
-/** Export's window width, px: room for Export Project's seven formats in one row. */
+/** Export's window width, px: Export Project's seven formats in rows of four, every name whole. */
 const EXPORT_WIDTH = 640;
 
 /** The status while the system's Save or folder dialog is open: Cancel still reads Cancel then, not Stop. */
@@ -142,15 +143,19 @@ function ExportDialog() {
     () => (plans && projectId !== null && planCount === 0 ? nothingWords(format, records, projectId, plan ?? undefined, scope, planDepartments) : ''),
     [plans, format, records, projectId, plan, scope, planDepartments, planCount],
   );
-  // The web page (brief C): its sections, day and switches, and what the file will hold, worked out only while it is chosen.
+  // The web page: its sections, day and switches, and what the file will hold, worked out only while it is chosen.
   const webPageOn = format?.options?.webPage === true;
-  const webPage = useWebPageOptions(records, projectId, webPageOn);
+  // Every export's title (exportTitle): the web page's list reads the title the page prints, a phone in a file's name too.
+  const projectName = project?.name ?? '';
+  const projectProps = projectId === null ? undefined : records[projectId]?.props;
+  const runTitle = exportTitle(projectProps, projectName);
+  const webPage = useWebPageOptions(records, projectId, webPageOn, runTitle);
   const webPageNothing = webPageOn && webPage.contents !== null && !webPage.contents.something;
   // A PNG of each department is a folder of pictures (6.17); every other choice writes what the format always writes.
   const output = format ? (plans && format.outputFor ? format.outputFor(planDepartments) : format.output) : 'file';
   if (!project) return null;
   const props = records[project.projectId]?.props;
-  const projectTitle = typeof props?.title === 'string' && props.title.trim() !== '' ? props.title : project.name;
+  const projectTitle = runTitle;
   const colours = swatches ? swatchSet(records, project.projectId, swatches) : null;
   // A deck's files are named for the deck, a palette's for its scene and the brand kit's for its company.
   const title = swatches ? (colours?.name ?? projectTitle) : deck ? boardTitle(deck) : projectTitle;
@@ -264,8 +269,8 @@ function ExportDialog() {
   };
 
   return (
-    // Wider than the kit's 520 once Export Project's row held seven formats (brief C): every name whole, and still inside
-    // the kit's smallest window (1024 wide).
+    // Wider than the kit's 520 once Export Project held seven formats, in rows of four: every name
+    // whole, and still inside the kit's smallest window (1024 wide).
     <Modal title={t('exportDialog.export')} onClose={stop} width={EXPORT_WIDTH}>
       {/* The kit's segmented control, square and ink-filled, rather than the webview's round radio dots. */}
       <SegmentedControl
@@ -273,6 +278,9 @@ function ExportDialog() {
         options={formats.map((f) => ({ value: f.id, label: f.label, hint: f.description }))}
         value={format?.id ?? ''}
         onChange={setFormatId}
+        // More than five names don't fit one row of the window: rows of four, every name whole in
+        // English and Spanish at about 151 px a cell.
+        {...(formats.length > 5 ? { columns: 4 } : {})}
       />
       {format && <p className="-mt-2 text-[12px] text-text-muted">{format.description}</p>}
       {format?.options?.scenePalettes && (

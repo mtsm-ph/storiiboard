@@ -15,12 +15,12 @@ import { scenesIn } from '../scope';
 import { encodePicture, markupText, type Markup } from './markup';
 import { drawFrames, frameSize, paintPlans } from './pictures';
 import { plansSection } from './plans';
-import { webPlanViews } from './run';
+import { webPlanViews } from './contents';
 import { storyboardSection, type FramePicture } from './storyboard';
 import { fakeJpeg, plainMeasure, standInPictures } from './webPageStandIns';
 import { fixtureRecord, harborLights, IDS } from './webPageFixture';
 
-// The storyboard and the plans on the web page (Export as a web page, brief B): the storyboard against what the PDF is
+// The storyboard and the plans on the web page (Export as a web page): the storyboard against what the PDF is
 // given for the same project (the same scenes, frames, numbers, specs and statuses, in the same order), one day, an empty
 // frame never drawn; the plans the plan PDF prints, their legends' words, a legend that runs on.
 
@@ -198,7 +198,7 @@ describe('the plans section', () => {
   });
 });
 
-describe('a plan’s sun at a scout photo’s time (fix 11)', () => {
+describe('a plan’s sun at a scout photo’s time', () => {
   it('is drawn by the setup’s own rule on the page: the photo’s date never goes, and with no day it says what’s missing', () => {
     let records: Record<string, SbdRecord> = harborLights([
       fixtureRecord('sc5', 'scene', p, { number: '5', name: 'Seawall', int_ext: 'EXT', day_night: 'DAY', location_id: IDS.pier }),
@@ -229,5 +229,36 @@ describe('a plan’s sun at a scout photo’s time (fix 11)', () => {
     expect(page && 'missing' in page ? page.missing : null).toBe('noDay');
     expect(JSON.stringify(web)).not.toContain('2026-06-01');
     expect(shotFields(web.f9?.props ?? {}).number).toBe('5A');
+  });
+});
+
+describe('a plan’s picture on the page claims no scale', () => {
+  it('leaves out the scale in words and "Print at actual size" with the option, keeps the bar, and is as it was without it', async () => {
+    setLocale('en');
+    const { planPageWords } = await import('../planExport');
+    const { planPrintPage } = await import('../planRender');
+    const { scaleWords } = await import('../planPages');
+    const web = webPageRecords(harborLights(), p, choice(['plans']));
+    const { views } = webPlanViews(web, p, null);
+    const pages = planPages(web, p, views, { paper: 'letter', unit: 'metres', underlay: true, grid: true, title: 'Harbor Lights', now: new Date(), zones: new Map(), measure: plainMeasure });
+    const first = pages[0] as PlanPage;
+    const area = first.plan;
+    if (!area) throw new Error('no plan on the page');
+    const scale = scaleWords(area.scale);
+    const actual = 'Print at actual size (100%)';
+    // Without it, the ops are what the PDF's always were.
+    expect(planPageWords(first).scale).toBe(scale);
+    expect(planPageWords(first).actualSize).toBe(actual);
+    const pdf = JSON.stringify(planPrintPage(first, null, planPageWords(first), plainMeasure).ops);
+    expect(pdf).toContain(JSON.stringify(scale));
+    expect(pdf).toContain(JSON.stringify(actual));
+    expect(planPrintPage(first, null, planPageWords(first, {}), plainMeasure)).toEqual(planPrintPage(first, null, planPageWords(first), plainMeasure));
+    // With it, neither, and the bar's length still written under it.
+    const words = planPageWords(first, { noScaleWords: true });
+    const fitted = JSON.stringify(planPrintPage(first, null, words, plainMeasure).ops);
+    expect(fitted).not.toContain(JSON.stringify(scale));
+    expect(fitted).not.toContain('actual size');
+    expect(fitted).toContain(JSON.stringify(area.bar.label));
+    expect(words.legend).toBe(planPageWords(first).legend);
   });
 });

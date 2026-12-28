@@ -218,8 +218,9 @@ function locationBlock(location: SheetLocation, day: SheetDay, input: CallSheets
       ? el('p', {}, el('span', { class: CLASS.mono, 'aria-hidden': 'true' }, '▲ '), t('callSheet.noAddress'))
       : el('p', { class: CLASS.address }, lines(fields.address)),
     place ? field(t('callSheet.pdf.coordinates'), mono(`${place.latitude.toFixed(6)}, ${place.longitude.toFixed(6)}`)) : null,
-    // The link's words are its own address, so a printed page still says where it goes.
-    link ? field(t('callSheet.pdf.directions'), el('span', { class: `${CLASS.mono} ${CLASS.address}` }, linkTo(link))) : null,
+    // The link's words are the map app's name, short enough for a phone; it has no `address` class, so the print rule
+    // that writes a web link's address after its words writes it, and a printed page still says where it goes.
+    link ? field(t('callSheet.pdf.directions'), linkTo(link, input.app)) : null,
     fields.parking.trim() !== '' ? field(t('callSheet.parking'), lines(fields.parking)) : null,
     fields.power.trim() !== '' ? field(t('callSheet.power'), lines(fields.power)) : null,
     contactName !== '' || contactPhone !== ''
@@ -232,7 +233,14 @@ function locationBlock(location: SheetLocation, day: SheetDay, input: CallSheets
   );
 }
 
-const linkTo = (address: string): Markup => link(address, address, { class: CLASS.address });
+const APP_NAME: Readonly<Record<DirectionsApp, () => string>> = {
+  google: () => t('app.directionsApp.google'),
+  apple: () => t('app.directionsApp.apple'),
+  osm: () => t('app.directionsApp.osm'),
+};
+
+/** The directions link, its words the map app's name. */
+const linkTo = (address: string, app: DirectionsApp): Markup => link(address, APP_NAME[app]());
 
 /** A person's phone and email as the sheet prints them, joined by a dot. */
 function contactLine(contact: SheetContact | null, input: CallSheetsInput): Markup | null {
@@ -283,7 +291,7 @@ export function sheetMarkup(day: SheetDay, input: CallSheetsInput): Markup {
             el(
               'div',
               { class: CLASS.scene },
-              el('div', { class: CLASS.row }, el('strong', { class: CLASS.mono }, sceneLabel(fields.number)), el('strong', {}, headingOf(fields)), mono(pageLabel(fields.pageEighths))),
+              el('div', { class: CLASS.row }, el('strong', { class: CLASS.mono }, sceneLabel(fields.number)), el('strong', {}, headingOf(fields)), fields.pageEighths === null ? null : mono(pageLabel(fields.pageEighths))),
               el('p', { class: CLASS.muted }, el('span', { class: CLASS.mono }, tn('count.frames', frames)), location === null ? null : ` ${t('callSheet.atLocation', { location })}`),
               characters.length === 0
                 ? null

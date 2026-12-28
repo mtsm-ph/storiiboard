@@ -1,5 +1,5 @@
 import type { SbdRecord } from '../../../core/model/record';
-import { harborLights } from './webPageFixture';
+import { fixtureRecord, harborLights, IDS } from './webPageFixture';
 
 // The web page read back (Export as a web page): a small strict tokenizer the tests hold themselves (the repo has no HTML
 // parser and gets none), Harbor Lights with one word in every typed field, and the hostile words tried there. Moved here
@@ -86,19 +86,35 @@ export const words = (tokens: readonly Token[]): string => tokens.filter((t) => 
 /** Every field a person types, by type, that the page's sections may print. */
 export const TYPED: Readonly<Record<string, readonly string[]>> = {
   project: ['title', 'name'],
-  scene: ['number', 'name'],
+  // A scene from before 1.6 kept its name as its heading.
+  scene: ['number', 'name', 'heading'],
   shot: ['number', 'action', 'dialogue'],
   location: ['name', 'address', 'parking', 'power', 'contact_name', 'contact_phone', 'hospital_name', 'hospital_address', 'hospital_phone'],
   person: ['name', 'title', 'phone', 'email'],
   character: ['name'],
   setup: ['name'],
+  // A camera body's name, in the plans' frames list.
+  gear_item: ['name'],
+  // A named item's, on the plan and in its legend.
+  plan_item: ['name'],
   callsheet: ['notes', 'safety_notes'],
   note: ['text'],
 };
 
-/** Harbor Lights with `word` in every typed field, the company's name too. */
+/**
+ * Harbor Lights with `word` in every typed field, the company's name too. Two frames of day 1 are shot at places with no
+ * map place, so each typed word reaches a directions link: the boat shed's address, and the yard's name (it has no
+ * address). A scene from before 1.6 holds its name as its heading, and the camera on the plan is named.
+ */
 export function typedEverywhere(word: string): Record<string, SbdRecord> {
-  const records = harborLights();
+  const records = harborLights([
+    fixtureRecord('yard', 'location', IDS.project, { name: 'Yard' }),
+    fixtureRecord('fShed', 'shot', IDS.dock, { number: '1C', status: 'need', shoot_day_id: IDS.day1, location_id: IDS.shed }),
+    fixtureRecord('fYard', 'shot', IDS.dock, { number: '1D', status: 'need', shoot_day_id: IDS.day1, location_id: 'yard' }),
+    fixtureRecord('cellar', 'scene', IDS.project, { number: '4', heading: 'Cellar' }),
+  ]);
+  const camera = records[IDS.camera] as SbdRecord;
+  records[IDS.camera] = { ...camera, props: { ...camera.props, name: 'Main' } };
   for (const record of Object.values(records)) {
     const fields = TYPED[record.type];
     if (!fields || record.trashedAt !== null) continue;
@@ -129,4 +145,7 @@ export const HOSTILE = [
   '<style>body{display:none}</style>',
   '<meta http-equiv="refresh" content="0;url=https://evil.example">',
   '<base href="https://evil.example/">',
+  // An apostrophe and a lone surrogate, each in a directions link.
+  "12 O'Connell St",
+  "Joe's Diner \uDC00",
 ];

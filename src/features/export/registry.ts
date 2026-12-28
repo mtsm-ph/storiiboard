@@ -59,7 +59,7 @@ export interface ExportContext {
   planBothBars?: boolean;
   /** A department's copy (D.1): the departments and switches picked, and the new file the Save dialog named. */
   departmentCopy?: DepartmentCopyRun;
-  /** The web page's sections, day and switches, as the Export window has them (brief C). */
+  /** The web page's sections, day and switches, as the Export window has them. */
   webPage?: WebPageChoice;
 }
 

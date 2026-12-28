@@ -36,12 +36,19 @@ export const isMarkup = (value: unknown): value is Markup => typeof value === 'o
 
 const ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
 
+/** The most combining marks kept on one letter. */
+const MOST_MARKS = 8;
+/** A run long enough to hold more than 8 marks: marks and characters that draw nothing, together. */
+const MARK_RUN = /[\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]{9,}/gu;
+const COMBINING = /^[\p{Mn}\p{Me}]$/u;
+
 /**
  * Text as it can be shown: a carriage return (alone, as an old Mac file has it, or before a line feed) made one line feed,
  * so an address typed in an old file keeps its lines; NUL and the other C0 and C1 controls dropped (tab and line feed
  * kept), DEL too, the bidi embeddings,
- * overrides and isolates (U+202A to U+202E, U+2066 to U+2069) dropped, a lone surrogate made U+FFFD. One pass, by code
- * unit, with no lookbehind (Safari before 16.4 can't parse one).
+ * overrides and isolates (U+202A to U+202E, U+2066 to U+2069) dropped, a lone surrogate made U+FFFD, at most 8
+ * combining marks on a letter. One pass, by code unit, then one for the marks, with no lookbehind (Safari before 16.4 can't
+ * parse one).
  */
 export function cleanText(value: string): string {
   const out: string[] = [];
@@ -80,7 +87,24 @@ export function cleanText(value: string): string {
     }
   }
   flush(value.length);
-  return out.join('');
+  // Combining marks by the thousand stack up and paint over the lines above: at most 8 in a row, the rest dropped. Eight
+  // leaves every script as it is written (Tibetan, Burmese and pointed Hebrew stay under it). A character nobody sees (a
+  // zero-width joiner or space, a soft hyphen, a word joiner, a BOM, a tag letter) draws nothing, so the marks after it
+  // still stack on the same letter: the run is of marks and those together, and only its marks are counted. Within a
+  // run, the first 8 marks stay, later ones go, and every other character stays. One pass, linear: no backtracking
+  // beyond the run itself.
+  return out.join('').replace(MARK_RUN, (run) => {
+    let marks = 0;
+    let kept = '';
+    for (const c of run) {
+      if (COMBINING.test(c)) {
+        marks += 1;
+        if (marks > MOST_MARKS) continue;
+      }
+      kept += c;
+    }
+    return kept;
+  });
 }
 
 /** Text written for the page: cleaned, then `& < > " '` and the backtick escaped. */
@@ -255,9 +279,14 @@ export function el(tag: Tag, attributes: Attributes, ...children: readonly Child
 
 // -- Links ------------------------------------------------------------------------------------------------------------
 
-/** Only an address that is plainly a web address: no space, control or quote anywhere, the scheme first. */
+/**
+ * Only an address that is plainly a web address: no space, control, double quote, angle bracket, backtick or backslash
+ * anywhere, the scheme first. The apostrophe alone is let through: encodeURIComponent leaves it as it is, so an address
+ * such as "12 O'Connell St" or "Joe's Diner" would otherwise lose its directions link. It is harmless here: the address
+ * is parsed next (URL.href writes it %27 in a query) and escaped after that (`&#39;`) inside a double-quoted attribute.
+ */
 // eslint-disable-next-line no-control-regex -- control characters are exactly what's refused here
-const WEB_ADDRESS = /^https?:\/\/[^\s"'<>`\\\u0000-\u001f\u007f-\u009f]+$/i;
+const WEB_ADDRESS = /^https?:\/\/[^\s"<>`\\\u0000-\u001f\u007f-\u009f]+$/i;
 
 /** A link's own attributes: where it goes, and that it takes nothing of the page with it. */
 const linkOpen = (href: string, className?: string): string =>
@@ -410,8 +439,8 @@ export interface DocumentParts {
 }
 
 /**
- * The whole document: the policy first in its head, then the charset, robots, referrer, viewport, icon, title and the
- * one style element; then the body.
+ * The whole document: the policy first in its head, then the charset, no DNS prefetch, robots, referrer, viewport, icon,
+ * title and the one style element; then the body.
  */
 export function documentText(parts: DocumentParts): string {
   return documentStrings(parts).join('');
@@ -430,6 +459,8 @@ export function documentStrings(parts: DocumentParts): string[] {
     '<head>\n',
     `<meta http-equiv="Content-Security-Policy" content="${parts.policy}">\n`,
     '<meta charset="utf-8">\n',
+    // No host name looked up before a tap (Firefox may, for a page opened from disk).
+    '<meta http-equiv="x-dns-prefetch-control" content="off">\n',
     '<meta name="robots" content="noindex, nofollow, noarchive">\n',
     '<meta name="referrer" content="no-referrer">\n',
     '<meta name="viewport" content="width=device-width, initial-scale=1">\n',

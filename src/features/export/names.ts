@@ -1,3 +1,4 @@
+import type { Props } from '../../core/model/record';
 import { sceneLabel } from '../../core/model/storyboard';
 import { t } from '../../core/i18n';
 
@@ -55,4 +56,13 @@ export function exportName(project: string, scene: string | null, what: string, 
   const name = scene === null ? project : `${project} ${sceneLabel(scene)}`;
   const base = safeName(t('export.fileName', { name, what }));
   return extension ? `${base}.${extension}` : base;
+}
+
+/**
+ * The title an export goes by: the project's own title when it isn't blank, else the file's name. Export's window and
+ * every run it starts take this one, so a web page's header, its plans' headers and its file's name agree, and the
+ * window's list reads the same title the page prints.
+ */
+export function exportTitle(props: Props | undefined, fileName: string): string {
+  return typeof props?.title === 'string' && props.title.trim() !== '' ? props.title : fileName;
 }

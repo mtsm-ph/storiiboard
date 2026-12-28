@@ -78,7 +78,7 @@ afterEach(async () => {
 /** Everything a person's own that no preset may touch, as stored. */
 function outsideTheList(): Record<string, string | undefined> {
   const settings = JSON.parse(kept.get(SETTINGS_KEY) ?? '{}') as Record<string, unknown>;
-  const keys: (keyof Settings)[] = ['profile', 'projectSelves', 'projectRoles', 'language', 'weekStart', 'weatherUnits', 'planUnits', 'callSheetPaper', 'directionsApp', 'backups', 'backupsNextToProject', 'companies', 'syncNoted', 'sidebarHidden', 'tilesOffered'];
+  const keys: (keyof Settings)[] = ['profile', 'projectSelves', 'projectRoles', 'language', 'weekStart', 'weatherUnits', 'planUnits', 'callSheetPaper', 'directionsApp', 'backups', 'backupsNextToProject', 'companies', 'syncNoted', 'sidebarHidden', 'tilesOffered', 'webPageSections', 'webPageLeaveOutContacts'];
   // Every layout in the layout store that isn't a workspace of the person's own: built-in and department ones.
   const layouts = Object.entries(layoutStore.getState().layouts).filter(([id]) => !isCustomWorkspaceId(id));
   return { ...Object.fromEntries(keys.map((k) => [k, JSON.stringify(settings[k])])), trackpad: kept.get(TRACKPAD_MODE_KEY), layouts: JSON.stringify(layouts) };
@@ -100,6 +100,9 @@ function personal(): void {
     directionsApp: 'apple',
     backups: { recent: 20, days: 7 },
     backupsNextToProject: true,
+    // The web page's choices, remembered on this computer: never a preset's (each not its default).
+    webPageSections: ['storyboard'],
+    webPageLeaveOutContacts: false,
   });
   kept.set(TRACKPAD_MODE_KEY, 'true');
 }

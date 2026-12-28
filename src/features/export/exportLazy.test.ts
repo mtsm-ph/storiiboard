@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const loaded = vi.hoisted(() => ({ fontkit: false }));
 
-// The web page (brief C): what its run loads (the gathering, the frame and plan drawing, the bundled fonts) is recorded as
+// The web page: what its run loads (the gathering, the frame and plan drawing, the bundled fonts) is recorded as
 // it loads, each module itself all the same.
 const heavy = vi.hoisted(() => ({ gather: false, renderFrame: false, planRender: false, font: false }));
 vi.mock('./webPage/gather', async (original) => {
@@ -35,7 +35,7 @@ vi.mock('@pdf-lib/fontkit', () => {
   return { default: { create: () => ({ layout: () => ({ glyphs: [] }), unitsPerEm: 1000 }) } };
 });
 
-describe('the web page’s format (brief C)', () => {
+describe('the web page’s format', () => {
   it('loads none of the gathering, the drawing or a font, and the registry none of the gathering or a font', async () => {
     vi.resetModules();
     const format = await import('./webPageFormat');

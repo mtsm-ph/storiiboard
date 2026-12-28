@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// The web page's run (Export as a web page, brief B) loads nothing heavy until a page is made: the frame drawing, the
+// The web page's run (Export as a web page) loads nothing heavy until a page is made: the frame drawing, the
 // plans' drawing (Konva through planRender), the gathering and pdf-lib's fontkit come in with the run's dynamic imports,
 // never with the module, so the Export window can import it as the app starts. Each mock's factory runs only if
 // something imports it.

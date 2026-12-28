@@ -15,10 +15,10 @@ import { CLASS, pagePolicy, styleHash, styleSheet, type StyleFonts } from './sty
 
 // The web page itself (Export as a web page): one self-contained .html file, pure (everything it draws comes in, pictures
 // as bytes). Its head starts with its own policy (no script, no request, pictures and fonts from `data:` only, its one
-// style sheet by hash), then the charset, noindex, no-referrer, the viewport, the app's own icon as a `data:` address (so
-// a browser never asks a host for one), the title and the style. The body: a header with the company, the project's
-// title and when it was exported; the contents; a section for each chosen part; the credits that apply and the fonts'
-// licence. Ids and anchors come from counters, and no record id is anywhere in it.
+// style sheet by hash), then the charset, no DNS prefetch, noindex, no-referrer, the viewport, the app's own icon as a
+// `data:` address (so a browser never asks a host for one), the title and the style. The body: a header with the
+// company, the run's title and when it was exported; the contents; a section for each chosen part; the credits that
+// apply and the fonts' licence. Ids and anchors come from counters, and no record id is anywhere in it.
 
 type Records = Readonly<Record<string, SbdRecord>>;
 
@@ -33,7 +33,10 @@ export interface WebPageInput {
   records: Records;
   projectId: string;
   choice: WebPageChoice;
-  /** The title when the project has none (the file's name). */
+  /**
+   * The run's title, the page's `<title>` and `<h1>`: the window's (the project's title when it isn't blank, else the
+   * file's name), as the plans' headers and the file's name take it, so what the window lists is what the page says.
+   */
   projectName: string;
   app: DirectionsApp;
   units: WeatherUnits;
@@ -72,7 +75,7 @@ export async function webPageText(input: WebPageInput): Promise<string> {
 async function webPageStrings(input: WebPageInput): Promise<string[]> {
   const { records, projectId, choice } = input;
   const project = records[projectId];
-  const title = (typeof project?.props.title === 'string' && project.props.title) || (typeof project?.props.name === 'string' && project.props.name) || input.projectName;
+  const title = input.projectName;
   const days = webPageDays(records, projectId, choice);
   const credits = noCredits();
   const contacts = !choice.leaveOutContacts;

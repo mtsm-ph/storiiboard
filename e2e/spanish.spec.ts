@@ -121,7 +121,18 @@ test('nothing the app says spills out of its box, in any workspace, menu or wind
   await page.getByRole('button', { name: 'Proyecto', exact: true }).click();
   await page.getByRole('button', { name: 'Exportar proyecto…' }).click();
   await check('Exportar');
-  // The web page's sections, day and switches (brief C).
+  // Each format's name inside its cell: its text, a Range over the cell's contents, no taller or wider.
+  const spills = await page.getByRole('dialog', { name: 'Exportar' }).evaluate((dialog) =>
+    [...dialog.querySelectorAll<HTMLElement>('[role="radio"]')].flatMap((radio) => {
+      const range = document.createRange();
+      range.selectNodeContents(radio);
+      const words = range.getBoundingClientRect();
+      const cell = radio.getBoundingClientRect();
+      return words.width > cell.width + 0.5 || words.height > cell.height + 0.5 ? [`${radio.textContent} ${String(words.width)}×${String(words.height)} in ${String(cell.width)}×${String(cell.height)}`] : [];
+    }),
+  );
+  expect(spills).toEqual([]);
+  // The web page's sections, day and switches.
   await page.getByRole('dialog', { name: 'Exportar' }).getByRole('radio', { name: 'Página web' }).click();
   await expect(page.locator('[data-web-page-list]')).toBeVisible();
   await check('Exportar, página web');

@@ -8,7 +8,7 @@ import { loadSettings, saveSettings } from '../../core/storage/settings';
 import { Select, Toggle } from '../../ui/fields';
 import { webPageContents, type WebPageContents } from './webPage/contents';
 
-// Export as a web page, the window's part (brief C): the sections, the day, the two switches and what will be in the
+// Export as a web page, the window's part: the sections, the day, the two switches and what will be in the
 // file, shown in Export when the web page is chosen. The sections and "Leave out every phone and email" are remembered on
 // this computer (never in a preset: a preset is stored in the project); the day and "Leave out dialogue and action" are
 // for this export only. The list comes from webPageContents, the same records the run writes the page from.
@@ -36,8 +36,11 @@ export interface WebPageState {
   setLeaveOutText: (on: boolean) => void;
 }
 
-/** The window's choices and what they hold; `active` false while another format is chosen, so nothing is read. */
-export function useWebPageOptions(records: Records, projectId: string | null, active: boolean, initial: WebPageInitial = {}): WebPageState {
+/**
+ * The window's choices and what they hold; `active` false while another format is chosen, so nothing is read. `title` is
+ * the run's (exportTitle): the page prints it.
+ */
+export function useWebPageOptions(records: Records, projectId: string | null, active: boolean, title: string, initial: WebPageInitial = {}): WebPageState {
   const [sections, setSections] = useState<ReadonlySet<WebSection>>(() => new Set(initial.sections ?? loadSettings().webPageSections));
   const [pickedDay, setPickedDay] = useState<string | null>(initial.dayId ?? null);
   const [leaveOutContacts, setContacts] = useState(() => initial.leaveOutContacts ?? loadSettings().webPageLeaveOutContacts);
@@ -54,7 +57,7 @@ export function useWebPageOptions(records: Records, projectId: string | null, ac
   const leaveOutText = textChosen ?? scriptSensitive;
   const choice: WebPageChoice = useMemo(() => ({ sections, dayId, leaveOutContacts, leaveOutText }), [sections, dayId, leaveOutContacts, leaveOutText]);
   // Once per change to what it reads, never on a progress tick: a big project is read whole.
-  const contents = useMemo(() => (active && projectId !== null ? webPageContents(records, projectId, choice) : null), [active, records, projectId, choice]);
+  const contents = useMemo(() => (active && projectId !== null ? webPageContents(records, projectId, choice, title) : null), [active, records, projectId, choice, title]);
 
   return {
     choice,

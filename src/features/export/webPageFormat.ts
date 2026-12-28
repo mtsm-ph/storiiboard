@@ -7,7 +7,7 @@ import { WEB_SECTIONS, type WebPageChoice } from '../../core/model/webPage';
 import { exportName } from './names';
 import type { ExportFormat } from './registry';
 
-// Export as a web page in the registry (brief C): one self-contained .html file. The page is made by the run
+// Export as a web page in the registry: one self-contained .html file. The page is made by the run
 // (webPage/run.ts), loaded only when a page is exported, so nothing heavy comes with the app as it starts; the window's
 // choices (WebPageOptions.tsx) come in as `webPage`. Rust takes the file only as a page (`page: true` in
 // exportFiles.ts), never by its extension.

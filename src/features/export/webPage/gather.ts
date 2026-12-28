@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { tileProviderNow, tilesOnline } from '../../../app/mapTiles';
 import { timeZoneAt } from '../../../app/timeZone';
 import { callSheet, type CallSheet } from '../../../core/model/callsheet';
+import { withoutContactsDropped } from '../../../core/model/assistantView';
 import { mapPlace } from '../../../core/model/location';
 import type { SbdRecord } from '../../../core/model/record';
 import { webPageDays, webPageRecords, type WebPageChoice } from '../../../core/model/webPage';
@@ -35,9 +36,9 @@ async function heldTile(z: number, x: number, y: number): Promise<Uint8Array | n
 
 /**
  * Each of a sheet's locations' maps, from the tiles this computer already holds; none held, no entry. A location in
- * `skip` (its map already composed for another day) isn't composed again.
+ * `skip` (its map already composed for another day) isn't composed again. A Stop (`signal`) is heard before each location.
  */
-export async function heldSheetMaps(sheet: CallSheet, skip: ReadonlySet<string> = new Set()): Promise<Map<string, HeldMap>> {
+export async function heldSheetMaps(sheet: CallSheet, skip: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<Map<string, HeldMap>> {
   const maps = new Map<string, HeldMap>();
   if (!tilesOnline) return maps;
   const places = sheet.locations.flatMap((l) => (l.place && !skip.has(l.record.id) ? [{ id: l.record.id, place: { latitude: l.place.latitude, longitude: l.place.longitude } }] : []));
@@ -47,6 +48,7 @@ export async function heldSheetMaps(sheet: CallSheet, skip: ReadonlySet<string> 
   if (provider === undefined) return maps;
   const credit = mapCredit(provider).text;
   for (const { id, place } of places) {
+    signal?.throwIfAborted();
     const have = new Map<string, Uint8Array>();
     for (const tile of mapTilesFor(place)) {
       const bytes = await heldTile(tile.z, tile.x, tile.y);
@@ -59,13 +61,15 @@ export async function heldSheetMaps(sheet: CallSheet, skip: ReadonlySet<string> 
   return maps;
 }
 
-/** Each live location's zone from its place, offline, as the call sheet reads them. */
-async function zonesOf(records: Records, zoneAt: GatherParts['zoneAt']): Promise<Map<string, string | null>> {
+/** Each live location's zone from its place, offline, as the call sheet reads them. A Stop is heard before each lookup. */
+async function zonesOf(records: Records, zoneAt: GatherParts['zoneAt'], signal?: AbortSignal): Promise<Map<string, string | null>> {
   const zones = new Map<string, string | null>();
   for (const record of Object.values(records)) {
     if (record.type !== 'location') continue;
     const place = mapPlace(record.props);
-    if (place) zones.set(record.id, await zoneAt(place.latitude, place.longitude));
+    if (!place) continue;
+    signal?.throwIfAborted();
+    zones.set(record.id, await zoneAt(place.latitude, place.longitude));
   }
   return zones;
 }
@@ -90,8 +94,8 @@ export interface GatherParts {
   zoneAt: (latitude: number, longitude: number) => Promise<string | null>;
   /** The forecasts this computer holds for a sheet's locations. */
   forecasts: (sheet: CallSheet) => Promise<ReadonlyMap<string, PdfForecast>>;
-  /** A sheet's locations' maps from the tiles this computer holds, but those in `skip`. */
-  maps: (sheet: CallSheet, skip: ReadonlySet<string>) => Promise<ReadonlyMap<string, HeldMap>>;
+  /** A sheet's locations' maps from the tiles this computer holds, but those in `skip`; a Stop heard before each. */
+  maps: (sheet: CallSheet, skip: ReadonlySet<string>, signal?: AbortSignal) => Promise<ReadonlyMap<string, HeldMap>>;
   /** The bundled fonts, their licences and the app's icon. */
   fonts: () => Promise<Pick<WebPageInput, 'fonts' | 'licences' | 'icon'>>;
   /** The company's logo redrawn as PNG bytes, or null. */
@@ -108,6 +112,8 @@ export interface GatherOptions {
   /** The open project's file, for the company's logo. */
   file: ProjectFile | null;
   now?: Date;
+  /** The run's Stop: heard before each zone lookup and each day, after each wait in a day, before the logo and fonts. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -117,22 +123,33 @@ export interface GatherOptions {
  */
 export async function gatherWebPage(records: Records, projectId: string, choice: WebPageChoice, options: GatherOptions, parts: GatherParts = GATHER_PARTS): Promise<WebPageInput> {
   const pageRecords = webPageRecords(records, projectId, choice);
-  const zones = await zonesOf(pageRecords, parts.zoneAt);
+  const signal = options.signal;
+  const zones = await zonesOf(pageRecords, parts.zoneAt, signal);
   const forecasts = new Map<string, ReadonlyMap<string, PdfForecast>>();
   const issues = new Map<string, IssueState>();
   const maps = new Map<string, HeldMap>();
   const asked = new Set<string>();
+  // A map's credit is the words typed for one's own tile server in Settings: with every phone and email left out, a
+  // phone or an email in them goes and the rest stays (OpenStreetMap's own credit holds none, and comes back as it is).
+  const credited = (map: HeldMap): HeldMap => (choice.leaveOutContacts ? { jpeg: map.jpeg, credit: withoutContactsDropped(map.credit) } : map);
   if (choice.sections.has('callSheets')) {
     for (const day of webPageDays(pageRecords, projectId, choice)) {
+      signal?.throwIfAborted();
       const sheet = callSheet(pageRecords, projectId, day.record.id, undefined, zones);
       if (!sheet) continue;
       forecasts.set(day.record.id, await parts.forecasts(sheet));
+      signal?.throwIfAborted();
       issues.set(day.record.id, await issueState(records, projectId, day.record.id, zones, options.app, options.projectName));
+      signal?.throwIfAborted();
       // Each location's map composed once (or found not held once), however many of the page's days it is on.
-      for (const [id, map] of await parts.maps(sheet, asked)) if (!maps.has(id)) maps.set(id, map);
+      for (const [id, map] of await parts.maps(sheet, asked, signal)) if (!maps.has(id)) maps.set(id, credited(map));
+      signal?.throwIfAborted();
       for (const location of sheet.locations) asked.add(location.record.id);
     }
   }
+  // With no call sheet chosen, a Stop during the last zone lookup is heard here, before the logo is redrawn and the
+  // fonts are read.
+  signal?.throwIfAborted();
   const [logo, assets] = await Promise.all([parts.logo(options.file, sheetCompany(pageRecords, projectId)), parts.fonts()]);
   return {
     records: pageRecords,

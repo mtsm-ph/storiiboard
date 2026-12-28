@@ -11,14 +11,14 @@ import { placeIconChanges } from '../../birdseye/plan/planItems';
 import { dayPlanViews, frameEntries, printableViews } from '../planPages';
 import { markupText } from './markup';
 import { drawFrames } from './pictures';
-import { webPlanViews } from './run';
+import { webPlanViews } from './contents';
 import { storyboardSection } from './storyboard';
 import { standInPictures } from './webPageStandIns';
 import { fixtureRecord, harborLights, IDS } from './webPageFixture';
 
-// Brief C's fixes to part B: "This day only" holds that day's frames alone (a setup shot on two days lists only the
-// day's frames on its plan, and its sun is drawn for that day); a sketch over a missing picture is kept, as the PDF keeps
-// it; a frame with no number and no specs still has a name.
+// One day and the frames' pictures on the web page: "This day only" holds that day's frames alone (a setup shot on two
+// days lists only the day's frames on its plan, and its sun is drawn for that day); a sketch over a missing picture is
+// kept, as the PDF keeps it; a frame with no number and no specs still has a name.
 
 const p = IDS.project;
 const NO_FILE = { query: () => Promise.resolve([]), readBlob: () => Promise.resolve(null) } as unknown as ProjectFile;
@@ -43,7 +43,7 @@ function twoDays(): Record<string, SbdRecord> {
 
 const lineWords = (records: Readonly<Record<string, SbdRecord>>) => frameEntries(records, p, IDS.setup).map((entry) => entry.parts.map((part) => part.text).join(''));
 
-describe('one day holds one day’s frames (fix 1)', () => {
+describe('one day holds one day’s frames', () => {
   it('lists, shows and draws the sun of the shared setup for the day alone, the packet’s views unchanged', () => {
     const records = twoDays();
     const zones = new Map([[IDS.pier, 'America/New_York']]);
@@ -94,7 +94,7 @@ describe('one day holds one day’s frames (fix 1)', () => {
   });
 });
 
-describe('a frame’s picture on the page (fixes 2 and 3)', () => {
+describe('a frame’s picture on the page', () => {
   it('keeps a sketch over a missing picture, says so in its alt and names it; one with no stroke is the box', async () => {
     const records = harborLights([fixtureRecord('f8', 'shot', IDS.diner, { number: '2B', status: 'need', media_id: 'gone-picture' })]);
     const web = webPageRecords(records, p, choice(['storyboard']));

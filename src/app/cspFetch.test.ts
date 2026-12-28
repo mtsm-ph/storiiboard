@@ -61,7 +61,7 @@ describe('fetch( in the app’s code (5.12)', () => {
 /** Vite's inline limit (build.assetsInlineLimit's default): a smaller file imported with ?url becomes a data: address. */
 const INLINE_LIMIT = 4096;
 
-describe('files imported with ?url (Export as a web page, brief B)', () => {
+describe('files imported with ?url (Export as a web page)', () => {
   it('are each over Vite’s inline limit or say no-inline, so the installed app’s CSP never meets a data: address to fetch', () => {
     const imports: { from: string; path: string; query: string }[] = [];
     for (const path of sourceFiles(join(root, 'src'))) {

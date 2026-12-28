@@ -2,10 +2,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../../core/i18n';
 import type { SbdRecord } from '../../core/model/record';
+import { exportTitle } from './names';
 import { useWebPageOptions, WebPageOptions, type WebPageInitial } from './WebPageOptions';
 import { fixtureRecord, harborLights, IDS } from './webPage/webPageFixture';
 
-// The web page's part of the Export window (brief C), rendered as the window shows it: each section's switch, the day,
+// The web page's part of the Export window, rendered as the window shows it: each section's switch, the day,
 // "Leave out every phone and email" with each exception named, contacts kept, the dialogue switch shown, hidden and
 // starting on for a Sensitive script, nothing chosen, and no shoot day.
 
@@ -13,7 +14,7 @@ const p = IDS.project;
 type Records = Readonly<Record<string, SbdRecord>>;
 
 function Window({ records, initial }: { records: Records; initial: WebPageInitial }) {
-  const state = useWebPageOptions(records, p, true, initial);
+  const state = useWebPageOptions(records, p, true, exportTitle(records[p]?.props, 'harbor-lights'), initial);
   return <WebPageOptions state={state} disabled={false} />;
 }
 

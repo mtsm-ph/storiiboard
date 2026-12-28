@@ -5,7 +5,7 @@ import type { ProjectFile } from '../../core/storage/driver';
 import type { ExportContext } from './registry';
 import { WEB_PAGE_LARGE, webPageFileName, webPageFormat, webPageResult } from './webPageFormat';
 
-// Export as a web page in the registry (brief C): its name for the project and for a day, in both languages; its result's
+// Export as a web page in the registry: its name for the project and for a day, in both languages; its result's
 // words and its warning when large; a Stop writes nothing; a refusal to write passes through. The page itself is made
 // by a stand-in run, so only the format's own part is tested here.
 

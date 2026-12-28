@@ -11,13 +11,16 @@ import type { ProjectFile } from '../../../core/storage/driver';
 import { nodeDriver, setSyncForTests } from '../../../core/storage/nodeDriver';
 import { createProject, type Project } from '../../../core/storage/project';
 import { makeTestFolder, type TestFolder } from '../../../core/storage/testFolder';
+import { markSeenStatement } from '../../../core/storage/seen';
 import { nameVersion } from '../../../core/storage/versions';
+import { dayDateFull } from '../../../core/model/callsheet';
+import { dayDateLabel } from '../../../core/model/shootDay';
 import { drawWallsChanges, placeIconChanges } from '../../birdseye/plan/planItems';
 import { tokenize, words } from './pageTokens';
 import { makeWebPage } from './run';
 import { standInParts, standInPictures } from './webPageStandIns';
 
-// The web page's gate (Export as a web page, brief B), as a department's copy has its own (departmentCopy.test.ts): a real
+// The web page's gate (Export as a web page), as a department's copy has its own (departmentCopy.test.ts): a real
 // .sbd, Harbor Lights, made with the app's own ops, holding a marker in each kind of thing the page leaves out, and one
 // inside each stored picture's own bytes (a PNG text chunk) for each kind of picture the page shows. The page is made by
 // the run itself with stand-in drawing (each stand-in reads the stored picture, as the real one does, and makes bytes of
@@ -110,7 +113,33 @@ const NEVER = {
   underlayBytes: 'MARKER-UNDERLAY-PICTURE-BYTES',
   logoBytes: 'MARKER-LOGO-PICTURE-BYTES',
   scoutBytes: 'MARKER-SCOUT-PICTURE-BYTES',
+  // A Seen mark's department, a photo's place at six decimals, a frame under a scene in the Trash, who confirmed, and a
+  // frame's card fields.
+  seenDepartment: 'MARKER-SEEN-DEPARTMENT',
+  gpsSixLatitude: '43.654321',
+  gpsSixLongitude: '-79.383184',
+  frameUnderTrashedScene: 'MARKER-FRAME-UNDER-TRASHED-SCENE',
+  crewConfirmed: 'MARKER-CREW-CONFIRMED',
+  frameTitle: 'MARKER-FRAME-TITLE',
+  frameSupport: 'MARKER-FRAME-SUPPORT',
+  frameMove: 'MARKER-FRAME-MOVE',
+  // Read by no section of the page: HMU's least time (the sheet's checks), a plan's own name, place and ceiling, a
+  // path's points, a measure's ends, an item's lock, an underlay's scale, a phone's focal equivalents.
+  hmuMinutes: 'MARKER-HMU-MINUTES',
+  planName: 'MARKER-PLAN-NAME',
+  planLocation: 'MARKER-PLAN-LOCATION',
+  planCeiling: 'MARKER-PLAN-CEILING',
+  itemPoints: 'MARKER-ITEM-POINTS',
+  itemFrom: 'MARKER-ITEM-FROM',
+  itemTo: 'MARKER-ITEM-TO',
+  itemLocked: 'MARKER-ITEM-LOCKED',
+  itemScaled: 'MARKER-ITEM-SCALED',
+  itemScale: 'MARKER-ITEM-SCALE',
+  focalEquivalent: 'MARKER-FOCAL-EQUIVALENT',
 } as const;
+
+/** A scout photo's real time, its date found nowhere else in the project: searched as stored and as the app words it. */
+const TAKEN = { stored: '2026-03-07T16:42:00', date: '2026-03-07' } as const;
 
 /** What only day 2 has: on the page for every day, never for day 1 alone. */
 const DAY_TWO = {
@@ -118,7 +147,8 @@ const DAY_TWO = {
   personTitle: 'MARKER-DAY-TWO-TITLE',
   locationContact: 'MARKER-DAY-TWO-LOCATION-CONTACT',
   sheetNotes: 'MARKER-DAY-TWO-SHEET-NOTES',
-  // Brief C, fix 1: a frame of day 2 in day 1's setup, its number the marker; day 1's plan never lists it.
+  // A frame of day 2 in day 1's setup, its number the marker: "This day only" holds that day's frames, so day 1's plan
+  // never lists it.
   sharedSetupFrame: 'MARKER-DAY-TWO-SHARED-SETUP-FRAME',
 } as const;
 
@@ -177,7 +207,7 @@ const ID_NAMES = [
   'sc1', 'sc2', 'sc3', 's1', 's2', 's3', 's4', 'stroke1', 'pic1', 'video1', 'trashedPic', 'su1', 'note1', 'robin', 'mara', 'teo', 'ida', 'gonePerson',
   'away', 'ana', 'd1', 'd2', 'cs1', 'cs2', 'issued1', 'loc1', 'loc2', 'loc3', 'goneLocation', 'scout', 'logo', 'body', 'lamp', 'dept', 'board1',
   'sticky1', 'deck1', 'deckPage1', 'folder1', 'file1', 'link1', 'pdf1', 'script', 'suggestion1', 'preset1', 'room', 'camera', 'light', 'underlay',
-  'underlayPic', 's5',
+  'underlayPic', 's5', 's6', 'sc4', 's7', 'ben', 'scout2',
 ] as const;
 type IdName = (typeof ID_NAMES)[number];
 
@@ -221,6 +251,7 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
           notes: NEVER.projectNotes,
           look: NEVER.look,
           assistant_contact_details: NEVER.assistantContact,
+          hmu_minutes: NEVER.hmuMinutes,
           company: { profile_id: 'harbor', name: 'Harbor Films', logo_id: id.logo, phone: NEVER.companyPhone, email: `${NEVER.companyEmail}@harbor.example`, address: NEVER.companyAddress },
         },
       },
@@ -253,6 +284,7 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
         day_night: 'NIGHT',
         location_id: id.loc1,
         page_eighths: 12,
+        character_ids: [id.ana, id.ben],
         breakdown_props: [NEVER.breakdown],
         department_approvals: { camera: { by: id.robin, note: NEVER.approval } },
       }),
@@ -271,6 +303,9 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
         setup_id: id.su1,
         custom: { Owner: NEVER.frameCustom },
         department_status: { camera: { done: true, note: NEVER.departmentNote } },
+        title: NEVER.frameTitle,
+        support: NEVER.frameSupport,
+        move: NEVER.frameMove,
       }),
       create('pic1', 'media', id.s1, { kind: 'image', file: pic1, mime: 'image/png', width: 2, height: 2, source_path: `C:/Users/robin/${NEVER.sourcePath}/pier.png`, source_name: `${NEVER.sourceName}.png` }),
       create('video1', 'media', id.s1, { kind: 'video', url: `https://cloud.example/${NEVER.videoUrl}`, source_name: `${NEVER.videoName}.mov` }, 'b'),
@@ -281,6 +316,13 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
       create('s3', 'shot', id.sc2, { number: '2A', size: 'MS', status: 'need', action: DAY_TWO.action, shoot_day_id: id.d2 }),
       create('s5', 'shot', id.sc1, { number: DAY_TWO.sharedSetupFrame, size: 'MCU', status: 'need', shoot_day_id: id.d2, setup_id: id.su1 }, 'e'),
       create('note1', 'note', id.sc1, { text: NEVER.boardNote }, 'd'),
+      // A live frame under a scene in the Trash; a scene, on day 1, naming a location in the Trash; a
+      // character cast with a person in the Trash; a scout photo with a real time and a place at six decimals.
+      create('s6', 'shot', id.sc3, { number: NEVER.frameUnderTrashedScene, status: 'need', action: NEVER.frameUnderTrashedScene, shoot_day_id: id.d1 }),
+      create('sc4', 'scene', root, { number: '4', name: 'Slip', int_ext: 'EXT', day_night: 'DAY', location_id: id.goneLocation }, 'd'),
+      create('s7', 'shot', id.sc4, { number: '4A', size: 'WS', status: 'need', shoot_day_id: id.d1 }),
+      create('ben', 'character', root, { name: 'Ben', cast_id: id.gonePerson }, 'b'),
+      create('scout2', 'media', id.loc1, { kind: 'image', file: scout, mime: 'image/png', width: 2, height: 2, taken_at: TAKEN.stored, gps_latitude: Number(NEVER.gpsSixLatitude), gps_longitude: Number(NEVER.gpsSixLongitude) }, 'b'),
       create('robin', 'person', root, {
         name: 'Robin Vale',
         role: 'dp',
@@ -298,12 +340,12 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
       create('ida', 'person', root, { name: NEVER.noDayPerson, departments: ['art'], phone: '555-0107' }, 'd'),
       create('gonePerson', 'person', root, { name: NEVER.trashedPerson }, 'e'),
       create('ana', 'character', root, { name: 'Ana', cast_id: id.mara }),
-      create('d1', 'shoot_day', root, { date: '2026-12-14', call_time: '06:00', wrap_time: '18:00', people_ids: [id.robin, id.mara], notes: NEVER.dayNotes }),
+      create('d1', 'shoot_day', root, { date: '2026-12-14', call_time: '06:00', wrap_time: '18:00', people_ids: [id.robin, id.mara], notes: NEVER.dayNotes, crew: { [NEVER.crewConfirmed]: 'confirmed', [id.robin]: 'confirmed' } }),
       create('d2', 'shoot_day', root, { date: '2026-12-15', call_time: '07:00', people_ids: [id.teo] }, 'b'),
       create('cs1', 'callsheet', id.d1, { notes: 'Bring layers.' }),
       create('issued1', 'media', id.cs1, { kind: 'pdf', file: issued, mime: 'application/pdf', issue_version: 1, issued_at: '2026-12-10T18:04:00.000Z', issued_by: NEVER.issuedBy, source_name: 'Day 1.pdf' }),
       create('cs2', 'callsheet', id.d2, { notes: DAY_TWO.sheetNotes }),
-      create('body', 'gear_item', root, { name: 'Sony FX3', kind: 'camera_body', camera_letter: 'A', sensor_mode: 'Full frame 16:9', sensor_width_mm: 35.6, sensor_height_mm: 20 }),
+      create('body', 'gear_item', root, { name: 'Sony FX3', kind: 'camera_body', camera_letter: 'A', sensor_mode: 'Full frame 16:9', sensor_width_mm: 35.6, sensor_height_mm: 20, focal_equivalent: NEVER.focalEquivalent }),
       create('lamp', 'gear_item', root, { name: '650 W fresnel', kind: 'gear', watts: 650, owner: NEVER.gearOwner, day_rate: NEVER.gearRate, notes: NEVER.gearNotes }, 'b'),
       create('dept', 'department', root, { department: 'camera', name: NEVER.departmentName, assistant_may_read: NEVER.assistantRead }),
       create('board1', 'board', root, { kind: 'board', name: NEVER.boardName }),
@@ -332,7 +374,7 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
   await apply(
     file,
     [
-      { kind: 'create', record: { id: id.underlay, type: 'plan_item', parentId: id.room, sortKey: 'u', props: { kind: 'underlay', media_id: id.underlayPic, x: -5, y: -4, width: 10, height: 8, rotation: 0 } } },
+      { kind: 'create', record: { id: id.underlay, type: 'plan_item', parentId: id.room, sortKey: 'u', props: { kind: 'underlay', media_id: id.underlayPic, x: -5, y: -4, width: 10, height: 8, rotation: 0, scaled: NEVER.itemScaled, scale_m: NEVER.itemScale } } },
       { kind: 'create', record: { id: id.underlayPic, type: 'media', parentId: id.underlay, sortKey: 'a', props: { kind: 'image', file: underlayPic, mime: 'image/png', width: 2, height: 2, source_name: `${NEVER.sourceName}-plan.png` } } },
     ],
     { author: AUTHOR, now: at },
@@ -342,7 +384,8 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
   await apply(file, placeIconChanges(await records(), view, 'lighting/fresnel', { x: 2, y: -1 }, id.light), { author: AUTHOR, now: at });
   await apply(file, cameraBodyChanges(await records(), id.camera, id.body), { author: AUTHOR, now: at });
   await apply(file, assignFrameChanges(await records(), id.s1, id.camera), { author: AUTHOR, now: at });
-  await apply(file, [{ kind: 'update', id: id.light, set: { gear_id: id.lamp } }], { author: AUTHOR, now: at });
+  await apply(file, [{ kind: 'update', id: id.light, set: { gear_id: id.lamp, points: [NEVER.itemPoints], from: NEVER.itemFrom, to: NEVER.itemTo, locked: NEVER.itemLocked } }], { author: AUTHOR, now: at });
+  await apply(file, [{ kind: 'update', id: id.room, set: { name: NEVER.planName, location_id: NEVER.planLocation, ceiling_height_m: NEVER.planCeiling } }], { author: AUTHOR, now: at });
 
   const [newest] = await file.query('SELECT id FROM op_groups ORDER BY seq DESC LIMIT 1');
   await nameVersion(file, { name: NEVER.version, opGroupId: String(newest?.id), createdBy: AUTHOR }, at());
@@ -356,6 +399,8 @@ async function fill(project: Project): Promise<Record<IdName, string>> {
     { sql: 'INSERT OR REPLACE INTO meta (id, key, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', params: [crypto.randomUUID(), 'copy_key', NEVER.copyKey, now, now] },
     { sql: 'INSERT OR REPLACE INTO meta (id, key, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', params: [crypto.randomUUID(), 'copies', JSON.stringify([{ name: NEVER.copies }]), now, now] },
     { sql: 'INSERT OR REPLACE INTO meta (id, key, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', params: [crypto.randomUUID(), 'harbor_note', NEVER.metaRow, now, now] },
+    // A Seen mark (Kevin's list: Seen marks have no marker of their own), its department the marker.
+    markSeenStatement(id.s1, [NEVER.seenDepartment], now),
   ]);
   return id;
 }
@@ -418,11 +463,18 @@ describe('the web page, read as raw bytes (the gate)', () => {
 
     // The project itself holds every marker, so the search can see them.
     const file = readFileSync(folder.path('Harbor Lights.sbd'));
-    const all = [...Object.values(NEVER), ...Object.values(DAY_TWO), ...ids];
+    const all = [...Object.values(NEVER), ...Object.values(DAY_TWO), ...ids, TAKEN.stored];
     expect(found(file, all)).toEqual(all);
+    // The place at six decimals as toFixed(6) writes it, which is how a page would word it.
+    expect(Number(NEVER.gpsSixLatitude).toFixed(6)).toBe(NEVER.gpsSixLatitude);
+    expect(Number(NEVER.gpsSixLongitude).toFixed(6)).toBe(NEVER.gpsSixLongitude);
+    // The photo's date, as stored and as the app words a date: none of it is anywhere else in the project.
+    const takenWords = [TAKEN.stored, TAKEN.date, dayDateFull(TAKEN.date), dayDateLabel(TAKEN.date)];
+    expect(takenWords.every((words) => words !== '')).toBe(true);
+    expect(found(file, takenWords.slice(1).filter((words) => words !== TAKEN.date))).toEqual([]);
 
     for (const [name, page] of made) {
-      expect(foundInPage(page.bytes, [...Object.values(NEVER), ...ids]), name).toEqual([]);
+      expect(foundInPage(page.bytes, [...Object.values(NEVER), ...ids, ...takenWords]), name).toEqual([]);
       // The page's text, tags taken off: nothing a reader left unsaid. The fonts' licence is the OFL's own text ("This
       // license becomes null and void…"), so it is read apart.
       const tokens = tokenize(page.html);

@@ -73,7 +73,6 @@ export const CLASS_NAMES: ReadonlySet<string> = new Set([...Object.values(CLASS)
 interface ModeColours {
   bg: string;
   surface: string;
-  raised: string;
   rule: string;
   text: string;
   muted: string;
@@ -88,7 +87,6 @@ function coloursOf(own: Partial<Surfaces> | null, kit: Surfaces): ModeColours {
   return {
     bg: token(own?.bg, kit.bg),
     surface: token(own?.surface, kit.surface),
-    raised: token(own?.surfaceRaised, kit.surfaceRaised),
     rule: token(own?.border, kit.border),
     text: token(own?.text, kit.text),
     muted: token(own?.textMuted, kit.textMuted),
@@ -101,7 +99,7 @@ export function pageColours(theme: JsonValue | undefined): { light: ModeColours;
   return { light: coloursOf(own?.light ?? null, PAPER.light), dark: coloursOf(own?.dark ?? null, PAPER.dark) };
 }
 
-const variables = (c: ModeColours): string => `--bg:${c.bg};--surface:${c.surface};--raised:${c.raised};--rule:${c.rule};--text:${c.text};--muted:${c.muted}`;
+const variables = (c: ModeColours): string => `--bg:${c.bg};--surface:${c.surface};--rule:${c.rule};--text:${c.text};--muted:${c.muted}`;
 
 /** The fixed tokens that never follow a theme: golden hour's Burning Flame, Truffle for warnings, the kit's ink. */
 const FIXED = `--highlight:${token(tokens.color.highlight, '#FFB162')};--warning:${token(tokens.color.warning, '#A35139')};--ink:${token(tokens.color.light.ink, '#16150F')}`;
@@ -141,11 +139,18 @@ const RULES = [
   '.logo{display:block;max-width:140px;max-height:40px;width:auto;height:auto}',
   `.company{font:600 12px/1.4 ${MONO};text-transform:uppercase;letter-spacing:0.08em}`,
   '.exported{margin-top:4px}',
-  '.contents{border:1.5px solid var(--rule);padding:8px 12px;margin-bottom:16px}',
+  // The contents, a sheet and a day are filled with the app's panel colour: on the dark ground their rules hardly show
+  // without it.
+  '.contents{border:1.5px solid var(--rule);padding:8px 12px;margin-bottom:16px;background:var(--surface)}',
   '.contents li{margin:2px 0}',
   '.contents ul ul{padding-left:16px}',
   '.section{margin:24px 0}',
-  '.sheet,.day{border:1.5px solid var(--rule);padding:12px;margin:12px 0}',
+  '.sheet,.day{border:1.5px solid var(--rule);padding:12px;margin:12px 0;background:var(--surface)}',
+  // A sheet's sections (LOCATIONS, CAST, CREW…) clear the line above them.
+  '.sheet section{margin-top:16px}',
+  // "Day 1 of 2" on its own line above a sheet's date; a space after it in a day's heading.
+  '.sheet h3 .mono{display:block}',
+  '.day h3 .mono{margin-right:6px}',
   '.box{border:1.5px solid var(--rule);padding:8px 10px;margin:8px 0}',
   '.row{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline}',
   '.row *{min-width:0}',
@@ -159,6 +164,8 @@ const RULES = [
   '.pin::after{content:"";position:absolute;left:3.5px;top:3.5px;width:4px;height:4px;background:var(--ink)}',
   '.credit{font-size:11px;color:var(--muted)}',
   '.person,.scene{padding:6px 0;border-bottom:1.5px solid var(--rule)}',
+  // The last one's rule would double its box's.
+  '.person:last-child,.scene:last-child{border-bottom:0}',
   '.safety{border:1.5px solid var(--rule);padding:8px 10px;margin:8px 0}',
   `.emergency{font:700 24px/1.2 ${MONO}}`,
   '.notes{white-space:normal}',
@@ -208,11 +215,11 @@ export function styleSheet(theme: JsonValue | undefined, fonts: StyleFonts): str
     // colour (Truffle on the dark ground fails AA).
     `@media (prefers-color-scheme:dark){:root{${variables(colours.dark)}}.changed{color:var(--text)}}`,
     // On paper: the light colours whatever the reader's scheme; every section but the first on a new page, and every
-    // call sheet and plan but the first of its section (`~`: the sheet may hold no `>`), so a section's heading is never
-    // left alone at a page's foot; nothing split that reads as one; three frames to a row; a web link's address readable
-    // where its words aren't it.
-    `@media print{:root{color-scheme:light;${variables(colours.light)}}.changed{color:var(--warning)}body{max-width:none;padding:0}` +
-      '.section ~ .section,.sheet ~ .sheet,.plan ~ .plan{break-before:page}.box,.person,.scene,.safety,.frame,.day,.plan-page{break-inside:avoid}' +
+    // call sheet and plan but the first of its section (`~`: the sheet may hold no `>`); a heading on the page of what
+    // follows it, never alone at a page's foot; 2px each side, so the right-hand rules aren't cut at the page's edge;
+    // nothing split that reads as one; three frames to a row; a web link's address readable where its words aren't it.
+    `@media print{:root{color-scheme:light;${variables(colours.light)}}.changed{color:var(--warning)}body{max-width:none;padding:0 2px}` +
+      '.section ~ .section,.sheet ~ .sheet,.plan ~ .plan{break-before:page}h2,h3,h4{break-after:avoid}.box,.person,.scene,.safety,.frame,.day,.plan-page{break-inside:avoid}' +
       '.contents{display:none}.frames{grid-template-columns:repeat(3,minmax(0,1fr))}.plan details{display:none}' +
       'a[href^="http"]:not(.address)::after{content:" (" attr(href) ")";font-size:11px}}',
     '@page{margin:12mm}',

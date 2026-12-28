@@ -1,5 +1,5 @@
 import { list, t, tn } from '../../../core/i18n';
-import { holdsPhoneOrEmail } from '../../../core/model/assistantView';
+import { holdsPhoneOrEmail, withoutContactsDropped } from '../../../core/model/assistantView';
 import { callSheet } from '../../../core/model/callsheet';
 import { typedContactsIn, typedContactsLine, type TypedContact } from '../../../core/model/departmentCopy';
 import type { SbdRecord } from '../../../core/model/record';
@@ -9,7 +9,7 @@ import { webPageDays, webPageRecords, type WebPageChoice } from '../../../core/m
 import { dayPlanViews, printableViews, projectCandidates, type LeftOut, type PlanView } from '../planPages';
 import { storyboardScenes, type PageScene } from './storyboard';
 
-// What will be in the web page (Export as a web page, brief C's window): worked out from the page's own records
+// What will be in the web page (Export as a web page): worked out from the page's own records
 // (webPageRecords) for the choice as it stands, by the same readers the page is written with, so what the window lists is
 // what the file holds. Pure, and light: the window imports it as the app starts; the drawing and the gathering stay in
 // the run's own dynamic imports.
@@ -82,7 +82,7 @@ const filled = (value: unknown): boolean => typeof value === 'string' && value.t
  * ("No phone numbers or emails" only when none go, the hospital's, the emergency numbers and texts typed with one named
  * as the exception), dialogue and action left out, and that anyone with the file can read it all.
  */
-export function webPageContents(records: Records, projectId: string, choice: WebPageChoice): WebPageContents {
+export function webPageContents(records: Records, projectId: string, choice: WebPageChoice, title: string): WebPageContents {
   const page = webPageRecords(records, projectId, choice);
   const parts = webPageParts(page, projectId, choice);
   const sheets = choice.sections.has('callSheets') ? parts.days.flatMap((day) => callSheet(page, projectId, day.record.id) ?? []) : [];
@@ -108,6 +108,12 @@ export function webPageContents(records: Records, projectId: string, choice: Web
   }
   const hospitals = hospitalIds.size;
   const typed = typedContactsIn({ records: all }, records);
+  // The page's header prints the run's title (`title`). With the project's own title blank, that is the file's name, which
+  // no record holds: when it holds a phone or an email, the project is one of the typed places, named as typedContactsIn
+  // names a place (withoutContactsDropped).
+  const project = Object.hasOwn(records, projectId) ? records[projectId] : undefined;
+  const ownTitle = typeof project?.props.title === 'string' ? project.props.title : '';
+  if (ownTitle.trim() === '' && holdsPhoneOrEmail(title)) typed.push({ type: 'project', id: projectId, prop: 'title', name: withoutContactsDropped(title) });
   const typedLine = typedContactsLine(typed);
 
   const lines: ContentsLine[] = [];

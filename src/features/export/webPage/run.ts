@@ -12,7 +12,7 @@ import { plansSection } from './plans';
 import { storyboardSection } from './storyboard';
 import { webPageParts, webPageShowsSomething } from './contents';
 
-// Export as a web page, the run (brief C's window calls it): the one place that makes the page's own records, gathers
+// Export as a web page, the run (the Export window calls it): the one place that makes the page's own records, gathers
 // what this computer holds for them, draws the pictures and puts the page together as bytes. It writes no file and asks
 // nothing of the network. Its heavy parts (the frame and plan drawing, the gathering) load only when a page is made, so
 // nothing here comes with the app as it starts.
@@ -23,7 +23,10 @@ export interface WebPageRun {
   /** The open project's own records. */
   records: Records;
   projectId: string;
-  /** The project's name, the page's title when the project has none. */
+  /**
+   * The run's title, the window's (exportTitle: the project's title when it isn't blank, else the file's name): the
+   * page's `<title>` and `<h1>`, its plans' headers and its file's name.
+   */
   title: string;
   file: ProjectFile;
   choice: WebPageChoice;
@@ -51,9 +54,6 @@ export interface WebPageParts {
   fonts: GatherParts['fonts'];
 }
 
-// Moved to contents.ts with what the window lists; still read from here.
-export { webPlanViews } from './contents';
-
 /**
  * The page, made from the open project. A section with nothing to show is left out of it; with no section at all, no
  * page: the run throws a sentence the window can show. A Stop pressed while it is made throws, and no page is made.
@@ -72,7 +72,7 @@ export async function makeWebPage(run: WebPageRun, parts: Partial<WebPageParts> 
     run.records,
     projectId,
     choice,
-    { projectName: run.title, app: directionsApp(), units: weatherUnitsNow(), file: run.file, now: run.now },
+    { projectName: run.title, app: directionsApp(), units: weatherUnitsNow(), file: run.file, now: run.now, signal },
     {
       zoneAt: parts.zones ?? gather.GATHER_PARTS.zoneAt,
       forecasts: parts.forecasts ?? gather.GATHER_PARTS.forecasts,
@@ -89,10 +89,12 @@ export async function makeWebPage(run: WebPageRun, parts: Partial<WebPageParts> 
   if (!webPageShowsSomething(choice, pageParts)) throw new Error(t('webPage.nothing'));
 
   const unit = planUnitNow();
+  signal.throwIfAborted();
   const made =
     plans.views.length > 0
       ? await pictures.plans({ records, projectId, file: run.file, title: run.title, paper: paperNow(), planUnit: unit, planUnderlay: true, planGrid: true }, plans.views)
       : null;
+  signal.throwIfAborted();
   const total = shots.length + (made?.pages.length ?? 0);
   let done = 0;
   run.progress(done, total);
@@ -123,9 +125,11 @@ export async function makeWebPage(run: WebPageRun, parts: Partial<WebPageParts> 
 
   const warnings: string[] = [];
   if (missing.length > 0) warnings.push(missingWarning(missing));
-  if (choice.sections.has('plans')) {
-    const { leftOutWords, planPageWarnings } = await import('../planExport');
-    warnings.push(...leftOutWords(plans.leftOut), ...(made ? planPageWarnings(made.pages) : []));
+  // Not the plan PDF's "scene with no setup left out": after a web page it reads as if the scene weren't in the page,
+  // and most scenes have no plan. The window's list counts the plans before.
+  if (made) {
+    const { planPageWarnings } = await import('../planExport');
+    warnings.push(...planPageWarnings(made.pages));
   }
   if (painted.unprintable > 0) warnings.push(tn('export.deck.unprintable', painted.unprintable));
   return { bytes, frames: shots.length, plans: painted.views.length, warnings };

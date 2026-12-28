@@ -3,12 +3,13 @@ import { setLocale } from '../../../core/i18n';
 import type { SbdRecord } from '../../../core/model/record';
 import { WEB_SECTIONS, type WebPageChoice, type WebSection } from '../../../core/model/webPage';
 import type { ProjectFile } from '../../../core/storage/driver';
+import { exportTitle } from '../names';
 import { HOSTILE, shape, tokenize, typedEverywhere, words } from './pageTokens';
 import { makeWebPage, type WebPageRun } from './run';
 import { standInParts, standInPictures, type StandInOptions } from './webPageStandIns';
 import { fixtureRecord, harborLights, IDS } from './webPageFixture';
 
-// The web page's run (Export as a web page, brief B): progress one step at a time to the total, a Stop between two
+// The web page's run (Export as a web page): progress one step at a time to the total, a Stop between two
 // frames that makes no page, a frame that throws named while the page is made, no page with nothing in it, a hostile
 // project through the whole run read by the strict tokenizer, each location's map composed once, and a long board made
 // quickly at about its pictures' own size.
@@ -28,7 +29,8 @@ function run(records: Readonly<Record<string, SbdRecord>>, picked: WebPageChoice
   return {
     records,
     projectId: p,
-    title: 'harbor-lights',
+    // The run's title, as the window gives it.
+    title: exportTitle(records[p]?.props, 'harbor-lights'),
     file: NO_FILE,
     choice: picked,
     now: NOW,
@@ -68,8 +70,9 @@ describe('making the web page', () => {
     const html = text(page.bytes);
     expect(html.startsWith('<!doctype html>\n<html lang="en">\n')).toBe(true);
     for (const heading of ['Schedule', 'Call sheets', 'Storyboard', 'Plans']) expect(html).toContain(`<a href="#section-${String(['Schedule', 'Call sheets', 'Storyboard', 'Plans'].indexOf(heading) + 1)}">${heading}</a>`);
-    // The diner has no room, no setup and no frames to list: the plan PDF's words for it.
-    expect(page.warnings).toEqual(['1 scene with no setup left out: nothing drawn and no frames.']);
+    // The diner has no room, no setup and no frames to list: the plan PDF's words for it aren't said after a web page,
+    // where most scenes have no plan.
+    expect(page.warnings).toEqual([]);
   });
 
   it('stops between two frames: the run rejects and no page is made', async () => {
@@ -81,6 +84,52 @@ describe('making the web page', () => {
     await expect(made).rejects.toThrow();
     expect(calls.frames).toEqual(['f1']);
     expect(given.steps.map(([done]) => done)).toEqual([0, 1]);
+  });
+
+  it('hears a Stop before the plans are laid out: they never are, and no page is made', async () => {
+    const controller = new AbortController();
+    const { pictures } = standInPictures();
+    const { parts } = standInParts(pictures);
+    let laidOut = 0;
+    const plans = pictures.plans;
+    pictures.plans = (args, views) => {
+      laidOut += 1;
+      return plans(args, views);
+    };
+    // Stopped while the fonts are read, the last thing gathered before the plans.
+    const fonts = parts.fonts;
+    parts.fonts = () => {
+      controller.abort();
+      return fonts();
+    };
+    const given = run(harborLights(), choice(['plans']), { signal: controller.signal });
+    const thrown: unknown = await makeWebPage(given, parts).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(thrown).toBe(controller.signal.reason);
+    expect(laidOut).toBe(0);
+  });
+
+  it('hears a Stop after the plans are laid out: nothing drawn, no progress, no page', async () => {
+    const controller = new AbortController();
+    const { pictures, calls } = standInPictures();
+    const { parts } = standInParts(pictures);
+    const plans = pictures.plans;
+    pictures.plans = async (args, views) => {
+      const made = await plans(args, views);
+      controller.abort();
+      return made;
+    };
+    const given = run(harborLights(), choice(['storyboard', 'plans']), { signal: controller.signal });
+    const thrown: unknown = await makeWebPage(given, parts).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(thrown).toBe(controller.signal.reason);
+    expect(given.steps).toEqual([]);
+    expect(calls.frames).toEqual([]);
+    expect(calls.paints).toBe(0);
   });
 
   it('names a frame that throws, and makes the page with the rest', async () => {
@@ -100,7 +149,7 @@ describe('making the web page', () => {
     expect(page).not.toContain('>Plans</a>');
   });
 
-  it('composes each location’s map once, however many days it is on (fix 8)', async () => {
+  it('composes each location’s map once, however many days it is on', async () => {
     const { mapsAsked, made } = make(harborLights(), choice(['callSheets']));
     const html = text((await made).bytes);
     expect(mapsAsked).toEqual([IDS.pier]);
