@@ -201,6 +201,13 @@ async function creditFit(page: Page): Promise<{ words: number; room: number }[]>
   }, CREDIT);
 }
 
+/**
+ * Whether Inter Tight's upright face has arrived, by the face's own state. Not document.fonts.check(): in WebKit it says
+ * true of a face that is still on its way.
+ */
+const interTightIsHere = (page: Page) =>
+  page.evaluate(() => [...document.fonts].some((face) => face.family.replace(/"/g, '') === 'Inter Tight' && face.style === 'normal' && face.status === 'loaded'));
+
 test('a credit measured before Inter Tight arrived is laid out again once it has, so its words fit in their strip', async ({ page }) => {
   await boardWithPicture(page);
   await typeCredit(page, CREDIT);
@@ -213,20 +220,18 @@ test('a credit measured before Inter Tight arrived is laid out again once it has
     await gate;
     await route.continue();
   });
-  await page.reload();
+  // Not waiting for the page's load event: WebKit asks for the font before it, and it would wait for the font held here.
+  await page.reload({ waitUntil: 'commit' });
   await page.getByRole('list', { name: 'Recent projects' }).getByRole('button', { name: /^Harbor Lights/ }).click();
   if (!(await boardTile(page).isVisible())) await sections(page).getByRole('button', { name: /^Moodboard/ }).click();
   if (!(await boardCanvas(page).isVisible())) await boardTile(page).locator('[data-board-open]').first().click();
   await expect(boardCanvas(page)).toBeVisible();
   await expect.poll(async () => Object.values(JSON.parse((await boardTile(page).locator('[data-board-data]').getAttribute('data-picture-levels')) ?? '{}') as Record<string, string>).length).toBe(1);
   await expect.poll(async () => (await creditFit(page)).length).toBe(1);
-  expect(await page.evaluate(() => document.fonts.check('400 14px "Inter Tight"'))).toBe(false);
+  expect(await interTightIsHere(page)).toBe(false);
 
   release();
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-  });
-  expect(await page.evaluate(() => document.fonts.check('400 14px "Inter Tight"'))).toBe(true);
+  await expect.poll(() => interTightIsHere(page)).toBe(true);
   // After the redraw: the words, measured in Inter Tight, within the strip less its two paddings (half a unit of play).
   // The strip is just as wide as its one line, so it is no wider either: a stand-in wider than Inter Tight (Chromium's on
   // Windows) leaves a strip too wide, one narrower a strip too narrow, and either is a layout kept from before the font.
