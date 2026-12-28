@@ -37,7 +37,9 @@ export const isMarkup = (value: unknown): value is Markup => typeof value === 'o
 const ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
 
 /**
- * Text as it can be shown: NUL and the C0 and C1 controls dropped (tab and line feed kept), DEL too, the bidi embeddings,
+ * Text as it can be shown: a carriage return (alone, as an old Mac file has it, or before a line feed) made one line feed,
+ * so an address typed in an old file keeps its lines; NUL and the other C0 and C1 controls dropped (tab and line feed
+ * kept), DEL too, the bidi embeddings,
  * overrides and isolates (U+202A to U+202E, U+2066 to U+2069) dropped, a lone surrogate made U+FFFD. One pass, by code
  * unit, with no lookbehind (Safari before 16.4 can't parse one).
  */
@@ -49,6 +51,12 @@ export function cleanText(value: string): string {
   };
   for (let i = 0; i < value.length; i += 1) {
     const c = value.charCodeAt(i);
+    if (c === 0x0d) {
+      flush(i);
+      if (value.charCodeAt(i + 1) !== 0x0a) out.push('\n');
+      run = i + 1;
+      continue;
+    }
     const control = (c < 0x20 && c !== 0x09 && c !== 0x0a) || (c >= 0x7f && c <= 0x9f);
     const bidi = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
     if (control || bidi) {
@@ -277,18 +285,25 @@ export function jump(id: string, words: Child, options: { class?: string } = {})
   return mint([`<a href="#${id}"${options.class === undefined ? '' : attributeParts({ class: options.class })}>`, ...childParts(words), '</a>']);
 }
 
-/** What a typed phone number may hold to be dialled: digits and the usual separators, a + at the start. */
-const PHONE = /^\+?[0-9 ().\-/*#]+$/;
+/**
+ * What a typed phone number may hold to be dialled: digits and the usual separators, a + at the start. Never `*` or `#`
+ * (a phone runs codes such as `*21*…#` that forward its calls) and never `/` (two numbers typed in one field would join
+ * into one wrong one).
+ */
+const PHONE = /^\+?[0-9 ().-]+$/;
+
+/** The most digits a phone number has (E.164). */
+const MOST_DIGITS = 15;
 
 /**
- * A phone number: a `tel:` link of its digits (and `+`, `*`, `#`) when what was typed is only digits and the usual
- * separators; else the text. With `contacts` false (every phone and email left out) only ever the text.
+ * A phone number: a `tel:` link of its digits (and a `+` first) when what was typed is only digits and the usual
+ * separators, 3 to 15 digits; else the text. With `contacts` false (every phone and email left out) only ever the text.
  */
 export function phone(number: string, contacts: boolean): Markup {
   const typed = number.trim();
   if (!contacts || !PHONE.test(typed)) return text(number);
-  const digits = typed.replace(/[^0-9*#]/g, '');
-  if (digits.replace(/[*#]/g, '').length < 3 || digits.length > 32) return text(number);
+  const digits = typed.replace(/[^0-9]/g, '');
+  if (digits.length < 3 || digits.length > MOST_DIGITS) return text(number);
   return mint([`<a href="tel:${typed.startsWith('+') ? '+' : ''}${digits}">`, escaped(number), '</a>']);
 }
 
@@ -317,17 +332,56 @@ export function picturedAs(bytes: Uint8Array, type: PictureType): boolean {
   return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
 }
 
-/** A picture inside the page, as a `data:` address; nothing when the bytes aren't that type's. */
-export function picture(bytes: Uint8Array, type: PictureType, options: { alt: string; width: number; height: number; class?: string }): Markup | null {
+declare const encodedBrand: unique symbol;
+
+/**
+ * A picture's bytes checked and written as base64 as soon as it is made, so the bytes can be let go and a long board
+ * isn't held twice. Only this file makes one, from bytes that start as their type does.
+ */
+export interface EncodedPicture {
+  readonly [encodedBrand]: true;
+}
+
+const encodings = new WeakMap<object, { type: PictureType; base64: string }>();
+
+/** The bytes as base64 for picture(), or null when they aren't that type's. */
+export function encodePicture(bytes: Uint8Array, type: PictureType): EncodedPicture | null {
   if (!picturedAs(bytes, type)) return null;
+  const made = Object.freeze({}) as EncodedPicture;
+  encodings.set(made, { type, base64: base64(bytes) });
+  return made;
+}
+
+/** How many characters an encoded picture's base64 has (for a page's size). */
+export const encodedLength = (picture: EncodedPicture): number => encodings.get(picture)?.base64.length ?? 0;
+
+/**
+ * A picture inside the page, as a `data:` address, from its bytes or from encodePicture's; nothing when the bytes aren't
+ * that type's.
+ */
+export function picture(source: Uint8Array | EncodedPicture, type: PictureType, options: { alt: string; width: number; height: number; class?: string }): Markup | null {
+  let data: string;
+  if (source instanceof Uint8Array) {
+    if (!picturedAs(source, type)) return null;
+    data = base64(source);
+  } else {
+    const encoded = encodings.get(source);
+    if (!encoded || encoded.type !== type) return null;
+    data = encoded.base64;
+  }
   const { alt, width, height } = options;
-  return mint([`<img src="data:${type};base64,${base64(bytes)}"${attributeParts({ alt, width: Math.round(width), height: Math.round(height), ...(options.class === undefined ? {} : { class: options.class }) })}>`]);
+  return mint([`<img src="data:${type};base64,`, data, `"${attributeParts({ alt, width: Math.round(width), height: Math.round(height), ...(options.class === undefined ? {} : { class: options.class }) })}>`]);
 }
 
 // -- The page -----------------------------------------------------------------------------------------------------------
 
 /** The markup's text, for the page assembler alone: every part in order, joined once. */
 export function markupText(markup: Markup): string {
+  return markupStrings(markup).join('');
+}
+
+/** The markup's strings in order, unjoined: the page is encoded part by part (page.ts), never held as one string. */
+export function markupStrings(markup: Markup): string[] {
   const out: string[] = [];
   const stack: Part[] = [markup];
   while (stack.length > 0) {
@@ -340,7 +394,7 @@ export function markupText(markup: Markup): string {
     if (!parts) throw new Error('The web page takes only its own markup.');
     for (let i = parts.length - 1; i >= 0; i -= 1) stack.push(parts[i] as Part);
   }
-  return out.join('');
+  return out;
 }
 
 export interface DocumentParts {
@@ -360,6 +414,11 @@ export interface DocumentParts {
  * one style element; then the body.
  */
 export function documentText(parts: DocumentParts): string {
+  return documentStrings(parts).join('');
+}
+
+/** The whole document's strings in order, unjoined (documentText's). */
+export function documentStrings(parts: DocumentParts): string[] {
   if (!/^[A-Za-z-]{2,5}$/.test(parts.lang)) throw new Error('The web page needs a language.');
   if (!/^[\w\-' ;:./+=]+$/.test(parts.policy)) throw new Error('The web page needs its policy.');
   // The style sheet is the page's own; nothing in it may end its element or start another.
@@ -378,7 +437,7 @@ export function documentText(parts: DocumentParts): string {
     `<title>${escaped(parts.title)}</title>\n`,
     `<style>${parts.style}</style>\n`,
     '</head>\n',
-    markupText(parts.body),
+    ...markupStrings(parts.body),
     '\n</html>\n',
-  ].join('');
+  ];
 }

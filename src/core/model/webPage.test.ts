@@ -162,8 +162,10 @@ describe('nothing more', () => {
     for (const word of ['Ana walks', 'Sony FX3', 'Wide side']) expect(sheets).not.toContain(word);
     expect(sheets).toContain('9 Harbor Walk');
     const storyboard = webPageRecords(records, p, choice(['storyboard']));
-    // The frames, their scenes, pictures and sketches, and the logo: no day, person, place, plan or gear.
-    expect(Object.values(storyboard).map((r) => r.type).sort()).toEqual(['media', 'media', 'project', 'scene', 'scene', 'shot', 'shot', 'shot', 'stroke']);
+    // The frames, their scenes, pictures and sketches, the logo, and the days' dates (brief B, fix 2: "This day only" is
+    // that day in every section): no person, place, plan or gear, and nothing of a day but its date.
+    expect(Object.values(storyboard).map((r) => r.type).sort()).toEqual(['media', 'media', 'project', 'scene', 'scene', 'shoot_day', 'shoot_day', 'shoot_day', 'shot', 'shot', 'shot', 'stroke']);
+    for (const day of Object.values(storyboard).filter((r) => r.type === 'shoot_day')) expect(Object.keys(day.props).filter((prop) => prop !== 'date')).toEqual([]);
   });
 
   it('leaves out dialogue and action with the switch, and every phone and email with the other, the hospital’s aside', () => {
@@ -282,3 +284,55 @@ const LEFT_OUT: readonly string[] = [
   'settings_preset.name', 'settings_preset.settings',
   'folder.name', 'folder.department', 'folder.sharing', 'folder.sharing_departments',
 ];
+
+describe('brief B’s fixes to what goes', () => {
+  it('keeps the frames’ days for the storyboard alone, so one day is that day’s frames and the header can name it', () => {
+    const picked = choice(['storyboard'], { dayId: IDS.day2 });
+    const one = webPageRecords(harborLights(), p, picked);
+    expect(one.f3?.props.shoot_day_id).toBe(IDS.day2);
+    expect(one[IDS.day2]?.props).toEqual({ date: '2026-12-15' });
+    // A day not on the page keeps its date alone; the one day is numbered among them.
+    expect(one[IDS.day1]?.props).toEqual({ date: '2026-12-14' });
+    expect(webPageDays(one, p, picked).map((d) => d.number)).toEqual([2]);
+  });
+
+  it('lets a picture go by the frame or underlay on the page that names it, wherever it sits, if it is live up to the project', () => {
+    const records = harborLights([
+      // An imported file's frame naming a picture filed under a location, and one under a trashed scene.
+      fixtureRecord('elsewhere', 'media', IDS.pier, { kind: 'image', file: 'e'.repeat(64), width: 40, height: 30, taken_at: 'MARK:taken' }),
+      fixtureRecord('buried', 'media', 'gone', { kind: 'image', file: 'b'.repeat(64), width: 40, height: 30 }),
+      fixtureRecord('f4', 'shot', IDS.diner, { number: '2B', status: 'need', media_id: 'elsewhere', shoot_day_id: IDS.day2 }),
+      fixtureRecord('f5', 'shot', IDS.diner, { number: '2C', status: 'need', media_id: 'buried', shoot_day_id: IDS.day2 }),
+      fixtureRecord('binned', 'media', IDS.diner, { kind: 'image', file: 'd'.repeat(64), width: 40, height: 30 }, '2026-12-09T10:00:00.000Z'),
+      fixtureRecord('f6', 'shot', IDS.diner, { number: '2D', status: 'need', media_id: 'binned', shoot_day_id: IDS.day2 }),
+      fixtureRecord('f7', 'shot', IDS.diner, { number: '2E', status: 'need', media_id: 'never-was', shoot_day_id: IDS.day2 }),
+      // An underlay naming a picture under the project.
+      fixtureRecord('room-pic', 'media', p, { kind: 'image', file: 'a'.repeat(64), width: 100, height: 80 }),
+      fixtureRecord('underlay1', 'plan_item', 'room1', { kind: 'underlay', media_id: 'room-pic', x: 0, y: 0, width: 500, height: 400 }),
+    ]);
+    const story = webPageRecords(records, p, choice(['storyboard']));
+    expect(story.elsewhere?.props).toEqual({ kind: 'image', file: 'e'.repeat(64), width: 40, height: 30 });
+    expect(story.buried).toBeUndefined();
+    // A frame naming a picture that is there but doesn't go shows empty (a trashed one, as the board shows it); one naming
+    // nothing keeps the name, so it says it's missing, as the board does.
+    expect(story.f5?.props.media_id).toBeUndefined();
+    expect(story.f6?.props.media_id).toBeUndefined();
+    expect(pictureView(records, shotFields((records.f6 as SbdRecord).props))).toBeNull();
+    expect(story.f7?.props.media_id).toBe('never-was');
+    expect(pictureView(story, shotFields((story.f7 as SbdRecord).props))?.sha256).toBe('');
+    expect(story['room-pic']).toBeUndefined();
+    // Its parent isn't in the map, and no reader minds: the board draws it, the scene's frames are all there.
+    expect(story[IDS.pier]).toBeUndefined();
+    const f4 = story.f4 as SbdRecord;
+    expect(pictureView(story, shotFields(f4.props))?.sha256).toBe('e'.repeat(64));
+    expect(board(story, p).find((scene) => scene.record.id === IDS.diner)?.shots.map((s) => s.record.id)).toEqual(['f3', 'f4', 'f5', 'f6', 'f7']);
+    // A frame not on the page (another day's) names no picture that goes.
+    expect(webPageRecords(records, p, choice(['storyboard'], { dayId: IDS.day1 })).elsewhere).toBeUndefined();
+    const plans = webPageRecords(records, p, choice(['plans']));
+    expect(plans['room-pic']?.props).toEqual({ kind: 'image', file: 'a'.repeat(64), width: 100, height: 80 });
+    expect(plans.elsewhere).toBeUndefined();
+    expect(() => planPages(plans, p, projectPlanViews(plans, p), { paper: 'letter', unit: 'metres', underlay: true, grid: true, title: 'Harbor Lights', now: new Date(), zones: new Map(), measure: (text, _face, size) => text.length * size * 0.5 })).not.toThrow();
+    // The logo's rule stays: under the project, named by the company, with its role.
+    expect(story.logo?.props.role).toBe('company_logo');
+  });
+});

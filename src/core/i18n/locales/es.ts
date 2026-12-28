@@ -4231,6 +4231,11 @@ export const es: Messages = {
   'webPage.neverIssued': 'Sin emitir',
   'webPage.mapNotHeld': 'Sin mapa: no se había cargado en esta computadora.',
   'webPage.fontLicence': 'Fuentes: Inter Tight y JetBrains Mono, SIL Open Font License 1.1',
+  'webPage.nothing': 'No hay nada que poner en la página. Elige otra sección o día.',
+  'webPage.section.schedule': 'Calendario',
+  'webPage.section.callSheets': 'Hojas de llamado',
+  'webPage.section.storyboard': 'Storyboard',
+  'webPage.section.plans': 'Plantas',
   // 6.17: per-department prints.
   'export.plan.departments': 'Departamentos',
   'export.plan.departments.everything': 'Todo',

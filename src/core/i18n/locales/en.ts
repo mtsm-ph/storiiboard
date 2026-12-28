@@ -4242,6 +4242,11 @@ export const en = {
   'webPage.neverIssued': 'Not issued',
   'webPage.mapNotHeld': 'No map here: it wasn’t loaded on this computer.',
   'webPage.fontLicence': 'Fonts: Inter Tight and JetBrains Mono, SIL Open Font License 1.1',
+  'webPage.nothing': 'Nothing to put in the page. Pick another section or day.',
+  'webPage.section.schedule': 'Schedule',
+  'webPage.section.callSheets': 'Call sheets',
+  'webPage.section.storyboard': 'Storyboard',
+  'webPage.section.plans': 'Plans',
   // 6.17: per-department prints.
   'export.plan.departments': 'Departments',
   'export.plan.departments.everything': 'Everything',

@@ -2,7 +2,7 @@ import { callSheet } from './callsheet';
 import { COMPANY_LOGO_ROLE } from './company';
 import { dayLocations, personContacts } from './departmentCopy';
 import type { JsonValue, Props, RecordType, SbdRecord } from './record';
-import { projectShootDays, type ShootDay } from './shootDay';
+import { frameDayId, projectShootDays, type ShootDay } from './shootDay';
 
 // Export as a web page (Kevin, Dec 12): one self-contained .html file a person can send to people outside the
 // production. A project can come from someone else, so this is a trust boundary, built the way a department's copy is
@@ -107,7 +107,8 @@ export const WEB_PAGE_PROPS: Readonly<Record<RecordType, Readonly<Record<string,
     media_id: goes(B),
     crop: goes(B),
     picture_ai: goes(B),
-    shoot_day_id: goes(S, C, P),
+    // "This day only" is that day in every section: the storyboard of one day is its frames.
+    shoot_day_id: goes(...ALL),
     // Setups shared count once in a day's totals; a plan's frames.
     setup_id: goes(S, P),
     location_id: goes(S, C, P),
@@ -189,8 +190,9 @@ export const WEB_PAGE_PROPS: Readonly<Record<RecordType, Readonly<Record<string,
     ...leftOut(['department', 'quantity', 'source', 'owner', 'day_rate', 'notes']),
   },
   shoot_day: {
-    // Every live day's date numbers the days ("Day 2"); a day not on the page keeps its date alone (DAY_ONLY).
-    date: goes(S, C, P),
+    // Every live day's date numbers the days ("Day 2"), and the header names the one day in every section; a day not on
+    // the page keeps its date alone (DAY_ONLY).
+    date: goes(...ALL),
     call_time: goes(S, C),
     wrap_time: goes(S, C),
     people_ids: goes(C),
@@ -511,17 +513,29 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
   const byId = (id: JsonValue | undefined): SbdRecord | undefined => (typeof id === 'string' && Object.hasOwn(records, id) ? records[id] : undefined);
   const goesByType = (record: SbdRecord): boolean => record.id === projectId || (live(record) && typeServes(record.type, sections));
 
-  // A picture goes only where something on the page draws it: a frame's own picture (storyboard), an underlay's (plans),
-  // the company's logo (every page). Never a video, a PDF, a link, a file, a scout photo or the kept script.
+  // A picture goes only where something on the page draws it: a picture a frame on the page names (storyboard), one an
+  // underlay on the page names (plans), the company's logo (every page). By name, not by place: the app keeps a frame's
+  // picture under that frame, but an imported file can name one that sits elsewhere, and the board draws it all the same
+  // (pictureView asks only that it is live), so it goes whatever it sits under, as long as it is live up to the project;
+  // its record then stands in the map without its parent, which no reader asks for. Never a video, a PDF, a link, a
+  // file, the kept script, or a picture nothing on the page names (a scout photo, the theme's image).
   const logoId = isObject(project.props.company) ? text(project.props.company.logo_id) : '';
+  let named: Set<string> | null = null;
+  const namedPictures = (): Set<string> => {
+    if (named) return named;
+    named = new Set<string>();
+    for (const record of all) {
+      // A frame on the page: with one day, only that day's frames are.
+      if (record.type === 'shot' && sections.has(B) && goesRecord(record) && (choice.dayId === null || frameDayId(records, record) === choice.dayId)) named.add(text(record.props.media_id));
+      if (record.type === 'plan_item' && sections.has(P) && record.props.kind === 'underlay' && goesRecord(record)) named.add(text(record.props.media_id));
+    }
+    named.delete('');
+    return named;
+  };
   const mediaGoes = (media: SbdRecord): boolean => {
-    if (media.props.kind !== 'image' || media.parentId === null) return false;
-    const parent = byId(media.parentId);
-    if (!parent) return false;
-    if (parent.id === projectId) return media.id === logoId && media.props.role === COMPANY_LOGO_ROLE;
-    if (parent.type === 'shot') return sections.has(B) && parent.props.media_id === media.id;
-    if (parent.type === 'plan_item') return sections.has(P) && parent.props.kind === 'underlay' && parent.props.media_id === media.id;
-    return false;
+    if (media.props.kind !== 'image' || !live(media)) return false;
+    if (media.parentId === projectId && media.id === logoId && media.props.role === COMPANY_LOGO_ROLE) return true;
+    return namedPictures().has(media.id);
   };
 
   // Gear only as the plans draw or list it: a camera's body or lens, a light's or a flag's gear, a frame's lens.
@@ -539,7 +553,8 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
     const known = decided.get(record.id);
     if (known !== undefined) return known;
     let answer = goesByType(record);
-    if (answer && record.id !== projectId) {
+    // A picture goes by what names it (mediaGoes), whatever it sits under; everything else only under what goes.
+    if (answer && record.id !== projectId && record.type !== 'media') {
       const parent = record.parentId === null ? undefined : byId(record.parentId);
       answer = parent !== undefined && (parent.id === projectId || goesRecord(parent));
     }
@@ -584,6 +599,13 @@ export function webPageRecords(records: Records, projectId: string, choice: WebP
           break;
         default:
           kept = undefined;
+      }
+      // A frame naming a picture that is there but doesn't go (in the Trash, under something in it, not a picture) shows
+      // as empty, as the board shows it; one naming nothing at all keeps the name, so the page says it's missing, as the
+      // board does.
+      if (record.type === 'shot' && prop === 'media_id') {
+        const named = byId(kept);
+        if (named && !goesRecord(named)) kept = undefined;
       }
       if (kept !== undefined) put(props, prop, kept);
     }

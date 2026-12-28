@@ -2,6 +2,7 @@ import tokens from '../../../../design/tokens/tokens.json';
 import { PAPER, type Surfaces } from '../../../ui/theme/generator/families';
 import { readProjectTheme } from '../../../ui/theme/projectTheme';
 import type { JsonValue } from '../../../core/model/record';
+import { ASPECT_RATIOS, type AspectRatio } from '../../../core/model/storyboard';
 import { base64 } from './base64';
 
 // The web page's one style sheet (Export as a web page): the kit's feel on paper (design/DESIGN.md: paper ground, ink type,
@@ -42,9 +43,31 @@ export const CLASS = {
   address: 'address',
   licence: 'licence',
   frame: 'frame',
+  // The storyboard: a scene's block, its frames' grid, a frame's picture or its empty box, the AI mark, the status.
+  board: 'board',
+  frames: 'frames',
+  shot: 'shot',
+  blank: 'blank',
+  ai: 'ai',
+  status: 'status',
+  // The plans: a view, a page's picture, its legend's words.
+  plan: 'plan',
+  planPage: 'plan-page',
+  legend: 'legend',
 } as const;
 
-export const CLASS_NAMES: ReadonlySet<string> = new Set(Object.values(CLASS));
+/** A frame's box class for the project's frame shape, by its known id ("2.39:1" is `aspect-2-39-1`). */
+export const aspectClass = (id: AspectRatio): string => `aspect-${id.replace(/[.:]/g, '-')}`;
+
+/** An aspect ratio's id as two whole numbers, width and height ("2.39:1" is 239 by 100). */
+export function aspectNumbers(id: AspectRatio): [number, number] {
+  const [width = '1', height = '1'] = id.split(':');
+  const places = Math.max(width.split('.')[1]?.length ?? 0, height.split('.')[1]?.length ?? 0);
+  const scale = 10 ** places;
+  return [Math.round(Number(width) * scale), Math.round(Number(height) * scale)];
+}
+
+export const CLASS_NAMES: ReadonlySet<string> = new Set([...Object.values(CLASS), ...ASPECT_RATIOS.map((a) => aspectClass(a.id))]);
 
 /** The colours a mode needs, by CSS name. */
 interface ModeColours {
@@ -142,7 +165,29 @@ const RULES = [
   '.totals{display:flex;flex-wrap:wrap;gap:4px 16px}',
   '.address{overflow-wrap:anywhere}',
   `.licence pre{white-space:pre-wrap;font:400 12px/1.5 ${MONO};margin-top:8px}`,
-  '.frame{break-inside:avoid}',
+  '.frame{break-inside:avoid;min-width:0}',
+  // The storyboard: three frames to a row from 900px, two from 560px, one below; each picture in a 1.5px rule.
+  '.board{margin:16px 0}',
+  '.board h3{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:6px 0;border-bottom:1.5px solid var(--rule);margin-bottom:8px}',
+  '.frames{display:grid;grid-template-columns:minmax(0,1fr);gap:16px 12px}',
+  '@media (min-width:560px){.frames{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+  '@media (min-width:900px){.frames{grid-template-columns:repeat(3,minmax(0,1fr))}}',
+  '.frame figcaption{margin-top:6px;font-size:13px}',
+  '.frame figcaption p{margin:2px 0}',
+  '.shot,.blank{display:block;width:100%;border:1.5px solid var(--rule)}',
+  '.shot{height:auto}',
+  `.blank{display:flex;align-items:center;justify-content:center;padding:8px;text-align:center;font:600 11px/1.4 ${MONO};text-transform:uppercase;letter-spacing:0.08em}`,
+  ...ASPECT_RATIOS.map((a) => {
+    const [width, height] = aspectNumbers(a.id);
+    return `.${aspectClass(a.id)}{aspect-ratio:${String(width)}/${String(height)}}`;
+  }),
+  `.ai{font:700 10px/1.2 ${MONO};border:1px solid currentColor;padding:0 3px}`,
+  `.status{font-family:${MONO}}`,
+  // The plans: each page's picture at the page's full width, its legend's words under it.
+  '.plan{margin:16px 0}',
+  '.plan-page{display:block;width:100%;height:auto;border:1.5px solid var(--rule);margin:8px 0}',
+  '.legend h4{margin-top:8px}',
+  '.legend ul{margin:2px 0}',
   'footer{border-top:1.5px solid var(--rule);margin-top:24px;padding-top:8px;font-size:13px}',
   'footer p{margin:4px 0}',
   'img{max-width:100%;height:auto}',
@@ -158,12 +203,17 @@ export function styleSheet(theme: JsonValue | undefined, fonts: StyleFonts): str
     // JetBrains Mono's variable file holds 100 to 800.
     face('JetBrains Mono', fonts.mono, '100 800'),
     `:root{color-scheme:light dark;${variables(colours.light)};${FIXED}}`,
-    `@media (prefers-color-scheme:dark){:root{${variables(colours.dark)}}.changed{color:inherit}}`,
     ...RULES,
-    // On paper: the light colours whatever the reader's scheme, each day on a page of its own, nothing split that
-    // reads as one, and a web link's address readable where its words aren't it.
+    // The dark colours after the constant rules, so its own rules win there: "Changed since issued" in the plain text
+    // colour (Truffle on the dark ground fails AA).
+    `@media (prefers-color-scheme:dark){:root{${variables(colours.dark)}}.changed{color:var(--text)}}`,
+    // On paper: the light colours whatever the reader's scheme; every section but the first on a new page, and every
+    // call sheet and plan but the first of its section (`~`: the sheet may hold no `>`), so a section's heading is never
+    // left alone at a page's foot; nothing split that reads as one; three frames to a row; a web link's address readable
+    // where its words aren't it.
     `@media print{:root{color-scheme:light;${variables(colours.light)}}.changed{color:var(--warning)}body{max-width:none;padding:0}` +
-      '.sheet{break-before:page}.box,.person,.scene,.safety,.frame,.day{break-inside:avoid}.contents{display:none}' +
+      '.section ~ .section,.sheet ~ .sheet,.plan ~ .plan{break-before:page}.box,.person,.scene,.safety,.frame,.day,.plan-page{break-inside:avoid}' +
+      '.contents{display:none}.frames{grid-template-columns:repeat(3,minmax(0,1fr))}.plan details{display:none}' +
       'a[href^="http"]:not(.address)::after{content:" (" attr(href) ")";font-size:11px}}',
     '@page{margin:12mm}',
   ].join('\n');

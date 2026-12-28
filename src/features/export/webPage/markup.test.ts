@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { base64 } from './base64';
-import { cleanText, el, isMarkup, jump, join, lines, link, mail, markupText, phone, picture, text, type Markup } from './markup';
+import { cleanText, el, encodedLength, encodePicture, isMarkup, jump, join, lines, link, mail, markupText, phone, picture, text, type Markup } from './markup';
 import { CLASS } from './style';
 
 // The web page's writer (Export as a web page): text is always text, links only by their rules, pictures only as what
@@ -18,7 +18,8 @@ describe('text', () => {
   });
 
   it('drops controls but tab and line feed, the bidi controls, and makes a lone surrogate U+FFFD', () => {
-    expect(cleanText('a\u0000b\u0007c\td\ne\r\u007f\u0085f')).toBe('abc\td\nef');
+    // A carriage return is a line feed (brief B, fix 7): an address typed in an old file keeps its lines.
+    expect(cleanText('a\u0000b\u0007c\td\ne\r\u007f\u0085f')).toBe('abc\td\ne\nf');
     expect(cleanText('x\u202Ey\u202Az\u2066w\u2069')).toBe('xyzw');
     expect(cleanText('a\uD800b\uDC00c')).toBe('a\uFFFDb\uFFFDc');
     expect(cleanText('end\uD83D')).toBe('end\uFFFD');
@@ -105,7 +106,8 @@ describe('links', () => {
   it('dial only what was typed as digits and the usual separators, and never with contacts left out', () => {
     expect(html(phone('+1 (555) 010-0101', true))).toBe('<a href="tel:+15550100101">+1 (555) 010-0101</a>');
     expect(html(phone('555.0102 ext *3#', true))).toBe('555.0102 ext *3#');
-    expect(html(phone('555-0102 #2', true))).toBe('<a href="tel:5550102#2">555-0102 #2</a>');
+    // A `#` is never dialled (brief B, fix 6): a phone runs codes such as *21*…# that forward its calls.
+    expect(html(phone('555-0102 #2', true))).toBe('555-0102 #2');
     for (const typed of ['555-0101?subject=x', '555-0101, 555-0102', '555-0101;ext=2', '555%0a0101', 'call Lou', '12', '+1 555 0101 + 2', '<555>']) {
       expect(html(phone(typed, true)), typed).not.toContain('<a');
     }
@@ -145,5 +147,35 @@ describe('pictures', () => {
     const big = new Uint8Array(200_000).map((_, i) => (i * 7) % 256);
     expect(base64(big)).toBe(Buffer.from(big).toString('base64'));
     expect(base64(new Uint8Array())).toBe('');
+  });
+});
+
+describe('brief B’s fixes to the writer', () => {
+  it('reads a carriage return, alone or before a line feed, as one line feed (fix 7)', () => {
+    expect(cleanText('9 Harbor Walk\rNew York')).toBe('9 Harbor Walk\nNew York');
+    expect(cleanText('9 Harbor Walk\r\nNew York\r\n')).toBe('9 Harbor Walk\nNew York\n');
+    expect(cleanText('a\r\rb')).toBe('a\n\nb');
+    expect(html(lines('9 Harbor Walk\rNew York'))).toBe('9 Harbor Walk<br>New York');
+    expect(html(lines('9 Harbor Walk\r\nNew York'))).toBe('9 Harbor Walk<br>New York');
+  });
+
+  it('dials only digits with a + first: never a code with * or #, two numbers with /, or more than 15 digits (fix 6)', () => {
+    for (const typed of ['*21*5550101#', '#31#5550101', '555-0101 / 555-0102', '555-0101/0102', '+1 555 0101 0101 0101 01', '1234567890123456']) {
+      expect(html(phone(typed, true)), typed).toBe(html(text(typed)));
+    }
+    expect(html(phone('+44 20 7946 0958', true))).toBe('<a href="tel:+442079460958">+44 20 7946 0958</a>');
+    expect(html(phone('123456789012345', true))).toBe('<a href="tel:123456789012345">123456789012345</a>');
+    expect(html(phone('(555) 010.0101', true))).toBe('<a href="tel:5550100101">(555) 010.0101</a>');
+  });
+});
+
+describe('encoded pictures', () => {
+  it('are the same picture as from bytes, made only from bytes of their type', () => {
+    const encoded = encodePicture(JPEG, 'image/jpeg');
+    if (!encoded) throw new Error('not encoded');
+    expect(html(picture(encoded, 'image/jpeg', { alt: '1A', width: 720, height: 405 }))).toBe(html(picture(JPEG, 'image/jpeg', { alt: '1A', width: 720, height: 405 })));
+    expect(picture(encoded, 'image/png', { alt: '', width: 1, height: 1 })).toBeNull();
+    expect(encodePicture(PNG, 'image/jpeg')).toBeNull();
+    expect(encodedLength(encoded)).toBe(base64(JPEG).length);
   });
 });

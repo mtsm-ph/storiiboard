@@ -10,9 +10,10 @@ import type { PdfForecast } from '../../callsheets/callSheetPdf';
 import { callSheetFingerprint } from '../../callsheets/fingerprint';
 import { callSheet } from '../../../core/model/callsheet';
 import { issueState, type IssueState } from './callSheets';
-import { cleanText } from './markup';
-import { webPageText, type WebPageInput } from './page';
+import { cleanText, text } from './markup';
+import { utf8Length, webPageBytes, webPageText, type WebPageInput } from './page';
 import { pageColours, pagePolicy, styleSheet } from './style';
+import { HOSTILE, shape, tokenize, typedEverywhere, words } from './pageTokens';
 import { fixtureRecord, harborLights, IDS } from './webPageFixture';
 
 // The web page (Export as a web page), read back as text: its head byte for byte, one style sheet whose hash the policy
@@ -60,132 +61,6 @@ const page = (records: Readonly<Record<string, SbdRecord>>, picked?: WebPageChoi
 afterEach(() => {
   setLocale('en');
 });
-
-// -- A strict tokenizer --------------------------------------------------------------------------------------------------
-
-interface Token {
-  kind: 'open' | 'close' | 'text';
-  /** The tag, or the decoded text. */
-  value: string;
-  attributes: [string, string][];
-}
-
-const VOID = new Set(['meta', 'link', 'img', 'br']);
-const RAW = new Set(['title', 'style']);
-const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#96': '`' };
-
-/** Decodes the page's own entities; any other `&` is an error. */
-function decode(raw: string): string {
-  return raw.replace(/&([a-z0-9#]+);|&/g, (all, name: string | undefined) => {
-    const value = name === undefined ? undefined : ENTITIES[name];
-    if (value === undefined) throw new Error(`An entity the page never writes: ${all}`);
-    return value;
-  });
-}
-
-/** Tags, attributes in double quotes, text, and the raw text of title and style; anything else is an error. */
-function tokenize(html: string): Token[] {
-  if (!html.startsWith('<!doctype html>\n')) throw new Error('No doctype');
-  const tokens: Token[] = [];
-  let at = '<!doctype html>\n'.length;
-  const stack: string[] = [];
-  while (at < html.length) {
-    if (html.startsWith('</', at)) {
-      const match = /^<\/([a-z][a-z0-9]*)>/.exec(html.slice(at, at + 40));
-      if (!match?.[1]) throw new Error(`A bad end tag at ${String(at)}: ${html.slice(at, at + 30)}`);
-      if (stack.pop() !== match[1]) throw new Error(`An end tag out of order: ${match[1]}`);
-      tokens.push({ kind: 'close', value: match[1], attributes: [] });
-      at += match[0].length;
-    } else if (html[at] === '<') {
-      const name = /^<([a-z][a-z0-9]*)/.exec(html.slice(at, at + 40))?.[1];
-      if (!name) throw new Error(`Not a tag at ${String(at)}: ${html.slice(at, at + 30)}`);
-      at += name.length + 1;
-      const attributes: [string, string][] = [];
-      for (;;) {
-        if (html[at] === '>') {
-          at += 1;
-          break;
-        }
-        const attribute = /^ ([a-z][a-z-]*)(?:="([^"<>]*)")?/.exec(html.slice(at, at + 4_000_000));
-        if (!attribute?.[1]) throw new Error(`A bad attribute in ${name} at ${String(at)}: ${html.slice(at, at + 30)}`);
-        attributes.push([attribute[1], decode(attribute[2] ?? '')]);
-        at += attribute[0].length;
-      }
-      tokens.push({ kind: 'open', value: name, attributes });
-      if (RAW.has(name)) {
-        const end = html.indexOf(`</${name}>`, at);
-        if (end < 0) throw new Error(`${name} never ends`);
-        const raw = html.slice(at, end);
-        if (raw.includes('<')) throw new Error(`Markup in ${name}`);
-        tokens.push({ kind: 'text', value: name === 'title' ? decode(raw) : raw, attributes: [] });
-        tokens.push({ kind: 'close', value: name, attributes: [] });
-        at = end + name.length + 3;
-      } else if (!VOID.has(name)) stack.push(name);
-    } else {
-      const end = html.indexOf('<', at);
-      const raw = html.slice(at, end < 0 ? html.length : end);
-      if (raw.includes('>')) throw new Error(`A bare > in text: ${raw.slice(0, 40)}`);
-      tokens.push({ kind: 'text', value: decode(raw), attributes: [] });
-      at += raw.length;
-    }
-  }
-  if (stack.length > 0) throw new Error(`Never closed: ${stack.join(', ')}`);
-  return tokens;
-}
-
-/** What the page is made of: its elements and their attributes' names, in order, without the text. */
-const shape = (tokens: readonly Token[]): string[] => tokens.filter((t) => t.kind !== 'text').map((t) => (t.kind === 'close' ? `/${t.value}` : [t.value, ...t.attributes.map(([name]) => name)].join(' ')));
-const words = (tokens: readonly Token[]): string => tokens.filter((t) => t.kind === 'text').map((t) => t.value).join('\u0001');
-
-// -- Typed words everywhere -------------------------------------------------------------------------------------------
-
-/** Every field a person types, by type, that the page's sections may print. */
-const TYPED: Readonly<Record<string, readonly string[]>> = {
-  project: ['title', 'name'],
-  scene: ['number', 'name'],
-  shot: ['number', 'action', 'dialogue'],
-  location: ['name', 'address', 'parking', 'power', 'contact_name', 'contact_phone', 'hospital_name', 'hospital_address', 'hospital_phone'],
-  person: ['name', 'title', 'phone', 'email'],
-  character: ['name'],
-  setup: ['name'],
-  callsheet: ['notes', 'safety_notes'],
-  note: ['text'],
-};
-
-/** Harbor Lights with `word` in every typed field, the company's name too. */
-function typedEverywhere(word: string): Record<string, SbdRecord> {
-  const records = harborLights();
-  for (const record of Object.values(records)) {
-    const fields = TYPED[record.type];
-    if (!fields || record.trashedAt !== null) continue;
-    const props = { ...record.props };
-    for (const field of fields) if (typeof props[field] === 'string') props[field] = word;
-    if (record.type === 'project' && typeof props.company === 'object' && props.company !== null && !Array.isArray(props.company)) props.company = { ...props.company, name: word };
-    records[record.id] = { ...record, props };
-  }
-  return records;
-}
-
-const HOSTILE = [
-  '<script>alert(1)</script>',
-  '"><img src=x onerror=alert(1)>',
-  "'><svg onload=alert(1)>",
-  '</style><script>alert(1)</script>',
-  '</title><script>alert(1)</script>',
-  '--><script>alert(1)</script>',
-  '<!-- comment',
-  ']]><script>',
-  '&lt;script&gt;',
-  '<scr\u0000ipt>alert(1)</scr\u0000ipt>',
-  'Dock\u202Ekcod',
-  'Pier\uD800 9',
-  '`${alert(1)}`',
-  'javascript:alert(1)',
-  '<a href="https://evil.example">x</a>',
-  '<style>body{display:none}</style>',
-  '<meta http-equiv="refresh" content="0;url=https://evil.example">',
-  '<base href="https://evil.example/">',
-];
 
 describe('the page, read back by a strict tokenizer', () => {
   it('has the same elements and attributes with a hostile word in every typed field as with plain words, and the words read as typed', async () => {
@@ -273,7 +148,8 @@ describe('the page’s head and what it may hold', () => {
   it('lists each section in the contents, and each day under the call sheets', async () => {
     const html = await page(harborLights(), choice(['schedule', 'callSheets']));
     const nav = /<nav[^>]*>.*<\/nav>/s.exec(html)?.[0] ?? '';
-    expect(nav).toContain('<a href="#section-1">Shoot days</a>');
+    // The section's own word (brief B, fix 10).
+    expect(nav).toContain('<a href="#section-1">Schedule</a>');
     expect(nav).toContain('<a href="#section-2">Call sheets</a>');
     expect(nav).toContain('<a href="#day-1">Day 1 · Mon, Dec 14</a>');
     expect(nav).toContain('<a href="#day-3">Day 3</a>');
@@ -446,5 +322,91 @@ describe('the schedule', () => {
     expect(day1).toContain('about 20 min');
     expect(html).toContain('No date');
     expect(html).not.toContain('confirmed');
+  });
+});
+
+// -- Brief B's fixes ---------------------------------------------------------------------------------------------------------
+
+/** The style sheet's rules in order, each with the media it sits under ('' for none). */
+function cssRules(sheet: string): { media: string; selector: string; body: string }[] {
+  const out: { media: string; selector: string; body: string }[] = [];
+  let at = 0;
+  const walk = (media: string, end: number) => {
+    while (at < end) {
+      const open = sheet.indexOf('{', at);
+      if (open < 0 || open >= end) break;
+      const head = sheet.slice(at, open).trim();
+      if (head.startsWith('@media')) {
+        at = open + 1;
+        // The block ends at its matching brace.
+        let depth = 1;
+        let close = at;
+        while (depth > 0 && close < sheet.length) {
+          if (sheet[close] === '{') depth += 1;
+          else if (sheet[close] === '}') depth -= 1;
+          close += 1;
+        }
+        walk(head, close - 1);
+        at = close;
+      } else {
+        const close = sheet.indexOf('}', open);
+        out.push({ media: media, selector: head, body: sheet.slice(open + 1, close) });
+        at = close + 1;
+      }
+    }
+  };
+  walk('', sheet.length);
+  return out;
+}
+
+describe('brief B’s fixes to the style', () => {
+  const rules = cssRules(styleSheet(undefined, FONTS));
+  const changed = (applies: (media: string) => boolean) => rules.filter((rule) => rule.selector === '.changed' && applies(rule.media)).at(-1)?.body;
+
+  it('says "Changed since issued" in the plain text colour in dark, in Truffle in light and on paper (fix 4)', () => {
+    expect(changed((media) => media === '' || media.includes('prefers-color-scheme:dark'))).toBe('color:var(--text)');
+    expect(changed((media) => media === '')).toBe('color:var(--warning)');
+    // Printed with the reader's scheme dark, print's rule comes last and wins.
+    expect(changed(() => true)).toBe('color:var(--warning)');
+  });
+
+  it('starts every section but the first on a new page, and every sheet and plan but the first of its section (fix 5)', () => {
+    const print = rules.filter((rule) => rule.media === '@media print');
+    expect(print.find((rule) => rule.body === 'break-before:page')?.selector).toBe('.section ~ .section,.sheet ~ .sheet,.plan ~ .plan');
+    expect(rules.some((rule) => rule.selector === '.sheet' && rule.body.includes('break-before'))).toBe(false);
+  });
+
+  it('writes each frame shape as two whole numbers', () => {
+    expect(rules.find((rule) => rule.selector === '.aspect-2-39-1')?.body).toBe('aspect-ratio:239/100');
+    expect(rules.find((rule) => rule.selector === '.aspect-16-9')?.body).toBe('aspect-ratio:16/9');
+    expect(rules.find((rule) => rule.selector === '.aspect-9-16')?.body).toBe('aspect-ratio:9/16');
+  });
+});
+
+describe('brief B’s fixes to the page', () => {
+  it('is encoded part by part into the same bytes as its text (fix 9)', async () => {
+    const records = harborLights();
+    const dock = records[IDS.dock] as SbdRecord;
+    records[IDS.dock] = { ...dock, props: { ...dock.props, name: 'Dock — 🎬 café ×2' } };
+    const made = input(records);
+    const bytes = await webPageBytes(made);
+    expect(Buffer.from(bytes).equals(Buffer.from(new TextEncoder().encode(await webPageText(made))))).toBe(true);
+    expect(utf8Length('a\u00e9\u20ac🎬\uD800')).toBe(1 + 2 + 3 + 4 + 3);
+  });
+
+  it('names its sections in the app’s own words, and is not made with nothing in it (fix 10)', async () => {
+    setLocale('es');
+    const nav = /<nav[^>]*>.*<\/nav>/s.exec(await page(harborLights(), choice(['schedule', 'callSheets'])))?.[0] ?? '';
+    expect(nav).toContain('>Calendario</a>');
+    expect(nav).toContain('>Hojas de llamado</a>');
+    setLocale('en');
+    const days: ReadonlySet<string> = new Set([IDS.day1, IDS.day2, IDS.day3]);
+    const empty = Object.fromEntries(Object.entries(harborLights()).filter(([id]) => !days.has(id)));
+    await expect(page(empty, choice(['schedule', 'callSheets']))).rejects.toThrow('Nothing to put in the page. Pick another section or day.');
+  });
+
+  it('names the one day in its header with the storyboard alone (fix 2)', async () => {
+    const html = await page(harborLights(), choice(['storyboard'], { dayId: IDS.day2 }), { storyboard: { heading: 'Storyboard', body: text('x') } });
+    expect(/<header[^>]*>.*<\/header>/s.exec(html)?.[0]).toContain('Day 2 · Tue, Dec 15');
   });
 });
