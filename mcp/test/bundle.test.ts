@@ -8,7 +8,7 @@ import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ASSISTANT_TOOLS } from '../../src/core/model/assistantTools';
 import { makeTestFolder } from '../../src/core/storage/testFolder';
-import { ALLOWED, HEADING, licencesText, NAMED, packageFolder, type FoundPackage } from '../licences';
+import { ALLOWED, HEADING, licencesText, NAMED, packageFolder, readPackage, type FoundPackage } from '../licences';
 import { functionAsValue, withoutComments } from './codeScan';
 import { writeHarborLights } from './fixture';
 
@@ -151,6 +151,11 @@ describe('the MCP server as the app ships it', () => {
     for (const path of [root, root.replace(/\\/g, '/'), homedir(), homedir().replace(/\\/g, '/'), tmpdir()]) expect(licences).not.toContain(path);
     expect(licences).not.toMatch(/node_modules|[A-Za-z]:[\\/](?:Users|home)|\/Users\/|\/home\//);
   });
+
+  it('ships Rolldown’s licence too: its helpers are the one module in the file that comes from no file', () => {
+    expect([...bundle.matchAll(/^\/\/ (\\0.*)$/gm)].map((m) => m[1])).toEqual(['\\0rolldown/runtime.js']);
+    expect(licences).toContain(`\nrolldown ${versionOf('rolldown')}\nLicense: MIT\n`);
+  });
 });
 
 describe('the licences plugin', () => {
@@ -175,6 +180,16 @@ describe('the licences plugin', () => {
     // Its NOTICE file would have to ship too, and nothing here carries one.
     expect(() => licencesText([{ ...mit('notice-pack'), licence: 'Apache-2.0' }])).toThrow(/notice-pack 1\.0\.0 .*Apache-2\.0/);
     expect(() => licencesText([{ ...mit('unnamed-pack'), licence: undefined }])).toThrow(/unnamed-pack .*none named/);
+  });
+
+  it('stops at a package with no name, never writing its folder in its place', () => {
+    const folder = join(home, 'nameless');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'LICENSE'), 'MIT License');
+    for (const text of ['{ "version": "1.0.0", "license": "MIT" }', '{ "name": "", "license": "MIT" }', '{ "name": 7, "license": "MIT" }']) {
+      writeFileSync(join(folder, 'package.json'), text);
+      expect(() => readPackage(folder)).toThrow(/has no name in its package\.json/);
+    }
   });
 
   it('takes a licence by name only for a package on NAMED, and only when its package.json names none', () => {

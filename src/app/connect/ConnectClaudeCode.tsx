@@ -1,6 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import { localizeError, t } from '../../core/i18n';
+import { cleanText } from '../../core/model/suggestion';
 import { Button } from '../../ui/Button';
 import { InAppWindow } from '../../ui/InAppWindow';
 import { connection, serverName } from '../connectClaudeCode';
@@ -11,6 +12,7 @@ import { openLink } from '../opener';
 import { AssistantReach } from '../preferences/AssistantReach';
 import { useProject } from '../projectStore';
 import { openSettings } from '../settings/settingsStore';
+import { isMac } from '../shell/undoShortcuts';
 import { closeConnectClaudeCode, connectStore } from './connectStore';
 
 // Connect Claude Code (Kevin, Dec 8 and Dec 12): a window with the one command that connects Claude Code to the open
@@ -34,16 +36,38 @@ export interface ConnectProject {
 /** The file Claude Code reads a project's servers from: its own name, never translated. */
 const MCP_JSON = '.mcp.json';
 
+/** Longest a project's name shows here, in characters: enough to know it by. */
+const LONGEST_SHOWN = 60;
+
+/**
+ * The project's name as this window shows it. The name can come inside someone else's file, and this is the window that
+ * says what to paste in a terminal: so it stands on a line of its own, never in a sentence it could close and go on
+ * from, with no control, invisible or direction character, and cut.
+ */
+function shownName(name: string): string {
+  const characters = Array.from(cleanText(name, LONGEST_SHOWN + 1));
+  if (characters.length === 0) return '–';
+  return characters.length > LONGEST_SHOWN ? `${characters.slice(0, LONGEST_SHOWN - 1).join('').trimEnd()}…` : characters.join('');
+}
+
 type CopyState = 'ready' | 'copied' | 'failed';
 
 /**
  * Text to paste, whole (wrapped, never cut) and selectable, with Copy. Copy's three states as Local HTTP's token has
  * them, said to a screen reader through a status line; they belong to the text copied, so a new text starts at ready.
+ * When the clipboard refuses, the text is selected and takes the focus, so the keyboard can copy it too.
  */
 function CopyText({ label, text, kind }: { label: string; text: string; kind: 'command' | 'json' | 'remove' }) {
   const labelId = useId();
   const [copy, setCopy] = useState<{ state: CopyState; text: string }>({ state: 'ready', text });
   const state = copy.text === text ? copy.state : 'ready';
+  const shown = useRef<HTMLPreElement>(null);
+  const refused = () => {
+    setCopy({ state: 'failed', text });
+    if (!shown.current) return;
+    shown.current.focus();
+    window.getSelection()?.selectAllChildren(shown.current);
+  };
   return (
     <div className="flex flex-col gap-1">
       <span id={labelId} className="sb-label">
@@ -51,6 +75,10 @@ function CopyText({ label, text, kind }: { label: string; text: string; kind: 'c
       </span>
       <div className="flex items-start gap-2">
         <pre
+          ref={shown}
+          role="group"
+          aria-labelledby={labelId}
+          tabIndex={-1}
           className="min-w-0 flex-1 border border-text px-2 py-1 font-mono text-[12px] break-all whitespace-pre-wrap select-all"
           data-connect-text={kind}
         >
@@ -62,24 +90,19 @@ function CopyText({ label, text, kind }: { label: string; text: string; kind: 'c
           onClick={() => {
             const clipboard = (navigator as Partial<Navigator>).clipboard;
             if (!clipboard) {
-              setCopy({ state: 'failed', text });
+              refused();
               return;
             }
-            clipboard.writeText(text).then(
-              () => {
-                setCopy({ state: 'copied', text });
-              },
-              () => {
-                setCopy({ state: 'failed', text });
-              },
-            );
+            clipboard.writeText(text).then(() => {
+              setCopy({ state: 'copied', text });
+            }, refused);
           }}
         >
           {state === 'copied' ? t('connect.copied') : t('connect.copy')}
         </Button>
       </div>
       <p role="status" className="text-[13px] font-semibold" data-connect-copied={kind}>
-        {state === 'failed' ? t('connect.notCopied') : state === 'copied' ? <span className="sr-only">{t('connect.copied')}</span> : null}
+        {state === 'failed' ? t('connect.notCopied', { keys: isMac() ? '⌘C' : 'Ctrl+C' }) : state === 'copied' ? <span className="sr-only">{t('connect.copied')}</span> : null}
       </p>
     </div>
   );
@@ -143,9 +166,13 @@ export function ConnectClaudeCodeBody({ shell, project, contacts, server, onGetN
         {contacts ? t('assistant.privacyOn') : t('assistant.privacy')}
       </p>
       {project !== null && (
-        <p className="text-[13px] font-semibold" data-connect-project="">
-          {t('connect.project', { name: project.name })}
-        </p>
+        <div className="flex flex-col gap-1" data-connect-project="">
+          <span className="sb-label">{t('connect.project')}</span>
+          <bdi className="text-[13px] font-semibold wrap-anywhere" data-connect-name="">
+            {shownName(project.name)}
+          </bdi>
+          <p className="text-[12px] text-text-muted">{t('connect.another')}</p>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-[13px]">{t('connect.needs')}</p>

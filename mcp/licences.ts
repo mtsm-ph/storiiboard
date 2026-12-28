@@ -22,6 +22,13 @@ export const ALLOWED = ['MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause'] as const;
  */
 export const NAMED: Readonly<Record<string, string>> = { suncalc: 'BSD-2-Clause' };
 
+/**
+ * The helpers Rolldown writes into the file it makes (`__commonJSMin` and the like): a module of its own with no file, by
+ * this name. They are its code, so its licence goes in too, from the repo's node_modules, where Vite is.
+ */
+const HELPERS = '\0rolldown/';
+const ROLLDOWN = join(import.meta.dirname, '..', 'node_modules', 'rolldown');
+
 /** What the file says first. */
 export const HEADING = 'The packages inside Storiiboard\'s MCP server (mcp/server.mjs), with their licenses.';
 
@@ -51,10 +58,12 @@ export function packageFolder(id: string): string | null {
   return parts.slice(0, end).join('/');
 }
 
-/** A package's name, version, declared licence and licence text, read from its folder. */
+/** A package's name, version, declared licence and licence text, read from its folder. Throws on one with no name. */
 export function readPackage(folder: string): FoundPackage {
   const json = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) as { name?: unknown; version?: unknown; license?: unknown };
-  const name = typeof json.name === 'string' ? json.name : folder;
+  // Never the folder in its place: the file ships, and a path can hold this computer's user name.
+  if (typeof json.name !== 'string' || json.name === '') throw new Error(`A package in the MCP server's bundle has no name in its package.json: ${folder}`);
+  const name = json.name;
   const version = typeof json.version === 'string' ? json.version : '';
   const declared = json.license;
   const licence = typeof declared === 'string' ? declared : typeof declared === 'object' && declared !== null && typeof (declared as { type?: unknown }).type === 'string' ? (declared as { type: string }).type : undefined;
@@ -91,7 +100,7 @@ export function licences(): Plugin {
       for (const output of Object.values(bundle)) {
         if (output.type !== 'chunk') continue;
         for (const id of Object.keys(output.modules)) {
-          const folder = packageFolder(id);
+          const folder = id.startsWith(HELPERS) ? ROLLDOWN : packageFolder(id);
           if (folder !== null) folders.add(folder);
         }
       }

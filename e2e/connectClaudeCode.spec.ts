@@ -46,7 +46,8 @@ test('from the sidebar with the mouse: the project, the exact command, Copy puts
   await entry(page).click();
   const dialog = connectWindow(page);
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator('[data-connect-project]')).toHaveText('For the project “Harbor Lights”. For another one, open it and come back here.');
+  await expect(dialog.locator('[data-connect-name]')).toHaveText('Harbor Lights');
+  await expect(dialog.locator('[data-connect-project]')).toContainText('For another project, open it and come back here.');
   await expect(dialog).toContainText('You need Claude Code and Node 22.16 or later on this computer.');
   await expect(dialog.getByText('Paste this in Terminal, once')).toBeVisible();
   const name = await shownServer(page);
@@ -67,6 +68,29 @@ test('from the sidebar with the mouse: the project, the exact command, Copy puts
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(entry(page)).toBeFocused();
+});
+
+test('a clipboard that refuses: the command is selected and has the focus, so the keyboard copies it', async ({ page, browserName }) => {
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
+  });
+  await entry(page).click();
+  const dialog = connectWindow(page);
+  const command = dialog.locator('[data-connect-text="command"]');
+  await dialog.locator('[data-connect-copy="command"]').press('Enter');
+  await expect(dialog.locator('[data-connect-copied="command"]')).toHaveText('It couldn’t be copied. It’s selected now: press ⌘C to copy it.');
+  await expect(command).toBeFocused();
+  const add = (await command.textContent()) ?? '';
+  expect(add).toMatch(/^claude mcp add /);
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(add);
+  // The keys themselves, where the test can read what was copied.
+  if (browserName === 'chromium') {
+    await page.keyboard.press('ControlOrMeta+C');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(add);
+  }
+  // Tab goes on from the text, inside the window.
+  await page.keyboard.press('Tab');
+  await expect(dialog.locator('[data-connect-copy="command"]')).toBeFocused();
 });
 
 test('from the keyboard: the arrow keys reach it above Web version, Enter opens, Escape gives focus back', async ({ page }) => {
@@ -145,7 +169,8 @@ test('in Spanish', async ({ page }) => {
   await page.locator('[data-sidebar-connect]').click();
   const dialog = page.getByRole('dialog', { name: 'Conectar Claude Code' });
   await expect(dialog).toContainText('Claude Code puede leer este proyecto y sugerir cambios.');
-  await expect(dialog.locator('[data-connect-project]')).toHaveText('Para el proyecto “Harbor Lights”. Para otro, ábrelo y vuelve aquí.');
+  await expect(dialog.locator('[data-connect-name]')).toHaveText('Harbor Lights');
+  await expect(dialog.locator('[data-connect-project]')).toContainText('Para otro proyecto, ábrelo y vuelve aquí.');
   await expect(dialog).toContainText('Pega esto en Terminal, una vez');
   await expect(dialog.getByRole('button', { name: 'Obtener Node (nodejs.org)' })).toBeVisible();
   await expect(dialog.locator('[data-connect-copy="command"]')).toHaveText('Copiar');

@@ -8,11 +8,13 @@ import type { CommandShell } from './mcpHttp';
 
 // Connect Claude Code's command in real shells: that each hands Claude Code an ordinary name exactly, and that whatever
 // the window offers for a hostile one makes nothing, in the shell it is written for and in every other one here. The PR
-// checks run it on Linux (bash, PowerShell 7); a checkpoint's installer jobs on a Mac (bash, zsh) and on Windows (Windows
-// PowerShell 5.1, PowerShell 7, Command Prompt, Git Bash). On Windows it runs on GitHub only: no test starts PowerShell
-// on someone's own computer. Made-up people and projects only.
+// checks run it on Linux (bash, PowerShell 7); a checkpoint's installer jobs on a Mac (its own bash and zsh, and zsh with
+// RC_QUOTES) and on Windows (Windows PowerShell 5.1, PowerShell 7, Command Prompt, Git Bash). On Windows it runs on GitHub
+// only: no test starts PowerShell on someone's own computer. fish is on none of those computers: its reading is worked
+// out in connectClaudeCode.test.ts. Made-up people and projects only.
 
 const WINDOWS = process.platform === 'win32';
+const MAC = process.platform === 'darwin';
 const ON_GITHUB = process.env.CI === 'true';
 /** Real shells start slowly, PowerShell most of all. */
 const SLOW = 120_000;
@@ -40,6 +42,8 @@ interface Shell {
   program: string;
   /** How it is given its texts (see `paste`). */
   reads: 'sh' | 'ps1' | 'cmd';
+  /** What it is started with, before its texts. */
+  options?: readonly string[];
   /** The command written for it, when there is one. */
   style: CommandShell | null;
   /** A text that does make the file `pwned` in this shell. */
@@ -61,6 +65,9 @@ function shellsHere(): Shell[] {
   const system = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
   // Git's bash by its place: `bash` on the path can be WSL's.
   const gitBash = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
+  // A Mac's own, by their place: Terminal opens /bin/zsh, and /bin/bash is the old 3.2; the path can hold a newer one.
+  const bash = MAC ? '/bin/bash' : onPath('bash');
+  const zsh = MAC ? '/bin/zsh' : onPath('zsh');
   const all: Shell[] = WINDOWS
     ? [
         { name: 'powershell', program: join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), reads: 'ps1', style: 'powershell', makes: BRACKETS_OUTSIDE },
@@ -69,8 +76,10 @@ function shellsHere(): Shell[] {
         { name: 'git-bash', program: gitBash, reads: 'sh', style: null, makes: 'claude "$(touch pwned)"' },
       ]
     : [
-        { name: 'bash', program: onPath('bash'), reads: 'sh', style: 'posix', makes: 'claude "$(touch pwned)"' },
-        { name: 'zsh', program: onPath('zsh'), reads: 'sh', style: 'posix', makes: 'claude "$(touch pwned)"' },
+        { name: 'bash', program: bash, reads: 'sh', style: 'posix', makes: 'claude "$(touch pwned)"' },
+        { name: 'zsh', program: zsh, reads: 'sh', style: 'posix', makes: 'claude "$(touch pwned)"' },
+        // Some people set RC_QUOTES: two apostrophes inside single quotes are then one, and don't end them.
+        { name: 'zsh-rcquotes', program: zsh, options: ['-o', 'rcquotes'], reads: 'sh', style: 'posix', makes: 'claude "$(touch pwned)"' },
         { name: 'pwsh', program: onPath('pwsh'), reads: 'ps1', style: 'powershell', makes: BRACKETS_OUTSIDE },
       ];
   return all.filter((shell) => shell.program !== '' && existsSync(shell.program));
@@ -166,7 +175,7 @@ function paste(shell: Shell, bin: string, texts: readonly string[], mcpJs?: stri
   } else if (shell.reads === 'ps1') {
     spawnSync(shell.program, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(temp, 'driver.ps1'), root], { env });
   } else {
-    spawnSync(shell.program, ['-c', SH_DRIVER, 'driver', root.replaceAll('\\', '/')], { env });
+    spawnSync(shell.program, [...(shell.options ?? []), '-c', SH_DRIVER, 'driver', root.replaceAll('\\', '/')], { env });
   }
   return folders;
 }
@@ -180,7 +189,7 @@ function argsIn(own: string): string[] {
 it.runIf(ON_GITHUB)('every shell this system should have is here', () => {
   const should: Partial<Record<NodeJS.Platform, string[]>> = {
     linux: ['bash', 'pwsh'],
-    darwin: ['bash', 'zsh'],
+    darwin: ['bash', 'zsh', 'zsh-rcquotes'],
     win32: ['powershell', 'pwsh', 'cmd', 'git-bash'],
   };
   expect(HERE.map((shell) => shell.name)).toEqual(expect.arrayContaining(should[process.platform] ?? []));

@@ -1631,6 +1631,10 @@ src-tauri/src/mcp_server.rs; mcp/licences.ts, scripts/mcpServerCheck.ts):
   command nor JSON; on a Mac a path with brackets and an apostrophe gets the JSON, since pasted into PowerShell the
   brackets would run; the server's build stops at a package with no licence file, or a licence that isn't MIT, ISC or
   BSD.
+- The break-it review found no name or path that runs anything, in the right shell or a wrong one, pasted once or twice.
+  Fixed from it: the project's name stands alone, cut at 60 characters; a refused copy leaves the command selected; the
+  Mac's own shells are tried, and fish by its rules; the build stops at a package with no name and carries the bundler's
+  own licence; every PR runs the server's tests on Node 22.16.0, the oldest the window asks for.
 
 **As built in 1.25 (Nov 3): the PDF storyboard** (src/features/export/pdfStoryboard.ts, pdfStoryboardFormat.ts):
 - Storyboard (PDF), the format Export starts on: US Letter landscape, three frames a row, each scene under its heading

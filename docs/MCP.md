@@ -46,12 +46,12 @@ npm ci --prefix mcp          # the server's two packages
 npm run build --prefix mcp   # bundles mcp/src, src/core and the packages into mcp/dist/server.js
 ```
 
-The build uses the Vite the repo already has (no other tool): `src/core` imports without file extensions, as the
-app's bundler reads it, so the server is bundled into one ES module for Node, with the SDK, zod and what they bring
-inside: the file runs by itself, from any folder. Beside it the build writes `server-LICENSES.txt`, those packages'
-licences, and it stops at a package with no licence file or with a licence it doesn't know. `mcp/dist/` is build output
-and never committed. After updating the repo, build the server again: a project saved by a newer version is refused
-until you do ("Rebuild the server").
+The build uses the Vite the repo already has (no other tool): `src/core` imports without file extensions, as the app's
+bundler reads it, so the server is bundled into one ES module for Node, with the SDK, zod and what they bring inside:
+the file runs by itself, from any folder. Beside it the build writes `server-LICENSES.txt`, those packages' licences and
+the bundler's own for the few lines it adds, and it stops at a package with no name, no licence file or a licence it
+doesn't know. `mcp/dist/` is build output and never committed. After updating the repo, build the server again: a
+project saved by a newer version is refused until you do ("Rebuild the server").
 
 **In the installed app** (Kevin, Dec 12) the two files are among its resources, as `mcp/server.mjs` and
 `mcp-server-LICENSES.txt` (src-tauri/tauri.conf.json). It is `.mjs` there because a `package.json` in a folder above the
@@ -119,7 +119,14 @@ claude mcp add --scope user storiiboard-harbor-light-1a2b3c4d -- node '/Applicat
 
 From then on Claude Code starts the server itself; `/mcp` lists it. One command is for one project: for another, open it
 in the app and come back. The window also gives the command that takes the server away, and what the assistant can read
-and suggest, from the list Settings uses. The app runs nothing and checks nothing: it shows text and copies it.
+and suggest, from the list Settings uses. The app runs nothing and checks nothing: it shows text and copies it. When the
+copy is refused, the command is selected, ready to copy by hand.
+
+The project's name stands on a line of its own, at most 60 characters, without the characters that hide or reorder text,
+so a name can't pass for something the window says.
+
+On Windows the command is for Claude Code on Windows itself. Inside WSL the same files have other paths (`/mnt/c/…`), so
+there it does no harm, but the server never starts.
 
 **A project's name can come from someone else, and the command goes into a shell, so a name must never run anything**
 (src/app/connectClaudeCode.ts):
@@ -142,8 +149,10 @@ and suggest, from the list Settings uses. The app runs nothing and checks nothin
   letters, digits and hyphens only, 33 characters at most, so each tool's full name (`mcp__<server>__<tool>`) stays
   within 64.
 - Real shells try it (src/app/connectClaudeCode.shells.test.ts), with ordinary names and with names that would make a
-  file if anything ran: bash and PowerShell 7 on every PR; at a checkpoint also zsh on a Mac, and Windows PowerShell 5.1,
-  Command Prompt and Git Bash on Windows.
+  file if anything ran: bash and PowerShell 7 on every PR; at a checkpoint also the Mac's own bash and zsh, zsh with
+  `RC_QUOTES` too, and Windows PowerShell 5.1, Command Prompt and Git Bash on Windows. None of those machines has fish:
+  how it reads quotes is worked out by its rules instead (connectClaudeCode.test.ts).
+- The server's own tests run on every PR a second time on Node 22.16.0, the oldest the window asks for.
 
 From the repo, by hand:
 
