@@ -110,7 +110,7 @@ building in that area. A new line about one area goes in its rule file, never he
 - set-3d.md: 3D set (Phase 10).
 - navigation.md: the sidebar, workspaces, the project menu.
 - themes.md: project themes and the accent reader; `makeCanvas`, never `new OffscreenCanvas`.
-- export.md: the export registry.
+- export.md: the export registry; the web page export, a trust boundary.
 - suggestions.md: suggestions, change files, the review screen.
 - departments-by-file.md: a department's copy, its changes, trust, updates, folders and sharing; the backup file store's
   sweep; what the assistant may read of a department.

@@ -3411,7 +3411,7 @@ Each file and folder has one of three values, its own or inherited:
 - `department` ("My department"): only in the copies of its own department (its folder's department, above). A file or
   folder in no department's folder with this value is in no partial copy: only the complete project holds it.
 - `sensitive`: only in copies for one of `sharing_departments`. Left out, the record, its name and its bytes, of every
-  copy not for them (and of the web page export, Phase 8).
+  copy not for them (and of the web page export).
 
 Inherited: a record without `sharing` takes the value, and the departments, of the nearest folder above it that has
 one; with none all the way up, `department`. So every file and folder that exists before D.7 reads as `department` in
