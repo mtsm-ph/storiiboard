@@ -39,6 +39,9 @@
   offline (Kevin, Nov 10; src-tauri/src/timezone.rs). This computer's fonts for boards: font-kit in Rust (Kevin, Nov 10).
   A Word script's text: flate2 and quick-xml in Rust (Kevin, Dec 12; src-tauri/src/docx.rs). Maps: react-konva, tiles
   fetched through Rust and cached on disk. 3D (Phase 10): three.js through react-three-fiber.
+- The app carries the built MCP server as one file and never starts it (Kevin, Dec 12), so its build needs mcp/'s
+  packages: `npm ci --prefix mcp`, then `npm run build --prefix mcp`, before the first cargo command or `tauri dev`
+  (`tauri build` runs the second itself; CI and the installers run both).
 - Web companion: same React code, Supabase backend, Vercel hosting.
 - CI (Kevin, Nov 4): every PR runs quick checks on Linux (lint, types, unit tests, Rust tests); a newer push cancels
   the outdated run. A checkpoint run (.github/workflows/checkpoint.yml) adds the end-to-end smoke set
