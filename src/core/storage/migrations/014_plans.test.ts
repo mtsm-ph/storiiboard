@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { callSheet, callSheetIssues } from '../../model/callsheet';
 import type { SbdRecord } from '../../model/record';
 import { approvalBasis, approvalState, sceneApprovals } from '../../model/sceneApprovals';
@@ -7,11 +7,20 @@ import { apply, loadRecords, log } from '../../ops/ops';
 import { callSheetFingerprint, changedSince, FINGERPRINT_VERSION } from '../../../features/callsheets/fingerprint';
 import type { ProjectFile } from '../driver';
 import { migrate } from '../migrate';
-import { nodeDriver } from '../nodeDriver';
+import { nodeDriver, setSyncForTests } from '../nodeDriver';
 import { openProject, type Project } from '../project';
 import { makeTestFolder, type TestFolder } from '../testFolder';
 import { MIGRATIONS, SCHEMA_VERSION } from '.';
 import { plans } from './014_plans';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Schema 14 (Phase 6, decision 16: props only, one version): it changes no table and rewrites nothing. A file from
 // before opens with every row as it was, backed up first; approvals and issued call sheets read as they did.

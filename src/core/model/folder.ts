@@ -239,6 +239,44 @@ export function folderSubtree(records: Records, projectId: string, id: string): 
   return out;
 }
 
+/** What movedSubtree gives: the folders below the moved one and the media filed in any of them, live or in the Trash. */
+export interface MovedSubtree {
+  folders: readonly SbdRecord[];
+  media: readonly SbdRecord[];
+}
+
+/**
+ * A copy's folder move's set (docs/SBD_FORMAT.md, "A move", "the moved subtree"), defined once for every check that names
+ * it: every folder whose parent chain reaches `id` (in the Trash too, by its stored parent), and every `media` record of
+ * any kind whose `folder_id` names `id` or one of those folders, live or in the Trash. `id` itself isn't listed among the
+ * folders. Each record once; a hand-made loop ends where it comes back.
+ */
+export function movedSubtree(records: Records, id: string): MovedSubtree {
+  return keptFor(records, `folder.movedSubtree:${id}`, (): MovedSubtree => {
+    const byParent = new Map<string, SbdRecord[]>();
+    for (const folder of recordsOfType(records, 'folder')) {
+      if (folder.parentId === null) continue;
+      const list = byParent.get(folder.parentId);
+      if (list) list.push(folder);
+      else byParent.set(folder.parentId, [folder]);
+    }
+    const folders: SbdRecord[] = [];
+    const seen = new Set<string>([id]);
+    const ahead = [id];
+    while (ahead.length > 0) {
+      const at = ahead.pop() ?? '';
+      for (const child of byParent.get(at) ?? []) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        folders.push(child);
+        ahead.push(child.id);
+      }
+    }
+    const media = recordsOfType(records, 'media').filter((r) => typeof r.props.folder_id === 'string' && seen.has(r.props.folder_id));
+    return { folders, media };
+  });
+}
+
 /** Whether `inside` is a listed folder at or below `folderId`. */
 export function isInSubtree(records: Records, projectId: string, folderId: string, inside: string): boolean {
   const index = folderIndex(records, projectId);

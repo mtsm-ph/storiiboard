@@ -1,13 +1,22 @@
 import { readdirSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { departmentStatuses } from '../../model/departmentStatus';
 import { approvalBasis, approvalState, sceneApprovals } from '../../model/sceneApprovals';
 import { apply, getRecord, loadRecords, log, opsOfGroups, redo, restoreTo, undo } from '../../ops/ops';
 import { migrate } from '../migrate';
-import { nodeDriver } from '../nodeDriver';
+import { nodeDriver, setSyncForTests } from '../nodeDriver';
 import { openProject, type Project } from '../project';
 import { makeTestFolder, type TestFolder } from '../testFolder';
 import { MIGRATIONS, SCHEMA_VERSION } from '.';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 let folder: TestFolder;
 let project: Project | undefined;

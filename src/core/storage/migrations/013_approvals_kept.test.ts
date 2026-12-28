@@ -1,15 +1,24 @@
 import { readdirSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Props, SbdRecord } from '../../model/record';
 import { approvalBasis, approvalState, sceneApprovals } from '../../model/sceneApprovals';
 import { apply, loadRecords, log, loggedRewrite, opsOfGroups, undo } from '../../ops/ops';
 import { migrate, type Migration } from '../migrate';
-import { nodeDriver } from '../nodeDriver';
+import { nodeDriver, setSyncForTests } from '../nodeDriver';
 import { openProject, type Project } from '../project';
 import { makeTestFolder, type TestFolder } from '../testFolder';
 import { characterIdChanges, characterIds } from './012_character_ids';
 import { approvalRepairs } from './013_approvals_kept';
 import { MIGRATIONS, SCHEMA_VERSION } from '.';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Schema 13 (3.18, Kevin Nov 9): approvals schema 12 left "Changed since approval" on files it upgraded before it
 // re-stamped them are current again.

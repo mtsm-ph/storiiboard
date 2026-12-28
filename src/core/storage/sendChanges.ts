@@ -6,7 +6,18 @@ import { cleanText, SUGGESTION_BOUNDS } from '../model/suggestion';
 import { firstOpsAfter, opsOfGroups, type LoggedOp } from '../ops/ops';
 import { MAX_CHANGE_FILE_BYTES, MAX_KEY, MAX_TEXT, nestsDeeper } from './changeFile';
 import type { ProjectFile } from './driver';
-import { MAX_BODY_DEPTH, MAX_CHANGES, MAX_OP_BYTES, MAX_OPS, signedBodyText, signedFileText, writeSignedChangeFile, type SignedBody } from './signedChangeFile';
+import {
+  bodyVersion,
+  MAX_BODY_DEPTH,
+  MAX_CHANGES,
+  MAX_OP_BYTES,
+  MAX_OPS,
+  MOVES_CHANGE_FILE_VERSION,
+  signedBodyText,
+  signedFileText,
+  writeSignedChangeFile,
+  type SignedBody,
+} from './signedChangeFile';
 import { liveMarks, logGroups, markPart, partOn, updateFields } from './updateState';
 import { same } from '../model/takeUpdate';
 
@@ -39,8 +50,12 @@ export type SendRead =
   /** Nothing in the departments' part to send since the copy was made, and no step undone to take back. */
   | ({ kind: 'nothing' } & SendCounts)
   | { kind: 'refused'; bound: SendBound }
-  /** `undone`: how many of the copy's steps the file names as undone, for the project to take back. */
-  | ({ kind: 'ready'; text: string; changes: number; undone: number } & SendCounts);
+  /**
+   * `undone`: how many of the copy's steps the file names as undone, for the project to take back. `needsNewer`: the
+   * file holds a folder's move, so it is version 3 and a project needs this version of Storiiboard or later to bring
+   * it in (absent for a version 2 file).
+   */
+  | ({ kind: 'ready'; text: string; changes: number; undone: number; needsNewer?: true } & SendCounts);
 
 export interface SendOptions {
   /** The project's name as the copy shows it, for the file's header. */
@@ -224,7 +239,8 @@ export async function copyChangeFile(file: ProjectFile, records: Readonly<Record
   };
   const bound = bodyBound(body);
   if (bound !== null) return { kind: 'refused', bound };
-  return { kind: 'ready', text: await writeSignedChangeFile(body, key), changes: changes.length, undone: read.undone.length, ...counts };
+  const needsNewer = bodyVersion(body) === MOVES_CHANGE_FILE_VERSION ? { needsNewer: true as const } : {};
+  return { kind: 'ready', text: await writeSignedChangeFile(body, key), changes: changes.length, undone: read.undone.length, ...needsNewer, ...counts };
 }
 
 /** `YYYY-MM-DD HH-mm` in this computer's time, as a backup's name has it. */

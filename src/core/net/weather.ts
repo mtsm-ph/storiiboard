@@ -315,12 +315,21 @@ export function todayIn(zone: string, now: Date): string | null {
   return zoneClock(now, zone)?.date ?? null;
 }
 
+/**
+ * The time ("14:05") and, when that isn't today in the zone, its day ("Mon, Nov 16"), apart: a sentence says "at 14:05"
+ * one way and "on Mon, Nov 16 at 14:05" the other, so the day is never put where only a time reads right.
+ */
+export function momentPartsIn(iso: string, zone: string, now: Date): { date: string | null; time: string } {
+  const time = clockIn(iso, zone);
+  const date = zoneClock(new Date(iso), zone)?.date;
+  if (!time || !date || date === todayIn(zone, now)) return { date: null, time };
+  return { date: dayDateLabel(date), time };
+}
+
 /** "14:05", or "Mon, Nov 16 14:05" when that isn't today in the zone: when a fetch or an expiry is, said so it can't mislead. */
 export function momentIn(iso: string, zone: string, now: Date): string {
-  const clock = clockIn(iso, zone);
-  const date = zoneClock(new Date(iso), zone)?.date;
-  if (!clock || !date || date === todayIn(zone, now)) return clock;
-  return `${dayDateLabel(date)} ${clock}`;
+  const { date, time } = momentPartsIn(iso, zone, now);
+  return date === null ? time : `${date} ${time}`;
 }
 
 // -- Units -------------------------------------------------------------------------------------------------------------

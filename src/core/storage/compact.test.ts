@@ -1,13 +1,22 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createProjectStore } from '../../app/projectStore';
 import { addShot, board, setNumbersLocked } from '../../features/storyboard/board';
 import { log } from '../ops/ops';
 import { backupFileName, startBackups } from './backups';
 import { compactProject, fileSpace } from './compact';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Compact project (1.27): a backup of the file as it is, then the file rewritten without its free space, and nothing
 // else changed. The kill-mid-compact safety test is in src-tauri/src/sbd.rs (survives_a_kill_mid_compact).

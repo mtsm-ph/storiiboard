@@ -1,18 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
 import { apply } from '../ops/ops';
 import { MARK_KEY } from './backupMark';
 import type { ProjectFile, SqlDriver } from './driver';
 import { createMemoryDriver } from './memoryDriver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { copyBackup, copyBeside } from './openBackup';
 import { createProject, openProject, type Project } from './project';
 import { importProjectJson, projectJsonBytes, readProjectJson, type ProjectJson } from './projectJson';
 import { makeTestFolder, type TestFolder } from './testFolder';
 import { freshFileId } from './versions';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // The one complete backup's mark (docs/SBD_FORMAT.md, "Backups: the one complete copy", "Where the mark never is"):
 // nothing writes it yet, and every place that could carry it into another file drops it first. Each test puts a mark
