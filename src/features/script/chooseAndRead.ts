@@ -70,11 +70,7 @@ export async function chooseScriptToImport(): Promise<void> {
     }
     const { script, text, format, windows1252 } = read;
     if (script.scenes.length === 0) {
-      showNotice(
-        file.name.toLowerCase().endsWith('.pdf')
-          ? t('script.noHeadingsPdf', { name: file.name })
-          : t('script.noHeadings', { name: file.name }),
-      );
+      showNotice(t(noHeadingsKey(file.name, format), { name: file.name }));
       return;
     }
     showImport({ fileName: file.name, script, text, format, windows1252, projectId: opened.projectId, path: opened.file.path });
@@ -82,4 +78,13 @@ export async function chooseScriptToImport(): Promise<void> {
   } catch (error) {
     showNotice(error);
   }
+}
+
+/**
+ * What a file with no scene headings is told. A plain text or Markdown file full of `INT.` lines that lack their blank
+ * lines learns what else a heading needs; every other format keeps its words.
+ */
+export function noHeadingsKey(name: string, format: ScriptFormat): 'script.noHeadingsPdf' | 'script.noHeadingsText' | 'script.noHeadings' {
+  if (name.toLowerCase().endsWith('.pdf')) return 'script.noHeadingsPdf';
+  return format === 'txt' || format === 'md' ? 'script.noHeadingsText' : 'script.noHeadings';
 }

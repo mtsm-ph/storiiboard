@@ -1610,6 +1610,7 @@ export const es: Messages = {
   // src/features/script/chooseAndRead.ts
   'script.noHeadingsPdf': 'No hay encabezados de escena en “{name}”. Un PDF escaneado no tiene texto que leer; exporta el guion como PDF desde la app de escritura.',
   'script.noHeadings': 'No hay encabezados de escena en “{name}”. Las escenas empiezan con INT. o EXT., como en “INT. CAFETERÍA - NOCHE”.',
+  'script.noHeadingsText': 'No hay encabezados de escena en “{name}”. Una escena empieza con INT. o EXT., como en “INT. CAFETERÍA - NOCHE”, en una línea propia con una línea en blanco antes y después.',
   // src/features/script/importScript.ts
   'script.notASceneNumber': 'El número “{number}” del guion no es un número de escena',
   'script.printedTwice': 'El guion imprime {number} dos veces',
