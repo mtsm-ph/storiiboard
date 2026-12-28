@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import TABLE from '../../../src-tauri/testdata/backup-order.json';
 import {
   BACKUP_CAP_BYTES,
@@ -14,8 +14,17 @@ import {
 } from './backups';
 import type { BackupFile, ProjectFile } from './driver';
 import { createMemoryDriver } from './memoryDriver';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 const wasm = createRequire(import.meta.url).resolve('sql.js/dist/sql-wasm.wasm');
 

@@ -1,12 +1,12 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { lutStatements, prepareLut } from '../media/lut';
 import { apply, undo } from '../ops/ops';
 import type { ProjectFile, Row, SqlDriver } from './driver';
 import { createMemoryDriver } from './memoryDriver';
 import { MIGRATIONS } from './migrations';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { createProject, openProject, type Project } from './project';
 import {
   importProjectJson,
@@ -25,6 +25,15 @@ import {
 import { markSeenStatement } from './seen';
 import { makeTestFolder, type TestFolder } from './testFolder';
 import { nameVersion } from './versions';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Project data as JSON (2.9): the whole project out and back with nothing lost, History, Trash, pictures, LUTs,
 // versions and all. The test fills a project with one of everything the file holds, exports it, imports the JSON as a

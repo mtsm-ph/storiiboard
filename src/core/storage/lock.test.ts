@@ -1,11 +1,20 @@
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CHANGED_ON_DISK } from './driver';
 import { migrate } from './migrate';
-import { nodeDriverFor } from './nodeDriver';
+import { nodeDriverFor, setSyncForTests } from './nodeDriver';
 import { createProject, openProject } from './project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Two computers sharing a synced folder, as two Node drivers with their own machine ids.
 const studio = nodeDriverFor({ id: 'studio', name: 'Studio iMac' });

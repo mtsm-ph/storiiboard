@@ -1,12 +1,21 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { apply, getRecord } from '../ops/ops';
 import type { SqlDriver } from './driver';
 import { createMemoryDriver } from './memoryDriver';
-import { nodeDriverFor } from './nodeDriver';
+import { nodeDriverFor, setSyncForTests } from './nodeDriver';
 import { createProject, openProject } from './project';
 import { makeTestFolder, type TestFolder } from './testFolder';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Open version's drafts (1.23): a copy of the open project made through its own connection, then named or deleted.
 // The Node and memory drivers keep sbd.rs's guards (its tests cover the desktop's), so only a draft the driver made,

@@ -1,12 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { clearNotice, noticeStore } from '../../app/notice';
 import { createProjectStore } from '../../app/projectStore';
 import { log } from '../../core/ops/ops';
-import { nodeDriver } from '../../core/storage/nodeDriver';
+import { nodeDriver, setSyncForTests } from '../../core/storage/nodeDriver';
 import { createProject, type Project } from '../../core/storage/project';
 import { arriveFromSync, makeTestFolder, type TestFolder } from '../../core/storage/testFolder';
 import { listVersions } from '../../core/storage/versions';
 import { nameThisPoint, removeNamedVersion } from './versionWrites';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // Name version and Delete… in History (1.23). Refused because a sync replaced the file, each is handled like a refused
 // edit, so the shell reopens the newer version instead of leaving the stale one on screen.

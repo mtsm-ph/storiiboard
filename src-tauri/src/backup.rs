@@ -633,7 +633,8 @@ fn decomposed(name: &str) -> impl Iterator<Item = char> + '_ {
     name.chars().flat_map(|c| {
         let parts = DECOMPOSED
             .binary_search_by_key(&c, |(composed, _)| *composed)
-            .map_or_else(|_| None, |at| Some(DECOMPOSED[at].1));
+            .ok()
+            .map(|at| DECOMPOSED[at].1);
         let (one, rest) = match parts {
             Some(parts) => (None, parts.chars()),
             None => (Some(c), "".chars()),

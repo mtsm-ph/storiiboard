@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLocale } from '../i18n';
 import { ASSISTANT_PROPS } from '../model/assistantView';
 import { COPIES_META_KEY, MAX_COPIES_LENGTH, type CopyListed } from '../model/copyKeys';
@@ -14,13 +14,22 @@ import { COPY_UPDATE_TWIN, copiesOf, listCopy, revokeCopy, writeCopyUpdate, writ
 import type { ProjectFile } from './driver';
 import { copiesNameAnotherFile, copiesNamingAnotherFile, fileIdOf, markTwin } from './fileIdentity';
 import { updateCopiesFromThisFile } from '../ops/ops';
-import { nodeDriver } from './nodeDriver';
+import { nodeDriver, setSyncForTests } from './nodeDriver';
 import { COPY_DRAFT_MARKER, COPY_PATH_TOO_LONG, copyBackup, copyBeside, draftBeside, versionCopyPaths } from './openBackup';
 import { createProject, openProject, type Project } from './project';
 import { importProjectJson, projectJsonBytes, readProjectJson } from './projectJson';
 import { rememberTwin } from './settings';
 import { makeTestFolder, type TestFolder } from './testFolder';
 import { freshFileId, nameVersion } from './versions';
+
+// What reaches the disk is this file's subject, so the Node driver syncs every commit here, as it does outside the
+// unit suite (src/core/storage/testNoSync.ts turns it off for the rest).
+beforeAll(() => {
+  setSyncForTests(true);
+});
+afterAll(() => {
+  setSyncForTests(false);
+});
 
 // The project's identity for its department copies (D.6b's additions; docs/SBD_FORMAT.md, "The project's identity"): a
 // copies entry names the file that may update the copy; every twin the app makes and every backup has an id of its own;
