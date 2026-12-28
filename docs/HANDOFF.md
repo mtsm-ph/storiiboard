@@ -9,7 +9,7 @@ It replaces nothing in either; it says where the work stands and what comes next
 What only Kevin can do or answer, one line each, with what it unblocks. Nothing a session, a review or CI can settle.
 Kevin's Dec 8 night note settled D.3b to D.8's format additions, the tile accent's widths, GitHub's Mac shortage (a
 line in the report, rerun up to three times) and `mcp/.away` (gone). His second Dec 18 note answered the twelve of that
-day's report; the answers are in "start here". Still his:
+day's report; the answers are in docs/handoff-archive.md, under that day. Still his:
 
 - **One line for his settings (Dec 28):** `"attribution": { "sessionUrl": false },` in `.claude/settings.json`, between
   `"env"` and `"permissions"`. His note counts it as made, and this clone doesn't hold it. A session can't write that
@@ -18,14 +18,26 @@ day's report; the answers are in "start here". Still his:
   line is in docs/ALPHA_TEST.md.
 - **Left as they are by his answer (Dec 20):** the two format questions of a copy's folder move (an update can't tell the
   copy which moves the project rejected; an older version applies a pending copy move without the new checks).
-- **What only his PC can do:** anything that needs his sample files, and the by-hand Windows checks. The second Dec 12
-  note's four and the second token measurement are under way there (Dec 28).
+- **His alpha test**, from docs/ALPHA_TEST.md: everything waits for what he finds. The installers are the artifacts of
+  `checkpoint/dec28-f` (run 52329831733); GitHub deletes them a week after the run.
+- **What only his PC can do:** anything that needs his sample files, and the by-hand Windows checks.
+- **macOS 13.0 to 13.2 (Dec 28):** the app can't start there. Eleven regular expressions use lookbehind (ten in
+  src/core/model/assistantView.ts, one in src/core/model/breakdown.ts), which Safari's engine reads only from 16.4
+  (macOS 13.3), and the page reads them as it loads. Read from the built file and caniuse's table; no Mac that old was
+  tried. Asked: ask for macOS 13.3 (one line in src-tauri/tauri.conf.json, and "macOS 13" in CLAUDE.md and PLAN.md).
+  Tailwind 4 names Safari 16.4 as its own minimum, so rewriting the eleven wouldn't be enough by itself.
+- **A comma in a project's name (Dec 28, #393):** it isn't on his list of plain characters, so "Harbor, Lights" gets the
+  JSON instead of a command in Connect Claude Code.
+- **One sentence of `read_script`'s description (Dec 28):** it names Fountain, Final Draft and PDF only
+  (mcp/src/server.ts); the tool list's text is his.
+- **To delete, when he likes:** mcp/test/fromMcp.mjs, which nothing uses since #393.
 - **The `claude` on PATH:** still 2.1.302 (winget wouldn't upgrade it); `claude doctor` waits until it is 2.1.314 or
   later. The chat itself runs on the VS Code extension's version (2.1.358 on Dec 28).
 - **After his alpha test (Kevin, Dec 18):** whether an undone PDF's or issued call sheet's bytes get a way to be freed;
   they stay for the life of the project now.
-- **After the second measurement (Kevin, Dec 18):** whether a code graph or Claude Code's own code intelligence plugins
-  get a trial. Install neither and fetch neither until he says.
+- **The second token measurement is made (Dec 28; its numbers are in his private notes), so this is his now (Kevin,
+  Dec 18):** whether a code graph or Claude Code's own code intelligence plugins get a trial. Install neither and fetch
+  neither until he says.
 - **Phase 8, the service switch:** read from this repo's raw address, which stops the day the repo goes private; it
   needs an address that doesn't depend on that (Kevin, Dec 13: build nothing now).
 - **Readings he can overrule (Dec 9):** the tile accent's widths are the smallest that fit (278/776/354 and
@@ -71,49 +83,45 @@ machine that day. November's section is in docs/handoff-archive.md.
 
 - **PR #1, `claude/add-core-features-qkifh` (draft):** from before the v2 rebuild. Leave it alone; it's Kevin's to
   close.
-- **The branches of the last four features:** the table in "start here" (Dec 28).
-- Every other branch on the remote is merged work, a `checkpoint/*` branch (CI runs only) or one of the never-to-merge
-  ones named there.
+- Every other branch on the remote is merged work, a `checkpoint/*` branch (CI runs only), or one never to merge:
+  `wip/checkpoint-two` and `wip/checkpoint-two-old` (builds of checkpoint two, replaced by #387), `probe/tile-accent`
+  (the measuring spec; it ran as dec19-d and dec19-e).
 
 ## Where the work stands
 
 A new "start here" replaces the one before it, and the old one goes to the top of docs/handoff-archive.md in the same PR
 (Kevin, Dec 14). Gate checklists, reviews and older decisions are there too.
 
-### Next session: start here (Dec 28: both checkpoints are in `v2`; the last four features are being built)
+### Next session: start here (Dec 28: the alpha is complete, and Kevin's to test)
 
-Kevin is back on his PC, and a session there took over from the cloud one (his Dec 28 note). **His go-ahead to merge
-into `v2` without asking stands until he writes "stop"**, always by CLAUDE.md's rules. It goes on without him while work
-remains: a blocked item goes on the list and the next is taken; what a later PR could undo it decides, and lists under
-"Decided for you".
+Everything planned before the alpha test is in `v2`. **A new session builds nothing until Kevin writes back**: nothing
+from the sweep's list, nothing of Phase 8, no new idea. He tries the installed app by hand from docs/ALPHA_TEST.md. What
+he finds comes first; then what he put off until after his test (under "Only Kevin"); then Phase 8, planned with him
+before any code. **His go-ahead to merge into `v2` without asking stands until he writes "stop"** (his Dec 28 note),
+always by CLAUDE.md's rules.
 
-- **Checkpoint one is merged** (`checkpoint/dec25-a`, run 51704129488, green on its second try, when GitHub had Macs for
-  the two jobs that never got one): #386, #388 (`ci/mac-shards`) and #389 (`build/ffmpeg-ucrt64`), in that order. After
-  the third, `v2`'s tree was exactly the checkpoint's. The shards stay as built.
-- **Checkpoint two is merged as one PR**, #387 from `docs/mcp-up-to-date` (his Dec 28 note): the twelve branches of the
-  Dec 27 table, each as its own merge, the three files resolved by hand (362264a2, b1ae1cd6; a reviewer read both
-  sides), and the MCP docs. Two commits of fixes went onto it:
-  - 3a187877, found by the branch's first run on Windows: two tests that write a file's schema table by hand (Node 24
-    opens SQLite in its defensive mode), in the app and in `mcp/`, and a line of clippy's.
-  - a3565805: `textShapes.spec.ts` asks for the exact label "Size", since the strip's new "Size and rotation" group made
-    two. `checkpoint/dec28-a` was red for it in both engines; no assertion changed.
-  `checkpoint/dec28-b` (run 52252415366) was green. One test was flaky, `locations.spec.ts:38`: WebKit closed itself
-  while the test was setting up. One of its Mac jobs got a machine only on the fourth try.
-- **Then** docs/ALPHA_TEST.md (#394), read again against what merged, and this file.
-- **Next: the four of his second Dec 12 note**, in its order. Those with a branch on GitHub are in the table. The note,
-  the plans and the briefs are in his private notes on that PC and nowhere else, so a cloud session can't go on with
-  them. When they are merged the alpha is complete: the session stops and tells him, with docs/ALPHA_TEST.md up to date.
-  Nothing from the sweep's list before his alpha test.
+What Dec 28 merged, all on Kevin's PC:
 
-| Branch, in merge order | What it holds | State |
+| PR | What | Checkpoint |
 |---|---|---|
-| `fix/player-late-picture` (#390) | the Player's late-frame test times a jump from when the last frame was due; it was flaky on Nov 19 and 20 and in `checkpoint/dec28-a` | own checks green; for `checkpoint/dec28-d` |
-| `feat/script-formats` (#391) | script import reads .docx, .txt and .md too | own checks green, break-it review done; for `checkpoint/dec28-d` |
-| `feat/picture-credit` (#392) | a board picture's credit, and Find on Unsplash | reviewed; `checkpoint/dec28-c` was red for its held-font test in WebKit, a wait of the test's own, fixed in ce9b9536; for `checkpoint/dec28-d` |
-| `feat/connect-claude-code` (#393) | the MCP server inside the app, and the window with Claude Code's command | own checks green, break-it review done, screenshots made on all three systems; for `checkpoint/dec28-d` |
+| #386, #388, #389 | clippy on Rust 1.101, the Mac suite in three shards, the Windows sidecars on UCRT64 | dec25-a, green on its second try |
+| #387 | checkpoint two as one PR: the older whole backup converted, folder moves from a copy, and the sweep's fixes | dec28-b |
+| #394, #395 | docs/ALPHA_TEST.md with what CI proves on each line; this file | docs only |
+| #390 | the Player's late-frame test times a jump from when the last frame was due | dec28-d |
+| #391 | script import reads Word, plain text and Markdown too | dec28-d |
+| #392 | a board picture's credit, and Find on Unsplash | dec28-d |
+| #393 | Connect Claude Code: the MCP server inside the app, and the window with its command | dec28-d |
+| #396 | Export as a web page | dec28-f |
 
-Never to merge: `wip/checkpoint-two` and `wip/checkpoint-two-old` (builds of checkpoint two, replaced by #387),
-`probe/tile-accent` (the measuring spec; it ran as dec19-d and dec19-e). #1 stays Kevin's.
+The checkpoints: `dec28-a` was red for a test's label (`textShapes.spec.ts`) and `dec28-c` for a test's wait
+(`boardCredit.spec.ts:204`), both fixed in the tests themselves. `dec28-e` was stopped by hand once #396 had a newer
+commit. `dec28-b`, `dec28-d` and `dec28-f` were green; `dec28-f` took four tries, since GitHub had no Mac for up to
+three of its jobs. **Flaky once each, so the next time gets a fix, not a rerun:** the ⌘⌥G test of `sections.spec.ts`
+(`dec28-a`) and `locations.spec.ts:38` (`dec28-b`); WebKit closed itself both times (below). `player.spec.ts:392`, flaky
+in `dec28-a`, is fixed by #390. Nothing flaked in `dec28-d` or `dec28-f`.
+
+The four features' notes, plans and briefs are in Kevin's private notes on his PC; what a session needs to know is under
+"As built" in docs/PLAN.md and in the rule files.
 
 **What no other file says**
 
@@ -126,7 +134,7 @@ Never to merge: `wip/checkpoint-two` and `wip/checkpoint-two-old` (builds of che
 - `v2` can go red with no change of ours: CI takes the newest stable Rust, and Advisories reads the day's advisories. Both
   happened on Dec 24. A PR meets both at once, so fixes for both go in one PR.
 - The shards need four Macs at once with the installer. A job that waits 15 minutes for one is cancelled by GitHub ("was
-  not acquired by Runner"), which counts as GitHub's machine. On Dec 28 most of them waited, one through three
+  not acquired by Runner"), which counts as GitHub's machine. On Dec 28 most of them waited, two through three
   cancellations. A run can be rerun only once every job in it has ended: `gh run rerun <id> --failed`, from a PC.
 - On Kevin's PC the unit suite goes alone, on half the threads, then the others: all five suites at once made seven
   tests pass their time limits (Dec 28).
@@ -152,8 +160,7 @@ Never to merge: `wip/checkpoint-two` and `wip/checkpoint-two-old` (builds of che
   line out, whatever the app's own instructions add.
 - Dec 28: the go-ahead to merge, given again, until he writes "stop". Checkpoint two as one PR. The shards stay as
   built, and the limit of three reruns didn't count for checkpoint one's two Mac jobs. The cloud session's three
-  "Decided for you" stand. The four of the second Dec 12 note come next, then the alpha is his to test; the second token
-  measurement after the first full day on the PC.
+  "Decided for you" stand. After the four of the second Dec 12 note the alpha is his to test.
 
 **Still standing from the section of Dec 18, second note** (in docs/handoff-archive.md): "How to work", "Reports",
 "Tokens" and "Checkpoints a session may run on its own". Its list is built but for its fifth item, which waits for a
@@ -167,4 +174,5 @@ above or in `docs/PLAN.md`. The permission rules file (`.claude/settings.local.j
 
 So are Kevin's notes and reports, the plans for features not yet built, the token script and its results, his sample
 files (`private/`, git-ignored) and the PC session's own memory. What a builder needs from them went into "start here"
-and docs/briefs on Dec 18 (Kevin's second note of that day); the second Dec 12 note's four are left out on purpose.
+and docs/briefs on Dec 18 (Kevin's second note of that day). The second Dec 12 note's four are in docs/PLAN.md, each
+under its own "As built".

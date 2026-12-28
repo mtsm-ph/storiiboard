@@ -3,6 +3,41 @@
 Moved here word for word from docs/HANDOFF.md (Kevin, Dec 14): earlier "start here" sections, gate checklists, reviews
 and decisions. Nothing here is current; docs/HANDOFF.md is.
 
+### Earlier: start here (Dec 28: both checkpoints are in `v2`; the last four features are being built)
+
+Kevin is back on his PC, and a session there took over from the cloud one (his Dec 28 note). **His go-ahead to merge
+into `v2` without asking stands until he writes "stop"**, always by CLAUDE.md's rules. It goes on without him while work
+remains: a blocked item goes on the list and the next is taken; what a later PR could undo it decides, and lists under
+"Decided for you".
+
+- **Checkpoint one is merged** (`checkpoint/dec25-a`, run 51704129488, green on its second try, when GitHub had Macs for
+  the two jobs that never got one): #386, #388 (`ci/mac-shards`) and #389 (`build/ffmpeg-ucrt64`), in that order. After
+  the third, `v2`'s tree was exactly the checkpoint's. The shards stay as built.
+- **Checkpoint two is merged as one PR**, #387 from `docs/mcp-up-to-date` (his Dec 28 note): the twelve branches of the
+  Dec 27 table, each as its own merge, the three files resolved by hand (362264a2, b1ae1cd6; a reviewer read both
+  sides), and the MCP docs. Two commits of fixes went onto it:
+  - 3a187877, found by the branch's first run on Windows: two tests that write a file's schema table by hand (Node 24
+    opens SQLite in its defensive mode), in the app and in `mcp/`, and a line of clippy's.
+  - a3565805: `textShapes.spec.ts` asks for the exact label "Size", since the strip's new "Size and rotation" group made
+    two. `checkpoint/dec28-a` was red for it in both engines; no assertion changed.
+  `checkpoint/dec28-b` (run 52252415366) was green. One test was flaky, `locations.spec.ts:38`: WebKit closed itself
+  while the test was setting up. One of its Mac jobs got a machine only on the fourth try.
+- **Then** docs/ALPHA_TEST.md (#394), read again against what merged, and this file.
+- **Next: the four of his second Dec 12 note**, in its order. Those with a branch on GitHub are in the table. The note,
+  the plans and the briefs are in his private notes on that PC and nowhere else, so a cloud session can't go on with
+  them. When they are merged the alpha is complete: the session stops and tells him, with docs/ALPHA_TEST.md up to date.
+  Nothing from the sweep's list before his alpha test.
+
+| Branch, in merge order | What it holds | State |
+|---|---|---|
+| `fix/player-late-picture` (#390) | the Player's late-frame test times a jump from when the last frame was due; it was flaky on Nov 19 and 20 and in `checkpoint/dec28-a` | own checks green; for `checkpoint/dec28-d` |
+| `feat/script-formats` (#391) | script import reads .docx, .txt and .md too | own checks green, break-it review done; for `checkpoint/dec28-d` |
+| `feat/picture-credit` (#392) | a board picture's credit, and Find on Unsplash | reviewed; `checkpoint/dec28-c` was red for its held-font test in WebKit, a wait of the test's own, fixed in ce9b9536; for `checkpoint/dec28-d` |
+| `feat/connect-claude-code` (#393) | the MCP server inside the app, and the window with Claude Code's command | own checks green, break-it review done, screenshots made on all three systems; for `checkpoint/dec28-d` |
+
+Never to merge: `wip/checkpoint-two` and `wip/checkpoint-two-old` (builds of checkpoint two, replaced by #387),
+`probe/tile-accent` (the measuring spec; it ran as dec19-d and dec19-e). #1 stays Kevin's.
+
 ### Earlier: start here (Dec 27: the merge phase stopped between checkpoint one and its first merge)
 
 Written Dec 28 by the cloud session that stopped, at Kevin's word (his Dec 27 note), for a session that knows nothing. He

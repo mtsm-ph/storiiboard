@@ -7,11 +7,11 @@ CLAUDE.md holds the working rules. This file holds scope, phases, gates and stat
 
 | | |
 |---|---|
-| **Current phase** | **Phase 5 · Canvas flow**: Kevin answered Nov 10 and said go (docs/PHASE5_DECISIONS.md); 5.0 built (#136, waiting for Kevin's baseline comparison), 5.1a (#137), 5.1b (#138), 5.2 (#139), 5.3 (#140), 5.4 (#141), 5.5 (#142), 5.6a (#143), 5.6b (#144) and 5.7 (#145) built: every milestone built and reviewed, merged into `v2` Nov 13 (#135 to #145); the gate is Kevin's. **Phase 6 · Bird's-eye view** is planned and waits for his answers (#150). **Phase 4 · Call sheets**: built Nov 10, 4.0 to 4.13 (Kevin's follow-ups 4.11 to 4.13 included), merged into `v2` Nov 10 (#120 to #134); the gate is Kevin's |
+| **Current phase** | **The alpha is complete** (Dec 28): Phases 1 to 7, Departments by file and the four features of Kevin's second Dec 12 note are in `v2`. Next is his alpha test, by hand, from docs/ALPHA_TEST.md; every phase's gate is part of it. Phase 8 starts only at his word |
 | Phase 0 state | **Done.** Gate passed on the installers, Nov 2 (Mac: every step; Windows: create and double-click) |
 | Branch | `v2` |
 | Planned start | Nov 2, 2026 |
-| Last updated | Nov 13, 2026 (#146 to #150 merged; checkpoint `checkpoint/nov13-v2` green; 5.11 #152, 5.12 and the desktop gap audit #153, 6.0 #154 open, stacked; Phase 6 under way) |
+| Last updated | Dec 28, 2026 (#396 merged on `checkpoint/dec28-f`) |
 
 | Phase | State |
 |---|---|
@@ -20,10 +20,11 @@ CLAUDE.md holds the working rules. This file holds scope, phases, gates and stat
 | 2 · Video and images | Built (Nov 7); the gate is Kevin's |
 | 3 · Production data | Built (Nov 9), follow-ups merged (Nov 10); the gate is Kevin's |
 | 4 · Call sheets | **Built** and merged (Nov 10, #120 to #134); the gate is Kevin's |
-| 5 · Canvas flow (moodboards and decks) | **Built** and merged (Nov 13, #135 to #150); follow-ups 5.11 (#152) and 5.12 (#153) open; the gate is Kevin's |
+| 5 · Canvas flow (moodboards and decks) | **Built** and merged (Nov 13 to 15, #135 to #150, with 5.11 and 5.12 in #152 and #153); the gate is Kevin's |
 | 6 · Bird's-eye view | **Built and merged** (Nov 15): 6.0 to 6.11 (#154 to #166) and 6.12 to 6.21 (#167 to #178) in `v2`; the gate is Kevin's |
-| 7 · AI assistant | **Under way** (Kevin said go Nov 21): 7.0 to 7.11 merged (nov21-g, nov21-i, nov21-j, dec06-a, dec07-a, dec07-d, dec07-e, dec07-f); Phase 7 built |
-| Departments by file (decision 17: before Phase 8) | **Under way**: D.1 (#310, dec08-a), D.2 (#312, dec08-b), D.1's follow-up (#315, dec08-d) and D.3a (#318, dec08-e) and D.4a to D.4c (#320 to #322, dec08-g), D.4d (#326, dec08-h), D.3b and D.3c (#328, #329, dec08-j), D.3d and D.5a (#330, #331, dec09-b), D.6a (#334, dec09-c) merged; D.6b (#335, dec12-a) merged; D.5b (#343, dec12-d) and D.6b's additions (#345, dec12-f) merged; D.7 part 1 (folders, #346, dec12-g) and part 2a (sharing in copies, #348, dec13-b) merged; part 2b (what a department may change in its folders, #350, dec13-f), part 3a (files inside the project, #352, dec13-g), part 3b (files kept beside it, #353) and part 4 (the backup store, #354) and D.8 (a department's notes in `list_shots`, #355) merged, the last three on dec13-h; left: Kevin's questions (one complete copy, reorder in change files, and the rest in HANDOFF); Dec 17: D.5b's redo words (#362, dec17-a), Clean up old pictures deletes pictures only (#363, dec17-b), Show in Finder or Explorer for a file beside the project (#364, dec17-b), Save a copy's downloaded mark (#365, dec17-c); Dec 18: Save a copy's kinds gain rtf, eps and xml (#368, dec18-a); Send's words for new files, the script switch's reason, read_script's words, Revoke on History's clock (#369 to #372, dec18-b); the one complete backup copy: the format section (#373) and its first three steps (#374 to #376, dec18-c to dec18-e); left: its conversion step, a reorder from a copy |
+| 7 · AI assistant | **Built** and merged (Nov 21 to Dec 8): 7.0 to 7.11, on nov21-g, nov21-i, nov21-j, dec06-a, dec07-a, dec07-d, dec07-e and dec07-f; the gate is Kevin's |
+| Departments by file (decision 17: before Phase 8) | **Built** and merged: D.1 (#310, dec08-a), D.2 (#312, dec08-b), D.1's follow-up (#315, dec08-d) and D.3a (#318, dec08-e) and D.4a to D.4c (#320 to #322, dec08-g), D.4d (#326, dec08-h), D.3b and D.3c (#328, #329, dec08-j), D.3d and D.5a (#330, #331, dec09-b), D.6a (#334, dec09-c) merged; D.6b (#335, dec12-a) merged; D.5b (#343, dec12-d) and D.6b's additions (#345, dec12-f) merged; D.7 part 1 (folders, #346, dec12-g) and part 2a (sharing in copies, #348, dec13-b) merged; part 2b (what a department may change in its folders, #350, dec13-f), part 3a (files inside the project, #352, dec13-g), part 3b (files kept beside it, #353) and part 4 (the backup store, #354) and D.8 (a department's notes in `list_shots`, #355) merged, the last three on dec13-h; Dec 17: D.5b's redo words (#362, dec17-a), Clean up old pictures deletes pictures only (#363, dec17-b), Show in Finder or Explorer for a file beside the project (#364, dec17-b), Save a copy's downloaded mark (#365, dec17-c); Dec 18: Save a copy's kinds gain rtf, eps and xml (#368, dec18-a); Send's words for new files, the script switch's reason, read_script's words, Revoke on History's clock (#369 to #372, dec18-b); the one complete backup copy: the format section (#373) and its first three steps (#374 to #376, dec18-c to dec18-e); Dec 28: its conversion step, and folder moves from a copy (#387, dec28-b) |
+| Before the alpha test (Kevin, Dec 12) | **Built** and merged: script import from Word, plain text and Markdown (#391), a board picture's credit and Find on Unsplash (#392), Connect Claude Code (#393), all three on dec28-d; Export as a web page (#396, dec28-f) |
 | 8 · Cloud links and release | Not started |
 | 9 · Web companion | Not started |
 | 10 · 3D set and Blender | Not started |
@@ -57,8 +58,6 @@ asset, breakdown lists on scenes, two props: decisions 4, 6, 8, 9, 12, 13).
 | 7.6 The MCP server: checking and proposing | `run_checks`; the propose tools, each writing a change file into `Suggestions/` (decision 3), attributed to the assistant by the client's own name; Settings → AI assistant lists the tools and holds the contact-details switch | #271 | Merged Dec 6 on checkpoint/dec06-a (every job green but the Mac installer's launch check, red at accents on GitHub's canvas-less Mac in code this PR doesn't touch: merged past it by Kevin's rule); ten rounds; the reviews that tried to break it found contact oracles three times, then none |
 | 7.7 The script kept, and the breakdown | The imported script stored as an asset (decision 8) and `read_script`; five breakdown lists on a scene, typed by hand or approved from `suggest_breakdown` (decision 9) | #288 | Merged (dec07-a) |
 | 7.8 Coverage | "Suggest coverage" on a scene, by rule, as suggestions (decision 11) | #290 | Merged (dec07-a) |
-| 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | | Planned |
-| 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | | Planned |
 | 7.11 A revised script | A newer script's changed, added and dropped scenes as suggestions (decision 17) | #308 | Merged (dec07-f). Built: the script revision's scope row (`scope: script_revision`, only with `source: app`; a change file naming it is refused), a revision's preview and its one op group, History's restore to before it |
 | 7.9 Image prompts and the AI mark | Copy image prompt from a frame's data plus the project's look line (decision 12); the AI-generated switch on a picture, its tag on the board, in the PDF and the CSV (decision 13) | #291 | Merged (dec07-e) |
 | 7.10 Local HTTP | The server on 127.0.0.1 with the Origin check and a token, off until switched on in Settings (decision 15); tests for a wrong Origin, a missing token and a request from another address | #304 | Merged (dec07-d) |
@@ -66,7 +65,7 @@ asset, breakdown lists on scenes, two props: decisions 4, 6, 8, 9, 12, 13).
 
 Not in Phase 7: the in-app chat with the person's own key (decision 10: proposed as its own phase after the
 release), the web side that writes change files (Phase 9), `restore` and `comment` suggestions (Phase 9), the
-Blender MCP (Phase 10), packing the server into the installers (Phase 8). Storiiboard never generates images.
+Blender MCP (Phase 10), packing the server into the installers (since built, #393). Storiiboard never generates images.
 
 ### Phase 6 milestones
 
