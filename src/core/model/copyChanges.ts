@@ -72,7 +72,8 @@ export interface InEffectAt extends InEffect {
 
 /** One op of a change, as the body carries it: `target` and `data` as a suggestion's of the same kind. */
 export interface CopyOp {
-  kind: 'create' | 'update' | 'trash';
+  /** `reorder`: a folder's move within its department's folders, which only a version 3 file carries. */
+  kind: 'create' | 'update' | 'trash' | 'reorder';
   target: JsonObject;
   data?: JsonObject;
 }
@@ -361,6 +362,8 @@ interface Touch {
 /** What one record's writes in one group send, if anything, and how what of them stays in the copy is counted. */
 interface Read {
   op: CopyOp | null;
+  /** A folder's move, sent before `op` in the same change (docs/SBD_FORMAT.md, "A move", "To build, sent"). */
+  moved?: CopyOp;
   kept: boolean;
   /** A day's gear line naming gear Empty Trash has purged: counted as emptied. */
   emptied?: boolean;
@@ -613,9 +616,31 @@ class Sender {
     };
   }
 
+  /**
+   * A folder's move to another parent, sent as a `reorder` (version 3): only when the folder, its parent before and its
+   * parent after are all one department's own folders as the copy's records read them, and the folder is no root. No
+   * sort key goes: the project puts it at the end of its new folder. A move that keeps its parent is never sent (Assets
+   * has no edit that changes a folder's place among its siblings alone).
+   */
+  private folderMove(before: SbdRecord, after: SbdRecord): CopyOp | null {
+    if (before.type !== 'folder' || after.parentId === null || before.parentId === null || before.parentId === after.parentId) return null;
+    const oldParent = this.atTime(before.parentId);
+    const newParent = this.atTime(after.parentId);
+    if (oldParent?.type !== 'folder' || newParent?.type !== 'folder' || oldParent.trashedAt !== null || newParent.trashedAt !== null) return null;
+    const moves = this.rows.some((row) => {
+      const entry = scopeType(row, 'folder');
+      if (!entry || !entry.kinds.includes('reorder')) return false;
+      return this.owns(row, entry, before.id, before, after) && this.owns(row, entry, oldParent.id, oldParent) && this.owns(row, entry, newParent.id, newParent);
+    });
+    if (!moves) return null;
+    return { kind: 'reorder', target: targetOf(this.records, before, after), data: { parent_id: after.parentId, after_id: null } };
+  }
+
   private update(before: SbdRecord, after: SbdRecord): Read {
-    // A move (another parent, another place) is outside every department's row.
-    let kept = before.parentId !== after.parentId || before.sortKey !== after.sortKey;
+    // A folder's move within one department's folders goes as a `reorder`; any other move (another parent, another
+    // place) is outside every department's row.
+    const moved = this.folderMove(before, after);
+    let kept = moved === null && (before.parentId !== after.parentId || before.sortKey !== after.sortKey);
     let emptied = false;
     const props: JsonObject = {};
     const was: JsonObject = {};
@@ -645,8 +670,9 @@ class Sender {
       } else if (lines === 'emptied') emptied = true;
       else kept = true;
     }
-    if (Object.keys(props).length === 0) return { op: null, kept, emptied };
-    return { op: { kind: 'update', target: targetOf(this.records, before, after), data: { props, before: was } }, kept, emptied };
+    const also = moved === null ? {} : { moved };
+    if (Object.keys(props).length === 0) return { op: null, kept, emptied, ...also };
+    return { op: { kind: 'update', target: targetOf(this.records, before, after), data: { props, before: was } }, kept, emptied, ...also };
   }
 
   /** One record's writes in one group, kept to the rows. */
@@ -738,6 +764,8 @@ class Sender {
           continue;
         }
         const read = this.read(id, touch);
+        // The move first, then the folder's other props (Version 3, "Read": a `reorder` comes before an `update` of it).
+        if (read.moved) out.push(read.moved);
         if (read.op) out.push(read.op);
         if (read.kept) counts.kept += 1;
         if (read.emptied) counts.emptied += 1;
