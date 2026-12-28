@@ -1,14 +1,15 @@
 import { t } from '../../../core/i18n';
 import { IconButton } from '../../../ui/Button';
 import { cx } from '../../../ui/cx';
-import { GearGlyph } from '../../../ui/glyphs';
+import { GearGlyph, PlugGlyph } from '../../../ui/glyphs';
+import { openConnectClaudeCode } from '../../connect/connectStore';
 import { shownInitials, useProfile } from '../../settings/profileStore';
 import { onNavKeyDown } from './navKeys';
 import { openSettings } from '../../settings/SettingsWindow';
 import { isMac } from '../undoShortcuts';
 
 // The sidebar's foot (polish C), and what of it stays in the folded strip: Settings behind a gear, the person's
-// profile, and the web version still to come.
+// profile, Connect Claude Code, and the web version still to come.
 
 /** Settings, in its window: the gear opens it at the tab last open, as ⌘, does. */
 export function GearButton() {
@@ -54,6 +55,28 @@ export function ProfileButton() {
       >
         {initials}
       </span>
+    </button>
+  );
+}
+
+/**
+ * Connect Claude Code (Kevin, Dec 12): opens the window with the command for the open project. An entry like the others,
+ * on the sidebar's arrow keys and no Tab stop of its own; not in the folded strip, where an icon alone wouldn't say
+ * what it is.
+ */
+export function ConnectClaudeCodeItem() {
+  return (
+    <button
+      type="button"
+      data-nav-item=""
+      data-sidebar-connect=""
+      tabIndex={-1}
+      onKeyDown={onNavKeyDown}
+      onClick={openConnectClaudeCode}
+      className="sb-label flex h-9 w-full items-center gap-2 px-4 text-left text-text hover:bg-surface-raised focus-visible:-outline-offset-4"
+    >
+      <PlugGlyph />
+      {t('sidebar.connect')}
     </button>
   );
 }

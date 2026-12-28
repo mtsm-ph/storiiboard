@@ -25,7 +25,7 @@ import { ReviewMarkGlyph, SidebarGlyph } from '../../../ui/glyphs';
 import { pendingDepartments } from '../../../features/suggestions/copyGroups';
 import { useScrollLane } from '../../../ui/scrollLane';
 import { isMac } from '../undoShortcuts';
-import { GearButton, ProfileButton, WebVersionItem } from './SidebarFoot';
+import { ConnectClaudeCodeItem, GearButton, ProfileButton, WebVersionItem } from './SidebarFoot';
 import { t } from '../../../core/i18n';
 
 // The left sidebar (DESIGN.md, Navigation): the project switcher, then one section per workspace. Storyboard lists
@@ -358,9 +358,10 @@ export function Sidebar({ workspaces, activeId, onSelect, activeSceneId, onSelec
           </li>
         )}
       </ul>
-      {/* The foot (polish C): the web version, still to come, then Hide sidebar at the bottom left, where the strip's
-          Show sidebar sits once it's hidden, and the Settings gear and the profile at the right. */}
+      {/* The foot (polish C): Connect Claude Code, the web version, still to come, then Hide sidebar at the bottom
+          left, where the strip's Show sidebar sits once it's hidden, and the Settings gear and the profile at the right. */}
       <div className="shrink-0 border-t border-border-top">
+        <ConnectClaudeCodeItem />
         <WebVersionItem />
         <div className="flex h-9 items-center gap-1 border-t border-border-top px-2">
           <IconButton

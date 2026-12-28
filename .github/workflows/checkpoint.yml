@@ -382,6 +382,12 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
+      # The command Connect Claude Code gives, in the shells people paste it into: zsh and bash on the Mac, Windows
+      # PowerShell 5.1 and PowerShell 7 on Windows, with Command Prompt and Git Bash as the wrong ones. A PR's own checks
+      # try Linux's only.
+      - name: The Connect Claude Code command in this system's shells
+        shell: bash
+        run: npm run test:unit -- src/app/connectClaudeCode.shells.test.ts
       # The MCP server's one file and its licences (Connect Claude Code), among the app's resources: Tauri's build script
       # copies every resource and fails on one that isn't there, so the Rust tests need them as the installers do.
       - run: npm ci --prefix mcp
