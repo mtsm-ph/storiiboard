@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrangeForKey, commandForKey, quickSideFor, toolForKey, zoomShortcut, zoomStepFor, type KeyLike } from './keys';
+import { arrangeForKey, commandForKey, paneKey, quickSideFor, toolForKey, zoomShortcut, zoomStepFor, type KeyLike } from './keys';
 
 const key = (k: string, rest: Partial<KeyLike> = {}): KeyLike => ({ key: k, code: '', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...rest });
 
@@ -91,5 +91,15 @@ describe('the canvas keys', () => {
     expect(arrangeForKey(key('g', { code: 'KeyG', ctrlKey: true, altKey: true }), true)).toBeNull();
     expect(arrangeForKey(key('g', { code: 'KeyG', metaKey: true }), true)).toBeNull();
     expect(arrangeForKey(key('g', { code: 'KeyG', ctrlKey: true, altKey: true, shiftKey: true }), false)).toBeNull();
+  });
+
+  it('reads F6 as the next pane and Shift+F6 as the previous one (S5.1), with no other modifier', () => {
+    expect(paneKey(key('F6'))).toBe('next');
+    expect(paneKey(key('F6', { shiftKey: true }))).toBe('previous');
+    expect(paneKey(key('F6', { ctrlKey: true }))).toBeNull();
+    expect(paneKey(key('F6', { metaKey: true }))).toBeNull();
+    expect(paneKey(key('F6', { altKey: true }))).toBeNull();
+    expect(paneKey(key('F7'))).toBeNull();
+    expect(paneKey(key('Tab'))).toBeNull();
   });
 });
